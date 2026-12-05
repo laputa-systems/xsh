@@ -8,7 +8,6 @@ use super::{
     ValueView, value_matches_static_type,
 };
 use crate::runtime::eval::lowered_ops::{lowered_binding_for_kind, lowered_is_empty_record};
-use crate::runtime::eval::PublishedRootValue;
 use crate::symbol::QualifiedName;
 use crate::runtime::eval::indexed::full::schema::DriverPayloadView;
 
@@ -76,6 +75,7 @@ impl Evaluator {
             .slots()
             .map_err(|error| indexed_error(error, call_span))?;
         let mut slots = vec![LoweredValue::Unit; view.slot_count()];
+        let mut bindings = Vec::new();
         for slot in &top_level_slots {
             let identity = slot.runtime_identity.as_ref().ok_or_else(|| {
                 RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity")
@@ -105,17 +105,14 @@ impl Evaluator {
                 .with_span(call_span));
             }
             slots[slot.slot] = Self::share_indexed_root_value(value);
+            if slot.mutable { bindings.push((slot.clone(), binding.revision)); }
         }
         let previous_root_slots = self
             .indexed_root_slots
             .replace(super::super::super::IndexedRootSlots {
                 address: slots.as_ptr() as usize,
                 scope_revision: self.scope_write_revision,
-                bindings: top_level_slots
-                    .iter()
-                    .filter(|slot| slot.mutable)
-                    .map(|slot| (slot.clone(), PublishedRootValue::from_slot(&slots[slot.slot])))
-                    .collect(),
+                bindings,
             });
         let result = (|| {
             let row = view
@@ -180,6 +177,7 @@ impl Evaluator {
                                     *name,
                                     identity.clone(),
                                     Binding {
+                                        revision: 0,
                                         value: module.clone(),
                                         mutable: false,
                                     },
@@ -250,6 +248,7 @@ impl Evaluator {
                                 name,
                                 identity,
                                 Binding {
+                                    revision: 0,
                                     value: module,
                                     mutable: false,
                                 },
@@ -264,6 +263,7 @@ impl Evaluator {
                         import_name,
                         identity,
                         Binding {
+                            revision: 0,
                             value: lowered_value_from_runtime_any(&module)
                                 .expect("module export values are lowerable"),
                             mutable: false,
@@ -327,7 +327,7 @@ impl Evaluator {
                     let identity = view
                         .writer_identity(target, None)
                         .map_err(|error| indexed_error(error, call_span))?;
-                    self.define(target, identity, Binding { value, mutable });
+                    self.define(target, identity, Binding { revision: 0, value, mutable });
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::Assign {
@@ -390,6 +390,7 @@ impl Evaluator {
                             name,
                             identity,
                             Binding {
+                                revision: 0,
                                 value: slots[slot].clone(),
                                 mutable,
                             },
@@ -541,7 +542,6 @@ impl Evaluator {
             && root.address == slots.as_ptr() as usize
             && root.scope_revision == self.scope_write_revision
             && let Some((binding, previous)) = root.bindings.iter_mut().find(|(binding, _)| binding.slot == slot)
-            && let PublishedRootValue::List(previous) = previous
             && let Some(identity) = &binding.runtime_identity
             && let Some(stored) = Arc::get_mut(&mut self.binding_values).and_then(|bindings| bindings.get_mut(identity))
             && stored.mutable
@@ -549,12 +549,12 @@ impl Evaluator {
             && Arc::ptr_eq(items, &prefix)
         {
             drop(prefix);
-            *previous = std::sync::Weak::new();
             slots[slot] = LoweredValue::List(Vec::new());
             Arc::make_mut(items).append(&mut suffix);
             let value = LoweredValue::SharedList(Arc::clone(items));
             slots[slot] = value.clone();
-            *previous = Arc::downgrade(items);
+            stored.revision = stored.revision.wrapping_add(1);
+            *previous = stored.revision;
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             root.scope_revision = self.scope_write_revision;
             return value;
@@ -580,17 +580,22 @@ impl Evaluator {
         let Some(root) = &self.indexed_root_slots else { return Ok(()) };
         if root.address != slots.as_ptr() as usize { return Ok(()) }
         let Some(position) = root.bindings.iter().position(|(binding, _)| binding.slot == slot) else { return Ok(()) };
-        let (binding, previous) = &root.bindings[position];
-        if previous.matches(&slots[slot]) { return Ok(()) }
+        let (binding, _) = &root.bindings[position];
         let identity = binding.runtime_identity.clone().ok_or_else(|| {
             RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity").with_span(span)
         })?;
+        if let LoweredValue::SharedList(slot_items) = &slots[slot]
+            && let Some(Binding { value: LoweredValue::SharedList(items), .. }) = self.binding_values.get(&identity)
+            && Arc::ptr_eq(slot_items, items)
+        {
+            return Ok(());
+        }
         let current = root.scope_revision == self.scope_write_revision;
         let value = Self::share_indexed_root_value(std::mem::replace(&mut slots[slot], LoweredValue::Unit));
         slots[slot] = value.clone();
         self.assign_binding_identity(&identity, value, span)?;
         let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
-        root.bindings[position].1 = PublishedRootValue::from_slot(&slots[slot]);
+        root.bindings[position].1 = self.binding_values[&identity].revision;
         if current { root.scope_revision = self.scope_write_revision; }
         Ok(())
     }
@@ -608,13 +613,13 @@ impl Evaluator {
             return Ok(());
         }
         let result = (|| {
-            let scope_changed = root.scope_revision != self.scope_write_revision;
+            if root.scope_revision == self.scope_write_revision { return Ok(()); }
             for (binding, previous) in &mut root.bindings {
                 let slot = &mut slots[binding.slot];
                 let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
                     RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity").with_span(span)
                 })?;
-                if scope_changed {
+                {
                     let stored = self.binding_by_identity(identity).ok_or_else(|| {
                         RuntimeError::new(
                             "unknown-name",
@@ -622,7 +627,7 @@ impl Evaluator {
                         )
                         .with_span(span)
                     })?;
-                    if !previous.matches(&stored.value) {
+                    if *previous != stored.revision {
                         let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
                             RuntimeError::new(
                                 "type-error",
@@ -631,14 +636,9 @@ impl Evaluator {
                             .with_span(span)
                         })?;
                         *slot = Self::share_indexed_root_value(value);
-                        *previous = PublishedRootValue::from_slot(slot);
-                        continue;
+                        *previous = stored.revision;
                     }
                 }
-                if previous.matches(slot) { continue }
-                *slot = Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
-                self.assign_binding_identity(identity, slot.clone(), span)?;
-                *previous = PublishedRootValue::from_slot(slot);
             }
             root.scope_revision = self.scope_write_revision;
             Ok(())

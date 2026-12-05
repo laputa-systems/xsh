@@ -924,6 +924,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            revision: 0,
             value: LoweredValue::Int(1), mutable: false,
         });
         evaluator.retain_runtime_error_callable_owners(&program, &mut error, Span::at(source_id, 0)).unwrap();
@@ -969,6 +970,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            revision: 0,
             value, mutable: false,
         });
         drop(program);
@@ -1007,6 +1009,7 @@ mod tests {
                 namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
             };
             evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+                revision: 0,
                 value, mutable: false,
             });
         }
@@ -1041,6 +1044,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            revision: 0,
             value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false,
         });
         evaluator.prune_binding_values();
@@ -1073,6 +1077,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            revision: 0,
             value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false,
         });
         evaluator.prune_binding_values();
@@ -1109,6 +1114,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            revision: 0,
             value: lowered_value_from_runtime_any(&stream).unwrap(), mutable: false,
         });
         drop(program);

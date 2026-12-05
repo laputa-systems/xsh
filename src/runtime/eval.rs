@@ -610,6 +610,7 @@ pub struct Propagation {
 
 #[derive(Clone, Debug)]
 struct Binding {
+    revision: u64,
     value: LoweredValue,
     mutable: bool,
 }
@@ -632,7 +633,7 @@ impl ScriptArguments {
             LoweredValue::SharedList(Arc::new(words))
         };
         Self {
-            binding: Binding { value, mutable: false },
+            binding: Binding { revision: 0, value, mutable: false },
             all_text: std::sync::OnceLock::new(),
             all_bytes: std::sync::OnceLock::new(),
         }
@@ -1807,37 +1808,12 @@ struct LoweredBindingIdentity {
     exported: bool,
 }
 
-enum PublishedRootValue {
-    List(std::sync::Weak<Vec<LoweredValue>>),
-    Value(LoweredValue),
-}
-
-impl PublishedRootValue {
-    fn from_slot(slot: &LoweredValue) -> Self {
-        match slot {
-            LoweredValue::SharedList(items) => Self::List(Arc::downgrade(items)),
-            value => Self::Value(value.clone()),
-        }
-    }
-
-    fn matches(&self, slot: &LoweredValue) -> bool {
-        match (self, slot) {
-            (Self::List(previous), LoweredValue::SharedList(items)) => previous.as_ptr() == Arc::as_ptr(items),
-            (Self::List(_), _) => false,
-            (Self::Value(LoweredValue::Map(previous)), LoweredValue::Map(value)) => Arc::ptr_eq(previous, value),
-            (Self::Value(LoweredValue::Record(previous)), LoweredValue::Record(value)) => Arc::ptr_eq(previous, value),
-            (Self::Value(LoweredValue::RecordVec(previous)), LoweredValue::RecordVec(value)) => Arc::ptr_eq(previous, value),
-            (Self::Value(previous), value) => previous == value,
-        }
-    }
-}
-
 // A driver owns slot copies of surrounding bindings. Script calls use scopes,
 // so their writes and direct slot writes must meet at each evaluation boundary.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
-    bindings: Vec<(LoweredTopLevelSlot, PublishedRootValue)>,
+    bindings: Vec<(LoweredTopLevelSlot, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -4949,6 +4925,7 @@ impl Evaluator {
         let call_span = hook.span;
         let slot_count = hook.indexed_body.slot_count;
         let mut slots = vec![LoweredValue::Unit; slot_count];
+        let mut bindings = Vec::new();
         for slot_info in &hook.lowered_slots {
             let Some(identity) = slot_info.runtime_identity.as_ref() else {
                 return Err(RuntimeError::new(
@@ -4981,6 +4958,7 @@ impl Evaluator {
                 .with_span(call_span));
             };
             slots[slot_info.slot] = Self::share_indexed_root_value(value);
+            if slot_info.mutable { bindings.push((slot_info.clone(), binding.revision)); }
         }
         let indexed_body = &hook.indexed_body;
         let program = Arc::clone(&indexed_body.program);
@@ -4990,11 +4968,7 @@ impl Evaluator {
         self.indexed_root_slots = Some(IndexedRootSlots {
             address: slots.as_ptr() as usize,
             scope_revision: self.scope_write_revision,
-            bindings: hook.lowered_slots
-                .iter()
-                .filter(|slot| slot.mutable)
-                .map(|slot| (slot.clone(), PublishedRootValue::from_slot(&slots[slot.slot])))
-                .collect(),
+            bindings,
         });
         let result = self.eval_indexed_body_as_signal_hook(
             view, indexed_body.body, &mut slots, call_span,
@@ -7363,13 +7337,12 @@ impl Evaluator {
     fn publish_binding_identity(&mut self, identity: &RuntimeBindingIdentity, binding: Binding) {
         let value = self.internalize_stored_binding(identity, binding.value);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-        Arc::make_mut(&mut self.binding_values).insert(
-            identity.clone(),
-            Binding {
-                value,
-                mutable: binding.mutable,
-            },
-        );
+        let bindings = Arc::make_mut(&mut self.binding_values);
+        let revision = bindings.get(identity).map_or(0, |previous| {
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            previous.revision.wrapping_add(1)
+        });
+        bindings.insert(identity.clone(), Binding { revision, value, mutable: binding.mutable });
     }
 
     fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
@@ -7536,6 +7509,7 @@ impl Evaluator {
             && binding.mutable
         {
             binding.value = value;
+            binding.revision = binding.revision.wrapping_add(1);
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             return Ok(());
         }
@@ -7560,6 +7534,7 @@ impl Evaluator {
             .get_mut(identity)
             .expect("binding existence checked");
         binding.value = stored;
+        binding.revision = binding.revision.wrapping_add(1);
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         Ok(())
     }
@@ -9967,7 +9942,7 @@ mod capture_transfer_tests {
         let value: Arc<str> = Arc::from("retained binding");
         let weak = Arc::downgrade(&value);
         let identity = RuntimeBindingIdentity { namespace, name: Arc::from("binding"), source: Arc::from(""), start: 0, len: 0, owner: None };
-        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: LoweredValue::Str(value), mutable: false });
+        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { revision: 0, value: LoweredValue::Str(value), mutable: false });
         evaluator.prune_binding_values();
         assert!(weak.upgrade().is_some());
         drop(lease);

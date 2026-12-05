@@ -1532,7 +1532,8 @@ run. A self-append computes the suffix through ordinary list dispatch and
 joins it to the prefix when the assignment commits. The store holds the
 complete previous list until that commit. With exclusive access to the
 binding map, the writer can release the frame's share and append directly to
-the stored list. The change detector holds a weak reference to the list.
+the stored list. Each binding carries a write revision so refresh detects a replacement even
+when the old and new values compare equal in XSH.
 An alias or snapshot keeps its original contents through copy-on-write.
 Context checks, hook and trace state, concurrent worker restrictions and
 resource and callback ownership govern eligibility for the in-place update.

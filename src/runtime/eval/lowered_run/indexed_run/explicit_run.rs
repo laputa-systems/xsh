@@ -5676,6 +5676,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     Self::check_par_map_assignment(self.evaluator, &call.execution, check.counter_slot, span)?;
                     if let LoweredValue::Int(ref mut value) = call.slots[check.counter_slot] {
                         *value += 1;
+                        self.evaluator.publish_indexed_root_assignment(&mut call.slots, check.counter_slot, span)?;
                     }
                     break;
                 }
@@ -5770,6 +5771,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         call.slots[config.in_string_slot] = LoweredValue::Bool(in_string);
         call.slots[config.string_delim_slot] = LoweredValue::Int(string_delim);
         call.slots[config.escaped_slot] = LoweredValue::Bool(escaped);
+        for slot in [config.block_depth_slot, config.code_seen_slot, config.comment_seen_slot,
+            config.in_string_slot, config.string_delim_slot, config.escaped_slot] {
+            self.evaluator.publish_indexed_root_assignment(&mut call.slots, slot, config.span)?;
+        }
         Ok(())
     }
 

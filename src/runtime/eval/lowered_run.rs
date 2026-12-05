@@ -7904,6 +7904,7 @@ impl Evaluator {
         self.module_value_cache = values.module_cache;
         Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
             .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         for (name, identity) in values.visible_bindings {
