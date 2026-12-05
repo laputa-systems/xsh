@@ -42,9 +42,12 @@ proc loop_allocation(ctx: TestContext, name: Str, body: Str, size: Int, setup: S
   let root = test.temp_dir(ctx, name: f"{name}-{size}")?
   let script = fp"{root}/main.xsh"
   script.write(LOOP_PRELUDE + setup + "\n" + f"while index < {size} " + "{\n" + body + "\n  index += 1\n}\n" + LOOP_REPORT + verify)
-  let report = fp"{root}/report.json"
+  measure_loop(script, fp"{root}/report.json")
+}
+
+proc measure_loop(script: Path, report: Path) [fs, process, error] -> Result[LoopCost] {
   let output = run.capture --text "xsht" "runtime-stats" "--json" $report $script
-  assert output.status.exited_with(0), f"{name}: {output.stderr}"
+  assert output.status.exited_with(0), f"{script}: {output.stderr}"
   let parsed = json.decode(report.read_text()?)?.require(RuntimeReport)?
   Ok({bytes: parsed.execution.alloc_bytes, output: output.stdout})
 }
@@ -154,4 +157,38 @@ assert snapshot.len() == 1
 assert snapshot[0].read_text(p"done")? == "first"
 assert roots[1].read_text(p"done")? == "second"
 """, status: 0)?
+}
+
+test test_captured_root_append_inside_module_callback { |ctx|
+  let root = test.temp_dir(ctx, name: "callback-loop")?
+  let plugin = fp"{root}/factory.xsh"
+  plugin.write(r"""##! Invoke a callback under a module lease.
+let offset = 1
+proc invoke(f: Proc, size: Int) -> Int { return f.call(size)?.require(Int)? + offset - 1 }
+## Return the leased callback.
+export pure factory() -> Proc { return invoke }
+""")
+  var costs: List[Int] = []
+  for size in [1000, 4000] {
+    let script = fp"{root}/loop.xsh"
+    script.write(r"""type Plugin = module { export pure factory() -> Proc }
+var nums: List[Int] = []
+proc fill(size: Int) -> Int {
+  var index = 0
+  while index < size {
+    nums = nums.push(index)
+    index += 1
+  }
+  return nums.len()
+}
+let callback = module.load(p"PLUGIN")?.require(Plugin)?.factory()
+let count = callback.call(fill, SIZE)?.require(Int)?
+assert nums == [i for i in range(SIZE)]
+print $count
+""".replace("PLUGIN", with: plugin.display()).replace("SIZE", with: f"{size}"))
+    let cost = measure_loop(script, fp"{root}/report.json")?
+    assert cost.output == f"{size}\n", cost.output
+    costs += [cost.bytes]
+  }
+  assert costs[1] < costs[0] * 8, f"4x the callback appends allocated {costs[1]} vs {costs[0]}"
 }
