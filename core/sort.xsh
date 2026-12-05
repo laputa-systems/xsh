@@ -451,16 +451,16 @@ proc general_numeric_input(value: Bytes, opts: SortOptions) [error] -> GeneralNu
 ## current records; a failed host conversion propagates before comparisons start.
 proc prepare_general_numeric_keys(lines: List[SortRecord], opts: SortOptions) [env, error] -> SortOptions {
   let specs = collect {
-    for spec in opts.key {
-      yield spec when is_general_numeric_sort(key_effective_options(spec, opts))
-    }
+    for spec in opts.key { yield key_range_plan(spec) when is_general_numeric_sort(key_effective_options(spec, opts)) }
   }
   if (opts.key.is_empty() and ! is_general_numeric_sort(opts)) or
     (! opts.key.is_empty() and specs.is_empty()) { return opts }
   var keys: Map[GeneralNumericEntry] = {}
+  let delimiter = bytes.from_text(sort_delimiter(opts))
   for line in lines {
     let selected: List[Bytes] = if opts.key.is_empty() { [line.bytes] } else {
-      [sort_record_key_bytes(line, spec, opts) for spec in specs]
+      let fields = key_fields_raw(line.bytes, delimiter)
+      [key_field_value_raw(line.bytes, delimiter, key, opts.blank, opts.debug_byte_columns, true, fields) for key in specs]
     }
     for value in selected {
       let key = sort_direction_bytes(value, false)
@@ -694,8 +694,8 @@ pure key_text_boundary(line: Str, offset: Int) -> Bool {
   byte < 128 or byte > 191
 }
 
-pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool {
-  return true when opts.debug_byte_columns or offset <= 0 or offset >= line.len()
+pure key_text_byte_boundary(line: Bytes, offset: Int, debug: Bool) -> Bool {
+  return true when debug or offset <= 0 or offset >= line.len()
   var at = 0
   while at < offset {
     let unit = text.character(line, at)
@@ -759,14 +759,13 @@ pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, e
   }
 }
 
-pure key_field_value_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
-  let key = key_range_plan(spec)
-  let bounds = key_bounds_fields(line, delimiter, key_fields_raw(line, delimiter), key, opts.blank, key_skip_blanks(opts))
+pure key_field_value_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, end_blank: Bool, debug: Bool, blank: Bool, fields: List[Int]) -> Bytes {
+  let bounds = key_bounds_fields(line, delimiter, fields, key, end_blank, blank)
   let start = bounds.start
-  return b"" unless key_text_byte_boundary(line, start, opts)
+  return b"" unless key_text_byte_boundary(line, start, debug)
   if let end = bounds.end {
     var aligned_end = end
-    while aligned_end > start and ! key_text_byte_boundary(line, aligned_end, opts) { aligned_end -= 1 }
+    while aligned_end > start and ! key_text_byte_boundary(line, aligned_end, debug) { aligned_end -= 1 }
     if aligned_end > start { line[start..aligned_end] } else { b"" }
   } else {
     b""
@@ -1072,7 +1071,9 @@ pure trim_leading_blanks(line: Str) -> Str {
 }
 
 pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> Bytes {
-  key_field_value_raw(record.bytes, bytes.from_text(sort_delimiter(opts)), spec, key_effective_options(spec, opts))
+  let delimiter = bytes.from_text(sort_delimiter(opts))
+  let key_opts = key_effective_options(spec, opts)
+  key_field_value_raw(record.bytes, delimiter, key_range_plan(spec), key_opts.blank, key_opts.debug_byte_columns, key_skip_blanks(key_opts), key_fields_raw(record.bytes, delimiter))
 }
 
 pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions, delimiter: Bytes, fields: List[Int]) -> Str {

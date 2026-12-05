@@ -117,17 +117,18 @@ test test_sort_multiple_key_fields_and_check { |ctx|
   let script = fp"{ctx.core_dir}/sort.xsh"
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
-  let args = ["-k2,2n", "-k3,3nr"]
   let input = b"b 2 9\na 2 3\nc 1 5\nd 2\n"
   let expected = b"c 1 5\nb 2 9\na 2 3\nd 2\n"
-  let sorted = process.run(process.command_argv(ctx.xsh_bin,
-    [ctx.xsh_bin, "--", script, @args], root, {LC_ALL: "C"}, input, stdout, stderr))?
-  assert sorted.exit_code()? == 0, stderr.read_text()?
-  assert stdout.read_bytes()? == expected
-  let checked = process.run(process.command_argv(ctx.xsh_bin,
-    [ctx.xsh_bin, "--", script, "--check", @args], root, {LC_ALL: "C"}, expected, stdout, stderr))?
-  assert checked.exit_code()? == 0, stderr.read_text()?
-  assert stderr.read_bytes()?.is_empty()
+  for args in [["-k2,2n", "-k3,3nr"], ["-k2,2g", "-k3,3gr"]] {
+    let sorted = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @args], root, {LC_ALL: "C"}, input, stdout, stderr))?
+    assert sorted.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == expected
+    let checked = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "--check", @args], root, {LC_ALL: "C"}, expected, stdout, stderr))?
+    assert checked.exit_code()? == 0, stderr.read_text()?
+    assert stderr.read_bytes()?.is_empty()
+  }
 }
 
 test test_sort_numeric_keys_with_utf8_neighbors { |ctx|
