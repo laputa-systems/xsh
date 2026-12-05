@@ -1,5 +1,6 @@
 pub(crate) mod sequence;
 pub(crate) mod config;
+pub(crate) mod json_fast;
 pub(crate) mod table;
 use crate::runtime::value::{FloatValue, RecordMap, RuntimeError, Value};
 use crate::source::Span;
@@ -89,6 +90,11 @@ pub(crate) fn decode_json_into<T: DecodeValue>(text: &str, span: Span) -> Result
     if text.len() > INPUT_LIMIT {
         return Err(runtime_error(Error::new(ErrorKind::LimitExceeded, "codec input exceeds 64 MiB"), "json", span));
     }
+    if let Some(value) = T::decode_json_fast(text) { return Ok(value); }
+    decode_json_driver(text, span)
+}
+
+pub(crate) fn decode_json_driver<T: DecodeValue>(text: &str, span: Span) -> Result<T, RuntimeError> {
     deser_json::DeserializerConfig::builder().context(decode_context(Format::Json)).build()
         .from_str::<Decoded<T>>(text).map(|v| v.0).map_err(|e| runtime_error(e, "json", span))
 }
@@ -153,6 +159,7 @@ pub(crate) enum DecodedAtom {
 
 pub(crate) trait DecodeValue: Sized + Send {
     const KEEPS_DECLARATION_ORDER: bool = false;
+    fn decode_json_fast(_: &str) -> Option<Self> { None }
     fn atom(value: DecodedAtom) -> Self;
     fn list(values: Vec<Self>) -> Self;
     fn record(fields: std::collections::BTreeMap<Arc<str>, Self>, declared: Vec<Arc<str>>, state: &mut State) -> Self;

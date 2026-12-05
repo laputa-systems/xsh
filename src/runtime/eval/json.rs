@@ -27,6 +27,7 @@ impl crate::modules::codec::DecodeValue for LoweredValue {
         }
     }
     fn list(values: Vec<Self>) -> Self { Self::List(values) }
+    fn decode_json_fast(text: &str) -> Option<Self> { crate::modules::codec::json_fast::parse::<Self>(text) }
     fn record(fields: BTreeMap<Arc<str>, Self>, _: Vec<Arc<str>>, _: &mut State) -> Self {
         if fields.len() <= super::lowered_ops::MAX_COMPACT_RECORD_FIELDS {
             let names = fields.keys().map(|key| Name::lookup_owned(key)).collect::<Option<Vec<_>>>();
@@ -37,6 +38,63 @@ impl crate::modules::codec::DecodeValue for LoweredValue {
             }
         }
         Self::Record(Arc::new(fields))
+    }
+}
+
+struct KeyShape {
+    keys: Vec<Box<str>>,
+    names: Vec<Name>,
+}
+
+#[derive(Default)]
+pub(crate) struct KeyShapes {
+    recent: Vec<KeyShape>,
+    replace: usize,
+}
+
+const KEY_SHAPE_CAPACITY: usize = 8;
+
+impl KeyShapes {
+    fn position(&self, fields: &[(Cow<'_, str>, LoweredValue)]) -> Option<usize> {
+        self.recent.iter().position(|shape| shape.keys.len() == fields.len() && shape.keys.iter().zip(fields).all(|(known, (key, _))| **known == **key))
+    }
+
+    fn insert(&mut self, fields: &[(Cow<'_, str>, LoweredValue)], names: Vec<Name>) -> usize {
+        let shape = KeyShape { keys: fields.iter().map(|(key, _)| Box::from(key.as_ref())).collect(), names };
+        if self.recent.len() < KEY_SHAPE_CAPACITY {
+            self.recent.push(shape);
+            return self.recent.len() - 1;
+        }
+        let index = self.replace;
+        self.replace = (index + 1) % KEY_SHAPE_CAPACITY;
+        self.recent[index] = shape;
+        index
+    }
+}
+
+impl crate::modules::codec::json_fast::FastRecords for LoweredValue {
+    type Shapes = KeyShapes;
+    fn record_fields(entries: &mut Vec<(Cow<'_, str>, Self)>, start: usize, shapes: &mut KeyShapes) -> Option<Self> {
+        let fields = &entries[start..];
+        let index = match shapes.position(fields) {
+            Some(index) => Some(index),
+            None => {
+                if !crate::modules::codec::json_fast::distinct(fields) { return None; }
+                if fields.len() <= super::lowered_ops::MAX_COMPACT_RECORD_FIELDS
+                    && let Some(names) = fields.iter().map(|(key, _)| Name::lookup_owned(key)).collect::<Option<Vec<_>>>()
+                {
+                    Some(shapes.insert(fields, names))
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(index) = index else {
+            return Some(Self::Record(Arc::new(entries.drain(start..).map(|(key, value)| (Arc::from(key.as_ref()), value)).collect())));
+        };
+        let mut named = shapes.recent[index].names.iter().zip(entries.drain(start..)).map(|(name, (_, value))| (*name, value)).collect::<Vec<_>>();
+        named.sort_by_key(|(name, _)| *name);
+        Some(Self::RecordVec(Arc::new(named)))
     }
 }
 
@@ -417,6 +475,48 @@ mod tests {
         }
         let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
         assert_eq!(crate::modules::codec::decode_json_into::<LoweredValue>(&deep, span()).unwrap_err().variant, "Limit");
+    }
+
+    #[test]
+    fn single_pass_json_decoding_matches_the_driver_or_declines() {
+        use crate::modules::codec::DecodeValue;
+        let program = SymbolOwner::new();
+        let _scope = program.enter();
+        let _known = [Name::intern("fast_known_a_7q"), Name::intern("fast_known_b_7q")];
+        let accepted = [
+            "null", " true ", "false", "0", "-0", "-0.0", "1", "-12", "1.5", "-1.5e2", "1E2", "1e-2", "0.1", "0.10000000000000000001",
+            "9223372036854775807", "-9223372036854775808", "9007199254740993", "9223372036854775808.0", "1e18", "1e19", "5e-324",
+            r#""""#, r#""plain""#, r#""\u00e9\u00E9\ud83d\ude42""#, r#""\"\\\/\b\f\n\r\t\u0000""#, "\"caf\u{e9} \u{1f642}\"",
+            "[]", "[ ]", "[[],[[]]]", "[1,2.5,\"x\",null,[true]]", "{}", "{ }", r#"{"a":1}"#, r#"{"b":2,"a":1}"#, r#"{"":1}"#,
+            r#"{"fast_known_a_7q":1,"fast_known_b_7q":[2]}"#, r#"{"fast_known_b_7q":1,"fast_known_a_7q":2}"#,
+            r#"[{"fast_known_a_7q":1,"fast_known_b_7q":2},{"fast_known_b_7q":3,"fast_known_a_7q":4},{"fast_known_a_7q":5}]"#,
+            r#"[{"fast_known_a_7q":1,"unknown_7q":2},{"fast_known_a_7q":1,"fast_known_b_7q":2}]"#,
+            r#"{"k\u0065y":1,"a\nb":2}"#, "\t[\r\n1 ,\t2\n]\r\n",
+            r#"{"a":{"b":{"c":[{"d":null}]}}}"#,
+        ];
+        for text in accepted {
+            let fast = <LoweredValue as DecodeValue>::decode_json_fast(text).unwrap_or_else(|| panic!("single pass declined {text:?}"));
+            let driver = crate::modules::codec::decode_json_driver::<LoweredValue>(text, span()).unwrap();
+            assert_eq!(format!("{fast:?}"), format!("{driver:?}"), "{text:?}");
+        }
+        let wide = format!("[{}]", (0..3).map(|row| format!("{{{}}}", (0..20).map(|key| format!("\"wide_{key:02}\":{}", row + key)).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(","));
+        let nested = format!("{}1{}", "[".repeat(99), "]".repeat(99));
+        for text in [wide, nested] {
+            let fast = <LoweredValue as DecodeValue>::decode_json_fast(&text).expect("single pass accepts the document");
+            let driver = crate::modules::codec::decode_json_driver::<LoweredValue>(&text, span()).unwrap();
+            assert_eq!(format!("{fast:?}"), format!("{driver:?}"));
+        }
+        let declined = [
+            "", " ", "nul", "nullx", "tru", "True", "NaN", "Infinity", "-", "+1", ".5", "5.", "1e", "1e+", "01", "-01", "0x1", "1 2", "[1,]", "[,1]", "[1 2]", "[", "[1", "[1,", "]",
+            "{", r#"{"a"}"#, r#"{"a":}"#, r#"{"a":1,}"#, r#"{"a":1 "b":2}"#, "{1:2}", r#"{"a":1,"a":2}"#, r#"{"a":1,"b":2,"a":3}"#, r#"{"x":{"a":1,"a":2}}"#, r#"{"k\u0065y":1,"key":2}"#,
+            "9223372036854775808", "-9223372036854775809", "18446744073709551616", "1e999", "-1e999", r#""\ud800""#, r#""\udc00""#, r#""\ud800\u0041""#, r#""\x41""#, r#""\u12""#, r#""\u12G4""#,
+            "\"unterminated", "\"raw\ttab\"", "\"raw\nline\"", "\u{feff}1", "\u{a0}1", "// c\n1", "/* c */1", "1 // c", "[1] x", "{} {}", "'single'",
+        ];
+        for text in declined {
+            assert!(<LoweredValue as DecodeValue>::decode_json_fast(text).is_none(), "single pass accepted {text:?}");
+        }
+        let too_deep = format!("{}1{}", "[".repeat(101), "]".repeat(101));
+        assert!(<LoweredValue as DecodeValue>::decode_json_fast(&too_deep).is_none());
     }
 
     #[test]
