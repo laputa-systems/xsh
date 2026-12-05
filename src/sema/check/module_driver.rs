@@ -4,7 +4,7 @@ use super::{
 };
 use crate::source::{SourceId, SourceMap};
 use rustc_hash::{FxHashMap, FxHashSet};
-use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule, TypeDefId};
+use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, ArenaUserModule, TypeDefId, TypeExprId};
 use std::sync::{Arc, Mutex};
 use super::module_record::{
     CheckedModuleFacts, ModuleRecord, ModuleRecordCache, ModuleRecordKey, ModuleRecords,
@@ -150,18 +150,21 @@ impl Checker {
                 if !Self::entry_declares_main(view) {
                     return ArgsDomain::Str;
                 }
-                let module_headers = Self::module_type_headers(
-                    view,
-                    options,
-                    type_program.clone(),
-                );
-                if Self::entry_uses_byte_arguments(
-                    view,
-                    source,
-                    options,
-                    type_program.clone(),
-                    &module_headers,
-                ) {
+                let uses_bytes = Self::entry_main_declares_byte_arguments(view).unwrap_or_else(|| {
+                    let module_headers = Self::module_type_headers(
+                        view,
+                        options,
+                        type_program.clone(),
+                    );
+                    Self::entry_uses_byte_arguments(
+                        view,
+                        source,
+                        options,
+                        type_program.clone(),
+                        &module_headers,
+                    )
+                });
+                if uses_bytes {
                     ArgsDomain::Bytes
                 } else {
                     ArgsDomain::Str
@@ -709,6 +712,39 @@ impl Checker {
         })
     }
 
+    fn entry_main_declares_byte_arguments(view: &CheckBundleView<'_>) -> Option<bool> {
+        let program = view.program;
+        let main = super::Name::intern("main");
+        let declaration = view.statement_ids().filter_map(|statement| {
+            let statement = match program.arena.stmt_kind(statement) {
+                ArenaStmtKind::Export(inner) => inner,
+                _ => statement,
+            };
+            match program.arena.stmt_kind(statement) {
+                ArenaStmtKind::ProcDef(definition) => {
+                    let def = program.arena.function_def(definition);
+                    (def.name == main && !def.test_declaration).then_some(def)
+                }
+                _ => None,
+            }
+        }).last();
+        let Some(def) = declaration else { return Some(false) };
+        let [parameter] = program.arena.params(def.params) else { return Some(false) };
+        if !parameter.rest || parameter.default.is_some() {
+            return Some(false);
+        }
+        let Some(annotation) = parameter.annotation else { return Some(false) };
+        if program.arena.type_expr_tags[annotation.index()] != ArenaTypeExprTag::List {
+            return None;
+        }
+        let item = TypeExprId::from_index(program.arena.type_expr_data[annotation.index()].lhs as usize);
+        if program.arena.type_expr_tags[item.index()] != ArenaTypeExprTag::Named {
+            return None;
+        }
+        let name = super::Name::from_symbol(crate::symbol::Symbol::from_raw(program.arena.type_expr_data[item.index()].lhs));
+        Some(super::Type::builtin_from_name(&name.as_str())? == super::Type::Bytes)
+    }
+
     fn entry_uses_byte_arguments(
         view: &CheckBundleView<'_>,
         source: &str,
@@ -1249,6 +1285,40 @@ mod tests {
         assert_eq!(many_functions, one_functions);
         assert_eq!(one_constructed, 2);
         assert_eq!(many_constructed, one_constructed);
+    }
+
+    #[test]
+    fn declared_main_argument_domain_agrees_with_the_resolved_signature() {
+        for (source, declared) in [
+            ("proc main(...argv: List[Bytes]) {}\n", Some(true)),
+            ("export proc main(...argv: List[Bytes]) {}\n", Some(true)),
+            ("proc main(...argv: List[Str]) {}\n", Some(false)),
+            ("proc main(...argv: List[Path]) {}\n", Some(false)),
+            ("proc main(...argv) {}\n", Some(false)),
+            ("proc main(argv: List[Bytes]) {}\n", Some(false)),
+            ("proc main(first: Bytes, ...rest: List[Bytes]) {}\n", Some(false)),
+            ("proc main() {}\n", Some(false)),
+            ("proc main(...argv: List[Str]) {}\nproc main(...argv: List[Bytes]) {}\n", Some(true)),
+            ("proc main(...argv: List[Bytes]) {}\nproc main(...argv: List[Str]) {}\n", Some(false)),
+            ("cli main(name: Str) {}\n", Some(false)),
+            ("type Raw = Bytes\nproc main(...argv: List[Raw]) {}\n", None),
+            ("type Raw = List[Bytes]\nproc main(...argv: Raw) {}\n", None),
+            ("proc main(...argv: NonEmpty[Bytes]) {}\n", None),
+        ] {
+            let parsed = Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);
+            assert!(parsed.diagnostics.is_empty(), "{source:?}: {:?}", parsed.diagnostics);
+            let program = &parsed.arena;
+            program.symbol_owner().with_current(|| {
+                let view = CheckBundleView::for_root(program, program.statements, None, Some(crate::source::SourceId::new(0)));
+                let options = CheckOptions::default();
+                let type_program = Arc::new(program.clone());
+                let headers = Checker::module_type_headers(&view, options, Arc::clone(&type_program));
+                let resolved = Checker::entry_uses_byte_arguments(&view, source, options, type_program, &headers);
+                let fast = Checker::entry_main_declares_byte_arguments(&view);
+                assert_eq!(fast, declared, "{source:?}");
+                assert_eq!(fast.unwrap_or(resolved), resolved, "{source:?}");
+            });
+        }
     }
 
     #[test]
