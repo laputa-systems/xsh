@@ -1,4 +1,4 @@
-use crate::loader::{EntryProbes, EntryScope};
+use crate::loader::{EntryOperand, EntryProbes, EntryScope};
 use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
 use crate::source::{SourceId, SourceMap};
 use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
@@ -71,16 +71,14 @@ impl PreparedCache {
         Self { directory: CacheDirectory { path: directory, home: None }, identity: b"test".to_vec() }
     }
 
-    pub(crate) fn manifest(&self, path: &Path, roots: &[PathBuf], requested: EntryScope, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
+    pub(crate) fn manifest(&self, operand: &EntryOperand<'_>, roots: &[PathBuf], requested: EntryScope, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
         let mut hasher = blake3::Hasher::new();
-        if !std::fs::metadata(path).ok()?.is_file() {
-            return None;
-        }
+        let canonical = operand.cache_path.as_deref()?;
         hasher.update(b"xsh entry manifest v1\0");
         hash_bytes(&mut hasher, &self.identity);
-        hash_bytes(&mut hasher, path.as_os_str().as_bytes());
-        hash_bytes(&mut hasher, path.canonicalize().ok()?.as_os_str().as_bytes());
-        hash_bytes(&mut hasher, crate::loader::entry_import_path(path).as_os_str().as_bytes());
+        hash_bytes(&mut hasher, operand.path.as_os_str().as_bytes());
+        hash_bytes(&mut hasher, canonical.as_os_str().as_bytes());
+        hash_bytes(&mut hasher, operand.importer.as_os_str().as_bytes());
         hash_bytes(&mut hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
         match std::env::var_os("XSH_MODULE_PATH") {
             Some(value) => { hasher.update(&[1]); hash_bytes(&mut hasher, value.as_bytes()); }
@@ -706,6 +704,39 @@ mod tests {
     use crate::runtime::eval::PreparedImageSelection;
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn manifest_locator_and_loader_share_the_entry_operand() {
+        use crate::loader::{EntryProbes, EntryScope, entry_source_from_bytes, load_entry_for_run};
+        let root = tempfile::tempdir().unwrap();
+        let operand = root.path().join("entry.xsh");
+        let entry = "use helper\nprint (helper.value())\n";
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        for (dir, value) in [(&a, 1), (&b, 2)] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("main.xsh"), entry).unwrap();
+            std::fs::write(dir.join("helper.xsh"), format!("export pure value() -> Int {{ {value} }}\n")).unwrap();
+        }
+        std::os::unix::fs::symlink(a.join("main.xsh"), &operand).unwrap();
+        let file = operand.to_str().unwrap();
+        let mut opened = std::fs::File::open(&operand).unwrap();
+        let observed = super::EntryOperand::from_file(&operand, &opened);
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut opened, &mut bytes).unwrap();
+        let source = entry_source_from_bytes(file, bytes);
+        let cache = super::PreparedCache::in_directory(root.path().join("cache"));
+        let locator = cache.manifest(&observed, &[], EntryScope::Complete, &source.sources).unwrap();
+        std::fs::remove_file(&operand).unwrap();
+        std::os::unix::fs::symlink(b.join("main.xsh"), &operand).unwrap();
+        let mut probes = EntryProbes::default();
+        let (sources, parsed, scope) = load_entry_for_run(&observed, source, Vec::new(), EntryScope::Complete, Some(&mut probes));
+        assert!(parsed.diagnostics.is_empty());
+        let first_helper = a.join("helper.xsh");
+        assert!(locator.prepare_store(&sources, &parsed.arena, &probes, scope, None).is_none()
+            || sources.files().iter().any(|source| source.name() == first_helper.to_str().unwrap()),
+            "the locator for A accepted a closure resolved beside B");
+    }
 
     fn mach_o(commands: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let body = commands.iter().map(|(command, payload)| {

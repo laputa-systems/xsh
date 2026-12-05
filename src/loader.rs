@@ -695,7 +695,7 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
     source_overrides: Vec<(String, Vec<u8>)>,
     cancellation_requested: impl FnMut() -> bool,
 ) -> Result<(SourceMap, ArenaParseOutput), LoadCancelled> {
-    load_entry_source(file, entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, None, cancellation_requested)
+    load_entry_source(&entry_import_path(Path::new(file)), entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, None, cancellation_requested)
         .map(|(sources, parsed, _)| (sources, parsed))
 }
 
@@ -705,15 +705,36 @@ pub(crate) enum EntryScope {
     Cli(CliEntryProjection),
 }
 
+pub(crate) struct EntryOperand<'path> {
+    pub(crate) path: &'path Path,
+    pub(crate) importer: PathBuf,
+    pub(crate) cache_path: Option<PathBuf>,
+}
+
+impl<'path> EntryOperand<'path> {
+    pub(crate) fn from_file(path: &'path Path, file: &fs::File) -> Self {
+        let canonical = path.canonicalize().ok();
+        let is_link = path.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink());
+        let importer = if is_link { canonical.as_deref().unwrap_or(path) } else { path }.to_owned();
+        let cache_path = canonical.filter(|canonical| {
+            let Ok(opened) = file.metadata() else { return false };
+            opened.is_file() && canonical.metadata().is_ok_and(|resolved| {
+                resolved.dev() == opened.dev() && resolved.ino() == opened.ino()
+            })
+        });
+        Self { path, importer, cache_path }
+    }
+}
+
 pub(crate) fn load_entry_for_run(
-    file: &str, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope, probes: Option<&mut EntryProbes>,
+    operand: &EntryOperand<'_>, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope, probes: Option<&mut EntryProbes>,
 ) -> (SourceMap, ArenaParseOutput, EntryScope) {
-    load_entry_source(file, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, probes, || false)
+    load_entry_source(&operand.importer, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, probes, || false)
         .expect("unconditional entry loading cannot be cancelled")
 }
 
 fn load_entry_source(
-    file: &str,
+    importer: &Path,
     entry_source: EntrySource,
     module_roots: Vec<PathBuf>,
     linkage: StdlibLinkage,
@@ -773,7 +794,7 @@ fn load_entry_source(
         for (key, bytes) in source_overrides {
             loader.set_source_override(key, bytes);
         }
-        let imports = loader.load_imports_with_cancellation(&entry_import_path(Path::new(file)), root_statements, &module_roots, &mut cancellation_requested)?;
+        let imports = loader.load_imports_with_cancellation(importer, root_statements, &module_roots, &mut cancellation_requested)?;
         runtime_import_diagnostics(&imports, &loader.finish(), &mut loaded, &mut diagnostics);
         if linkage == StdlibLinkage::Prepare {
             let mut embedded = EmbeddedModuleLoader::new(&mut sources, &mut builder);

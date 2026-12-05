@@ -3,7 +3,7 @@ use crate::diagnostic::{DiagnosticRenderer, Severity};
 use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
     EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
-    EntryScope, load_entry_for_run,
+    EntryOperand, EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
 use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, replay_manifest};
@@ -559,7 +559,7 @@ fn try_prepare_program_observed(
             Ok(context) => context,
             Err(message) => return Ok(Err(route_witness_error_attempt(message))),
         };
-    let Some(bytes) = read_script_source(Path::new(&options.script))? else {
+    let Some((operand, bytes)) = read_script_source(Path::new(&options.script))? else {
         return Ok(Err(RunAttempt::Output(ScriptOutput {
             status: 3,
             stdout: Vec::new(),
@@ -576,7 +576,7 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
+    Ok(prepare_entry_source(options, &operand, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());
         }
@@ -588,7 +588,7 @@ fn try_prepare_program_observed(
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
 /// A FIFO source can block in `open` or `read` until its writer acts, and the
 /// standard library retries an interrupted call, which would lose the signal.
-fn read_script_source(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+fn read_script_source(path: &Path) -> std::io::Result<Option<(EntryOperand<'_>, Vec<u8>)>> {
     use rustix::fs::{Mode, OFlags};
     use rustix::io::Errno;
     let file = loop {
@@ -599,11 +599,13 @@ fn read_script_source(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
             Err(error) => return Err(error.into()),
         }
     };
+    let file = fs::File::from(file);
+    let operand = EntryOperand::from_file(path, &file);
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     loop {
         match rustix::io::read(&file, &mut chunk) {
-            Ok(0) => return Ok(Some(bytes)),
+            Ok(0) => return Ok(Some((operand, bytes))),
             Ok(count) => bytes.extend_from_slice(&chunk[..count]),
             Err(Errno::INTR) if cancellation_requested_signal().is_some() => return Ok(None),
             Err(Errno::INTR) => continue,
@@ -637,6 +639,7 @@ fn diagnostic_attempt(
 
 fn prepare_entry_source(
     options: &RunOptions,
+    operand: &EntryOperand<'_>,
     entry_source: EntrySource,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
@@ -680,7 +683,7 @@ fn prepare_entry_source(
         .then(PreparedCache::from_env).flatten().map(Arc::new);
     let mut prepare = |requested| {
         let locator = cache.as_ref().and_then(|cache| {
-            cache.manifest(Path::new(&options.script), &module_roots, requested, &entry_source.sources)
+            cache.manifest(operand, &module_roots, requested, &entry_source.sources)
         });
         let stored = locator.as_ref().and_then(PreparedCacheEntry::read_manifest);
         if let (Some(locator), Some(manifest), Some(cache)) = (&locator, &stored, &cache)
@@ -694,7 +697,7 @@ fn prepare_entry_source(
         let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
         let (sources, parsed, scope) = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-            || load_entry_for_run(&options.script, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
+            || load_entry_for_run(operand, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
         );
         if !parsed.diagnostics.is_empty() {
             return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
