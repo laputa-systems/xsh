@@ -11,6 +11,14 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-227 · P3 · No way to read a bounded prefix of a file
+
+- **Area:** Standard library, filesystem
+- **Where:** `Path.read_bytes()`, `Path.bytes_lines()`
+- **Problem:** A script that needs the first few bytes of a file, such as a format's magic number, can only read the whole file (`Path.read_bytes()`) or the first line-delimited chunk (`Path.bytes_lines()`), and a binary file's first "line" has no bound. usr sync's archive installers (2026-12-04) detect zip by its `PK\x03\x04` prefix on a downloaded body. Streaming that body to disk to cap memory brings the whole file back into memory just for those four bytes.
+- **Recommendation:** Add a bounded read, for example `Path.read_bytes(limit: Int)` or `Path.read_prefix(count: Int) -> Result[Bytes, Error]`, that opens with the same follow rules as `read_bytes` and returns at most `count` bytes. Test it on a short file, an exact-length file, a FIFO and a directory.
+- **Effort:** S
+
 ### XSH-226 · P2 · An error pulled from a stream aborts the script instead of returning Err
 
 - **Area:** Runtime, error handling
