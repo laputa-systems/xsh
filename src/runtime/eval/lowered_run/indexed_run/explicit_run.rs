@@ -10915,15 +10915,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.calls[index].work.push(FrameWork::Finish(flow));
             return Ok(());
         }
-        // A successful pure return may leave only the function's root statement
-        // list beneath it. Retire those unused statements synchronously; the
-        // normal finish path still transfers resources and writes back captures.
+        // A successful pure or proc return may leave only the function's root
+        // statement list beneath it. Retire those unused statements
+        // synchronously; the normal finish path still transfers resources and
+        // writes back captures.
         let can_finish_after_discarding_root_statements = matches!(
             &flow,
             StmtFlow::Value(_) | StmtFlow::Return(_)
         ) && matches!(
             self.calls[index].owner,
-            FrameOwner::Function(_, CallableKind::Pure)
+            FrameOwner::Function(_, CallableKind::Pure | CallableKind::Proc)
         ) && self.calls[index].defers.is_empty()
             && self.calls[index].block_scopes.is_empty()
             && !self.calls[index].work.is_empty()
@@ -14677,6 +14678,27 @@ mod tests {
                     LoweredFunctionKey::Name(function), CallableKind::Pure, &[], Span::new(source_id, 0, 0),
                 ).expect("prepared call").expect("arguments evaluate");
                 assert!(matches!(value, Value::Int(123)));
+            }
+        });
+    }
+
+    #[test]
+    fn repeated_static_calls_and_proc_returns_agree_across_routes() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "pure id(x: Int) -> Int { x }\nproc gate(x: Int) -> Int {\n  return x * 2 when x > 1\n  var local = x\n  local += 1\n  return local\n  local + 100\n}\nproc main() -> Int {\n  var total = 0\n  for i in range(6) {\n    total += id(i) + gate(i) + gate(id(i))\n  }\n  return total + id(1) + id(2) + id(3) + id(4)\n}\n";
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("repeated-calls.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let function = parsed.arena.symbol_owner().with_current(|| Name::intern("main"));
+            for forced in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone());
+                assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+                evaluator.force_frames = forced;
+                let value = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(function), CallableKind::Proc, &[], Span::new(source_id, 0, 0),
+                ).expect("prepared call").expect("repeated calls succeed");
+                assert!(matches!(value, Value::Int(87)), "forced={forced}");
             }
         });
     }
