@@ -137,8 +137,14 @@ repeating semantic decisions.
 `FullBuilder` encodes the checked program as indexed rows and pools. A
 construction gap is a diagnostic. The builder runs `FullVerifier` before it returns a program. Verification checks schemas, ranges, ownership,
 IDs, and references, then derives the marks used by the in-place evaluator.
-Other instructions use the explicit frame scheduler. Runtime decoders rely on
-the verified representation.
+A marked method requires a ground invocation, a name whose registry overloads
+all perform synchronous native value operations, and a result that needs no
+stream contract. The verifier requires marked operands and enforces the same
+128-level height limit as for other expressions. Fallible operations keep their
+source spans. Receiver updates retain the assignment continuation that can
+transfer the original collection after argument evaluation. Other instructions
+use the explicit frame scheduler. Runtime decoders rely on the verified
+representation.
 
 A route that declines an expression must do so before dispatching observable
 work or consuming a value. In-place execution uses verification marks. Inline

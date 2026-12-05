@@ -2577,20 +2577,14 @@ impl FullProgram {
         &self, origin: crate::runtime::eval::PreparedStreamOrigin, invocation: &PreparedInvocationBindings,
     ) -> Result<Type, IrVerifyError> {
         let _symbols = self.symbol_owner().enter();
-        let mut ty = match origin {
+        let ty = match origin {
             crate::runtime::eval::PreparedStreamOrigin::Function(function) => self.invocation_return_type(function, invocation)?,
             crate::runtime::eval::PreparedStreamOrigin::Expression { owner, instruction } => {
                 if !stream_factory_tag(self.store.tags.get(instruction as usize).copied()) { return Err(IrVerifyError::new("stream contract does not name an actual factory")); }
                 self.expression_return_type(owner, instruction, invocation)?.ok_or_else(|| IrVerifyError::new("stream factory has no actual return contract"))?
             }
         };
-        loop {
-            ty = match ty {
-                Type::Stream(item) => return Ok(*item),
-                Type::Result(ok, _) | Type::Optional(ok) => *ok,
-                _ => return Err(IrVerifyError::new("actual producer return is not a stream")),
-            };
-        }
+        stream_factory_item_type(&ty).cloned().ok_or_else(|| IrVerifyError::new("actual producer return is not a stream"))
     }
 
     pub(in crate::runtime::eval) fn stream_function_contract(
@@ -7323,6 +7317,16 @@ pub(in crate::runtime::eval) struct FullExecution<'p> {
     verified: bool,
 }
 
+fn stream_factory_item_type(mut ty: &Type) -> Option<&Type> {
+    loop {
+        match ty {
+            Type::Stream(item) => return Some(item),
+            Type::Result(ok, _) | Type::Optional(ok) => ty = ok,
+            _ => return None,
+        }
+    }
+}
+
 impl<'p> FullExecution<'p> {
     #[inline]
     pub(in crate::runtime::eval) fn field_spelling(&self, name: Name) -> Option<&str> {
@@ -7360,19 +7364,13 @@ impl<'p> FullExecution<'p> {
     fn resolve_stream_factory_contract(
         &self, instruction: u32, invocation: &PreparedInvocationBindings, root: Option<&Arc<FullProgram>>, marks: Option<&InstructionMarks>,
     ) -> Result<Option<Arc<crate::runtime::eval::PreparedStreamContract>>, IrVerifyError> {
-        let Some(mut ty) = self.program().expression_return_type(self.owner, instruction, invocation)? else {
+        let Some(ty) = self.program().expression_return_type(self.owner, instruction, invocation)? else {
             self.learn_plain_factory(marks, instruction);
             return Ok(None);
         };
-        loop {
-            ty = match ty {
-                Type::Stream(_) => break,
-                Type::Result(ok, _) | Type::Optional(ok) => *ok,
-                _ => {
-                    self.learn_plain_factory(marks, instruction);
-                    return Ok(None);
-                }
-            };
+        if stream_factory_item_type(&ty).is_none() {
+            self.learn_plain_factory(marks, instruction);
+            return Ok(None);
         }
         let program = self.program.dispatch_arc(root).ok_or_else(|| IrVerifyError::new("stream factory cannot retain its actual program"))?;
         Ok(Some(Arc::new(crate::runtime::eval::PreparedStreamContract {
@@ -8605,19 +8603,39 @@ impl<'a> FullDecoder<'a> {
                 let schema::ExprView::Index { index: operand, .. } = self.expression_view(index)? else { unreachable!() };
                 matches!(operand, crate::runtime::eval::IndexOperand::NegativeLiteral(_)) || self.store.sealed_operation_site(self.owner, index as u32)?.is_some()
             } else { false };
-            let scheduled_binary = tag == FullTag::ExprBinary && !matches!(
+            let scheduled_factory = match tag {
+                FullTag::ExprMethod => {
+                    let schema::ExprView::Method { name, .. } = self.expression_view(index)? else { unreachable!() };
+                    !xsh_registry::signature::api_spec().named_method_can_evaluate_in_place(name)
+                        || self.needs_factory_frame(index)?
+                }
+                FullTag::ExprRange => self.needs_factory_frame(index)?,
+                _ => false,
+            };
+            let scheduled_binary = tag == FullTag::ExprBinary && matches!(
                 self.expression_view(index)?,
-                schema::ExprView::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem, .. }
+                schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback, .. }
             );
             let class = if tag == FullTag::ExprParam
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
                 || tag == FullTag::ExprField && (self.store.wrapper_site(self.owner, index as u32)?.is_some()
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
-                || binding_dependent_value || binding_dependent_index || scheduled_binary
+                || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
             proof.borrow_mut().enter(index, tag.kind(), class);
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
+    }
+
+    fn needs_factory_frame(&self, instruction: usize) -> Result<bool, IrVerifyError> {
+        if let ExecutableOwner::Function(id) = ExecutableOwner::from_raw(self.owner)? {
+            let owner = self.store.functions.get(id.index())
+                .ok_or_else(|| IrVerifyError::new("factory owner is out of bounds"))?;
+            if matches!(owner.contract, FullCallableContract::Scheme(_)) { return Ok(true); }
+        }
+        let Some(id) = self.checked_expression_type_id(instruction)? else { return Ok(false) };
+        let ty = self.semantic_type(id)?;
+        Ok(stream_factory_item_type(&ty).is_some())
     }
 
     fn verify_index_operand_kind(&self, instruction: usize) -> Result<(), IrVerifyError> {
@@ -39296,6 +39314,35 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
                 )
                 .expect("selection function exists");
             assert_eq!(result.unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn in_place_methods_require_a_synchronous_receiver_and_operands() {
+        let source = r#"
+pure scan(data: Bytes, offset: Int) -> Bool {
+  data[offset..offset + 2].trim() == b"a"
+}
+pure drain(values: Stream[Int]) -> List[Int] { values.collect() }
+pure update(items: List[Int]) -> List[Int] { items.push(5) }
+pure invoke(callback: pure(x: Int) -> Int) -> Int { callback(1) }
+pure via_callback(items: List[Int], callback: pure(x: Int) -> Int) -> Result[Int] { items.get(callback(1)) }
+"#;
+        let mut program = fixture("in-place-methods.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        for tag in [FullTag::ExprSlice, FullTag::ExprMethod, FullTag::ExprBinary] {
+            let sites = function_instruction_indices(&program, "scan", tag);
+            assert!(!sites.is_empty(), "{tag:?}");
+            assert!(sites.iter().all(|&site| program.store.in_place.get().unwrap()[site]), "{tag:?}");
+        }
+        for (owner, tag) in [("drain", FullTag::ExprMethod), ("update", FullTag::ExprMethod), ("invoke", FullTag::ExprTypedCall), ("via_callback", FullTag::ExprMethod)] {
+            let sites = function_instruction_indices(&program, owner, tag);
+            assert_eq!(sites.len(), 1, "{owner}");
+            let site = sites[0];
+            assert!(!program.store.in_place.get().unwrap()[site]);
+            program.store.in_place.get_mut().unwrap().in_place[site] = true;
+            assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
+            program.store.in_place.get_mut().unwrap().in_place[site] = false;
         }
     }
 

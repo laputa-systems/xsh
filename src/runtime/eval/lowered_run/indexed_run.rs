@@ -1544,6 +1544,57 @@ impl Evaluator {
         Ok(result)
     }
 
+    fn eval_indexed_value_operation(
+        &mut self,
+        execution: &FullExecution<'_>,
+        view: ExprView<'_>,
+        slots: &mut [LoweredValue],
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        macro_rules! operand {
+            ($id:expr, $span:expr) => {
+                match self.eval_indexed_expr(execution, $id.raw(), slots, $span)? {
+                    ControlFlow::Continue(value) => value,
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                }
+            };
+        }
+        let value = match view {
+            ExprView::Range { start, end, span } => {
+                let mut range = indexed_range_value(operand!(start, span), operand!(end, span), span)?;
+                self.register_returned_lowered_stream(&mut range, span)?;
+                range
+            }
+            ExprView::Slice { base, start, end, span } => {
+                let base = operand!(base, span);
+                let start = match start { Some(id) => Some(operand!(id, span)), None => None };
+                let end = match end { Some(id) => Some(operand!(id, span)), None => None };
+                lowered_slice_value(base, start, end, span)?
+            }
+            ExprView::StrByteLen { receiver, span } => {
+                LoweredValue::Int(lowered_str_byte_len_value(&operand!(receiver, span), span)?)
+            }
+            ExprView::StrByteAt { receiver, index, span } => {
+                indexed_str_byte_at_value(operand!(receiver, span), operand!(index, span), span)?
+            }
+            ExprView::StrPredicate { receiver, needle, predicate, span } => {
+                let receiver = operand!(receiver, span);
+                let needle = operand!(needle, span);
+                LoweredValue::Bool(lowered_str_predicate_value(&receiver, predicate, &needle, span)?)
+            }
+            ExprView::Method { receiver, name, args, span } => {
+                let receiver = operand!(receiver, span);
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let arg = arg.map_err(|error| indexed_error(error, span))?;
+                    values.push(operand!(arg, span));
+                }
+                return self.eval_indexed_method_dispatch(receiver, name, values, span);
+            }
+            _ => unreachable!("verified value operation has a matching borrowed view"),
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
     fn eval_indexed_expr_inner(
         &mut self,
         execution: &FullExecution<'_>,
@@ -1559,11 +1610,8 @@ impl Evaluator {
             .with_span(call_span));
         }
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
-        let in_place = execution.is_in_place(instruction);
-        if !indexed_frame_apply_tag(tag)
-            && (in_place || !matches!(tag, FullTag::ExprIf | FullTag::ExprMatch))
-            && let Some(sink) = &self.route_witness_sink
-            && let Some(route) = recursive_route(tag, in_place)
+        if let Some(sink) = &self.route_witness_sink
+            && let Some(route) = recursive_route(tag, true)
         {
             sink.record(tag, route, RouteWitnessMode::Normal);
         }
@@ -1884,6 +1932,12 @@ impl Evaluator {
                 };
                 ControlFlow::Continue(lowered_index_value(base, index, span)?)
             }
+            ExprViewKind::Range | ExprViewKind::Slice | ExprViewKind::StrByteLen
+            | ExprViewKind::StrByteAt | ExprViewKind::StrPredicate | ExprViewKind::Method => {
+                let view = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, call_span))?;
+                return self.eval_indexed_value_operation(execution, view, slots);
+            }
             ExprViewKind::IndexFromEnd => {
                 let ExprView::IndexFromEnd {
                     base,
@@ -2078,17 +2132,11 @@ impl Evaluator {
             ExprViewKind::TagMatchExpr |
             ExprViewKind::Glob |
             ExprViewKind::EmptyMap |
-            ExprViewKind::Range |
             ExprViewKind::Tag |
             ExprViewKind::TargetVariant |
             ExprViewKind::ListComp |
             ExprViewKind::MapComp |
             ExprViewKind::ListPipeline |
-            ExprViewKind::Slice |
-            ExprViewKind::Method |
-            ExprViewKind::StrByteLen |
-            ExprViewKind::StrByteAt |
-            ExprViewKind::StrPredicate |
             ExprViewKind::RunCapture |
             ExprViewKind::RunPipeline |
             ExprViewKind::SpawnRun |

@@ -1013,7 +1013,7 @@ instruction_schema! {
             start: BuildExprId,
             end: BuildExprId,
             span: Span,
-        } => ExprRange = 51 [0; Scheduled; FrameApply];
+        } => ExprRange = 51 [0; Operands; FrameApply];
         Tag {
             type_name: Name,
             name: Arc<str>,
@@ -1059,28 +1059,28 @@ instruction_schema! {
             start: Option<BuildExprId>,
             end: Option<BuildExprId>,
             span: Span,
-        } => ExprSlice = 59 [0; Scheduled; FrameApply];
+        } => ExprSlice = 59 [0; Operands; FrameApply];
         Method {
             receiver: BuildExprId,
             name: NameText,
             args: Vec<BuildExprId>,
             span: Span,
-        } => ExprMethod = 60 [0; Scheduled; FrameControl];
+        } => ExprMethod = 60 [0; Operands; FrameControl];
         StrByteLen {
             receiver: BuildExprId,
             span: Span,
-        } => ExprStrByteLen = 61 [0; Scheduled; FrameApply];
+        } => ExprStrByteLen = 61 [0; Operands; FrameApply];
         StrByteAt {
             receiver: BuildExprId,
             index: BuildExprId,
             span: Span,
-        } => ExprStrByteAt = 62 [0; Scheduled; FrameApply];
+        } => ExprStrByteAt = 62 [0; Operands; FrameApply];
         StrPredicate {
             receiver: BuildExprId,
             predicate: LoweredStrPredicate,
             needle: BuildExprId,
             span: Span,
-        } => ExprStrPredicate = 63 [0; Scheduled; FrameApply];
+        } => ExprStrPredicate = 63 [0; Operands; FrameApply];
         TargetVariant { variant: Name, families: Vec<Name> } => ExprTargetVariant = 160 [0; Scheduled; FrameApply];
         Require {
             value: BuildExprId,
@@ -1649,7 +1649,12 @@ mod tests {
             ExprPath
             ExprParam
             ExprBinary
-            ExprComparisonChain
+            ExprRange
+            ExprSlice
+            ExprStrByteLen
+            ExprStrByteAt
+            ExprStrPredicate
+            ExprMethod
             ExprIf
             ExprMatch
             ExprResultFallback
@@ -1671,7 +1676,7 @@ mod tests {
             ExprTry
         "#;
         let names: Vec<_> = operands.split_whitespace().collect();
-        assert_eq!(names.len(), 54);
+        assert_eq!(names.len(), 59);
         for tag in INSTRUCTION_TAGS {
             let expected = if names.contains(&tag.name()) { InPlaceClass::Operands } else { InPlaceClass::Scheduled };
             assert_eq!(tag.in_place_class(), expected, "{}", tag.name());
@@ -1682,18 +1687,13 @@ mod tests {
             "ExprPathFrom",
             "ExprGlob",
             "ExprEmptyMap",
-            "ExprRange",
             "ExprTag",
             "ExprTargetVariant",
-            "ExprSlice",
-            "ExprStrByteLen",
-            "ExprStrByteAt",
-            "ExprStrPredicate",
             "ExprAbort",
             "ExprFail",
             "ExprError",
         ];
-        assert_eq!(scheduled_apply.len(), 14);
+        assert_eq!(scheduled_apply.len(), 9);
         for name in scheduled_apply {
             let tag = INSTRUCTION_TAGS
                 .iter()

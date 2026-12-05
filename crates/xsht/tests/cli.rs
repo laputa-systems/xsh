@@ -2169,6 +2169,43 @@ fn profile_keeps_scalar_routes_for_inlined_forwarded_and_pipeline_calls() {
 }
 
 #[test]
+fn profile_and_trace_preserve_value_method_sites() {
+    let name = "value-methods.xsh";
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile").join(name);
+    let source = fs::read_to_string(&fixture).unwrap();
+    let report = run_profile_fixture(name);
+    let (caller, _) = profile_site(&report, "field_size");
+    let (callee, method) = profile_site(&report, "trim");
+    let site = method.call_site_span.as_ref().unwrap();
+    assert_eq!((&*method.kind, method.calls), ("method", 3));
+    assert_eq!(&source[site.start..site.end], "field.trim()");
+    assert!(report.edges.iter().any(|edge| edge.caller == caller && edge.callee == callee && edge.calls == 3));
+
+    let temp = cli_tempdir();
+    let events = temp.path().join("events.jsonl");
+    let traced = Command::new(test_bin!("xsht"))
+        .args(["trace", "--raw", "--trace-format", "jsonl", "--trace-file"]).arg(&events)
+        .arg(fixture).output().unwrap();
+    assert!(traced.status.success(), "{}", String::from_utf8_lossy(&traced.stderr));
+    assert_eq!(traced.stdout, b"101\n99\n99\n");
+    #[derive(deser::Deserialize)]
+    struct Event { kind: String, name: Option<String>, source_span: Option<Location> }
+    #[derive(deser::Deserialize)]
+    struct Location { start_offset: usize, end_offset: usize }
+    let mut calls = Vec::new();
+    for line in fs::read_to_string(events).unwrap().lines() {
+        let event: Event = deser_json::from_str(line).unwrap();
+        if event.kind.starts_with("method.") {
+            assert_eq!(event.name.as_deref(), Some("Bytes.trim"));
+            let span = event.source_span.unwrap();
+            assert_eq!((span.start_offset, span.end_offset), (site.start, site.end));
+            calls.push(event.kind);
+        }
+    }
+    assert_eq!(calls, ["method.call", "method.result"].repeat(3));
+}
+
+#[test]
 fn profile_nested_calls_reconcile() {
     let report = run_profile_fixture("nested.xsh");
     for (caller, callee, calls) in [("outer", "middle", 3), ("middle", "leaf", 12)] {
