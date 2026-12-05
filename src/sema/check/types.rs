@@ -525,6 +525,9 @@ impl Checker {
             }
             return;
         }
+        if actual == expected {
+            return;
+        }
         let flows_to_concrete = actual.any_flows_to_concrete(expected);
         if flows_to_concrete && expected.contains_typed_callable() {
             // No validation can establish a callable signature, so the
@@ -1200,3 +1203,50 @@ pub(super) fn collection_item_ty(ty: &Type) -> Type {
 #[cfg(test)]
 #[path = "nullable_join_tests.rs"]
 mod nullable_join_tests;
+
+#[cfg(test)]
+mod identical_expectation_tests {
+    use super::{BTreeMap, Checker, Composite, Name, Span, Type};
+    use crate::sema::check::CheckOptions;
+
+    #[test]
+    fn identical_expectations_report_nothing_and_unchecked_values_still_report() {
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(crate::source::SourceId::new(0), "let value = 1\n");
+        parsed.arena.symbol_owner().with_current(|| {
+            let nested = Type::Record(Composite::new(BTreeMap::from([(Name::intern("inner"), Type::Any)])));
+            let record = Type::Record(Composite::new(BTreeMap::from([
+                (Name::intern("dynamic"), Type::Any),
+                (Name::intern("items"), Type::List(Box::new(Type::Any))),
+                (Name::intern("nested"), Type::Optional(Box::new(nested))),
+            ])));
+            let types = [
+                Type::Any,
+                Type::Unknown,
+                Type::Invalid,
+                Type::Int,
+                Type::ErasedRecord,
+                Type::DynamicModule,
+                Type::List(Box::new(Type::Any)),
+                Type::Stream(Box::new(Type::Any)),
+                Type::Optional(Box::new(Type::Any)),
+                Type::Map(Box::new(Type::Str), Box::new(Type::Any)),
+                Type::Result(Box::new(Type::Any), Box::new(Type::Error)),
+                Type::Union(vec![Type::Int, Type::Str]),
+                record.clone(),
+            ];
+            let span = Span::at(crate::source::SourceId::new(0), 0);
+            for ty in &types {
+                let copy = ty.clone();
+                assert!(!copy.any_flows_to_concrete(ty), "{ty}");
+                assert!(copy.matches_expected(ty), "{ty}");
+                let mut checker = Checker::new(CheckOptions::default());
+                checker.expect_type(ty, &copy, span);
+                assert!(checker.diagnostics.is_empty(), "{ty}: {:?}", checker.diagnostics);
+            }
+            let mut checker = Checker::new(CheckOptions::default());
+            checker.expect_type(&Type::List(Box::new(Type::Int)), &Type::List(Box::new(Type::Any)), span);
+            checker.expect_type(&Type::Int, &Type::Str, span);
+            assert_eq!(checker.diagnostics.len(), 2, "{:?}", checker.diagnostics);
+        });
+    }
+}
