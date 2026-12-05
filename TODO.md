@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 257
+Next: 259
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,22 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-258 · P3 · A generalized module export fails `require` against a concrete callable contract
+
+- **Area:** Checker, modules, callables
+- **Where:** `.require` contract checking for exports with inferred type parameters; found while testing `fix/lane55-module-values`
+- **Problem:** `export pure wrap(f) { f }` required through a contract that gives `wrap` a concrete callable signature fails at run time with "generic callable has no checked invocation instance". Reported 2026-12-05 by the lane author on the campaign base and on the branch; not yet reduced to a committed test.
+- **Recommendation:** Reduce to a native test. Decide whether a contract may instantiate a generalized export (then `.require` must record the instance it checked) or whether the checker should reject the contract with a diagnostic that names the generalized parameter.
+- **Effort:** S
+
+### XSH-257 · P3 · An export read through a guarded optional module held in a top-level `var` fails verification
+
+- **Area:** Runtime, IR verifier, modules
+- **Where:** driver slot typing in `src/runtime/eval/indexed/full.rs`; reproducer `.work/evidence/module-ice/optional_module_guard.xsh`
+- **Problem:** With `var a_opt` of optional module type at top level and `guard let a = a_opt`, reading an export as a value (`a.fail`) fails with "checked field receiver has no source type". The verifier does not prove the types of mutable driver slots, so the receiver has no derived type. Fails on the campaign base and after the XSH-248 to XSH-250 fixes.
+- **Recommendation:** Decide how mutable top-level bindings get a verified type: prove every writer of the slot against its declared type (as the pattern-bound module slot rule now does for temporaries), or carry the declared type as a checked fact with a run-time check at each write. Then extend the module receiver derivation to such slots.
+- **Effort:** M
 
 ### XSH-256 · P3 · The IR verifier accepts a path literal of the wrong path type in a positional argument
 
