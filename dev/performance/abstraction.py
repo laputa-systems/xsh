@@ -7,6 +7,7 @@ import json
 import os
 import resource
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -101,7 +102,20 @@ def with_context(source: str, context: str, ready: Path) -> str:
     if context not in CONTEXTS:
         raise ValueError(f'unknown context: {context}')
     lines = source.splitlines()
-    split = next(index for index, line in enumerate(lines) if not line.startswith(('pure ', 'proc ', 'import ')))
+    declarations = ('type', 'use', 'import', 'pure', 'proc')
+    masked = re.sub(
+        r'"""[\s\S]*?"""|\br"[^"\n]*"|"(?:\\.|[^"\\])*"|#[^\n]*',
+        lambda match: ''.join('\n' if char == '\n' else ' ' for char in match.group()),
+        source,
+    )
+    depth = 0
+    split = len(lines)
+    for index, line in enumerate(masked.splitlines()):
+        stripped = line.strip()
+        if depth == 0 and stripped and stripped.split(maxsplit=1)[0] not in declarations:
+            split = index
+            break
+        depth += sum(char in '({[' for char in line) - sum(char in ')}]' for char in line)
     prefix, suffix = [], []
     if context == 'hook':
         prefix = ['on USR1 [] {', '}']

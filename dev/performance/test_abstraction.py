@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev.performance.abstraction import (CONTEXTS, Sample, call_routes, context_gaps, evaluate, execute,
+from dev.performance.abstraction import (CONTEXTS, FIXTURES, Sample, call_routes, context_gaps, evaluate, execute,
                                          expected_output, rank, ratio, with_context)
 
 
@@ -105,6 +105,27 @@ class AbstractionTests(unittest.TestCase):
         self.assertAlmostEqual(by_cell['b', 'child'], 0.5)
         self.assertEqual(by_cell['a', 'none'], 0)
         self.assertEqual(context_gaps([{**row('hook', 1, 1)}]), [])
+
+    def test_context_preserves_whole_fixture_declarations(self):
+        for name in ('local-return-b', 'record-b', 'import-b'):
+            original = (FIXTURES / f'{name}.xsh').read_text()
+            declarations, workload = original.split('var total', 1)
+            with self.subTest(name=name):
+                wrapped = with_context(original, 'deadline', Path('/scratch/child-ready'))
+                self.assertTrue(wrapped.startswith(declarations + 'within 1h {\n'), wrapped)
+                self.assertIn(f'  var total{workload.splitlines()[0]}', wrapped)
+
+    def test_context_ignores_delimiters_in_comments_and_strings(self):
+        declarations = (
+            'type Input = {\n  text: Str,\n}\n'
+            'proc format(input: Input) [] -> Str { # {\n'
+            '  let suffix = r"}"\n'
+            '  input.text + suffix\n'
+            '}\n'
+        )
+        wrapped = with_context(declarations + 'let _ = format(Input(text: "entry"))\n',
+                               'deadline', Path('/scratch/child-ready'))
+        self.assertEqual(wrapped, declarations + 'within 1h {\n  let _ = format(Input(text: "entry"))\n}\n')
 
     def test_explanation_requires_cited_cause(self):
         unexplained = evaluate('pair', 'a', 'b', 'ok', [sample('ok', 1)], [sample('ok', 2)])
