@@ -1231,7 +1231,12 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
   }
   let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, reverse: opts.reverse, range: key_range_plan(""), blank: opts.blank or plan.mode.numeric or plan.mode.human_numeric or plan.mode.general_numeric or plan.mode.month,
     dictionary: opts.dictionary, ignore_nonprinting: opts.ignore_nonprinting, fold_case: opts.fold_case}] }
-  let field_rows: List[List[Int]] = if plan.key_modes.len() > 1 {
+  var split_fields = ! delimiter.is_empty() and plan.key_modes.len() > 1
+  for column in plan.key_modes {
+    if column.range.end != column.range.start or column.range.offset != 0 or column.range.count != 0 { split_fields = false }
+  }
+  let parts: List[List[Str]] = if split_fields { [line.split(delimiter) for line in lines] } else { [] }
+  let field_rows: List[List[Int]] = if plan.key_modes.len() > 1 and ! split_fields {
     [key_fields_raw(record.bytes, delimiter_bytes) for record in records]
   } else { [] }
   var keys = []
@@ -1248,6 +1253,8 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
       [line.byte_slice(leading_blank_count(line)) for line in lines]
     } else if ! plan.has_key {
       lines
+    } else if split_fields {
+      [row.get(start) ?? "" for row in parts]
     } else if ! simple or ! field_rows.is_empty() {
       collect {
         for index in range(records.len()) {

@@ -129,6 +129,12 @@ test test_sort_multiple_key_fields_and_check { |ctx|
     assert checked.exit_code()? == 0, stderr.read_text()?
     assert stderr.read_bytes()?.is_empty()
   }
+  let separated = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-t,", "-k2,2", "-k1,1"], root, {LC_ALL: "C"},
+    b"x,,z\n,,\na,1\na,1,\n,0,\n,,2\n", stdout, stderr))?
+  assert separated.exit_code()? == 0, stderr.read_text()?
+  assert stdout.read_bytes()? == b",,\n,,2\nx,,z\n,0,\na,1\na,1,\n"
+  assert stderr.read_bytes()?.is_empty()
 }
 
 test test_sort_numeric_keys_with_utf8_neighbors { |ctx|
