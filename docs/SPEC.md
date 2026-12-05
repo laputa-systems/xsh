@@ -3315,6 +3315,13 @@ capturing run form (`run.text`, `run.bytes`, `run.capture`, `run.stream`)
 fails with its command in every position, so a `?` after one is removed the
 same way (11.1).
 
+A stream pull fails the same way. When a `for` loop, a comprehension, a
+pipeline, or a delegating `yield @` pulls from a stream whose producer or host
+source fails, the failure leaves the nearest propagation boundary of the table
+above from the pulling site, as `?` there would. A function returning a
+`Result` returns it as its `Err`; a function that returns another type fails
+its call.
+
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
 (8.1). A `Result[Bool]` condition is the other:

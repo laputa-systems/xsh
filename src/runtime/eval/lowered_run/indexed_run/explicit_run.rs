@@ -12054,7 +12054,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         Disposition::Surface => {
                             let mut error = error;
                             if error.propagated {
-                                error.scope_cleanup = error.abort.is_none();
+                                error.enclosing_result = error.abort.is_none();
                             }
                             return Err(error);
                         }
@@ -12160,7 +12160,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 } else if let Some(error) = cleanup {
                     let mut error = error;
                     if error.propagated {
-                        error.scope_cleanup = error.abort.is_none();
+                        error.enclosing_result = error.abort.is_none();
                     }
                     Err(error)
                 } else {
@@ -12215,6 +12215,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 cleanup_contexts,
             );
         }
+        let failure_frames = (returns_result
+            && self.pending_error.as_ref().is_some_and(|error| error.enclosing_result))
+        .then(|| self.evaluator.call_stack.clone());
         if let FrameOwner::Function(function, kind) = call.owner {
             self.release_slots(call.slots);
             self.evaluator.call_stack.pop();
@@ -12236,9 +12239,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
         }
         if returns_result
-            && let Some(error) = self.pending_error.take_if(|error| error.scope_cleanup || returns_bound_result && error.abort.is_none() && error.propagated)
+            && let Some(error) = self.pending_error.take_if(|error| error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated)
         {
+            let span = error.span.unwrap_or(call.call_span);
             let value = capture_checked_error(error)?;
+            if let (Some(frames), LoweredValue::ResultErr(failure)) = (failure_frames, &value) {
+                self.evaluator.record_returned_failure(failure, span, frames);
+            }
             match call.return_to {
                 Some(next) => {
                     let next = self.evaluator.frame_scratch.recycle_continuation(next, call.call_span);
@@ -12256,7 +12263,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.evaluator.trace_lowered_utils_cache_result(state.span);
         }
         if is_function && let Some(error) = self.pending_error.as_mut() {
-            error.scope_cleanup = false;
+            error.enclosing_result = false;
         }
         if let Some(parent) = self.calls.len().checked_sub(1) {
             self.refresh_caller_bindings(parent, call.call_span)?;
@@ -14513,7 +14520,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.evaluator.cleanup_error_contexts = state.previous_cleanup_contexts;
                     self.evaluator.pending_traceback = first_traceback.take();
                     let mut error = error;
-                    if error.propagated { error.scope_cleanup = error.abort.is_none(); }
+                    if error.propagated { error.enclosing_result = error.abort.is_none(); }
                     return Err(error);
                 }
             }

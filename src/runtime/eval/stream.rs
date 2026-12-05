@@ -69,7 +69,7 @@ impl Evaluator {
     ) -> Result<Option<Value>, RuntimeError> {
         self.validate_stream_owner(stream, span)?;
         let result = if let Some(script) = stream.script() {
-            self.pull_script_state(script.clone(), span)
+            self.pull_script_state(script.clone(), span).map_err(RuntimeError::pulled)
         } else {
             stream.next_live(span)
         };

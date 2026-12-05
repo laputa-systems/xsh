@@ -159,7 +159,7 @@ pub(super) fn capture_checked_error(mut error: RuntimeError) -> Result<LoweredVa
         return Err(error);
     }
     error.propagated = false;
-    error.scope_cleanup = false;
+    error.enclosing_result = false;
     let value = if let Some(mut original) = error.propagated_run_error.take() {
         original.contexts = error.contexts.clone();
         original.cause = error.cause.clone();

@@ -4830,9 +4830,10 @@ proc drain(items: Stream[Int]) [error] -> Result[List[Int]] { items.collect() }
         for name in ["observed_pulls", "observed_closed"] { assert_eq!(evaluator.call_indexed_direct(key(name), CallableKind::Proc, &[], span).unwrap().unwrap(), Value::Int(1)); }
         let later = success(evaluator.call_indexed_direct(key("make"), CallableKind::Proc, &[], span).unwrap().unwrap());
         for name in ["observed_pulls", "observed_closed"] { assert_eq!(evaluator.call_indexed_direct(key(name), CallableKind::Proc, &[], span).unwrap().unwrap(), Value::Int(1)); }
-        let error = evaluator.call_indexed_direct(key("drain"), CallableKind::Proc, &[later], span).unwrap().expect_err("pulling past the first item retains the producer failure");
+        let drained = evaluator.call_indexed_direct(key("drain"), CallableKind::Proc, &[later], span).unwrap().unwrap();
+        let Value::Result(ResultValue::Err(error)) = drained else { panic!("pulling past the first item returns the producer failure as the Err of drain") };
+        let Value::Error(error) = *error else { panic!("the producer failure keeps its nominal family") };
         assert_eq!((&*error.family, &*error.variant, &*error.message), ("AliasFailure", "Stopped", "late"));
-        assert!(error.propagated);
         assert_eq!(&source[error.span.unwrap().range()], "failure()?");
         for name in ["observed_pulls", "observed_closed"] { assert_eq!(evaluator.call_indexed_direct(key(name), CallableKind::Proc, &[], span).unwrap().unwrap(), Value::Int(2)); }
       }

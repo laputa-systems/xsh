@@ -604,6 +604,103 @@ print listing.collect().len()
   assert ! fp"{root}/out-garbage".exists()?
 }
 
+proc collected_entry_count(location: Path) [fs, error] -> Result[Int, Error] {
+  let entries = archive.list(location.read_bytes()?, .Tar, compression: .Auto)? |> collect()
+  Ok(entries.len())
+}
+
+proc looped_entry_count(location: Path) [fs, error] -> Result[Int, Error] {
+  var count = 0
+  for _ in archive.list(location.read_bytes()?, .Tar, compression: .Auto)? {
+    count += 1
+  }
+  Ok(count)
+}
+
+type DamagedArchives = {intact: Path, truncated: Path, garbage: Path}
+
+proc damaged_archives(ctx: TestContext) [fs, error] -> Result[DamagedArchives, Error] {
+  let root = test.temp_dir(ctx, name: "archive-pull")?
+  let src = fp"{root}/src"
+  src.mkdir()
+  fp"{src}/a.txt".write("payload payload payload\n")
+  let intact = fp"{root}/pkg.tar.xz"
+  archive.create(intact, src, [p"a.txt"], .Tar, compression: .Xz)
+  let packed = intact.read_bytes()?
+  let truncated = fp"{root}/truncated.tar.xz"
+  truncated.write(packed.slice(0, packed.len() / 2))
+  let plain = fp"{root}/pkg.tar"
+  archive.create(plain, src, [p"a.txt"], .Tar)
+  let garbage = fp"{root}/garbage.tar"
+  garbage.write(bytes.concat([plain.read_bytes()?, b"appended payload that no reader would show"]))
+  Ok({intact, truncated, garbage})
+}
+
+test test_archive_list_pull_failures_return_err_from_a_result_proc { |ctx|
+  let {intact, truncated, garbage} = damaged_archives(ctx)?
+  assert collected_entry_count(intact)? == 1
+  assert looped_entry_count(intact)? == 1
+  assert collected_entry_count(truncated) is Err(ArchiveError.Truncated {..})
+  assert looped_entry_count(truncated) is Err(ArchiveError.Truncated {..})
+  assert collected_entry_count(garbage) is Err(ArchiveError.Corrupt {..})
+  assert looped_entry_count(garbage) is Err(ArchiveError.Corrupt {..})
+}
+
+test test_archive_list_pull_failure_traceback_starts_at_the_pull { |ctx|
+  let {truncated, ..} = damaged_archives(ctx)?
+  test.expect(
+    ctx,
+    r"""proc count(location: Path) -> Result[Int, Error] {
+  var count = 0
+  for _ in archive.list(location, .Tar, compression: .Auto)? {
+    count += 1
+  }
+  Ok(count)
+}
+
+let total = count(Path(args[0]))?
+""",
+    status: 3,
+    stderr: ["err: ArchiveError.Truncated: Truncated:", ":3:12-3:60\n", "call path:\n  1. proc count at "],
+    args: [truncated],
+  )?
+}
+
+test test_archive_list_pull_failures_without_a_result_boundary_stay_fatal { |ctx|
+  let {truncated, ..} = damaged_archives(ctx)?
+  for source in [
+    r"""let entries = archive.list(Path(args[0]), .Tar, compression: .Auto)? |> collect()
+print entries.len()
+""",
+    r"""for entry in archive.list(Path(args[0]), .Tar, compression: .Auto)? {
+  print ${entry.path.display()}
+}
+""",
+    r"""proc count(location: Path) -> Int {
+  var count = 0
+  for _ in archive.list(location, .Tar, compression: .Auto)? {
+    count += 1
+  }
+  count
+}
+
+proc counted(location: Path) -> Result[Int, Error] {
+  Ok(count(location))
+}
+
+print ${counted(Path(args[0])) is Err(_)}
+""",
+  ] {
+    test.expect(
+      ctx,
+      source,
+      status: 3,
+      stderr: ["err[runtime.error]: Truncated:", "err: ArchiveError.Truncated: Truncated:"],
+      args: [truncated],
+    )?
+  }
+}
+
 test test_archive_extraction_policy_and_budgets { |ctx|
   let root = test.temp_dir(ctx, name: "archive-policy")?
   let tarball = fp"{root}/policy.tar"
