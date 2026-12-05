@@ -145,7 +145,18 @@ assert before == [0, 1, 2, 3]
 
 test test_worker_retains_root_list_while_parent_appends { |ctx|
   let dir = test.temp_dir(ctx, name: "overlap")?
-  test.expect(ctx, r"""var xs = [1, 2]
+  let plugin = fp"{dir}/factory.xsh"
+  plugin.write(r"""##! A callback shared with a worker.
+let secret = 17
+pure read() -> Int { secret }
+## Return the callback that reads the private binding.
+export pure make() -> Pure { return read }
+""")
+  test.expect(ctx, r"""type Factory = module { export pure make() -> Pure }
+var xs: List[Any] = []
+xs += [module.load(Path(args[2]))?.require(Factory)?.make()]
+for i in range(2) { xs += [i + 1] }
+let before_worker = xs
 let started = Path(args[0])
 let release = Path(args[1])
 proc wait_for(marker: Path) [fs, time, error] -> Result[Bool] {
@@ -165,17 +176,24 @@ for size in work |> par-map(jobs: 2) { |n|
   } else {
     assert wait_for(started)?
   }
+  assert xs.len() == 3
+  assert xs[0].require(Pure)?.call().require(Int)? == 17
+  assert xs[1].require(Int)? == 1 and xs[2].require(Int)? == 2
   xs.len()
 } {
-  seen += [size]
-  if seen.len() == 1 {
+  if seen.len() == 0 {
     xs += [3]
     release.write("continue")
+    assert xs.len() == 4
   }
+  seen += [size]
 }
-assert seen == [2, 2]
-assert xs == [1, 2, 3]
-""", status: 0, args: [fp"{dir}/started", fp"{dir}/release"])?
+assert before_worker.len() == 3
+assert before_worker[0].require(Pure)?.call().require(Int)? == 17
+assert xs.len() == 4 and xs[3].require(Int)? == 3
+assert xs[0].require(Pure)?.call().require(Int)? == 17
+assert seen == [3, 3]
+""", status: 0, args: [fp"{dir}/started", fp"{dir}/release", plugin])?
 }
 
 test test_private_module_stream_preserves_suspended_root_namespace { |ctx|

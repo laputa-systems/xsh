@@ -97,3 +97,19 @@ let columns = ["xname"[1..]]
 └──────┘
 """, result.stdout
 }
+
+test test_published_text_view_in_exec_environment { |ctx|
+  let result = test.expect(ctx, r"""let values: Map[Str, Str] = {["V"]: "xok"[1..]}
+let cmd = process.command_argv(p"/bin/sh", ["sh", "-c", r"printf %s $V"])
+unix.exec_env(cmd, values)?
+""", status: 0)?
+  assert result.stdout == "ok"
+}
+
+test test_published_text_view_spliced_into_main_path { |ctx|
+  let result = test.expect(ctx, r"""proc main(p: Path) { print ${p.display()} }
+let xs = ["x/tmp"[1..]]
+main(@xs)
+""", args: ["implicit"], status: 0)?
+  assert result.stdout == "/tmp\nimplicit\n"
+}

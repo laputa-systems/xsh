@@ -6800,7 +6800,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             execution.instruction_id(instruction),
             span,
         )?;
-        if in_place {
+        let appends_to_receiver = in_place && tag == FullTag::ExprBinary && matches!(&next,
+            FrameContinuation::Assign(state) if state.op == AssignOp::Set && state.check.is_none()
+                && self.list_sum_overwrites_left(index, &execution, instruction, state.slot, span)?.is_some());
+        if in_place && !appends_to_receiver {
             let flow = {
                 let call = &mut self.calls[index];
                 self.evaluator.eval_indexed_expr(

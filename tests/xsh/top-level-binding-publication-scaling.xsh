@@ -312,3 +312,39 @@ test test_published_byte_bracket_headers_release_backing { |ctx|
 test test_published_text_headers_release_backing { |ctx|
   check_small_published_views(ctx, "Str", "bytes.zero(1048576)?.utf8()?", "chunk[0..16]")
 }
+
+test test_lease_in_prefix_across_append_forms_and_truncation { |ctx|
+  let root = test.temp_dir(ctx, name: "leased-forms")?
+  let factory = r"""##! A module-private callback.
+let n = NUMBER
+pure read() -> Int { n }
+## Return a callable using the private binding.
+export pure make() -> Pure { return read }
+"""
+  let a = fp"{root}/a.xsh"
+  let b = fp"{root}/b.xsh"
+  a.write(factory.replace("NUMBER", with: "17"))
+  b.write(factory.replace("NUMBER", with: "31"))
+  for update in ["xs = xs.push(row)", "xs = xs.extend([row])", "xs = xs + [row]"] {
+    check_publication_growth(ctx, r"""type Plugin = module { export pure make() -> Pure }
+type Row = {callbacks: List[Map[Str, Pure]]}
+proc load(p: Path) -> Row {
+  let f = module.load(p)?.require(Plugin)?.make()
+  return {callbacks: [{["read"]: f}]}
+}
+proc read(row: Row) -> Int { row.callbacks[0]["read"].call().require(Int)? }
+var xs = [load(p"FIRST")]
+let row = load(p"SECOND")
+for i in range(SIZE) { UPDATE }
+let snap = xs
+xs = xs[..1]
+assert read(xs[0]) == 17
+xs = [row]
+assert read(xs[0]) == 31
+assert snap.len() == SIZE + 1
+assert read(snap[0]) == 17
+assert read(snap[-1]) == 31
+print ${snap.len() - 1}
+""".replace("FIRST", with: a.display()).replace("SECOND", with: b.display()).replace("UPDATE", with: update))
+  }
+}
