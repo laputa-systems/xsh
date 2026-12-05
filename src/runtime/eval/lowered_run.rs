@@ -8193,6 +8193,7 @@ impl Evaluator {
             })??;
         }
         let mut record_fields = Vec::with_capacity(exported_let_names.len());
+        let _symbols = indexed.symbol_owner().enter();
         for name in exported_let_names {
             if let Some(binding) = self.lookup(*name) {
                 record_fields.push((*name, binding.value.clone().into_value()));
@@ -8209,7 +8210,7 @@ impl Evaluator {
             })
             .unwrap_or_default();
         Ok(ModuleTopLevelValues {
-            exports: indexed.symbol_owner().with_current(|| RecordMap::from_name_values(record_fields)),
+            exports: RecordMap::from_name_values(record_fields),
             visible_bindings,
             lexical_bindings: Arc::clone(&self.binding_values),
             binding_graph_edges: Arc::clone(&self.binding_graph_edges),
