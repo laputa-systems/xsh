@@ -4532,6 +4532,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         instruction: u32,
         mut position: CallArgumentPosition,
         mut first: Option<CallArgumentOperand>,
+        mut arguments: Option<ListView<'_, LoweredCallArg>>,
         function: LoweredFunctionKey,
         kind: CallableKind,
         external: bool,
@@ -4543,10 +4544,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let (argument, next_position) = if let Some(argument) = first.take() {
                 (argument, position)
             } else if !position.is_exhausted() {
-                let Some(argument) = call_argument_at(
-                    &self.calls[index].execution, instruction, position, span,
-                )? else { break };
-                argument
+                if let Some(arguments) = arguments.as_mut() {
+                    let Some(argument) = arguments
+                        .next()
+                        .transpose()
+                        .map_err(|error| indexed_error(error, span))?
+                    else { break };
+                    (call_argument_operand(argument), ListView::position(arguments))
+                } else {
+                    let Some(argument) = call_argument_at(
+                        &self.calls[index].execution, instruction, position, span,
+                    )? else { break };
+                    argument
+                }
             } else {
                 break;
             };
@@ -4875,8 +4885,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         return_to: Option<FrameContinuation>,
     ) -> Result<(), RuntimeError> {
         self.check_call_depth(function, call_span)?;
-        self.evaluator
-            .hydrate_lowered_captures(&header, &mut slots, call_span)?;
+        if !header.captures.is_empty() {
+            self.evaluator
+                .hydrate_lowered_captures(&header, &mut slots, call_span)?;
+        }
         let (body, _) = view
             .body(&execution)
             .map_err(|error| indexed_error(error, call_span))?;
@@ -7890,6 +7902,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     instruction,
                     position,
                     first,
+                    Some(args),
                     LoweredFunctionKey::Qualified(qualified),
                     kind,
                     true,
@@ -7933,6 +7946,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     instruction,
                     position,
                     first,
+                    Some(args),
                     function,
                     kind,
                     false,
@@ -9782,6 +9796,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         index,
                         instruction,
                         position,
+                        None,
                         None,
                         function,
                         kind,

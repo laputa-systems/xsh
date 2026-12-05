@@ -7359,6 +7359,23 @@ impl<'p> FullExecution<'p> {
     }
 
     pub(in crate::runtime::eval) fn script_main_splice_parameters(&self, instruction: u32) -> Result<Option<Vec<Type>>, IrVerifyError> {
+        let store = self.store();
+        let tag = store.tags.get(instruction as usize).copied();
+        let target = match tag {
+            Some(FullTag::ExprCall) => store
+                .payload(store.data.get(instruction as usize).ok_or_else(|| IrVerifyError::new("checked expression instruction is out of bounds"))?.range())?
+                .first()
+                .and_then(|raw| IrFunctionId::from_raw(*raw))
+                .map(IrFunctionId::index),
+            Some(FullTag::ExprSelfCall) if driver_owner_index(self.owner).is_none() =>
+                IrFunctionId::from_raw(self.owner).map(IrFunctionId::index),
+            _ => return Ok(None),
+        };
+        if let Some(target) = target
+            && !store.is_script_main(target)?
+        {
+            return Ok(None);
+        }
         let decoder = self.decoder();
         let (function, mut args) = match decoder.decode_expression_view(instruction as usize)? {
             schema::ExprView::Call { function, args, .. } => (function.id.index(), args),
