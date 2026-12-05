@@ -1400,6 +1400,7 @@ pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
 pub(super) fn stored_binding_value(mut value: LoweredValue) -> LoweredValue {
     normalize_binding_item(&mut value);
     match value {
+        LoweredValue::UnavailableBinding => unreachable!("unavailable root binding cannot be published"),
         LoweredValue::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
         LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
         value => value,

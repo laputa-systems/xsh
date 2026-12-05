@@ -3456,6 +3456,7 @@ impl FullProgram {
         let owner =
             driver_owner(step_index).map_err(|_| IrVerifyError::new("driver owner is invalid"))?;
         let mut decoder = FullDecoder {
+            unavailable_slot: None,
             store: &self.store,
             owner,
             instruction_states: Some(RefCell::new(vec![0; instruction_range.len()])),
@@ -7582,6 +7583,7 @@ impl<'p> FullExecution<'p> {
 
     fn decoder(&self) -> FullDecoder<'_> {
         FullDecoder {
+            unavailable_slot: None,
             store: self.store(),
             owner: self.owner,
             instruction_range: self.instruction_range.clone(),
@@ -7603,6 +7605,13 @@ impl<'p> FullExecution<'p> {
             prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
+    }
+
+    pub(in crate::runtime::eval) fn can_run_defer_without_slot(&self, expression: u32, unavailable: usize) -> bool {
+        let mut decoder = self.decoder();
+        decoder.verified = false;
+        decoder.unavailable_slot = Some(unavailable);
+        BuildExprId::verify(&decoder, &mut FullCursor::new(&[expression])).is_ok()
     }
 
     pub(in crate::runtime::eval) fn is_verified(&self) -> bool {
@@ -7988,6 +7997,7 @@ pub(in crate::runtime::eval::indexed::full) enum ImmutableCallableSource {
 }
 
 pub(in crate::runtime::eval) struct FullDecoder<'a> {
+    unavailable_slot: Option<usize>,
     store: &'a FullStore,
     owner: u32,
     instruction_range: std::ops::Range<usize>,
@@ -9202,6 +9212,7 @@ impl<'a> FullDecoder<'a> {
         let owner = driver_owner(step_index)
             .map_err(|_| IrVerifyError::new("binding writer owner is invalid"))?;
         let decoder = FullDecoder {
+            unavailable_slot: None,
             store: self.store,
             owner,
             instruction_range,
@@ -10383,6 +10394,7 @@ impl<'a> FullDecoder<'a> {
         }
         let instruction_range = self.store.driver_instruction_range(writer_step_index)?;
         let decoder = FullDecoder {
+            unavailable_slot: None,
             store: self.store,
             owner: driver_owner(writer_step_index)
                 .map_err(|_| IrVerifyError::new("module child owner is invalid"))?,
@@ -20995,6 +21007,7 @@ impl FullVerifier {
                 .map_err(|_| IrVerifyError::new("function id is invalid"))?
                 .raw();
             let mut decoder = FullDecoder {
+                unavailable_slot: None,
                 store,
                 owner,
                 instruction_range: instructions.clone(),
@@ -21483,7 +21496,9 @@ impl FullCodec for usize {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        input.slot(decoder.slot_count)
+        let slot = input.slot(decoder.slot_count)?;
+        if decoder.unavailable_slot == Some(slot) { return Err(IrVerifyError::new("unavailable root slot")); }
+        Ok(slot)
     }
 }
 impl_word_codec!(bool, |value: &bool| Ok(u32::from(*value)), |raw: Result<
@@ -22770,6 +22785,9 @@ lowered_value_schema! {
         }
     }
     reject {
+        Self::UnavailableBinding => {
+            return Err(IrBuildError::format("unavailable_binding_literal", None, 0, 0));
+        },
         Self::OmittedArgument => {
             return Err(IrBuildError::format("omitted_argument_literal", None, 0, 0));
         },
@@ -23637,6 +23655,7 @@ struct StageViewExpectations<'a> {
 
 fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
     FullDecoder {
+        unavailable_slot: None,
         store,
         owner: 0,
         instruction_range: 0..store.tags.len(),
@@ -38387,6 +38406,7 @@ for _ in range(2) {
             .function_instruction_range(function_index)
             .expect("fixture function range exists");
         let decoder = FullDecoder {
+            unavailable_slot: None,
             store: &program.store,
             owner,
             instruction_range: instruction_range.clone(),
@@ -43316,6 +43336,7 @@ pure foreign(payload, count: Int) {
                 })
                 .expect("prepared list pool");
             let decoder = FullDecoder {
+                unavailable_slot: None,
                 store: &program.store,
                 owner: 0,
                 instruction_range: 0..0,
@@ -43384,6 +43405,7 @@ pure foreign(payload, count: Int) {
         assert_eq!(builder.store.values[index], FullValueTag::Set);
         let read = |store: &FullStore, verify: bool| {
             let decoder = FullDecoder {
+                unavailable_slot: None,
                 store,
                 owner: 0,
                 instruction_range: 0..0,
@@ -55539,6 +55561,7 @@ pure apply() -> Int {
                     hook.indexed_body.driver_step = usize::MAX;
                 }
                 evaluator.indexed_root_slots = Some(crate::runtime::eval::IndexedRootSlots {
+                    faults: Vec::new(),
                     address: 123,
                     scope_revision: 456,
                     bindings: Vec::new(),

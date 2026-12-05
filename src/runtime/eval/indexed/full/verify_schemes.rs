@@ -7449,6 +7449,7 @@ pub(super) fn decoder_for_driver_step(
         .get(index)
         .ok_or_else(|| IrVerifyError::new("generic driver step is out of bounds"))?;
     Ok(FullDecoder {
+        unavailable_slot: None,
         store,
         owner: driver_owner(index).map_err(|_| IrVerifyError::new("driver owner is invalid"))?,
         instruction_range: store.driver_instruction_range(index)?,
@@ -7478,6 +7479,7 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
         .get(function_index)
         .ok_or_else(|| IrVerifyError::new("generic function is out of bounds"))?;
     Ok(FullDecoder {
+        unavailable_slot: None,
         store,
         owner: IrFunctionId::new(function_index)
             .map_err(|_| IrVerifyError::new("generic function id is invalid"))?

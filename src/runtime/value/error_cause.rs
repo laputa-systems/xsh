@@ -10,7 +10,7 @@ pub struct ErrorCause {
 }
 
 impl ErrorCause {
-    fn new(value: Value) -> Self {
+    pub(crate) fn new(value: Value) -> Self {
         Self {
             value: Some(Arc::new(value)),
         }

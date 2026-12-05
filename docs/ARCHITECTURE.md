@@ -1561,9 +1561,17 @@ when the old and new values compare equal in XSH. The root frame caches the
 store index and write revision for each bound slot. A store key change
 invalidates cached indices. Writes through scope notify the root to check its
 bindings before resuming. Refresh consumes the pending scope revision even
-when a binding cannot be loaded. Other slots still refresh and cleanup runs.
-A persistent failure for the same slot is reported once. A later successful
-refresh clears its failure state. Root assignments update slot and store together.
+when a binding cannot be loaded. The affected slot becomes unavailable. A
+refresh reports the first new fault to the caller and reports other new faults
+through cleanup diagnostics. A missing binding stays failed until it returns.
+A change to an incompatible binding's write revision raises a new fault.
+Successful hydration or root assignment clears the slot's fault.
+
+A damaged root unwinds. A defer that references an unavailable slot fails
+before its body executes. Independent defers still run and can read healthy
+slots. The indexed instruction schema checks deferred expressions for slot
+references on this failure path. A refresh error preserves an earlier checked
+error as its cause. Root assignments update slot and store together.
 
 Publication converts compact statistics records in place, including those
 nested inside containers. Views that exceed the lowered offset range also

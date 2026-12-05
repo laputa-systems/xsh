@@ -1849,7 +1849,6 @@ struct LoweredBindingIdentity {
 }
 
 struct RootBinding {
-    refresh_failed: bool,
     identity: RuntimeBindingIdentity,
     kind: LoweredType,
     index: usize,
@@ -1864,7 +1863,6 @@ impl RootBinding {
     ) {
         if bindings.len() <= slot.slot { bindings.resize_with(slot.slot + 1, || None); }
         bindings[slot.slot] = Some(Self {
-            refresh_failed: false,
             identity: identity.clone(),
             kind: slot.kind,
             index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
@@ -1888,6 +1886,36 @@ struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
     bindings: Vec<Option<RootBinding>>,
+    faults: Vec<(usize, RootRefreshFault)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RootRefreshFault {
+    Missing,
+    WrongType { revision: u64, actual: &'static str },
+}
+
+impl RootRefreshFault {
+    fn error(self, binding: &RootBinding, span: Span) -> RuntimeError {
+        let mut error = match self {
+            Self::Missing => RuntimeError::new("unknown-name", binding.identity.name.to_string()),
+            Self::WrongType { actual, .. } => RuntimeError::new("type-error", format!(
+                "driver binding `{}` no longer matches its checked type (found {actual})", binding.identity.name)),
+        }.with_span(span);
+        error.root_refresh_fault = true;
+        error
+    }
+}
+
+impl IndexedRootSlots {
+    fn clear_fault(&mut self, slot: usize) {
+        if !self.faults.is_empty() { self.faults.retain(|&(index, _)| index != slot); }
+    }
+
+    fn fault(&self, span: Span) -> Option<RuntimeError> {
+        let &(slot, reason) = self.faults.first()?;
+        Some(reason.error(self.bindings[slot].as_ref().expect("only tracked bindings have refresh faults"), span))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2558,6 +2586,7 @@ enum LoweredValue {
     Tag(Box<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
+    UnavailableBinding,
 }
 
 fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
@@ -3210,6 +3239,7 @@ impl LoweredValue {
 
     fn into_value(self) -> Value {
         match self {
+            Self::UnavailableBinding => unreachable!("unavailable root binding escaped its frame"),
             Self::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
             Self::Null => Value::Null,
             Self::Unit => Value::Unit,
@@ -5060,6 +5090,7 @@ impl Evaluator {
             .driver_step_view_absolute(indexed_body.driver_step)
             .map_err(|error| RuntimeError::new("indexed-ir", error.message.clone()).with_span(call_span))?;
         self.indexed_root_slots = Some(IndexedRootSlots {
+            faults: Vec::new(),
             address: slots.as_ptr() as usize,
             scope_revision: self.scope_write_revision,
             bindings,
@@ -8648,6 +8679,7 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
                 propagated: false,
                 propagated_run_error: Some(original),
                 scope_cleanup: false,
+                root_refresh_fault: false,
                 family_name: Name::PROCESS_ERROR,
                 family_identity: Name::PROCESS_ERROR,
                 variant_name,

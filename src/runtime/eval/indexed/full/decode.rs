@@ -58,6 +58,7 @@ impl<'a> DecodeContext<'a> {
 
     fn decoder(self) -> FullDecoder<'a> {
         FullDecoder {
+            unavailable_slot: None,
             store: self.store,
             owner: self.owner,
             instruction_range: self.start..self.end,

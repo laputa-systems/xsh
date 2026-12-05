@@ -150,7 +150,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::SqliteDb(_) => Type::SqliteDb,
                 LoweredValue::Unit => Type::Unit,
                 LoweredValue::Tag(tag) => Type::Tag(tag.type_name),
-                LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
+                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
                 | LoweredValue::Map(_) | LoweredValue::Set(_) | LoweredValue::Stream(_)
                 | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) | LoweredValue::Module(_)

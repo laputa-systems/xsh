@@ -117,6 +117,7 @@ impl Evaluator {
         let previous_root_slots = self
             .indexed_root_slots
             .replace(super::super::super::IndexedRootSlots {
+                faults: Vec::new(),
                 address: slots.as_ptr() as usize,
                 scope_revision: self.scope_write_revision,
                 bindings,
@@ -534,7 +535,7 @@ impl Evaluator {
 
     pub(in crate::runtime::eval) fn update_root_refresh_pending(&mut self) {
         self.root_refresh_pending = self.indexed_root_slots.as_ref()
-            .is_some_and(|root| root.scope_revision != self.scope_write_revision);
+            .is_some_and(|root| root.scope_revision != self.scope_write_revision || !root.faults.is_empty());
     }
 
     pub(super) fn append_root_list(
@@ -597,6 +598,10 @@ impl Evaluator {
             }
             stored.revision = stored.revision.wrapping_add(1);
             binding.write_revision = stored.revision;
+            if self.root_refresh_pending {
+                root.clear_fault(slot);
+                self.root_refresh_pending = !root.faults.is_empty();
+            }
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             root.scope_revision = self.scope_write_revision;
             if !resources.resources.is_empty() || !resources.streams.is_empty() {
@@ -630,6 +635,10 @@ impl Evaluator {
         if let (LoweredValue::SharedList(left), LoweredValue::SharedList(right)) = (&slots[slot], &stored.value)
             && Arc::ptr_eq(left, right)
         {
+            if !root.faults.is_empty() {
+                root.clear_fault(slot);
+                self.update_root_refresh_pending();
+            }
             return Ok(());
         }
         if matches!(slots[slot], LoweredValue::Int(_) | LoweredValue::Bool(_))
@@ -639,6 +648,10 @@ impl Evaluator {
             stored.value = slots[slot].clone();
             stored.revision = stored.revision.wrapping_add(1);
             binding.write_revision = stored.revision;
+            if self.root_refresh_pending {
+                root.clear_fault(slot);
+                self.root_refresh_pending = !current || !root.faults.is_empty();
+            }
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             if current { root.scope_revision = self.scope_write_revision; }
             return Ok(());
@@ -650,10 +663,9 @@ impl Evaluator {
         let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
         root.bindings[slot].as_mut().expect("root slot was resolved").write_revision =
             self.binding_values.get_index(handle).expect("assignment retains binding indices").1.revision;
-        if current {
-            root.scope_revision = self.scope_write_revision;
-            self.root_refresh_pending = false;
-        }
+        root.clear_fault(slot);
+        if current { root.scope_revision = self.scope_write_revision; }
+        self.root_refresh_pending = !current || !root.faults.is_empty();
         Ok(())
     }
 
@@ -672,11 +684,26 @@ impl Evaluator {
         let mut result = Ok(());
         if root.scope_revision != self.scope_write_revision {
             root.scope_revision = self.scope_write_revision;
-            for (slot, binding) in slots.iter_mut().zip(&mut root.bindings) {
+            for (index, (slot, binding)) in slots.iter_mut().zip(&mut root.bindings).enumerate() {
                 let Some(binding) = binding else { continue };
-                let refreshed = self.refresh_root_binding(binding, slot, span);
-                let previously_failed = std::mem::replace(&mut binding.refresh_failed, refreshed.is_err());
-                if !previously_failed && result.is_ok() { result = refreshed; }
+                let previous = root.faults.iter().position(|&(failed, _)| failed == index);
+                match self.refresh_root_binding(binding, slot, previous.is_some()) {
+                    Ok(()) => {
+                        if let Some(at) = previous { root.faults.remove(at); }
+                    }
+                    Err(fault) => {
+                        *slot = LoweredValue::UnavailableBinding;
+                        if let Some(at) = previous {
+                            if root.faults[at].1 == fault { continue; }
+                            root.faults[at].1 = fault;
+                        } else {
+                            root.faults.push((index, fault));
+                        }
+                        let error = fault.error(binding, span);
+                        if result.is_ok() { result = Err(error); }
+                        else { self.report_cleanup_error(&error, span); }
+                    }
+                }
             }
         }
         self.indexed_root_slots = Some(root);
@@ -684,18 +711,16 @@ impl Evaluator {
         result
     }
     fn refresh_root_binding(
-        &self, binding: &mut crate::runtime::eval::RootBinding, slot: &mut LoweredValue, span: Span,
-    ) -> Result<(), RuntimeError> {
-        let handle = binding.store_index(&self.binding_values, self.binding_keys_revision);
-        let unknown = || RuntimeError::new("unknown-name", binding.identity.name.to_string()).with_span(span);
-        let handle = handle.ok_or_else(unknown)?;
-        let Some((identity, entry)) = self.binding_values.get_index(handle) else { return Err(unknown()); };
-        if !binding.refresh_failed && entry.revision == binding.write_revision { return Ok(()); }
-        if identity != &binding.identity { return Err(unknown()); }
-        let stored = self.binding_by_identity(identity).ok_or_else(unknown)?;
-        let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
-            RuntimeError::new("type-error", format!("driver binding `{}` no longer matches its checked type", binding.identity.name))
-                .with_span(span)
+        &self, binding: &mut crate::runtime::eval::RootBinding, slot: &mut LoweredValue, recovering: bool,
+    ) -> Result<(), crate::runtime::eval::RootRefreshFault> {
+        use crate::runtime::eval::RootRefreshFault;
+        let handle = binding.store_index(&self.binding_values, self.binding_keys_revision).ok_or(RootRefreshFault::Missing)?;
+        let (identity, entry) = self.binding_values.get_index(handle).ok_or(RootRefreshFault::Missing)?;
+        if !recovering && entry.revision == binding.write_revision { return Ok(()); }
+        if identity != &binding.identity { return Err(RootRefreshFault::Missing); }
+        let stored = self.binding_by_identity(identity).ok_or(RootRefreshFault::Missing)?;
+        let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| RootRefreshFault::WrongType {
+            revision: stored.revision, actual: stored.value.type_name(),
         })?;
         *slot = Self::share_indexed_root_value(value);
         binding.write_revision = stored.revision;

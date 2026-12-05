@@ -1805,6 +1805,7 @@ pub struct RuntimeErrorData {
     // its `Err` when it returns a `Result`; past that function it is an
     // ordinary propagated failure.
     pub(crate) scope_cleanup: bool,
+    pub(crate) root_refresh_fault: bool,
     pub(crate) family_name: Name,
     pub(crate) family_identity: Name,
     pub(crate) variant_name: Name,
@@ -1937,6 +1938,7 @@ impl RuntimeError {
             propagated: false,
             propagated_run_error: None,
             scope_cleanup: false,
+            root_refresh_fault: false,
             family_name: Name::ERROR,
             family_identity: Name::ERROR,
             variant_name,
@@ -1993,6 +1995,7 @@ impl RuntimeError {
             propagated: false,
             propagated_run_error: None,
             scope_cleanup: false,
+            root_refresh_fault: false,
             family_name,
             family_identity,
             variant_name,
@@ -2040,6 +2043,7 @@ impl RuntimeError {
             propagated: false,
             propagated_run_error: None,
             scope_cleanup: false,
+            root_refresh_fault: false,
             cause: None,
             abort: Some(AbortSignal { status, force }),
             within: None,

@@ -3685,7 +3685,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // A failure that starts to unwind is a `within` checkpoint: what
         // fails after the deadline, such as the child the deadline stopped,
         // leaves as the scope's timeout.
-        if error.abort.is_none() && error.within.is_none() && self.pending_error.is_none() {
+        if !error.root_refresh_fault && error.abort.is_none() && error.within.is_none() && self.pending_error.is_none() {
             let span = self
                 .calls
                 .last()
@@ -3696,7 +3696,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 stage_error_was_wrapped = false;
             }
         }
-        if !stage_error_was_wrapped && error.abort.is_none() && self.pending_error.is_none() {
+        if !error.root_refresh_fault && !stage_error_was_wrapped && error.abort.is_none() && self.pending_error.is_none() {
             // A block callback leaves statement and function frames above the
             // pipeline continuation while an item error unwinds.
             let stage_item = self.calls[..self.calls.len().min(self.pipeline_frame_bound)].iter().rev().find_map(|call| {
@@ -3713,6 +3713,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .evaluator
                     .stream_item_runtime_error(stage, item_index, error);
             }
+        }
+        if error.root_refresh_fault
+            && let Some(prior) = self.pending_error.take_if(|prior| prior.abort.is_none() && !prior.root_refresh_fault)
+        {
+            error.cause = Some(crate::runtime::value::ErrorCause::new(Value::Error(Box::new(prior))));
         }
         if self.pending_error.is_some() {
             self.evaluator.report_cleanup_error(
@@ -3877,6 +3882,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     // Callee cleanup completes before searching its caller for a local capture.
     // The selected boundary remains live while its inner lexical scopes unwind.
     fn unwind_error_frame(&mut self, index: usize) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending
+            && let Some(root) = self.damaged_root(index)
+            && let Some(mut fault) = root.fault(self.calls[index].call_span)
+            && let Some(prior) = self.pending_error.take_if(|error| error.abort.is_none() && (error.propagated || error.within.is_some()))
+        {
+            fault.cause = Some(crate::runtime::value::ErrorCause::new(Value::Error(Box::new(prior))));
+            self.pending_error = Some(fault);
+        }
         // A `within` timeout stops at its own scope and nowhere before it.
         let timeout = self.pending_error.as_ref().and_then(|error| error.within);
         let mut boundary = match timeout {
@@ -5229,10 +5242,42 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         });
     }
 
+    fn damaged_root(&self, index: usize) -> Option<&crate::runtime::eval::IndexedRootSlots> {
+        self.evaluator.indexed_root_slots.as_ref().filter(|root| !root.faults.is_empty()
+            && root.address == self.calls[index].slots.as_ptr() as usize)
+    }
+
+    fn check_defer_bindings(&self, index: usize, expression: u32) -> Result<(), RuntimeError> {
+        let Some(root) = self.damaged_root(index) else { return Ok(()) };
+        let call = &self.calls[index];
+        for &(slot, fault) in &root.faults {
+            if !call.execution.can_run_defer_without_slot(expression, slot) {
+                let binding = root.bindings[slot].as_ref().expect("only tracked bindings have refresh faults");
+                return Err(fault.error(binding, call.call_span));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_damaged_frame(&self, index: usize) -> Result<(), RuntimeError> {
+        let Some(root) = self.damaged_root(index) else { return Ok(()) };
+        let call = &self.calls[index];
+        if matches!(call.work.last(), Some(FrameWork::Discard(_) | FrameWork::CleanupGroup(_) | FrameWork::FinishError)) {
+            return Ok(());
+        }
+        if let Some(boundary) = self.cleanup_action_boundary(index)
+            && let Some(FrameWork::CleanupGroup(group)) = boundary.checked_sub(1).and_then(|i| call.work.get(i))
+        {
+            return self.check_defer_bindings(index, group.defers[group.next_defer].value());
+        }
+        Err(root.fault(call.call_span).expect("damaged root carries a refresh fault"))
+    }
+
     fn step(&mut self, index: usize) -> Result<(), RuntimeError> {
         if self.evaluator.root_refresh_pending {
             let call = &mut self.calls[index];
             self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            self.check_damaged_frame(index)?;
         }
         if let Some(FrameWork::Statements { .. }) = self.calls[index].work.last() {
             return self.step_statements(index);
@@ -11814,6 +11859,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let Some(next) = next_due_defer(|i| group.defers[i].kind(), group.next_defer, group.leaves_with_error) {
             group.next_defer = next;
             let deferred = group.defers[next];
+            if self.evaluator.root_refresh_pending
+                && let Err(error) = self.check_defer_bindings(index, deferred.value())
+            {
+                self.record_cleanup_action_failure(group, error, None);
+                return Ok(());
+            }
             let guard = CleanupActionGuard {
                 shield: self.evaluator.enter_cleanup_action(),
                 previous_cleanup_contexts: std::mem::replace(
@@ -14715,9 +14766,9 @@ mod tests {
     fn failed_root_refresh_runs_defer_and_returns_error_once() {
         use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
         crate::runtime::eval::run_eval(|| {
-            let (program, source_id) = full_program("proc consume(n: Int) { defer { print \"cleanup\" }; print $n }\n");
+            let (program, source_id) = full_program("proc consume(n: Int, m: Int) { defer { print \"cleanup\" }; defer { print $m }; defer { print $n }; print $n }\n");
             program.symbol_owner().with_current(|| {
-                for missing in [true, false] {
+                for missing in [false, true] {
                     let mut evaluator = Evaluator::new(Vec::new());
                     evaluator.indexed_program = Some(Arc::clone(&program));
                     let span = Span::at(source_id, 0);
@@ -14727,19 +14778,20 @@ mod tests {
                     };
                     let mut frames = ExplicitFrames::new(&mut evaluator, &program);
                     frames.push_call(LoweredFunctionKey::Name(Name::intern("consume")), CallableKind::Proc,
-                        vec![LoweredValue::Int(2)], span, None).unwrap();
+                        vec![LoweredValue::Int(2), LoweredValue::Int(7)], span, None).unwrap();
                     for _ in 0..32 {
-                        if !frames.calls[0].defers.is_empty() { break; }
+                        if frames.calls[0].defers.len() == 3 { break; }
                         frames.step(0).unwrap();
                     }
-                    assert!(!frames.calls[0].defers.is_empty(), "cleanup registered before suspension");
+                    assert_eq!(frames.calls[0].defers.len(), 3, "cleanup registered before suspension");
                     let eval = &mut frames.evaluator;
                     let store = Arc::make_mut(&mut eval.binding_values);
                     store.insert(identity.clone(), Binding { value: LoweredValue::Int(2), revision: 0, mutable: true });
                     let index = store.get_index_of(&identity).unwrap();
                     eval.indexed_root_slots = Some(IndexedRootSlots {
+                        faults: Vec::new(),
                         address: frames.calls[0].slots.as_ptr() as usize, scope_revision: eval.scope_write_revision,
-                        bindings: vec![Some(RootBinding { refresh_failed: false, identity: identity.clone(), kind: LoweredType::Int,
+                        bindings: vec![Some(RootBinding { identity: identity.clone(), kind: LoweredType::Int,
                             index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
                     });
                     let store = Arc::make_mut(&mut eval.binding_values);
@@ -14759,6 +14811,11 @@ mod tests {
                         if let Err(error) = frames.step(frames.calls.len() - 1) {
                             errors += 1;
                             assert_eq!(errors, 1, "refresh preempted its own unwind");
+                            if missing {
+                                let mut earlier = RuntimeError::new("earlier-checked", "already unwinding");
+                                earlier.propagated = true;
+                                frames.pending_error = Some(earlier);
+                            }
                             frames.begin_error_unwind(error);
                             frames.evaluator.scope_write_revision += 1;
                             frames.evaluator.update_root_refresh_pending();
@@ -14766,8 +14823,64 @@ mod tests {
                     }
                     let error = frames.result.take().expect("cleanup must finish").unwrap_err();
                     assert_eq!(error.kind, if missing { "unknown-name" } else { "type-error" });
-                    assert_eq!(frames.evaluator.stdout, b"cleanup\n");
+                    assert_eq!(frames.evaluator.stdout, b"7\ncleanup\n");
+                    if missing {
+                        assert_eq!(error.cause.as_ref().and_then(|cause| cause.as_value().error_kind()), Some("earlier-checked"));
+                    }
                 }
+            });
+        });
+    }
+
+    #[test]
+    fn root_refresh_reports_each_changed_failure_and_rearms_on_assignment() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("proc consume(n: Int, m: Int) { print $n $m }\n");
+            program.symbol_owner().with_current(|| {
+                let mut evaluator = Evaluator::new(Vec::new());
+                let span = Span::at(source_id, 0);
+                let mut slots = [LoweredValue::Int(1), LoweredValue::Int(2)];
+                let mut bindings = Vec::new();
+                let mut identities = Vec::new();
+                for name in ["n", "m"] {
+                    let identity = RuntimeBindingIdentity {
+                        namespace: program.binding_namespace(), name: name.into(), source: "probe".into(),
+                        start: 0, len: 1, owner: None,
+                    };
+                    let (index, _) = Arc::make_mut(&mut evaluator.binding_values).insert_full(identity.clone(),
+                        Binding { value: LoweredValue::Bool(false), revision: 1, mutable: true });
+                    bindings.push(Some(RootBinding { identity: identity.clone(),
+                        kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0 }));
+                    identities.push(identity);
+                }
+                evaluator.indexed_root_slots = Some(IndexedRootSlots {
+                    faults: Vec::new(),
+                    address: slots.as_ptr() as usize, scope_revision: evaluator.scope_write_revision, bindings,
+                });
+                let refresh = |eval: &mut Evaluator, slots: &mut [LoweredValue]| {
+                    eval.scope_write_revision += 1;
+                    eval.update_root_refresh_pending();
+                    eval.sync_indexed_root_slots(slots, span)
+                };
+                let first = refresh(&mut evaluator, &mut slots).unwrap_err();
+                assert!(first.message.contains("`n`"));
+                let second_reported = String::from_utf8_lossy(&evaluator.stderr).contains("`m`");
+                let stderr_len = evaluator.stderr.len();
+                let unchanged_is_quiet = refresh(&mut evaluator, &mut slots).is_ok() && evaluator.stderr.len() == stderr_len;
+                let entry = Arc::make_mut(&mut evaluator.binding_values).get_mut(&identities[1]).unwrap();
+                entry.revision += 1;
+                entry.value = LoweredValue::Str("wrong again".into());
+                let new_type_reported = refresh(&mut evaluator, &mut slots).err()
+                    .is_some_and(|error| error.kind == "type-error" && error.message.contains("`m`"));
+                slots[1] = LoweredValue::Int(3);
+                evaluator.publish_indexed_root_assignment(&mut slots, 1, span).unwrap();
+                let write_cleared = !evaluator.indexed_root_slots.as_ref().unwrap().faults.iter().any(|&(slot, _)| slot == 1);
+                Arc::make_mut(&mut evaluator.binding_values).swap_remove(&identities[0]);
+                evaluator.binding_keys_revision += 1;
+                let missing_reported = refresh(&mut evaluator, &mut slots).err().is_some_and(|error| error.kind == "unknown-name");
+                assert_eq!([second_reported, unchanged_is_quiet, new_type_reported, write_cleared, missing_reported], [true; 5],
+                    "second slot, repeat suppression, new revision, root write, missing binding");
             });
         });
     }
