@@ -4387,169 +4387,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
-    fn can_eval_inline_operand(
-        &self,
-        index: usize,
-        instruction: u32,
-        span: Span,
-    ) -> Result<bool, RuntimeError> {
-        if self.evaluator.route_witness_sink.is_some() {
-            return Ok(false);
-        }
-        let in_place = self.expr_in_place(index, instruction);
-        let (tag, _) = indexed_value(self.calls[index].execution.instruction_id(instruction), span)?;
-        if !in_place && (!tag.is_eager_atom() || tag == FullTag::ExprParam) {
-            return Ok(false);
-        }
-        Ok(self.expr_wrappers(index, instruction, span)?.is_empty())
-    }
-
-    fn can_eval_inline_expr(
-        &self,
-        index: usize,
-        instruction: u32,
-        span: Span,
-        depth: u8,
-    ) -> Result<bool, RuntimeError> {
-        if self.can_eval_inline_operand(index, instruction, span)? {
-            return Ok(true);
-        }
-        if depth == 0
-            || self.evaluator.force_frames
+    #[inline]
+    fn can_eval_inline_expr(&self, index: usize, instruction: u32, depth: u8) -> bool {
+        if self.evaluator.force_frames
             || self.evaluator.route_witness_sink.is_some()
             || self.evaluator.pending_value_block_flow.is_some()
         {
-            return Ok(false);
+            return false;
         }
-        if !self.expr_wrappers(index, instruction, span)?.is_empty() {
-            return Ok(false);
-        }
-        let execution = &self.calls[index].execution;
-        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
-        match tag {
-            FullTag::ExprRecord | FullTag::ExprIf | FullTag::ExprValueBlock => {
-                if !self.scalar_fast_path_ready() {
-                    return Ok(false);
-                }
-                let view = ExprView::decode(execution, tag, payload)
-                    .map_err(|error| indexed_error(error, span))?;
-                match view {
-                    ExprView::Record(entries) => {
-                        for entry in entries {
-                            let RecordEntryView::Field(_, value) = entry.map_err(|error| indexed_error(error, span))? else {
-                                return Ok(false);
-                            };
-                            if !self.can_eval_inline_expr(index, value.raw(), span, depth - 1)? {
-                                return Ok(false);
-                            }
-                        }
-                        Ok(true)
-                    }
-                    ExprView::IfExpr { branches, else_value, span: if_span } => {
-                        for branch in branches {
-                            let (condition, value) = branch.map_err(|error| indexed_error(error, if_span))?;
-                            if !self.can_eval_inline_expr(index, condition.raw(), if_span, depth - 1)?
-                                || !self.can_eval_inline_expr(index, value.raw(), if_span, depth - 1)?
-                            {
-                                return Ok(false);
-                            }
-                        }
-                        self.can_eval_inline_expr(index, else_value.raw(), if_span, depth - 1)
-                    }
-                    ExprView::ValueBlock { body, span: block_span } => {
-                        let Some(value) = single_value_block_tail(execution, body, block_span)? else {
-                            return Ok(false);
-                        };
-                        self.can_eval_inline_expr(index, value, block_span, depth - 1)
-                    }
-                    _ => unreachable!("checked composite expression tag"),
-                }
-            }
-            FullTag::ExprMethod => {
-                let ExprView::Method { receiver, name, args, span: value_span } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                if name == "collect" {
-                    return Ok(false);
-                }
-                if !self.can_eval_inline_expr(index, receiver.raw(), value_span, depth - 1)? {
-                    return Ok(false);
-                }
-                for arg in args {
-                    let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                    if !self.can_eval_inline_expr(index, arg.raw(), value_span, depth - 1)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-            FullTag::ExprDirectPureCall => {
-                Ok(self.scalar_fast_path_ready()
-                    && execution.scalar_call(instruction).is_some())
-            }
-            FullTag::ExprStrByteLen => {
-                let ExprView::StrByteLen { receiver, span: value_span } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                self.can_eval_inline_expr(index, receiver.raw(), value_span, depth - 1)
-            }
-            FullTag::ExprBinary => {
-                let ExprView::Binary { op, left, right, span: value_span } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                if matches!(op, BinaryOp::And | BinaryOp::Or) {
-                    return Ok(false);
-                }
-                Ok(
-                    self.can_eval_inline_expr(index, left.raw(), value_span, depth - 1)?
-                        && self.can_eval_inline_expr(index, right.raw(), value_span, depth - 1)?,
-                )
-            }
-            FullTag::ExprIndex => {
-                let ExprView::Index { base, index: operand, span: value_span, .. } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                let crate::runtime::eval::IndexOperand::Ordinary(key) = operand else {
-                    return Ok(false);
-                };
-                if execution
-                    .index_key_check(instruction, &self.calls[index].applications)
-                    .map_err(|error| indexed_error(error, value_span))?
-                    != PreparedIndexKeyCheck::Ordinary
-                {
-                    return Ok(false);
-                }
-                Ok(
-                    self.can_eval_inline_expr(index, base.raw(), value_span, depth - 1)?
-                        && self.can_eval_inline_expr(index, key.raw(), value_span, depth - 1)?,
-                )
-            }
-            FullTag::ExprResultFallback => {
-                let ExprView::ResultFallback { left, right } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                Ok(
-                    self.can_eval_inline_expr(index, left.raw(), span, depth - 1)?
-                        && self.can_eval_inline_expr(index, right.raw(), span, depth - 1)?,
-                )
-            }
-            _ => Ok(false),
-        }
+        let proof = self.calls[index].execution.inline_expr(instruction);
+        proof.fits(depth) && (!proof.needs_scalar_context() || self.scalar_fast_path_ready())
     }
 
     fn eval_inline_expr(
@@ -4559,21 +4406,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        match self.eval_inline_operand(index, instruction, span)? {
-            InlineOperand::Pending => {}
-            done => return Ok(done),
+        if self.can_eval_inline_expr(index, instruction, depth) {
+            self.eval_inline_child(index, instruction, span)
+        } else {
+            self.eval_inline_operand(index, instruction, span)
         }
-        if depth == 0
-            || self.evaluator.force_frames
-            || self.evaluator.route_witness_sink.is_some()
-            || self.evaluator.pending_value_block_flow.is_some()
-        {
-            return Ok(InlineOperand::Pending);
-        }
-        if !self.can_eval_inline_expr(index, instruction, span, depth)? {
-            return Ok(InlineOperand::Pending);
-        }
-        self.eval_inline_tree(index, instruction, span, depth)
     }
 
     fn eval_inline_child(
@@ -4581,27 +4418,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         instruction: u32,
         span: Span,
-        depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        match self.eval_inline_operand(index, instruction, span)? {
-            InlineOperand::Pending => match self.eval_inline_tree(index, instruction, span, depth)? {
-                InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
-                done => Ok(done),
-            },
+        let call = &mut self.calls[index];
+        let (tag, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
+        if tag.is_eager_atom() && tag != FullTag::ExprParam {
+            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            return Ok(InlineOperand::Value(value));
+        }
+        if tag == FullTag::ExprParam {
+            return self.eval_inline_operand(index, instruction, span);
+        }
+        if call.execution.is_in_place(instruction) {
+            return self.eval_inline_in_place(index, instruction, span);
+        }
+        match self.eval_inline_tree(index, instruction, span)? {
+            InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
             done => Ok(done),
         }
     }
 
-    fn eval_inline_required(
+    fn eval_inline_in_place(
         &mut self,
         index: usize,
         instruction: u32,
         span: Span,
-        depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        match self.eval_inline_expr(index, instruction, span, depth)? {
-            InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
-            done => Ok(done),
+        let call = &mut self.calls[index];
+        match self.evaluator.eval_indexed_expr(&call.execution, instruction, &mut call.slots, span)? {
+            ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
+            ControlFlow::Break(value) => {
+                self.complete_expression_escape(index, value)?;
+                Ok(InlineOperand::Escaped)
+            }
         }
     }
 
@@ -4626,7 +4474,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         instruction: u32,
         span: Span,
-        depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
@@ -4641,7 +4488,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             let RecordEntryView::Field(name, value) = entry.map_err(|error| indexed_error(error, span))? else {
                                 unreachable!("checked inline record field");
                             };
-                            match self.eval_inline_child(index, value.raw(), span, depth - 1)? {
+                            match self.eval_inline_child(index, value.raw(), span)? {
                                 InlineOperand::Value(value) => fields.push((name, value)),
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline record field"),
@@ -4652,21 +4499,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     ExprView::IfExpr { branches, else_value, span: if_span } => {
                         for branch in branches {
                             let (condition, value) = branch.map_err(|error| indexed_error(error, if_span))?;
-                            let condition = match self.eval_inline_child(index, condition.raw(), if_span, depth - 1)? {
+                            let condition = match self.eval_inline_child(index, condition.raw(), if_span)? {
                                 InlineOperand::Value(value) => value,
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline condition"),
                             };
                             if lowered_condition_bool(condition, if_span)? {
-                                return self.eval_inline_child(index, value.raw(), if_span, depth - 1);
+                                return self.eval_inline_child(index, value.raw(), if_span);
                             }
                         }
-                        self.eval_inline_child(index, else_value.raw(), if_span, depth - 1)
+                        self.eval_inline_child(index, else_value.raw(), if_span)
                     }
                     ExprView::ValueBlock { body, span: block_span } => {
                         let value = single_value_block_tail(&execution, body, block_span)?
                             .expect("checked inline value block");
-                        self.eval_inline_child(index, value, block_span, depth - 1)
+                        self.eval_inline_child(index, value, block_span)
                     }
                     _ => unreachable!("checked composite expression tag"),
                 }
@@ -4678,7 +4525,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("method tag has a typed method view")
                 };
-                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span, depth - 1)? {
+                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline receiver"),
@@ -4686,7 +4533,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
                     let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                    match self.eval_inline_child(index, arg.raw(), value_span, depth - 1)? {
+                    match self.eval_inline_child(index, arg.raw(), value_span)? {
                         InlineOperand::Value(v) => values.push(v),
                         InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                         InlineOperand::Pending => unreachable!("checked inline method argument"),
@@ -4726,7 +4573,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("str-byte-len tag has a str-byte-len view")
                 };
-                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span, depth - 1)? {
+                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline string receiver"),
@@ -4741,12 +4588,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("binary tag has a typed binary view")
                 };
-                let left_val = match self.eval_inline_child(index, left.raw(), value_span, depth - 1)? {
+                let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline binary left"),
                 };
-                let right_val = match self.eval_inline_child(index, right.raw(), value_span, depth - 1)? {
+                let right_val = match self.eval_inline_child(index, right.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline binary right"),
@@ -4775,12 +4622,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 {
                     return Ok(InlineOperand::Value(value));
                 }
-                let base_val = match self.eval_inline_child(index, base.raw(), value_span, depth - 1)? {
+                let base_val = match self.eval_inline_child(index, base.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline index base"),
                 };
-                let key_val = match self.eval_inline_child(index, key.raw(), value_span, depth - 1)? {
+                let key_val = match self.eval_inline_child(index, key.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline index key"),
@@ -4798,7 +4645,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .wrapper_mode(instruction, &self.calls[index].applications)
                     .map_err(|error| indexed_error(error, span))?
                     .unwrap_or(crate::sema::wrapper_operation::WrapperMode::Result);
-                let left_val = match self.eval_inline_child(index, left.raw(), span, depth - 1)? {
+                let left_val = match self.eval_inline_child(index, left.raw(), span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline fallback left"),
@@ -4815,7 +4662,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         if mode == crate::sema::wrapper_operation::WrapperMode::Result {
                             self.evaluator.pending_traceback = None;
                         }
-                        match self.eval_inline_child(index, right.raw(), span, depth - 1)? {
+                        match self.eval_inline_child(index, right.raw(), span)? {
                             InlineOperand::Value(v) => Ok(InlineOperand::Value(v)),
                             InlineOperand::Escaped => Ok(InlineOperand::Escaped),
                             InlineOperand::Pending => unreachable!("checked inline fallback right"),
@@ -6069,6 +5916,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 {
                     let value_raw = value.raw();
                     let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+                    if vtag == FullTag::ExprDirectPureCall
+                        && !execution.program().has_scheme_callable_values()
+                        && let Some(plan) = execution.scalar_call(value_raw)
+                        && let Some(evaluated) = self.try_eval_scalar_call_direct(index, &execution, plan)?
+                    {
+                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                        return Ok(());
+                    }
+                    if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
+                        && !execution.program().has_scheme_callable_values()
+                        && let Some(site) = execution.fast_callable_site(value_raw)
+                        && let Some(evaluated) = self.try_eval_fast_callable_site(index, &execution, site)
+                    {
+                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                        return Ok(());
+                    }
                     if op == AssignOp::Set
                         && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, &execution, value_raw, slot, value_span)?
                     {
@@ -6298,10 +6161,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if !transfers_resource
                     && let [PendingAssignSelector::Index(key)] = pending.as_slice()
                     && self.scalar_fast_path_ready()
-                    && self.can_eval_inline_expr(index, *key, value_span, 6)?
-                    && self.can_eval_inline_expr(index, value, value_span, 6)?
+                    && self.can_eval_inline_expr(index, *key, 6)
+                    && self.can_eval_inline_expr(index, value, 6)
                 {
-                    let key = match self.eval_inline_child(index, *key, value_span, 6)? {
+                    let key = match self.eval_inline_child(index, *key, value_span)? {
                         InlineOperand::Value(key) => key,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline assignment key"),
@@ -6309,7 +6172,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if !matches!(key, LoweredValue::Int(_)) {
                         crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, value_span)?;
                     }
-                    let rhs = match self.eval_inline_child(index, value, value_span, 6)? {
+                    let rhs = match self.eval_inline_child(index, value, value_span)? {
                         InlineOperand::Value(rhs) => rhs,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline assignment value"),
@@ -7239,11 +7102,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         else {
             unreachable!("try tag has a try view")
         };
-        if !self.can_eval_inline_expr(index, value.raw(), span, depth - 1)? {
+        if !self.can_eval_inline_expr(index, value.raw(), depth - 1) {
             return Ok(InlineOperand::Pending);
         }
         self.evaluator.pending_traceback = None;
-        let operand = match self.eval_inline_child(index, value.raw(), span, depth - 1)? {
+        let operand = match self.eval_inline_child(index, value.raw(), span)? {
             InlineOperand::Value(value) => value,
             InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
             InlineOperand::Pending => unreachable!("checked inline try operand"),
@@ -7288,10 +7151,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(InlineOperand::Value(value));
         }
-        if !self.expr_wrappers(index, instruction, span)?.is_empty() {
-            return Ok(InlineOperand::Pending);
-        }
         if tag.is_eager_atom() {
+            if !self.expr_wrappers(index, instruction, span)?.is_empty() {
+                return Ok(InlineOperand::Pending);
+            }
             let call = &mut self.calls[index];
             let value = super::indexed_eager_atom_value(
                 &call.execution,
@@ -7308,20 +7171,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(InlineOperand::Value(value));
         }
         if self.expr_in_place(index, instruction) {
-            return self.eval_inline_nested(index, instruction, span);
+            if !self.expr_wrappers(index, instruction, span)?.is_empty() {
+                return Ok(InlineOperand::Pending);
+            }
+            return self.eval_inline_in_place(index, instruction, span);
         }
-        match tag {
-            FullTag::ExprDirectPureCall
-            | FullTag::ExprValueBlock
-            | FullTag::ExprIf
-            | FullTag::ExprRecord
-            | FullTag::ExprBinary
-            | FullTag::ExprMethod
-            | FullTag::ExprStrByteLen
-            | FullTag::ExprIndex
-            | FullTag::ExprResultFallback => self.eval_inline_expr(index, instruction, span, depth),
-            _ => Ok(InlineOperand::Pending),
+        if !execution.inline_expr(instruction).fits(depth) {
+            return Ok(InlineOperand::Pending);
         }
+        self.eval_inline_child(index, instruction, span)
     }
 
     fn try_scalar_call(
@@ -7651,15 +7509,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 if !matches!(op, BinaryOp::And | BinaryOp::Or)
                     && self.evaluator.pending_value_block_flow.is_none()
-                    && self.can_eval_inline_expr(index, left.raw(), value_span, 6)?
-                    && self.can_eval_inline_expr(index, right.raw(), value_span, 6)?
+                    && self.can_eval_inline_expr(index, left.raw(), 6)
+                    && self.can_eval_inline_expr(index, right.raw(), 6)
                 {
-                    let left_val = match self.eval_inline_required(index, left.raw(), value_span, 6)? {
+                    let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
                         InlineOperand::Value(v) => v,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary left"),
                     };
-                    let right_val = match self.eval_inline_required(index, right.raw(), value_span, 6)? {
+                    let right_val = match self.eval_inline_child(index, right.raw(), value_span)? {
                         InlineOperand::Value(v) => v,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
@@ -7691,8 +7549,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("if-expression tag has an if-expression view")
                 };
-                if self.scalar_fast_path_ready() {
-                    match self.try_eval_fast_expr(index, instruction, value_span, 6)? {
+                if !self.evaluator.force_frames
+                    && execution.inline_expr(instruction).fits(6)
+                    && self.scalar_fast_path_ready()
+                {
+                    match self.eval_inline_child(index, instruction, value_span)? {
                         InlineOperand::Value(value) => {
                             self.push_value(index, FrameValue::Value(value), next);
                             return Ok(());
@@ -7867,8 +7728,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
             ExprViewKind::Record => {
-                if self.scalar_fast_path_ready() {
-                    match self.try_eval_fast_expr(index, instruction, span, 6)? {
+                if !self.evaluator.force_frames
+                    && execution.inline_expr(instruction).fits(6)
+                    && self.scalar_fast_path_ready()
+                {
+                    match self.eval_inline_child(index, instruction, span)? {
                         InlineOperand::Value(value) => {
                             self.push_value(index, FrameValue::Value(value), next);
                             return Ok(());
@@ -8157,18 +8021,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     _ => None,
                 };
                 if self.evaluator.pending_value_block_flow.is_none()
-                    && self.can_eval_inline_expr(index, receiver, value_span, 4)?
+                    && self.can_eval_inline_expr(index, receiver, 4)
                 {
                     let mut all_args_inline = true;
                     for arg in args.clone() {
                         let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                        if !self.can_eval_inline_expr(index, arg.raw(), value_span, 4)? {
+                        if !self.can_eval_inline_expr(index, arg.raw(), 4) {
                             all_args_inline = false;
                             break;
                         }
                     }
                     if all_args_inline {
-                        let receiver_val = match self.eval_inline_required(index, receiver, value_span, 4)? {
+                        let receiver_val = match self.eval_inline_child(index, receiver, value_span)? {
                             InlineOperand::Value(v) => v,
                             InlineOperand::Escaped => return Ok(()),
                             InlineOperand::Pending => unreachable!("checked inline receiver"),
@@ -8176,7 +8040,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         let mut values = Vec::with_capacity(args.len());
                         for arg in args {
                             let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                            match self.eval_inline_required(index, arg.raw(), value_span, 4)? {
+                            match self.eval_inline_child(index, arg.raw(), value_span)? {
                                 InlineOperand::Value(v) => values.push(v),
                                 InlineOperand::Escaped => return Ok(()),
                                 InlineOperand::Pending => unreachable!("checked inline method arg"),
@@ -13949,7 +13813,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if p1_tag != crate::runtime::eval::indexed::full::FullPatternTag::Wildcard {
             return Ok(None);
         }
-        if !self.can_eval_inline_expr(index, subject, match_span, 4)? {
+        if !self.can_eval_inline_expr(index, subject, 4) {
             return Ok(None);
         }
         let subject_is_pure_method = {
@@ -14003,7 +13867,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !subject_is_pure_method {
             return Ok(None);
         }
-        let matched_value = match self.eval_inline_expr(index, subject, match_span, 4)? {
+        let matched_value = match self.eval_inline_child(index, subject, match_span)? {
             InlineOperand::Value(v) => v,
             InlineOperand::Escaped => return Ok(Some(true)),
             InlineOperand::Pending => return Ok(None),

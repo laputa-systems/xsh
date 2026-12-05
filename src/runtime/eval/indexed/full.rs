@@ -2,6 +2,7 @@ use crate::sema::types::Composite;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 pub(in crate::runtime::eval) mod decode;
 pub(in crate::runtime::eval) mod in_place;
+mod fast_expr_sites;
 pub(in crate::runtime::eval) mod schema;
 mod verify_schemes;
 mod verify_effects;
@@ -771,13 +772,15 @@ struct FullPatternVariantSchema {
 struct InstructionMarks {
     in_place: Vec<bool>,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
+    inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
 }
 
 impl InstructionMarks {
     fn new(in_place: Vec<bool>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        Self { in_place, plain_factories }
+        let inline_exprs = (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        Self { in_place, plain_factories, inline_exprs }
     }
 
     #[inline]
@@ -798,6 +801,7 @@ impl InstructionMarks {
     fn retained_bytes(&self) -> usize {
         self.in_place.capacity() * size_of::<bool>()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
+            + self.inline_exprs.len() * size_of::<std::sync::atomic::AtomicU8>()
     }
 }
 

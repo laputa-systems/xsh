@@ -86,8 +86,15 @@ pub(super) enum IndexedItemPredicate {
 
 #[derive(Debug)]
 pub(super) enum IndexedScalarExpr {
-    Slot(usize),
-    Int(i64),
+    Int(IndexedIntExpr),
+    Compare { op: BinaryOp, left: IndexedIntExpr, right: IndexedIntExpr },
+}
+
+#[derive(Debug)]
+pub(super) enum IndexedIntExpr {
+    First,
+    Second,
+    Const(i64),
     Binary { op: BinaryOp, left: Box<Self>, right: Box<Self>, span: Span },
 }
 
@@ -108,35 +115,60 @@ impl IndexedScalarResult {
 
 const SCALAR_EXPR_DEPTH_LIMIT: usize = 16;
 
-impl IndexedScalarExpr {
-    pub(super) fn returns_bool(&self) -> bool {
-        matches!(self, Self::Binary { op: BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, .. })
+impl IndexedIntExpr {
+    fn binding(slots: &[usize], slot: usize) -> Option<Self> {
+        match slots.iter().position(|bound| *bound == slot) {
+            Some(0) => Some(Self::First),
+            Some(1) => Some(Self::Second),
+            _ => None,
+        }
     }
 
-    pub(super) fn eval(&self, bindings: &[i64]) -> Result<IndexedScalarResult, RuntimeError> {
-        Ok(match self {
-            Self::Slot(index) => IndexedScalarResult::Int(bindings[*index]),
-            Self::Int(value) => IndexedScalarResult::Int(*value),
+    fn eval<const N: usize>(&self, bindings: &[i64; N]) -> Result<i64, RuntimeError> {
+        match self {
+            Self::First => Ok(bindings[0]),
+            Self::Second => Ok(bindings[1]),
+            Self::Const(value) => Ok(*value),
             Self::Binary { op, left, right, span } => {
-                let IndexedScalarResult::Int(left) = left.eval(bindings)? else {
-                    unreachable!("prepared integer left operand")
-                };
-                let IndexedScalarResult::Int(right) = right.eval(bindings)? else {
-                    unreachable!("prepared integer right operand")
-                };
-                match op {
-                    BinaryOp::Eq => IndexedScalarResult::Bool(left == right),
-                    BinaryOp::Ne => IndexedScalarResult::Bool(left != right),
-                    BinaryOp::Lt => IndexedScalarResult::Bool(left < right),
-                    BinaryOp::Le => IndexedScalarResult::Bool(left <= right),
-                    BinaryOp::Gt => IndexedScalarResult::Bool(left > right),
-                    BinaryOp::Ge => IndexedScalarResult::Bool(left >= right),
-                    _ => IndexedScalarResult::Int(
-                        crate::runtime::eval::lowered_ops::checked_int_binary(*op, left, right, *span)?,
-                    ),
-                }
+                let left = left.eval(bindings)?;
+                let right = right.eval(bindings)?;
+                crate::arith::checked_int_binary(*op, left, right)
+                    .expect("prepared scalar arithmetic operation")
+                    .map_err(|error| scalar_arithmetic_error(error, *span))
             }
-        })
+        }
+    }
+}
+
+#[cold]
+fn scalar_arithmetic_error(error: crate::arith::IntArithmeticError, span: Span) -> RuntimeError {
+    let (kind, message) = error.diagnostic();
+    RuntimeError::new(kind, message).with_span(span)
+}
+
+impl IndexedScalarExpr {
+    pub(super) fn returns_bool(&self) -> bool {
+        matches!(self, Self::Compare { .. })
+    }
+
+    #[inline]
+    pub(super) fn eval<const N: usize>(&self, bindings: &[i64; N]) -> Result<IndexedScalarResult, RuntimeError> {
+        match self {
+            Self::Int(expr) => expr.eval(bindings).map(IndexedScalarResult::Int),
+            Self::Compare { op, left, right } => {
+                let left = left.eval(bindings)?;
+                let right = right.eval(bindings)?;
+                Ok(IndexedScalarResult::Bool(match op {
+                    BinaryOp::Eq => left == right,
+                    BinaryOp::Ne => left != right,
+                    BinaryOp::Lt => left < right,
+                    BinaryOp::Le => left <= right,
+                    BinaryOp::Gt => left > right,
+                    BinaryOp::Ge => left >= right,
+                    _ => unreachable!("prepared scalar comparison"),
+                }))
+            }
+        }
     }
 }
 
@@ -166,9 +198,9 @@ impl Evaluator {
                 return match IntView::decode(execution, tag, payload)
                     .map_err(|error| indexed_error(error, span))?
                 {
-                    IntView::Int(value) => Ok(Some(IndexedScalarExpr::Int(value))),
+                    IntView::Int(value) => Ok(Some(IndexedScalarExpr::Int(IndexedIntExpr::Const(value)))),
                     IntView::Slot(slot) => {
-                        Ok(slots.iter().position(|bound| *bound == slot).map(IndexedScalarExpr::Slot))
+                        Ok(IndexedIntExpr::binding(slots, slot).map(IndexedScalarExpr::Int))
                     }
                     IntView::Binary { op, left, right, span } => {
                         Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
@@ -202,9 +234,9 @@ impl Evaluator {
             _ => return Ok(None),
         }
         match ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
-            ExprView::Int(value) => Ok(Some(IndexedScalarExpr::Int(value))),
+            ExprView::Int(value) => Ok(Some(IndexedScalarExpr::Int(IndexedIntExpr::Const(value)))),
             ExprView::Param(slot) => {
-                Ok(slots.iter().position(|bound| *bound == slot).map(IndexedScalarExpr::Slot))
+                Ok(IndexedIntExpr::binding(slots, slot).map(IndexedScalarExpr::Int))
             }
             ExprView::Binary { op, left, right, span } => {
                 Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
@@ -238,16 +270,18 @@ impl Evaluator {
         ) {
             return Ok(None);
         }
-        let Some(left) = Self::indexed_scalar_node(execution, left, slots, span, depth + 1)? else {
+        let Some(IndexedScalarExpr::Int(left)) = Self::indexed_scalar_node(execution, left, slots, span, depth + 1)? else {
             return Ok(None);
         };
-        let Some(right) = Self::indexed_scalar_node(execution, right, slots, span, depth + 1)? else {
+        let Some(IndexedScalarExpr::Int(right)) = Self::indexed_scalar_node(execution, right, slots, span, depth + 1)? else {
             return Ok(None);
         };
-        if left.returns_bool() || right.returns_bool() {
-            return Ok(None);
-        }
-        Ok(Some(IndexedScalarExpr::Binary { op, left: Box::new(left), right: Box::new(right), span }))
+        Ok(Some(match op {
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                IndexedScalarExpr::Compare { op, left, right }
+            }
+            _ => IndexedScalarExpr::Int(IndexedIntExpr::Binary { op, left: Box::new(left), right: Box::new(right), span }),
+        }))
     }
 
     /// Returned Result values stay in-band. A `?` failure leaves its
