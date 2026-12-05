@@ -1082,8 +1082,7 @@ pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> 
 
 pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions) -> Str {
   let key_opts = key_options_for_flags(key.flags, opts)
-  let reverse = key.reverse
-  let mode = key.mode
+  let {reverse, mode, ..} = key
   let selected = key_range_bytes_planned(record.bytes, bytes.from_text(sort_delimiter(opts)), key.range, key_opts)
   if ! mode.month and ! mode.human_numeric and ! mode.general_numeric and ! mode.version and ! mode.numeric {
     return character_order_sort_key(selected, key_opts.dictionary, key_opts.ignore_nonprinting, key_opts.fold_case, reverse)
