@@ -960,3 +960,87 @@ fn prepared_cache_preserves_terminal_main_dispatch() {
         assert_cached_runs_match(name, &script, &["word"], &fixture.cache(name));
     }
 }
+
+#[test]
+fn prepared_cache_tracks_entry_bytes_and_direct_symlink_target() {
+    let fixture = Fixture::new();
+    let a = fixture.root.path().join("a");
+    let b = fixture.root.path().join("b");
+    let operand = fixture.root.path().join("entry.xsh");
+    let cache = fixture.cache("entry-identity");
+    let source = "use helper\nprint (1 + helper.value())\n";
+    for (dir, helper) in [(&a, HELPER.to_string()), (&b, HELPER.replace("{ 1 }", "{ 3 }"))] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("main.xsh"), source).unwrap();
+        std::fs::write(dir.join("helper.xsh"), helper).unwrap();
+    }
+    std::os::unix::fs::symlink(a.join("main.xsh"), &operand).unwrap();
+    let initial = assert_cached_runs_match("direct entry symlink", &operand, &[], &cache);
+    let original_time = std::fs::metadata(&operand).unwrap().modified().unwrap();
+    std::fs::write(&operand, source.replace("1 +", "2 +")).unwrap();
+    std::fs::File::open(&operand).unwrap().set_modified(original_time).unwrap();
+    assert_eq!(xsh(&operand, &[], None).stdout, b"3\n");
+    let edited = assert_cached_runs_match("entry bytes with restored mtime", &operand, &[], &cache);
+    assert_ne!(edited.keys().collect::<Vec<_>>(), initial.keys().collect::<Vec<_>>());
+    std::fs::write(&operand, source).unwrap();
+    assert_eq!(xsh(&operand, &[], Some(&cache)).stdout, b"2\n");
+    assert_eq!(stored_entries(&cache), edited);
+    std::fs::remove_file(&operand).unwrap();
+    std::os::unix::fs::symlink(b.join("main.xsh"), &operand).unwrap();
+    assert_eq!(xsh(&operand, &[], None).stdout, b"4\n");
+    let repointed = assert_cached_runs_match("same entry bytes under a new importer", &operand, &[], &cache);
+    assert_ne!(repointed.keys().collect::<Vec<_>>(), edited.keys().collect::<Vec<_>>());
+}
+
+#[test]
+fn prepared_cache_validates_nested_candidates_and_skips_dangling_links() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let nested = root.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("child.xsh"), "##! Child.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() }\n").unwrap();
+    let script = fixture.script("nested-entry.xsh", "use nested.child\nprint (child.value())\n");
+    let cache = fixture.cache("nested");
+    let run = |policy: &Path| Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script).env("XSH_MODULE_PATH", root).env(CACHE_ENV, policy).output().unwrap();
+    let compare = |expected: &[u8]| {
+        let fresh = run(Path::new("off"));
+        assert!(fresh.status.success(), "{fresh:?}");
+        assert_eq!(fresh.stdout, expected);
+        assert_same_run("nested import", &fresh, &run(&cache));
+    };
+    compare(b"1\n");
+    let before = stored_entries(&cache);
+    assert!(before.keys().any(|name| name.ends_with(".whole.xshprep")));
+    let preferred = nested.join("helper.xsh");
+    std::os::unix::fs::symlink("absent.xsh", &preferred).unwrap();
+    compare(b"1\n");
+    assert_eq!(stored_entries(&cache), before, "a dangling candidate shadowed the winner");
+    std::fs::remove_file(&preferred).unwrap();
+    std::fs::create_dir(&preferred).unwrap();
+    let rejected = run(Path::new("off"));
+    assert_eq!(rejected.status.code(), Some(2));
+    assert_same_run("directory replacing a negative candidate", &rejected, &run(&cache));
+    assert_eq!(stored_entries(&cache), before);
+    std::fs::remove_dir(&preferred).unwrap();
+    std::fs::write(&preferred, HELPER.replace("{ 1 }", "{ 3 }")).unwrap();
+    compare(b"3\n");
+    let after = stored_entries(&cache);
+    assert_ne!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+    compare(b"3\n");
+    assert_eq!(stored_entries(&cache), after);
+}
+
+#[test]
+fn prepared_cache_rebuilds_missing_image_with_intact_manifest() {
+    let fixture = Fixture::new();
+    let script = fixture.script("missing.xsh", "use helper\nprint (helper.value())\n");
+    let cache = fixture.cache("missing-image");
+    let initial = assert_cached_runs_match("image present", &script, &[], &cache);
+    let manifest = initial.keys().find(|name| name.ends_with(".manifest.xshprep")).unwrap();
+    let image = initial.keys().find(|name| name.ends_with(".whole.xshprep")).unwrap();
+    std::fs::remove_file(cache.join(image)).unwrap();
+    let rebuilt = assert_cached_runs_match("missing image", &script, &[], &cache);
+    assert_eq!(rebuilt[manifest], initial[manifest]);
+    assert_eq!(rebuilt[image].bytes, initial[image].bytes);
+}
