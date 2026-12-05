@@ -47,11 +47,11 @@ Wave 2, after lane 40 lands (shared cache files; rebase lanes 57 and 60 first):
 Wave 3, after lanes 41R, 49R and 58 land:
 
 15. **Hook publication only on delivery (XSH-240 remainder).** `indexed_root_publication_pending` is true whenever a hook is registered, which keeps hooked loops off the fast routes (8.8% of keyed `sort`, 17.9% of plain).
-16. **Top-level map accumulation (XSH-225 remainder).** `table = table.set(k, v)` stays quadratic; then shared list payloads and borrowed receivers (XSH-253) and list argument revalidation (XSH-252).
+16. **Top-level map accumulation (XSH-225 remainder).** `table = table.set(k, v)` stays quadratic; then shared list payloads and borrowed receivers (XSH-254) and list argument revalidation (XSH-253).
 17. **Common typed call machinery (item 4, XSH-191).** A trivial pure call costs 11.4K instructions; report helper and direct forms in absolute terms, under the live contexts of XSH-240.
 18. **Profiler fidelity remainder (XSH-234):** trace and coverage still switch routes.
 19. **Verified execution boundary (XSH-235):** provenance as a type invariant.
-20. **`Bytes.find` and `Bytes.split` (XSH-251)** if byte scanning is still material after lane 58.
+20. **`Bytes.find` and `Bytes.split` (XSH-252)** if byte scanning is still material after lane 58.
 
 Wave 4, consumers:
 
