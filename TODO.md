@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 224
+Next: 225
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-224 · P3 · A body limit hides a failing HTTP status
+
+- **Area:** Network
+- **Where:** `crates/xsh-net/src/lib.rs` `h12_collect_response` (body-limit check) before the `fail_status` check in the request path (around line 1283), and the matching path near line 1383
+- **Problem:** `net.request({url, method: "GET", max_body_bytes: 2, fail_status: true})` against a URL that answers 404 with a larger body fails with `net-body-limit` ("response body exceeds 2 bytes") instead of `net-status` ("HTTP status 404"). The status is known from the headers before any body is read, so a caller that bounds the body to a pinned asset size reports a misleading cause for a missing release. Found while porting usr sync's usr-hook download (2026-12-04).
+- **Recommendation:** When `fail_status` is set and the final status is outside 2xx, discard the body and return `NetError::http_status` before collecting it; add a regression test with a small `max_body_bytes` and a 404 body larger than it.
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
