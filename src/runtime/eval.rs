@@ -6121,18 +6121,7 @@ impl Evaluator {
         let signature_cli = signature_cli(self)?;
         let auto_main_required = signature_cli.is_some()
             || compact_root_proc_main_requires_auto_call_indexed(program, root, &indexed)?;
-        let entry_functions = signature_cli
-            .as_ref()
-            .map_or_else(|| vec![Name::intern("main")], |cli| match cli.preparation {
-                CliPreparationScope::Selected(selected) => selected.map(|index| cli.functions[index]).into_iter().collect(),
-                CliPreparationScope::Eager => cli.functions.clone(),
-            });
-        if auto_main_required
-            && !entry_functions.iter().all(|name| {
-                indexed
-                    .contains_function(LoweredFunctionKey::Name(*name), CallableKind::Proc)
-            })
-        {
+        if auto_main_required && !compact_main_functions_lowered(&indexed, signature_cli.as_ref()) {
             let span = root
                 .iter()
                 .copied()
@@ -9988,6 +9977,17 @@ fn compact_root_proc_main_requires_auto_call_indexed(
             DiagnosticCode::CompactIndexedDriver,
         )
     })
+}
+
+fn compact_main_functions_lowered(program: &FullProgram, cli: Option<&SignatureCliRunPlan>) -> bool {
+    let contains = |name| program.contains_function(LoweredFunctionKey::Name(name), CallableKind::Proc);
+    match cli {
+        None => contains(Name::intern("main")),
+        Some(cli) => match cli.preparation {
+            CliPreparationScope::Selected(selected) => selected.is_none_or(|index| cli.functions.get(index).copied().is_some_and(contains)),
+            CliPreparationScope::Eager => cli.functions.iter().copied().all(contains),
+        },
+    }
 }
 
 fn compact_should_skip_auto_main_stmt(

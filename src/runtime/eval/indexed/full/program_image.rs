@@ -2016,7 +2016,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG04";
+pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG05";
 const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD02";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
@@ -2090,6 +2090,8 @@ pub(in crate::runtime::eval) struct ImageRunState {
     pub(in crate::runtime::eval) error_families: Vec<Name>,
     pub(in crate::runtime::eval) signature_cli: Option<ImageSignatureCli>,
     pub(in crate::runtime::eval) byte_arguments: bool,
+    pub(in crate::runtime::eval) auto_main_required: bool,
+    pub(in crate::runtime::eval) skip_final_main: bool,
 }
 
 image_enums! {
@@ -2098,7 +2100,7 @@ image_enums! {
 
 image_structs! {
     ImageSignatureCli { commands, functions, statements, preparation }
-    ImageRunState { tag_variants, error_families, signature_cli, byte_arguments }
+    ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
 }
 
 pub(crate) type SourceDigests = Vec<(String, [u8; 32])>;
@@ -2260,7 +2262,7 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
     Ok(program)
 }
 
-const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN01";
+const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN02";
 
 pub(in crate::runtime::eval) fn encode_run_state(state: &ImageRunState) -> ImageResult<Vec<u8>> {
     let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };

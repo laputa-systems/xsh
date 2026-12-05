@@ -4,7 +4,7 @@ use super::indexed::full::program_image::{
 use super::indexed::full::{FullProgram, PreparedInvocationBindings};
 use super::{CliPreparationScope, CompactIndexedRunPlan, Evaluator, RuntimeErrorFamily, SignatureCliRunPlan};
 use crate::source::SourceMap;
-use crate::syntax::arena::ArenaProgram;
+use super::{CompactIndexedDriverStepPlan, compact_main_functions_lowered, zero_span};
 use std::sync::Arc;
 
 pub(crate) use program_image::SourceDigests;
@@ -65,6 +65,9 @@ pub(crate) struct PreparedImageBytes {
 
 impl Evaluator {
     fn image_signature_cli(&self, cli: &ImageSignatureCli) -> Option<SignatureCliRunPlan> {
+        if cli.commands.commands.len() != cli.functions.len() || cli.functions.len() != cli.statements.len() {
+            return None;
+        }
         Some(SignatureCliRunPlan {
             commands: cli.commands.clone(),
             functions: cli.functions.clone(),
@@ -107,11 +110,16 @@ impl Evaluator {
                 CliPreparationScope::Selected(selected) => ImageCliPreparation::Selected(selected),
             },
         });
-        Some(ImageRunState { tag_variants, error_families, signature_cli, byte_arguments })
+        Some(ImageRunState {
+            tag_variants, error_families, signature_cli, byte_arguments,
+            auto_main_required: plan.auto_main_required,
+            skip_final_main: plan.statements.last().is_some_and(|step| step.skip_auto_main),
+        })
     }
 
-    pub(crate) fn install_prepared_image(&mut self, arena: &ArenaProgram, image: PreparedImage) -> Option<CompactIndexedRunPlan> {
+    pub(crate) fn install_prepared_image(&mut self, image: PreparedImage) -> Option<CompactIndexedRunPlan> {
         let PreparedImage { program, state } = image;
+        let _symbols = program.symbol_owner().enter();
         let signature_cli = match &state.signature_cli {
             None => None,
             Some(cli) => {
@@ -127,12 +135,35 @@ impl Evaluator {
                 Some(plan)
             }
         };
+        if (signature_cli.is_some() || state.skip_final_main) && !state.auto_main_required
+            || state.auto_main_required && !compact_main_functions_lowered(&program, signature_cli.as_ref())
+        {
+            return None;
+        }
         if state.byte_arguments && !self.interactive {
             self.expose_byte_script_arguments().ok()?;
         }
         self.tag_variants.extend(state.tag_variants);
         self.error_families.extend(state.error_families.into_iter().map(|name| (name, RuntimeErrorFamily {})));
-        let root = arena.arena.stmt_ids(arena.statements).collect::<Vec<_>>();
-        self.finish_compact_preparation(arena, &root, program, None, false, |_| Ok(signature_cli)).ok()
+        let count = program.driver_step_count().ok()?;
+        let statements = (0..count).map(|index| {
+            Some(CompactIndexedDriverStepPlan {
+                span: program.driver_step_view(index).ok()?.source_span().ok()?,
+                skip_auto_main: state.skip_final_main && index + 1 == count,
+            })
+        }).collect::<Option<Vec<_>>>()?;
+        let script_span = statements.first().map_or_else(zero_span, |step| step.span);
+        self.indexed_program = Some(Arc::new(program));
+        self.prune_binding_values();
+        let invocation = PreparedInvocationBindings::default();
+        let compact_auto_main_args = if state.auto_main_required && signature_cli.is_none() {
+            self.compact_auto_main_args(Some(&invocation))?
+        } else {
+            Vec::new()
+        };
+        Some(CompactIndexedRunPlan {
+            statements, script_span, auto_main_required: state.auto_main_required,
+            compact_auto_main_args, compact_auto_main_invocation: Ok(invocation), signature_cli,
+        })
     }
 }

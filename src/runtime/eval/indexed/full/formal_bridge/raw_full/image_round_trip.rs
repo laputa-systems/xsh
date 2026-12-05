@@ -93,7 +93,7 @@ fn prepare_from_image(
         return Ok(None);
     }
     let mut evaluator = script_evaluator(path, args, sources, module_roots);
-    let plan = arena.symbol_owner().with_current(|| evaluator.install_prepared_image(&arena, PreparedImage { program, state }))
+    let plan = evaluator.install_prepared_image(PreparedImage { program, state })
         .map_or_else(|| malformed("the decoded program does not install over the loaded source"), Ok)?;
     drop(arena);
     Ok(Some((evaluator, plan)))
@@ -154,7 +154,7 @@ fn awk_program_image_round_trip_matches_the_checked_run() {
         assert_eq!(actual.stderr, expected.stderr);
         assert_eq!(actual.stdout, b"1\n");
         let mut legacy = image.bytes.clone();
-        legacy[..8].copy_from_slice(b"XSHIMG03");
+        legacy[..8].copy_from_slice(b"XSHIMG04");
         assert!(matches!(installed_from_image(&legacy), Err(ImageError::Malformed(_))));
         let mut truncated = image.bytes.clone();
         truncated.pop();

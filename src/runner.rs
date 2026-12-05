@@ -739,7 +739,7 @@ fn prepare_parsed_entry(
         .map(Arc::new);
     let cache_entry = cache.as_ref().and_then(|cache| cache.entry(&sources, &arena, scope).map(|entry| (cache, entry)));
     if let Some((cache, entry)) = &cache_entry
-        && let Some(prepared) = prepared_from_cache(options, &sources, &arena, entry, &module_roots, source_id, cache)
+        && let Some(prepared) = prepared_from_cache(options, &sources, entry, &module_roots, source_id, cache)
     {
         return Ok(prepared);
     }
@@ -828,7 +828,6 @@ fn prepare_parsed_entry(
 fn prepared_from_cache(
     options: &RunOptions,
     sources: &Arc<SourceMap>,
-    arena: &crate::syntax::arena::ArenaProgram,
     entry: &PreparedCacheEntry<'_>,
     module_roots: &[PathBuf],
     source_id: crate::source::SourceId,
@@ -855,7 +854,7 @@ fn prepared_from_cache(
             (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator))?
         }
     };
-    let plan = arena.symbol_owner().with_current(|| evaluator.install_prepared_image(arena, image))?;
+    let plan = evaluator.install_prepared_image(image)?;
     Some(PreparedRun {
         evaluator,
         plan,
