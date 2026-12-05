@@ -311,6 +311,23 @@ fn prepared_cache_defaults_to_the_user_cache_directory_and_turns_off_by_setting(
 }
 
 #[test]
+fn prepared_cache_never_creates_a_missing_home() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "print \"plain\"\n");
+    let home = fixture.root.path().join("missing-home");
+    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&greet)
+        .env("HOME", &home)
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove(CACHE_ENV)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run xsh");
+    assert_same_run("missing home", &xsh(&greet, &[], None), &output);
+    assert!(!home.exists(), "the prepared cache created the missing home {}", home.display());
+}
+
+#[test]
 fn prepared_cache_keys_include_import_resolution() {
     let fixture = Fixture::new();
     let failing_helper = "##! Shared.\nproc inner() -> Result[Int, Error] {\n  fail \"helper failed\"\n}\n## Value.\nexport proc value() -> Result[Int, Error] {\n  let v = inner()?\n  Ok(v)\n}\n";

@@ -39,8 +39,15 @@ impl EntryKind {
 }
 
 pub(crate) struct PreparedCache {
-    directory: PathBuf,
+    directory: CacheDirectory,
     identity: Vec<u8>,
+}
+
+/// `home` is the user's home when `path` derives from `$HOME`; the cache never creates a missing home.
+#[derive(Debug, Eq, PartialEq)]
+struct CacheDirectory {
+    path: PathBuf,
+    home: Option<PathBuf>,
 }
 
 impl PreparedCache {
@@ -93,7 +100,7 @@ impl PreparedCache {
     }
 
     fn open_directory(&self) -> Option<OwnedFd> {
-        open_private_directory(&self.directory)
+        open_private_directory(&self.directory.path)
     }
 
     fn create_directory(&self) -> Option<OwnedFd> {
@@ -107,9 +114,12 @@ fn open_private_directory(path: &Path) -> Option<OwnedFd> {
     (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0).then_some(directory)
 }
 
-fn create_private_directory(path: &Path) -> Option<OwnedFd> {
-    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
-    open_private_directory(path)
+fn create_private_directory(directory: &CacheDirectory) -> Option<OwnedFd> {
+    if directory.home.as_deref().is_some_and(|home| !home.is_dir()) {
+        return None;
+    }
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory.path);
+    open_private_directory(&directory.path)
 }
 
 fn read_private_file(directory: &OwnedFd, name: &str) -> Option<Vec<u8>> {
@@ -161,18 +171,20 @@ fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bo
     stored
 }
 
-fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<CacheDirectory> {
     if let Some(setting) = setting {
         let directory = Path::new(setting);
-        return directory.is_absolute().then(|| directory.to_path_buf());
+        return directory.is_absolute().then(|| CacheDirectory { path: directory.to_path_buf(), home: None });
     }
     let absolute = |name: &str| environment(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    let base = if cfg!(target_os = "macos") {
-        absolute("HOME")?.join("Library/Caches")
-    } else {
-        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
-    };
-    Some(base.join(CACHE_SUBDIRECTORY))
+    if !cfg!(target_os = "macos")
+        && let Some(base) = absolute("XDG_CACHE_HOME")
+    {
+        return Some(CacheDirectory { path: base.join(CACHE_SUBDIRECTORY), home: None });
+    }
+    let home = absolute("HOME")?;
+    let base = home.join(if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" });
+    Some(CacheDirectory { path: base.join(CACHE_SUBDIRECTORY), home: Some(home) })
 }
 
 fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
@@ -279,7 +291,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn runtime_identity(directory: &Path) -> Option<Vec<u8>> {
+fn runtime_identity(directory: &CacheDirectory) -> Option<Vec<u8>> {
     let mut file = File::open("/proc/self/exe").ok()?;
     if let Some(build_id) = elf_build_id(&mut file) {
         return Some([b"elf-build-id:".as_slice(), &build_id].concat());
@@ -290,7 +302,7 @@ fn runtime_identity(directory: &Path) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "linux")]
-fn memoized_executable_digest(mut file: File, directory: &Path) -> Option<[u8; 32]> {
+fn memoized_executable_digest(mut file: File, directory: &CacheDirectory) -> Option<[u8; 32]> {
     let stat = rustix::fs::fstat(&file).ok()?;
     let mut stamp = blake3::Hasher::new();
     stamp.update(b"xsh executable stamp v1\0");
@@ -306,7 +318,7 @@ fn memoized_executable_digest(mut file: File, directory: &Path) -> Option<[u8; 3
         stamp.update(&word.to_le_bytes());
     }
     let name = format!("{}{EXECUTABLE_SUFFIX}", hex(stamp.finalize().as_bytes()));
-    if let Some(directory) = open_private_directory(directory)
+    if let Some(directory) = open_private_directory(&directory.path)
         && let Some(bytes) = read_private_file(&directory, &name)
         && let Some(digest) = unseal(&bytes).and_then(|body| <[u8; 32]>::try_from(body).ok())
     {
@@ -374,7 +386,7 @@ fn elf_build_id(file: &mut File) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn runtime_identity(_directory: &Path) -> Option<Vec<u8>> {
+fn runtime_identity(_directory: &CacheDirectory) -> Option<Vec<u8>> {
     unsafe extern "C" {
         unsafe fn _dyld_get_image_header(image_index: u32) -> *const u8;
     }
@@ -431,7 +443,7 @@ fn mach_o_uuid(image: &[u8]) -> Option<[u8; 16]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE_SUBDIRECTORY, MACH_HEADER_64_BYTES, cache_directory, mach_o_uuid};
+    use super::{CACHE_SUBDIRECTORY, CacheDirectory, MACH_HEADER_64_BYTES, cache_directory, mach_o_uuid};
     use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
 
@@ -474,22 +486,23 @@ mod tests {
         let root = tempfile::tempdir().expect("create fixture directory");
         let executable = root.path().join("program");
         let cache = root.path().join("cache");
+        let directory = CacheDirectory { path: cache.clone(), home: None };
         let open = || std::fs::File::open(&executable).expect("open executable");
         let memos = || -> Vec<PathBuf> {
             std::fs::read_dir(&cache).expect("list cache").map(|entry| entry.expect("cache entry").path())
                 .filter(|path| path.extension() == Some(OsStr::new("xshexe"))).collect()
         };
         std::fs::write(&executable, b"first build").expect("write executable");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"first build").as_bytes()));
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"first build").as_bytes()));
         let [memo] = memos().try_into().expect("one memo for one executable");
         let forged = *blake3::hash(b"forged").as_bytes();
         std::fs::write(&memo, [forged.as_slice(), blake3::hash(&forged).as_bytes()].concat()).expect("forge memo");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(forged), "the memo was not consulted");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(forged), "the memo was not consulted");
         std::fs::write(&executable, b"second build!").expect("rewrite executable");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"second build!").as_bytes()));
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"second build!").as_bytes()));
         let current = memos().into_iter().find(|path| *path != memo).expect("a memo for the rewritten executable");
         std::fs::write(&current, b"damaged").expect("damage memo");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"second build!").as_bytes()));
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"second build!").as_bytes()));
     }
 
     #[test]
@@ -497,16 +510,26 @@ mod tests {
         let environment = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
         };
+        let under = |base: &str, home: Option<&str>| {
+            Some(CacheDirectory { path: PathBuf::from(base).join(CACHE_SUBDIRECTORY), home: home.map(PathBuf::from) })
+        };
         let full = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "/var/cache/user")]);
-        assert_eq!(cache_directory(Some(OsStr::new("/srv/prepared")), &full), Some(PathBuf::from("/srv/prepared")));
+        assert_eq!(
+            cache_directory(Some(OsStr::new("/srv/prepared")), &full),
+            Some(CacheDirectory { path: PathBuf::from("/srv/prepared"), home: None }),
+        );
         for disabled in ["off", "", "relative/dir"] {
             assert_eq!(cache_directory(Some(OsStr::new(disabled)), &full), None, "{disabled:?}");
         }
-        let expected = if cfg!(target_os = "macos") { "/home/user/Library/Caches" } else { "/var/cache/user" };
-        assert_eq!(cache_directory(None, &full), Some(PathBuf::from(expected).join(CACHE_SUBDIRECTORY)));
+        let expected = if cfg!(target_os = "macos") {
+            under("/home/user/Library/Caches", Some("/home/user"))
+        } else {
+            under("/var/cache/user", None)
+        };
+        assert_eq!(cache_directory(None, &full), expected);
         let relative_xdg = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "cache")]);
-        let expected = if cfg!(target_os = "macos") { "/home/user/Library/Caches" } else { "/home/user/.cache" };
-        assert_eq!(cache_directory(None, &relative_xdg), Some(PathBuf::from(expected).join(CACHE_SUBDIRECTORY)));
+        let base = if cfg!(target_os = "macos") { "/home/user/Library/Caches" } else { "/home/user/.cache" };
+        assert_eq!(cache_directory(None, &relative_xdg), under(base, Some("/home/user")));
         assert_eq!(cache_directory(None, environment(&[("HOME", "relative")])), None);
         assert_eq!(cache_directory(None, environment(&[])), None);
     }
