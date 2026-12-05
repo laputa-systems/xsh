@@ -6,7 +6,7 @@ Oracle fixtures copy the build, archive comparison and service checks from Laput
 
 | Family | Workloads | Weak oracles | Held out | Gaps |
 | --- | ---: | ---: | ---: | ---: |
-| preparation and checking | 3 | 1 | 0 | 2 |
+| preparation and checking | 4 | 1 | 0 | 2 |
 | text and filesystem processing | 6 | 0 | 2 | 1 |
 | structured data | 2 | 0 | 1 | 1 |
 | build orchestration | 2 | 1 | 1 | 2 |
@@ -20,6 +20,7 @@ Oracle fixtures copy the build, archive comparison and service checks from Laput
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | preparation and checking | frontend-inference (dev/performance/inference_workloads.py:334) | XSH checker and imported modules; representative of checking core and Laputa pm | 52 generated annotated and reduced cases, 64–512 units, chains, records, diamonds and generics | inference_measurement.validate_output checks status, exact stdout, stderr and effects; depth 512 expects a semantic rejection | strong | correctness and diagnostic; no accepted current timing | no |
 | preparation and checking | profile-portfolio (dev/performance/profile_bench.py:67) | ordinary and profiled execution across the frozen workload registry | startup, streaming, core commands, package fixtures and optional Laputa entry points | exact output, status, stderr and effects plus complete profile and attribution validation | strong | diagnostic; five paired samples and first pair | no |
+| preparation and checking | prepared-closure-{static,dynamic} (dev/performance/closure_rows.py:29) | short commands over a 40-module import closure and 64 module.load plugins under the prepared-entry cache | generated 8-leaf, 16-intermediate, 16-command diamond closure at 24 helpers per module; cache off, empty miss, primed hit, value-edited leaf and comment-edited leaf | closure_fixture computes the exact record (and every plugin record plus the aggregate) from the seeded specification; each sample also proves its cache state from the cache directory before and after the run | strong | diagnostic; raw paired samples with user instructions, CPU, single-process peak RSS and cache size | no |
 | preparation and checking | tooling-check (dev/performance/qualified_bench.py:28) | xsht check on core/lib/search.xsh, dhcp_frame.xsh and text_input.xsh | fixed three-file corpus; sequential | tooling_complete requires zero status, empty stdout and a check summary for each file; it does not compare semantic facts | weak | performance benchmark | no |
 | text and filesystem processing | compression-gzip-zstd (dev/performance/compression/shootout.py:1) | file publication and stream compression of package data | tiny recipe, mixed logs, Mesa tar and held-out source package and packed Mesa archive | independent decode, exact plaintext and frame checks, cross-product decode of identical streams, file mode and timestamp checks | strong | comparative performance benchmark with first and warm operation samples | yes |
 | text and filesystem processing | core-wc-{small,medium,large} (dev/performance/core_cases.py:72) | core/wc.xsh line counting | 64 KiB, 1 MiB, 16 MiB; repeated text, NUL and invalid UTF-8 | equivalent checks exact line count and path, zero status, no stderr, timeout or working-directory effects | strong | correctness and diagnostic; native and Python comparators via core_bench --comparators | no |

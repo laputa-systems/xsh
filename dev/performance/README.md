@@ -334,3 +334,63 @@ if the verification binaries are elsewhere.
 
 Retained bytes are structural estimates, not allocator traffic or RSS. The
 runner exits successfully only after all comparisons produce verdicts.
+
+## Prepared-cache closure rows
+
+`closure_rows.py` measures a short command over a generated import closure
+under each prepared-cache state. `closure_fixture.py` writes eight leaves,
+sixteen intermediates importing two leaves each, sixteen commands importing two
+intermediates each, a static entry that runs one command and prints one JSON
+record, and a dynamic entry that loads 64 plugins with `module.load`. Each
+plugin imports one command, so all of them share the static closure. The
+dynamic entry prints one record per plugin and an aggregate. The oracle
+evaluates the seeded arithmetic in Python; it never reads XSH output.
+
+Each module has 24 helper functions, about 6 KB of source, so preparation is
+about 98% of a cache-off run. Every sample must match the oracle exactly, with
+status 0 and empty stderr.
+
+Run, from the XSH checkout:
+
+```sh
+python3 -B -m dev.performance.closure_rows \
+  --baseline PATH/xsh@REVISION [--candidate PATH/xsh@REVISION] \
+  --profile verification --target x86_64-unknown-linux-musl \
+  --repeats 6 --json closure.json
+```
+
+| Row | Policy at the launch | Setup outside timing | Required cache observation |
+|---|---|---|---|
+| `off` | `XSH_PREPARED_CACHE=off` | none | no cache directory; default location untouched |
+| `miss` | new private absolute directory per sample | empty directory | a new prepared entry |
+| `hit` | primed absolute directory per arm and variant | one priming run that stored an entry | every entry unchanged (name, inode, size, mtime) |
+| `edited` | new absolute directory per sample | prime, then change one leaf's value and revision | a new entry, old entries kept; output follows the edit |
+| `comment` | new absolute directory per sample | prime, then append a comment to the same leaf | a new entry; output unchanged |
+
+Every launch sets `XDG_CACHE_HOME` to an empty private directory and drops
+inherited `XSH_PREPARED_CACHE` and `XSH_MODULE_PATH`. A sample is rejected
+when anything appears under that default location, or when the cache
+directory before and after the run contradicts its row: a `hit` that stored,
+a `miss` that found an entry, a run that stored nothing, a lost entry or a
+leftover temporary file. Until the runtime reports its own cache result
+(XSH-238), the directory is the only evidence. A miss whose store failed looks
+like a hit on an unchanged directory; the `hit` row rules this out only by
+requiring the primed entry. `effective_state` is where the runtime receipt
+joins the directory observation; the receipt must agree with it.
+
+With `--candidate`, each sample pair runs both executables back to back.
+Their order alternates per row and round, and the run needs an even
+`--repeats` so each executable goes first equally often. The JSON keeps every sample:
+pair, order, arm, wall and CPU time, peak RSS, user instructions, the observed,
+receipt and effective cache state, entry counts and cache bytes after the run,
+the executable's SHA-256, revision, and host load averages. It also records
+profile, target and `perf-gate-ready` before and after the run. Executables
+are hashed before and after the window. CPU is the child's user and system
+time. RSS is `ru_maxrss` of the single XSH process. User instructions come from a
+kernel counter opened before the launch and enabled at `exec`. It counts the
+child and its threads, matches `perf stat -e instructions:u`, and is `null`
+when the kernel refuses it.
+
+When the executable has no ELF build ID, a `miss` in a new directory also
+hashes the whole executable once and stores the digest beside the entry; the
+`edited` and `comment` rows reuse that digest from their priming run.
