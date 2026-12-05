@@ -11,6 +11,14 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-226 · P2 · An error pulled from a stream aborts the script instead of returning Err
+
+- **Area:** Runtime, error handling
+- **Where:** stream pulls through `|> collect()` and `for item in stream` inside a proc whose declared result is `Result[_, Error]`; observed with `archive.list`
+- **Problem:** `docs/SPEC.md` says the enclosing result contract admits errors from pulling a stream, so a pull failure should leave the proc as `Err`. Instead it is fatal. In `proc count(location: Path) -> Result[Int, Error] { let entries = archive.list(location.read_bytes()?, .Tar, compression: .Auto)? |> collect(); Ok(entries.len()) }`, a truncated `.tar.xz` ("Truncated: premature eof"), a flipped xz byte ("Corrupt: lzma data error") or random bytes (tar header checksum) end the whole script with exit 3; the caller's `match count(...)` never sees `Err`. The `for entry in archive.list(...)? { ... }` form behaves the same. `archive.list` itself returns `Ok`; the failure surfaces on the first pull. Reproduced with the `e1b2e08b6` release build on macOS arm64. Found while porting usr sync's Player installer (2026-12-04): a corrupt archive whose pinned checksum still matches kills the sync run instead of failing that one task.
+- **Recommendation:** Route errors raised while pulling a stream through the same propagation as `?` at the pull site, so they return from the enclosing `Result` proc (and stay fatal only where the contract has no error boundary). Add regression tests for `collect()` and `for` over a failing `archive.list` stream inside a `Result` proc, asserting the caller receives `Err` with the archive error kind.
+- **Effort:** M
+
 ### XSH-225 · P2 · Appending to a list variable copies the whole list
 
 - **Area:** Runtime, performance
