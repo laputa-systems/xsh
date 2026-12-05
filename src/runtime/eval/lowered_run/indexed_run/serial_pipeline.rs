@@ -1194,11 +1194,11 @@ impl IndexedMaterializedStage {
                     fold.scalar_burst = SCALAR_BURST;
                 }
                 if fold.scalar_burst > 0
-                    && let Some(accumulator) = fold.accumulator.as_ref()
-                    && let Some(result) = scalar.eval(&[accumulator, &item])
+                    && let Some(LoweredValue::Int(accumulator)) = fold.accumulator.as_ref()
+                    && let LoweredValue::Int(item) = &item
                 {
                     fold.scalar_burst -= 1;
-                    fold.accumulator = Some(result.into_value());
+                    fold.accumulator = Some(scalar.eval(&[*accumulator, *item])?.into_value());
                     continue;
                 }
             }
@@ -2293,22 +2293,33 @@ impl IndexedSerialPipeline {
                 if self.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
                     self.scalar_burst = SCALAR_BURST;
                 }
-                if self.scalar_burst > 0 {
-                    match (stage.tag, scalar.eval(&[&value])) {
-                        (FullStageTag::Map, Some(result)) => {
-                            self.scalar_burst -= 1;
-                            self.pending.push((stage_index + 1, result.into_value()));
-                            continue;
+                if self.scalar_burst > 0 && let LoweredValue::Int(item) = &value {
+                    let result = match scalar.eval(&[*item]) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            if stage.tag == FullStageTag::Map {
+                                let (slot, _) = stage.callback.expect("scalar map has a callback");
+                                self.awaiting = Some(SerialAwait {
+                                    stage_index,
+                                    slot,
+                                    item: value,
+                                    phase: SerialAwaitPhase::Expr(SerialExprKind::Map { flat: false }),
+                                });
+                            }
+                            return Err(error);
                         }
-                        (FullStageTag::Where, Some(IndexedScalarResult::Bool(keep))) => {
-                            self.scalar_burst -= 1;
+                    };
+                    self.scalar_burst -= 1;
+                    match (stage.tag, result) {
+                        (FullStageTag::Map, result) => self.pending.push((stage_index + 1, result.into_value())),
+                        (FullStageTag::Where, IndexedScalarResult::Bool(keep)) => {
                             if keep {
                                 self.pending.push((stage_index + 1, value));
                             }
-                            continue;
                         }
-                        _ => {}
+                        _ => unreachable!("prepared scalar stage"),
                     }
+                    continue;
                 }
             }
             match &mut stage.state {
@@ -2846,6 +2857,7 @@ fn decode_serial_stages(
                 .map(Arc::new);
                 if where_predicate.is_none() && !coverage {
                     scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span)?
+                        .filter(IndexedScalarExpr::returns_bool)
                         .map(Arc::new);
                 }
                 if where_predicate.is_none() {

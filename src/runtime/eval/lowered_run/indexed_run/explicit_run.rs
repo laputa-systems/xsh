@@ -12,6 +12,7 @@ use super::serial_pipeline::{
     indexed_for_pipeline_input, indexed_value_pipeline_input, indexed_work_list_input,
     par_map_jobs,
 };
+use super::operands::single_value_block_tail;
 use super::work_list::{CallbackFlow, WorkList, WorkListStep};
 use super::super::LoweredRetryDelays;
 use super::driver::SlotAssignment;
@@ -4426,6 +4427,44 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let execution = &self.calls[index].execution;
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         match tag {
+            FullTag::ExprRecord | FullTag::ExprIf | FullTag::ExprValueBlock => {
+                if !self.scalar_fast_path_ready() {
+                    return Ok(false);
+                }
+                let view = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?;
+                match view {
+                    ExprView::Record(entries) => {
+                        for entry in entries {
+                            let RecordEntryView::Field(_, value) = entry.map_err(|error| indexed_error(error, span))? else {
+                                return Ok(false);
+                            };
+                            if !self.can_eval_inline_expr(index, value.raw(), span, depth - 1)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    ExprView::IfExpr { branches, else_value, span: if_span } => {
+                        for branch in branches {
+                            let (condition, value) = branch.map_err(|error| indexed_error(error, if_span))?;
+                            if !self.can_eval_inline_expr(index, condition.raw(), if_span, depth - 1)?
+                                || !self.can_eval_inline_expr(index, value.raw(), if_span, depth - 1)?
+                            {
+                                return Ok(false);
+                            }
+                        }
+                        self.can_eval_inline_expr(index, else_value.raw(), if_span, depth - 1)
+                    }
+                    ExprView::ValueBlock { body, span: block_span } => {
+                        let Some(value) = single_value_block_tail(execution, body, block_span)? else {
+                            return Ok(false);
+                        };
+                        self.can_eval_inline_expr(index, value, block_span, depth - 1)
+                    }
+                    _ => unreachable!("checked composite expression tag"),
+                }
+            }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
                     ExprView::decode(execution, tag, payload)
@@ -4592,6 +4631,46 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         match tag {
+            FullTag::ExprRecord | FullTag::ExprIf | FullTag::ExprValueBlock => {
+                let view = ExprView::decode(&execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?;
+                match view {
+                    ExprView::Record(entries) => {
+                        let mut fields = Vec::with_capacity(entries.len());
+                        for entry in entries {
+                            let RecordEntryView::Field(name, value) = entry.map_err(|error| indexed_error(error, span))? else {
+                                unreachable!("checked inline record field");
+                            };
+                            match self.eval_inline_child(index, value.raw(), span, depth - 1)? {
+                                InlineOperand::Value(value) => fields.push((name, value)),
+                                InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                                InlineOperand::Pending => unreachable!("checked inline record field"),
+                            }
+                        }
+                        Ok(InlineOperand::Value(finish_record_entries(fields)))
+                    }
+                    ExprView::IfExpr { branches, else_value, span: if_span } => {
+                        for branch in branches {
+                            let (condition, value) = branch.map_err(|error| indexed_error(error, if_span))?;
+                            let condition = match self.eval_inline_child(index, condition.raw(), if_span, depth - 1)? {
+                                InlineOperand::Value(value) => value,
+                                InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                                InlineOperand::Pending => unreachable!("checked inline condition"),
+                            };
+                            if lowered_condition_bool(condition, if_span)? {
+                                return self.eval_inline_child(index, value.raw(), if_span, depth - 1);
+                            }
+                        }
+                        self.eval_inline_child(index, else_value.raw(), if_span, depth - 1)
+                    }
+                    ExprView::ValueBlock { body, span: block_span } => {
+                        let value = single_value_block_tail(&execution, body, block_span)?
+                            .expect("checked inline value block");
+                        self.eval_inline_child(index, value, block_span, depth - 1)
+                    }
+                    _ => unreachable!("checked composite expression tag"),
+                }
+            }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
                     ExprView::decode(&execution, tag, payload)
@@ -4650,7 +4729,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span, depth - 1)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
-                    InlineOperand::Pending => return Ok(InlineOperand::Pending),
+                    InlineOperand::Pending => unreachable!("checked inline string receiver"),
                 };
                 let len = crate::runtime::eval::lowered_ops::lowered_str_byte_len_value(&receiver_val, value_span)?;
                 Ok(InlineOperand::Value(LoweredValue::Int(len)))
@@ -5963,12 +6042,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::LetBool { slot, value } => {
-                if self.scalar_fast_path_ready()
-                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
-                {
-                    self.calls[index].slots[slot] = evaluated;
-                    self.declare_slot(index, slot);
-                    return Ok(());
+                if self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, value.raw(), span, 6)? {
+                        InlineOperand::Value(evaluated) => {
+                            self.calls[index].slots[slot] = evaluated;
+                            self.declare_slot(index, slot);
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.push_expr(index, value.raw(), span, FrameContinuation::Store(slot));
                 Ok(())
@@ -5986,37 +6069,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 {
                     let value_raw = value.raw();
                     let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
-                    if vtag == FullTag::ExprDirectPureCall
-                        && !execution.program().has_scheme_callable_values()
-                        && let Some(plan) = execution.scalar_call(value_raw)
-                        && let Some(evaluated) = self.try_eval_scalar_call_direct(index, &execution, plan)?
-                    {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                        return Ok(());
-                    }
-                    if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
-                        && !execution.program().has_scheme_callable_values()
-                        && let Some(site) = execution.fast_callable_site(value_raw)
-                        && let Some(evaluated) = self.try_eval_fast_callable_site(index, &execution, site)
-                    {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                        return Ok(());
-                    }
                     if op == AssignOp::Set
                         && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, &execution, value_raw, slot, value_span)?
                     {
                         let left = self.calls[index].slots[slot].clone();
-                        if let Some(addend) = self.try_eval_fast_expr(index, right, sum_span, 6)? {
-                            let mut prefix = None;
-                            let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
-                            let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
-                            self.check_context_assignment(index, slot, &sum, value_span)?;
-                            let assignment = match prefix {
-                                Some(prefix) => self.finish_list_append(index, slot, prefix, sum),
-                                None => SlotAssignment::Pending(sum),
-                            };
-                            self.store_assignment(index, slot, assignment, value_span)?;
-                            return Ok(());
+                        match self.try_eval_fast_expr(index, right, sum_span, 6)? {
+                            InlineOperand::Value(addend) => {
+                                let mut prefix = None;
+                                let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
+                                let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
+                                self.check_context_assignment(index, slot, &sum, value_span)?;
+                                let assignment = match prefix {
+                                    Some(prefix) => self.finish_list_append(index, slot, prefix, sum),
+                                    None => SlotAssignment::Pending(sum),
+                                };
+                                self.store_assignment(index, slot, assignment, value_span)?;
+                                return Ok(());
+                            }
+                            InlineOperand::Escaped => return Ok(()),
+                            InlineOperand::Pending => {}
                         }
                     }
                     if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
@@ -6025,9 +6096,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         } else {
                             indexed_assignment_operand(&execution, value_raw, op, value_span)?
                         };
-                        if let Some(evaluated) = self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
-                            self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
-                            return Ok(());
+                        match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
+                            InlineOperand::Value(evaluated) => {
+                                self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
+                                return Ok(());
+                            }
+                            InlineOperand::Escaped => return Ok(()),
+                            InlineOperand::Pending => {}
                         }
                     }
                 }
@@ -6128,12 +6203,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
-                if !transfers_resource
-                    && self.scalar_fast_path_ready()
-                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), value_span, 6)?
-                {
-                    self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                    return Ok(());
+                if !transfers_resource && self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
+                        InlineOperand::Value(evaluated) => {
+                            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.push_expr(
                     index,
@@ -6152,12 +6230,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::AssignBool { slot, value } => {
-                if !transfers_resource
-                    && self.scalar_fast_path_ready()
-                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
-                {
-                    self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
-                    return Ok(());
+                if !transfers_resource && self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, value.raw(), span, 6)? {
+                        InlineOperand::Value(evaluated) => {
+                            self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.push_expr(
                     index,
@@ -6588,15 +6669,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 return Ok(());
             };
-            if fast
-                && let Some(cond_val) = self.try_eval_fast_expr(index, condition, span, 6)?
-            {
-                if lowered_condition_bool(cond_val, span)? {
-                    self.push_statement_block(index, body, span)?;
-                    return Ok(());
+            if fast {
+                match self.try_eval_fast_expr(index, condition, span, 6)? {
+                    InlineOperand::Value(cond_val) => {
+                        if lowered_condition_bool(cond_val, span)? {
+                            self.push_statement_block(index, body, span)?;
+                            return Ok(());
+                        }
+                        position = next_position;
+                        continue;
+                    }
+                    InlineOperand::Escaped => return Ok(()),
+                    InlineOperand::Pending => {}
                 }
-                position = next_position;
-                continue;
             }
             self.push_expr(
                 index,
@@ -7134,10 +7219,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if tag == FullTag::ExprTry {
             return self.try_eval_inline_try(index, instruction, span, 6);
         }
-        Ok(match self.try_eval_fast_expr(index, instruction, span, 6)? {
-            Some(value) => InlineOperand::Value(value),
-            None => InlineOperand::Pending,
-        })
+        self.try_eval_fast_expr(index, instruction, span, 6)
     }
 
     fn try_eval_inline_try(
@@ -7181,56 +7263,33 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
-    #[inline(never)]
-    fn profile_speculation<T>(&mut self, attempt: impl FnOnce(&mut Self) -> T, kept: impl FnOnce(&T) -> bool) -> T {
-        if let Some(profile) = self.evaluator.profile.as_deref_mut() {
-            profile.speculate();
-        }
-        let result = attempt(self);
-        if let Some(profile) = self.evaluator.profile.as_deref_mut() {
-            profile.settle(kept(&result));
-        }
-        result
-    }
-
     fn try_eval_fast_expr(
         &mut self,
         index: usize,
         instruction: u32,
         span: Span,
         depth: u8,
-    ) -> Result<Option<LoweredValue>, RuntimeError> {
-        if self.evaluator.profile.as_deref().is_some_and(|profile| !profile.speculating()) {
-            return self.profile_speculation(
-                |frames| frames.try_eval_fast_expr(index, instruction, span, depth),
-                |result| !matches!(result, Ok(None)),
-            );
-        }
-        if depth == 0 {
-            return Ok(None);
-        }
+    ) -> Result<InlineOperand, RuntimeError> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
-        if matches!(tag, FullTag::ExprValueBlock | FullTag::ExprIf | FullTag::ExprRecord)
-            && execution.fast_expr_cannot_complete(instruction)
-        {
-            return Ok(None);
-        }
         if tag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
             && let Some(plan) = execution.scalar_call(instruction)
         {
-            return self.try_eval_scalar_call_direct(index, &execution, plan);
+            return Ok(match self.try_eval_scalar_call_direct(index, &execution, plan)? {
+                Some(value) => InlineOperand::Value(value),
+                None => InlineOperand::Pending,
+            });
         }
         if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
             && let Some(site) = execution.fast_callable_site(instruction)
             && let Some(value) = self.try_eval_fast_callable_site(index, &execution, site)
         {
-            return Ok(Some(value));
+            return Ok(InlineOperand::Value(value));
         }
         if !self.expr_wrappers(index, instruction, span)?.is_empty() {
-            return Ok(None);
+            return Ok(InlineOperand::Pending);
         }
         if tag.is_eager_atom() {
             let call = &mut self.calls[index];
@@ -7246,140 +7305,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } else {
                 value
             };
-            return Ok(Some(value));
+            return Ok(InlineOperand::Value(value));
         }
         if self.expr_in_place(index, instruction) {
-            let flow = {
-                let call = &mut self.calls[index];
-                self.evaluator.eval_indexed_expr(
-                    &call.execution,
-                    instruction,
-                    &mut call.slots,
-                    span,
-                )?
-            };
-            return match flow {
-                ControlFlow::Continue(value) => Ok(Some(value)),
-                ControlFlow::Break(value) => {
-                    self.complete_expression_escape(index, value)?;
-                    Ok(None)
-                }
-            };
+            return self.eval_inline_nested(index, instruction, span);
         }
         match tag {
-            FullTag::ExprDirectPureCall => {
-                if let Some(plan) = execution.scalar_call(instruction) {
-                    return self.try_eval_scalar_call_direct(index, &execution, plan);
-                }
-                Ok(None)
-            }
-            FullTag::ExprTypedCall | FullTag::ExprDynamicCall => {
-                if execution.program().has_invocation(instruction) || execution.program().has_application_call(instruction) {
-                    return Ok(None);
-                }
-                let view = ExprView::decode(&execution, tag, payload)
-                    .map_err(|error| indexed_error(error, span))?;
-                let (callee_expr, typed_kind, args, value_span) = match view {
-                    ExprView::DynamicCall { callee, args, span } => (callee.raw(), None, args, span),
-                    ExprView::TypedCall { callee, kind, args, span, .. } => (callee.raw(), Some(kind), args, span),
-                    _ => return Ok(None),
-                };
-                if typed_kind.is_some_and(|kind| kind != CallableKind::Pure) || args.len() > 8 {
-                    return Ok(None);
-                }
-                let Some(callee_val) = self.try_eval_fast_expr(index, callee_expr, value_span, depth - 1)? else {
-                    return Ok(None);
-                };
-                let LoweredValue::Callable(callable) = callee_val else {
-                    return Ok(None);
-                };
-                let mut arg_values = smallvec::SmallVec::<[LoweredValue; 4]>::with_capacity(args.len());
-                for arg in args {
-                    let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                    let CallArgView::Single(arg_expr) = arg else { return Ok(None); };
-                    let Some(val) = self.try_eval_fast_expr(index, arg_expr.raw(), value_span, depth - 1)? else {
-                        return Ok(None);
-                    };
-                    arg_values.push(val);
-                }
-                self.try_eval_callable_scalar_direct(index, &callable, &arg_values, value_span)
-            }
-            FullTag::ExprValueBlock => {
-                let ExprView::ValueBlock { mut body, span: block_span } =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(None);
-                };
-                if body.len() != 1 {
-                    return Ok(None);
-                }
-                let stmt = body
-                    .next()
-                    .transpose()
-                    .map_err(|error| indexed_error(error, block_span))?
-                    .map(|id| id.raw());
-                let Some(stmt) = stmt else { return Ok(None); };
-                if execution.transfers_resource(stmt) {
-                    return Ok(None);
-                }
-                let (stag, spayload) = indexed_value(execution.instruction_id(stmt), block_span)?;
-                let StmtView::Value { value } = StmtView::decode(&execution, stag, spayload)
-                    .map_err(|error| indexed_error(error, block_span))?
-                else {
-                    return Ok(None);
-                };
-                self.try_eval_fast_expr(index, value.raw(), block_span, depth - 1)
-            }
-            FullTag::ExprIf => {
-                let ExprView::IfExpr { branches, else_value, span: if_span } =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(None);
-                };
-                for branch in branches {
-                    let (cond, then_val) = branch.map_err(|error| indexed_error(error, if_span))?;
-                    let Some(cond_val) = self.try_eval_fast_expr(index, cond.raw(), if_span, depth - 1)? else {
-                        return Ok(None);
-                    };
-                    if lowered_condition_bool(cond_val, if_span)? {
-                        return self.try_eval_fast_expr(index, then_val.raw(), if_span, depth - 1);
-                    }
-                }
-                self.try_eval_fast_expr(index, else_value.raw(), if_span, depth - 1)
-            }
-            FullTag::ExprRecord => {
-                let ExprView::Record(entries) =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(None);
-                };
-                let mut fields = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    let entry = entry.map_err(|error| indexed_error(error, span))?;
-                    let super::RecordEntryView::Field(name, value_expr) = entry else {
-                        return Ok(None);
-                    };
-                    let Some(val) = self.try_eval_fast_expr(index, value_expr.raw(), span, depth - 1)? else {
-                        return Ok(None);
-                    };
-                    fields.push((name, val));
-                }
-                Ok(Some(finish_record_entries(fields)))
-            }
-            FullTag::ExprBinary
+            FullTag::ExprDirectPureCall
+            | FullTag::ExprValueBlock
+            | FullTag::ExprIf
+            | FullTag::ExprRecord
+            | FullTag::ExprBinary
             | FullTag::ExprMethod
             | FullTag::ExprStrByteLen
             | FullTag::ExprIndex
-            | FullTag::ExprResultFallback => {
-                match self.eval_inline_expr(index, instruction, span, depth)? {
-                    InlineOperand::Value(v) => Ok(Some(v)),
-                    InlineOperand::Pending | InlineOperand::Escaped => Ok(None),
-                }
-            }
-            _ => Ok(None),
+            | FullTag::ExprResultFallback => self.eval_inline_expr(index, instruction, span, depth),
+            _ => Ok(InlineOperand::Pending),
         }
     }
 
@@ -7429,14 +7370,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
         });
         let value = match result {
-            Ok(Some(value)) => value,
-            Ok(None) => {
-                let _ = self.evaluator.exit_owned_host_scope(scope_id);
-                self.observe_call_return(plan.function, CallableKind::Pure, span);
-                drop(namespace);
-                self.evaluator.prune_binding_values();
-                return Ok(Some(next));
-            }
+            Ok(value) => value,
             Err(error) => {
                 // Hand the active logical call to the normal unwinder without
                 // repeating argument evaluation or the callee checkpoint.
@@ -7757,11 +7691,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("if-expression tag has an if-expression view")
                 };
-                if self.scalar_fast_path_ready()
-                    && let Some(value) = self.try_eval_fast_expr(index, instruction, value_span, 6)?
-                {
-                    self.push_value(index, FrameValue::Value(value), next);
-                    return Ok(());
+                if self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, instruction, value_span, 6)? {
+                        InlineOperand::Value(value) => {
+                            self.push_value(index, FrameValue::Value(value), next);
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.start_if_expr(
                     index,
@@ -7929,11 +7867,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
             ExprViewKind::Record => {
-                if self.scalar_fast_path_ready()
-                    && let Some(value) = self.try_eval_fast_expr(index, instruction, span, 6)?
-                {
-                    self.push_value(index, FrameValue::Value(value), next);
-                    return Ok(());
+                if self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, instruction, span, 6)? {
+                        InlineOperand::Value(value) => {
+                            self.push_value(index, FrameValue::Value(value), next);
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 let mut entries = indexed_record_literal_view(
                     execution,

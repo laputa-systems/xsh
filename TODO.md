@@ -59,14 +59,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Reduce to a verifier unit test with a hand-built program, then make the positional and export checks apply the rule the named-argument check applies. Take it with the decode hardening of XSH-243 and XSH-244.
 - **Effort:** S
 
-### XSH-255 · P1 · A record literal can run an effectful method twice when a later field leaves the fast route
-
-- **Area:** Runtime, evaluator, correctness
-- **Where:** the speculative record evaluation in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`try_eval_fast_expr` and the record attempt that restarts on `None`); queue mutation in `indexed_run/work_list.rs`
-- **Problem:** `let q = [1].to_queue()` then `let r = {a: q.push(2), b: [n for n in [1]]}` leaves three items in the queue. The fast record evaluator runs `a` (the push happens), meets a field it cannot evaluate, discards the partial record and restarts at `a` on the frame route. With `XSH_INTERNAL_TEST_FORCE_FRAMES=1` the queue holds two items; without the comprehension it holds two. Reproduced 2026-12-05 on `bcd270924` and on the in-place methods branch; two such records in one script double each push. A user `proc` in the field is not repeated and `FsRoot.mkdir` is not, so the exposure is effectful methods dispatched natively on the fast route. Reproducers: `.work/evidence/replay/`. Found by the second review of the live-context repair.
-- **Recommendation:** No route may abandon an evaluation after it has run an effect. Decide before evaluating anything whether the whole expression can complete on the fast route (a verified fact, or a walk that performs no effect), or hand the partial result to the frame continuation instead of restarting. Audit every "try fast, return `None`, restart" site for the same shape: records, lists, call arguments, conditionals, interpolation, value blocks. Add a differential test that runs effect-counting programs with and without forced frames.
-- **Effort:** S
-
 ### XSH-254 · P3 · Reading a list-valued record field copies the list, and a record spread deep-copies nested lists
 
 - **Area:** Runtime, value representation, performance

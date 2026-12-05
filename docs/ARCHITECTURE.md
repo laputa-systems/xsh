@@ -140,6 +140,16 @@ IDs, and references, then derives the marks used by the in-place evaluator.
 Other instructions use the explicit frame scheduler. Runtime decoders rely on
 the verified representation.
 
+A route that declines an expression must do so before dispatching observable
+work or consuming a value. In-place execution uses verification marks. Inline
+records, conditionals and value blocks check eligibility before evaluating
+their children. An inline operand that exits the expression carries that
+outcome to its caller. The frame scheduler retains completed operands and
+resumes at the next child. Dynamic calls retain the callee and evaluated
+arguments when a scalar body is unavailable. Serial scalar stages hold the
+current item through route selection and deliver arithmetic errors without
+reevaluating the stage.
+
 Driver lowering selects immutable input bindings from resolved reads before
 reserving slots. Each step allocates a dense frame for those inputs and its
 locals; unused known bindings allocate no slot or type-fact row. Every mutable
