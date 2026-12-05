@@ -574,7 +574,7 @@ enum MethodExecution {
 impl MethodSig {
     fn can_evaluate_in_place(&self) -> bool {
         self.execution == MethodExecution::Value && self.sig.binding == ImplBinding::Native
-            && !self.sig.params.iter().any(|param| matches!(param.ty, Type::Pure | Type::Proc | Type::Command))
+            && !self.sig.params.iter().any(|param| param.ty.contains_callable())
     }
 }
 
@@ -906,8 +906,21 @@ mod tests {
             assert!(!registry.named_method_can_evaluate_in_place(name), "{name}");
         }
         let mut method = method_overloads(registry, super::MethodReceiver::List, "len").unwrap()[0].clone();
-        method.sig.params.push(super::param("callback", Type::Pure));
-        assert!(!method.can_evaluate_in_place());
+        for ty in [
+            Type::Pure, Type::Proc, Type::Command,
+            Type::Optional(Box::new(Type::Pure)), Type::List(Box::new(Type::Proc)),
+            Type::Map(Box::new(Type::Command), Box::new(Type::Int)),
+            Type::Map(Box::new(Type::Int), Box::new(Type::Proc)),
+            Type::Result(Box::new(Type::Int), Box::new(Type::Command)),
+            Type::Result(Box::new(Type::Proc), Box::new(Type::Int)),
+            Type::Stream(Box::new(Type::Pure)), Type::NonEmpty(Box::new(Type::Command)),
+            Type::Set(Box::new(Type::Pure)), Type::Union(vec![Type::Int, Type::Proc]),
+            Type::Record([("callback".into(), Type::Optional(Box::new(Type::Proc)))].into()),
+            Type::Module([("callback".into(), Type::Pure)].into()),
+        ] {
+            method.sig.params = vec![super::param("callback", ty.clone())];
+            assert!(!method.can_evaluate_in_place(), "{ty:?}");
+        }
     }
 
     #[test]
