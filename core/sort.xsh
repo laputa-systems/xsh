@@ -2044,6 +2044,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
   var output = []
   var output_bytes = 0
   var previous: SortRecord? = null
+  var previous_order = null
   var prepared = opts
   loop {
     if general_numeric {
@@ -2070,7 +2071,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
     if let index = selected {
       let line = readers[index].current ?? sort_record(b"")
       let duplicate = if opts.unique {
-        if let prior = previous { same_sort_record_key(prior, line, prepared, plan) } else { false }
+        if let prior = previous_order { prior == (readers[index].current_order ?? "") } else { false }
       } else { false }
       if ! duplicate {
         output += [line.bytes, line_ending]
@@ -2082,6 +2083,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
         }
       }
       previous = line
+      if opts.unique { previous_order = readers[index].current_order }
       match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
         Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, prepared, plan) }
         Err(failure) => {
@@ -2407,6 +2409,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
   var output = []
   var output_bytes = 0
   var previous: SortRecord? = null
+  var previous_order = null
   var prepared = opts
   loop {
     if general_numeric {
@@ -2433,7 +2436,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
     if let index = selected {
       let line = readers[index].current ?? sort_record(b"")
       let duplicate = if deduplicate {
-        if let prior = previous { same_sort_record_key(prior, line, prepared, plan) } else { false }
+        if let prior = previous_order { prior == (readers[index].current_order ?? "") } else { false }
       } else { false }
       if ! duplicate {
         output += [line.bytes, line_ending]
@@ -2446,6 +2449,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
         }
       }
       previous = line
+      if deduplicate { previous_order = readers[index].current_order }
       match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
         Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, prepared, plan) }
         Err(failure) => {
@@ -3067,11 +3071,10 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     if input_lines.len() > 1 {
       var previous_order = sort_record_order(input_lines[0], opts, plan)
       for index in range(1, input_lines.len()) {
-        let previous = input_lines[index - 1]
         let current = input_lines[index]
         let current_order = sort_record_order(current, opts, plan)
         let unordered = previous_order > current_order
-        let duplicate = opts.unique and same_sort_record_key(previous, current, opts, plan)
+        let duplicate = opts.unique and previous_order == current_order
 
         if unordered or duplicate {
           if ! silent_check {

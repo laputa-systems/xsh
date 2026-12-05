@@ -98,6 +98,20 @@ test test_sort_dictionary_and_nonprinting_conflict_with_numeric { |ctx|
   assert inherited.exit_code()? == 0, stderr.read_text()?
 }
 
+test test_sort_unique_check_compares_primary_keys { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-unique-check-keys")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  for args in [["-t,", "-k2,2n"], ["-t,", "-k2,2g"], ["-t,", "-k2,2V"]] {
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "--check", "-u", @args], root, {LC_ALL: "C"}, b"a,1\nb,1\n", stdout, stderr))?
+    assert result.exit_code()? == 1
+    assert stdout.read_bytes()?.is_empty()
+    assert stderr.read_bytes()? == b"sort: -:2: disorder: b,1\n"
+  }
+}
+
 test test_sort_multiple_key_fields_and_check { |ctx|
   let root = test.temp_dir(ctx, name: "sort-multiple-key-fields")?
   let script = fp"{ctx.core_dir}/sort.xsh"
