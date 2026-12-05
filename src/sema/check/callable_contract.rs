@@ -474,6 +474,15 @@ impl CheckedCallableContract {
         self.equivalent_to_with(other, self.scheme_callables.as_deref(), other.scheme_callables.as_deref())
     }
 
+    /// Compares callable contracts while preserving declared schema contexts.
+    pub fn equivalent_preserving_schema_context(&self, other: &Self) -> bool {
+        let mut equivalence = BoundEquivalence::new(&self.schema_identities, &other.schema_identities,
+            self.scheme_callables.as_deref(), other.scheme_callables.as_deref());
+        equivalence.preserve_schema_context = true;
+        equivalence.scheme(&self.scheme, &other.scheme)
+            && equivalence.effects(self.scheme.effects().contract(), other.scheme.effects().contract())
+    }
+
     pub(crate) fn equivalent_to_in_table(
         &self,
         other: &Self,
@@ -767,6 +776,7 @@ fn scheme_has_callable_relationship(scheme: &TypeScheme) -> bool {
 
 #[derive(Clone)]
 struct BoundEquivalence<'a> {
+    preserve_schema_context: bool,
     types: BTreeMap<SchemeTypeParameterId, SchemeTypeParameterId>,
     rows: BTreeMap<SchemeRowParameterId, SchemeRowParameterId>,
     effects: BTreeMap<SchemeEffectParameterId, SchemeEffectParameterId>,
@@ -805,7 +815,7 @@ impl<'a> BoundEquivalence<'a> {
         right_callables: Option<&'a super::super::scheme_callable::SchemeCallableTable>,
         completed_callables: Option<Rc<RefCell<SchemeCallableComparisonMemo>>>) -> Self
     {
-        Self { types: BTreeMap::new(), rows: BTreeMap::new(), effects: BTreeMap::new(), left_schemas, right_schemas,
+        Self { preserve_schema_context: false, types: BTreeMap::new(), rows: BTreeMap::new(), effects: BTreeMap::new(), left_schemas, right_schemas,
             left_callables, right_callables, active_callables: BTreeSet::new(), completed_callables,
             correspondence: None, guard_call_memo: Rc::default(), active_guard_calls: BTreeSet::new() }
     }
@@ -1042,6 +1052,7 @@ impl BoundEquivalence<'_> {
     }
 
     fn interface_schema(&mut self, left: Option<&SchemaExpectation<SchemeType>>, right: Option<&SchemaExpectation<SchemeType>>, left_type: &SchemeType, right_type: &SchemeType) -> bool {
+        if self.preserve_schema_context { return self.schema(left, right); }
         match (left_type.closed_ground_type(), right_type.closed_ground_type()) {
             (Some(left_type), Some(right_type)) if left_type == right_type => {
                 let left = left.map(|schema| project_structural_schema(schema, &left_type, self.left_schemas));
@@ -1072,6 +1083,7 @@ impl BoundEquivalence<'_> {
     fn contract(&mut self, left: &CheckedCallableContract, right: &CheckedCallableContract) -> bool {
         let mut equivalence = BoundEquivalence::with_memo(&left.schema_identities, &right.schema_identities,
             self.left_callables, self.right_callables, self.completed_callables.as_ref().map(Rc::clone));
+        equivalence.preserve_schema_context = self.preserve_schema_context;
         equivalence.active_callables = self.active_callables.clone();
         equivalence.scheme(&left.scheme, &right.scheme)
             && equivalence.effects(left.scheme.effects().contract(), right.scheme.effects().contract())
@@ -1107,6 +1119,7 @@ impl BoundEquivalence<'_> {
         }));
         let mut nested = BoundEquivalence::with_memo(&left.canonical().schema_identities, &right.canonical().schema_identities,
             self.left_callables, self.right_callables, Some(Rc::clone(&memo)));
+        nested.preserve_schema_context = self.preserve_schema_context;
         nested.active_callables = self.active_callables.clone();
         nested.active_callables.insert(pair);
         #[cfg(test)]
