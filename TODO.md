@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 258
+Next: 259
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-258 · P3 · `process.list()` fails with ENOMEM on macOS while processes start
+
+- **Area:** Runtime, process listing, macOS
+- **Where:** `macos_process_records` in `src/modules/process.rs`, which sizes the `KERN_PROC_ALL` buffer from a first `sysctl` call and adds room for one process
+- **Problem:** A script that called `process.list()` failed with `process-list: Cannot allocate memory (os error 12)` in 1 of 3 runs on macOS arm64 at load about 60 (debug build of `18768e616`). `sysctl` returns ENOMEM when the buffer is too small, and the fetch has room for only one process more than the sizing call counted, so the inferred cause is more than one process starting between the two calls; no run has captured the sizes. Nothing retries, so a test or script that lists processes on a busy macOS host fails without a defect in the caller. The argv[0] tests avoid it by reading their own record with `process.threads(pid)`, which queries one pid.
+- **Recommendation:** Size the fetch with proportional slack (for example a quarter of the reported size) and repeat the size-and-fetch pair while the fetch returns ENOMEM, up to a small bound, then fail with the last error. Acceptance: a loop of `process.list()` calls beside a fork storm completes without ENOMEM on macOS.
+- **Effort:** S
 
 ### XSH-257 · P2 · `xsh --version` does not report the source revision
 
