@@ -70,7 +70,7 @@ test test_top_level_loops_that_publish_bindings_allocate_linearly { |ctx|
 
 test test_top_level_collections_built_in_a_loop_reach_their_readers { |ctx|
   let output = test.expect(ctx, LOOP_PRELUDE + r"""var copies: List[List[Int]] = []
-while index < 12 {
+while index < 1024 {
   let line = f"  row {index}  "
   items = items.push(line.trim())
   match index % 3 {
@@ -86,12 +86,12 @@ while index < 12 {
   }
   index += 1
 }
-print f"{items[11]} {nums[3]} {nums[6]} {nums[10]} {rows[11].n} {table["k11"]} {maps[11]["row 11"]} {count()}"
-print f"{copies.len()} {copies[1].len()} {copies[1][4]} {copies[2].len()}"
+print f"{items[1023]} {nums[3]} {nums[6]} {nums[10]} {rows[1023].n} {table["k1023"]} {maps[1023]["row 1023"]} {count()}"
+print f"{copies.len()} {copies[1].len()} {copies[1][4]} {copies[2].len()} {copies[255].len()} {copies[255][1020]}"
 """ + LOOP_REPORT, status: 0)?
-  assert output.stdout == """row 11 3 6 21 12 12 12 12
-3 5 9 9
-12 12 12 12 12
+  assert output.stdout == """row 1023 3 6 21 1024 1024 1024 1024
+256 5 9 9 1021 1020
+1024 1024 1024 1024 1024
 """, output.stdout
 }
 

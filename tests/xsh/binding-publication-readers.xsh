@@ -14,6 +14,7 @@ if true {
   }
 }
 
+## Publication parity exception: ab6584cab observed length 2 in the producer and lost its append.
 test test_deferred_archive_pull_reads_and_writes_root { |ctx|
   let output = test.expect(ctx, r"""var items: List[Int] = [1, 2]
 let zeros = bytes.from_ints([0 for _ in range(512)])?
@@ -108,4 +109,70 @@ assert result is Err(_)
 print f"final {items.len()}"
 """, status: 0, args: [fp"{root}/a", fp"{root}/b", ignore_term])?
   assert output.stdout == "cleanup 3\nfinal 3\n", output.stdout
+}
+
+test test_append_suffix_observes_argument_writes_and_failure { |ctx|
+  let result = test.expect(ctx, r"""var xs = [1]
+proc grow() -> Int { xs += [2]; return 3 }
+proc replace_list() -> Int { xs = [10]; return 4 }
+proc failed() [error] -> Result[Int] { xs += [9]; error.fail("expected")?; return Ok(7) }
+if true {
+  xs = xs.push(grow())
+  print ${json.encode(xs)?}
+  xs = xs.push(replace_list())
+  print ${json.encode(xs)?}
+  let result = try { xs = xs.push(failed()?) }
+  assert result is Err(_)
+  print ${json.encode(xs)?}
+}
+""", status: 0)?
+  assert result.stdout == "[1,3]\n[1,3,4]\n[1,3,4,9]\n", result.stdout
+}
+
+test test_self_extension_preserves_every_element_and_snapshot { |ctx|
+  for update in ["xs += xs", "xs = xs.extend(xs)"] {
+    test.expect(ctx, r"""var xs = [0, 1, 2, 3]
+let before = xs
+for i in range(12) {
+""" + update + r"""
+}
+assert xs == [i % 4 for i in range(16384)]
+assert before == [0, 1, 2, 3]
+""", status: 0)?
+  }
+}
+
+test test_worker_retains_root_list_while_parent_appends { |ctx|
+  let dir = test.temp_dir(ctx, name: "overlap")?
+  test.expect(ctx, r"""var xs = [1, 2]
+let started = Path(args[0])
+let release = Path(args[1])
+proc wait_for(marker: Path) [fs, time, error] -> Result[Bool] {
+  for i in range(500) {
+    if marker.exists()? { return Ok(true) }
+    time.sleep(10ms)
+  }
+  error.fail("worker handshake timed out")?
+  Ok(false)
+}
+let work = [1, 2].to_queue()
+var seen: List[Int] = []
+for size in work |> par-map(jobs: 2) { |n|
+  if n == 1 {
+    started.write("started")
+    assert wait_for(release)?
+  } else {
+    assert wait_for(started)?
+  }
+  xs.len()
+} {
+  seen += [size]
+  if seen.len() == 1 {
+    xs += [3]
+    release.write("continue")
+  }
+}
+assert seen == [2, 2]
+assert xs == [1, 2, 3]
+""", status: 0, args: [fp"{dir}/started", fp"{dir}/release"])?
 }
