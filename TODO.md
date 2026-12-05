@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 225
+Next: 226
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-225 · P2 · Appending to a list variable copies the whole list
+
+- **Area:** Runtime, performance
+- **Where:** `src/runtime/eval/lowered_ops.rs` (`"push"` takes `items` by value after the receiver was cloned out of the variable) and `src/runtime/eval/lowered_run/indexed_run/assignments.rs` `apply_indexed_assignment` (its ownership fast path covers indexed targets only; a plain variable falls through to `current.clone()`)
+- **Problem:** `items = items.push(x)` and `items += [x]` on a local `var` copy the vector on every iteration, so building a list in a loop is quadratic. Measured at `e1b2e08b6` (release build, macOS arm64, one run each): 100,000 iterations of `items = items.push("x")` took 106 s and `items += ["x"]` took 98 s, while 100,000 iterations of `out += "xy"` on a `Str` took 0.36 s. Found while porting usr sync's JSON config editing (2026-12-04), which had to switch to `Regex.find` and comprehensions to stay linear.
+- **Recommendation:** When the receiver of `push`/`extend` or the target of a list `+=` is a local variable that the assignment overwrites, move the value out of the slot (as the indexed path already does with `std::mem::replace`) so the vector is appended in place. Keep the semantics for aliased values. Add a scaling regression test (for example 100,000 appends under a time bound in the verification profile).
+- **Effort:** M
 
 ### XSH-224 · P3 · A body limit hides a failing HTTP status
 
