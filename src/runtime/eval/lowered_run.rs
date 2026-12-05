@@ -1421,9 +1421,27 @@ fn module_load_failure(
     .with_span(span)
 }
 
-struct PreparedDynamicModule {
-    module_roots: Arc<[PathBuf]>,
+#[derive(PartialEq, Eq)]
+struct ModuleSearchContext {
+    roots: Arc<[PathBuf]>,
     byte_script_arguments: bool,
+    path: PathBuf,
+    importer: PathBuf,
+    working_directory: Option<PathBuf>,
+    module_path: Option<OsString>,
+}
+
+impl ModuleSearchContext {
+    fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
+        Self {
+            roots, byte_script_arguments, path: operand.path.to_owned(), importer: operand.importer.clone(),
+            working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
+        }
+    }
+}
+
+struct PreparedDynamicModule {
+    search: ModuleSearchContext,
     entry_source: SourceFile,
     import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
@@ -1467,8 +1485,7 @@ fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, c
 
 fn lookup_prepared_dynamic_module(
     key: &str,
-    module_roots: &Arc<[PathBuf]>,
-    byte_script_arguments: bool,
+    search: &ModuleSearchContext,
     entry_bytes: &[u8],
     reads: &crate::loader::ModuleSourceReads,
 ) -> Option<Arc<PreparedDynamicModule>> {
@@ -1477,13 +1494,12 @@ fn lookup_prepared_dynamic_module(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(key)
         .cloned()?;
-    let unchanged = prepared.module_roots == *module_roots
-        && prepared.byte_script_arguments == byte_script_arguments
+    let unchanged = search.working_directory.is_some() && &prepared.search == search
         && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .import_resolutions
             .iter()
-            .all(|resolution| resolution.unchanged(module_roots, reads));
+            .all(|resolution| resolution.unchanged(&search.roots, reads));
     unchanged.then_some(prepared)
 }
 
@@ -1502,11 +1518,10 @@ fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteK
 }
 
 fn prepare_dynamic_module(
-    key: &str,
+    operand: &crate::loader::EntryOperand<'_>,
     display_path: &str,
     bytes: Vec<u8>,
-    module_roots: &Arc<[PathBuf]>,
-    byte_script_arguments: bool,
+    search: ModuleSearchContext,
     span: Span,
     profile: &mut Option<Box<ProfileState>>,
     module: Option<Arc<str>>,
@@ -1515,6 +1530,10 @@ fn prepare_dynamic_module(
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
+    let key = operand.resolved_path().to_string_lossy();
+    let roots = Arc::clone(&search.roots);
+    let module_roots = &roots;
+    let byte_script_arguments = search.byte_script_arguments;
     let entry_source = entry_source_from_bytes(display_path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
@@ -1525,6 +1544,15 @@ fn prepare_dynamic_module(
             span,
         ));
     }
+    let locator = cache.and_then(|cache| cache.module_manifest(operand, module_roots, byte_script_arguments, &entry_source.sources));
+    let manifest = locator.as_ref().and_then(crate::prepared_cache::PreparedCacheEntry::read_manifest);
+    let early_image = locator.as_ref().zip(manifest.as_deref()).and_then(|(locator, manifest)| {
+        let sources = crate::prepared_cache::replay_module_manifest(entry_source.sources.clone(), manifest, reads)?;
+        let image = locator.closure_entry(&sources, manifest);
+        let bytes = image.read_module_image();
+        Some((image, bytes))
+    });
+    let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
     let loaded = profile_prepare_phase(profile, SiteKind::PrepareParse, span, &module, || {
         let mut workspaces = dynamic_workspaces().lock().unwrap_or_else(|poisoned| {
             let mut workspaces = poisoned.into_inner();
@@ -1532,11 +1560,12 @@ fn prepare_dynamic_module(
             workspaces
         });
         let workspace = workspaces.entry(Arc::clone(module_roots)).or_default();
-        match workspace.load_entry(display_path, bytes.clone(), module_roots, reads) {
+        match workspace.load_entry(display_path, &operand.importer, bytes.clone(), module_roots, reads, probes.as_mut()) {
             Ok(loaded) => loaded,
             Err(_) => {
                 *workspace = Default::default();
-                workspace.load_entry(display_path, bytes, module_roots, reads).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
+                probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
+                workspace.load_entry(display_path, &operand.importer, bytes, module_roots, reads, probes.as_mut()).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
             }
         }
     });
@@ -1557,7 +1586,7 @@ fn prepare_dynamic_module(
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
         let mut parsed = parsed;
-        parsed.arena.root_nominal_namespace = Some(Name::intern(key));
+        parsed.arena.root_nominal_namespace = Some(Name::intern(key.as_ref()));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
@@ -1608,13 +1637,24 @@ fn prepare_dynamic_module(
         let shared_sources = Arc::new(module_sources.clone());
         let mut module_program =
             profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                let image = cache.and_then(|cache| {
+                let publication = locator.zip(probes).and_then(|(locator, probes)| {
                     let layout = Arc::new(super::indexed::full::program_image::ModuleImageLayout::new(program, module_source_id, &shared_sources)?);
-                    let image = cache.module_entry(key, module_roots, byte_script_arguments, &shared_sources, &layout.sources, &import_resolutions)?;
-                    Some((image, layout))
+                    let store = locator.prepare_module_store(&shared_sources, program, &layout.sources, &probes, &import_resolutions, manifest.as_deref())?;
+                    Some((store, layout))
                 });
-                if let Some(cached) = image.as_ref().and_then(|(image, layout)| cached_module_program(image, &shared_sources, &owner, layout)) {
-                    return Ok(cached);
+                if let Some((store, layout)) = &publication {
+                    let bytes = match early_image {
+                        Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
+                        _ => store.image.read_module_image(),
+                    };
+                    if let Some(bytes) = bytes
+                        && let Ok(program) = super::indexed::full::program_image::decode_verified_module_image(
+                            &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
+                        )
+                    {
+                        store.restore_manifest();
+                        return Ok(program);
+                    }
                 }
                 let built = super::indexed::full::FullBuilder::build_compact_with_scope(
                     program,
@@ -1626,10 +1666,10 @@ fn prepare_dynamic_module(
                     super::lower::StdlibLowerLinkage::External,
                     &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
                 )?;
-                if let Some((image, layout)) = &image
-                    && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, image.digests(), Arc::clone(layout))
+                if let Some((store, layout)) = publication
+                    && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
                 {
-                    image.store_module_image(&bytes);
+                    store.store_module(&bytes);
                 }
                 Ok(built)
             })
@@ -1697,8 +1737,7 @@ fn prepare_dynamic_module(
         Ok(PreparedDynamicModule {
             local_schemes,
             checked_contracts,
-            module_roots: Arc::clone(module_roots),
-            byte_script_arguments,
+            search,
             entry_source: module_source.clone(),
             import_resolutions,
             export_callable_aliases,
@@ -1710,16 +1749,6 @@ fn prepare_dynamic_module(
             harvest,
         })
     })
-}
-
-fn cached_module_program(
-    image: &crate::prepared_cache::PreparedCacheEntry<'_>,
-    sources: &Arc<crate::source::SourceMap>,
-    symbols: &crate::symbol::SymbolOwner,
-    layout: &super::indexed::full::program_image::ModuleImageLayout,
-) -> Option<super::indexed::full::FullProgram> {
-    let bytes = image.read_module_image()?;
-    super::indexed::full::program_image::decode_verified_module_image(&bytes, Arc::clone(sources), image.digests(), symbols.clone(), layout).ok()
 }
 
 fn validate_dynamic_module_top_level(
@@ -7823,10 +7852,18 @@ impl Evaluator {
         span: Span,
     ) -> Result<RecordMap, RuntimeError> {
         let module_path = self.host_path(&path);
-        let key = crate::loader::module_key(&module_path);
-        let module = self.profile.as_ref().map(|_| Arc::<str>::from(key.as_str()));
+        let opened = std::fs::File::open(&module_path).map(|file| (crate::loader::EntryOperand::for_module(&module_path, &file), file));
+        let module = self.profile.as_ref().map(|_| match &opened {
+            Ok((operand, _)) => Arc::<str>::from(operand.resolved_path().to_string_lossy().as_ref()),
+            Err(_) => Arc::from(crate::loader::module_key(&module_path)),
+        });
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::Module, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
-        let result = self.load_dynamic_module_inner(module_path, key, span, module);
+        let result = opened.and_then(|(operand, mut file)| {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok((operand, bytes))
+        }).map_err(|error| RuntimeError::new("module-load", format!("failed to read module: {error}")).with_span(span))
+            .and_then(|(operand, bytes)| self.load_dynamic_module_inner(&operand, bytes, span, module));
         self.profile_exit();
         self.prune_binding_values();
         result
@@ -7834,19 +7871,16 @@ impl Evaluator {
 
     fn load_dynamic_module_inner(
         &mut self,
-        module_path: PathBuf,
-        key: String,
+        operand: &crate::loader::EntryOperand<'_>,
+        bytes: Vec<u8>,
         span: Span,
         module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        let display_path = module_path.to_string_lossy().into_owned();
-        let bytes = std::fs::read(&module_path).map_err(|error| {
-            RuntimeError::new("module-load", format!("failed to read module: {error}"))
-                .with_span(span)
-        })?;
+        let key = operand.resolved_path().to_string_lossy().into_owned();
+        let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
-        let byte_script_arguments = self.script_arguments.byte_entry;
-        let current = lookup_prepared_dynamic_module(&key, &self.module_roots, byte_script_arguments, &bytes, &reads);
+        let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
+        let current = lookup_prepared_dynamic_module(&key, &search, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
         if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
@@ -7867,7 +7901,7 @@ impl Evaluator {
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
                 let prepared = prepare_dynamic_module(
-                    &key, &display_path, bytes, &self.module_roots, byte_script_arguments, span, &mut self.profile, module.clone(), &reads, self.module_cache.as_deref(),
+                    operand, &display_path, bytes, search, span, &mut self.profile, module.clone(), &reads, self.module_cache.as_deref(),
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);
@@ -9018,10 +9052,13 @@ mod module_image_cache_tests {
 
     fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
         let display_path = path.to_string_lossy().into_owned();
-        let bytes = std::fs::read(path).expect("read the module");
+        let mut file = std::fs::File::open(path).unwrap();
+        let operand = crate::loader::EntryOperand::for_module(path, &file);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("read the module");
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
-        prepare_dynamic_module(&crate::loader::module_key(path), &display_path, bytes, roots, false, span, &mut None, None, &reads, Some(cache))
+        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, &mut None, None, &reads, Some(cache))
             .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
     }
 
@@ -9033,6 +9070,7 @@ mod module_image_cache_tests {
         let mut images = std::fs::read_dir(cache)
             .expect("read the module cache")
             .map(|entry| entry.expect("read a cache entry"))
+            .filter(|entry| entry.file_name().as_bytes().ends_with(b".module.xshprep"))
             .map(|entry| {
                 let metadata = entry.metadata().expect("stat a module image");
                 (entry.file_name(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
@@ -9047,6 +9085,51 @@ mod module_image_cache_tests {
         let tag = 16 + word(8) + 32;
         let length = tag + 8 + word(tag);
         length + 8..length + 8 + word(length)
+    }
+
+    #[test]
+    fn module_manifest_finds_the_stored_image_from_file_bytes_alone() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let plugins = root.path().join("plugins");
+            let imports = root.path().join("lib");
+            std::fs::create_dir(&plugins).unwrap();
+            std::fs::create_dir(&imports).unwrap();
+            let module = plugins.join("plugin.xsh");
+            let helper = imports.join("helper.xsh");
+            let plugin = "##! Plugin.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() }\n";
+            let old = "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n";
+            std::fs::write(&module, plugin).unwrap();
+            std::fs::write(&helper, old).unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![imports]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            drop(prepare(&module, &roots, &cache));
+            forget_workspace(&roots);
+            let lookup = || -> Option<Vec<u8>> {
+                let mut file = std::fs::File::open(&module).ok()?;
+                let operand = crate::loader::EntryOperand::for_module(&module, &file);
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).ok()?;
+                let source = crate::loader::entry_source_from_bytes(module.to_str()?, bytes);
+                let locator = cache.module_manifest(&operand, &roots, false, &source.sources)?;
+                let manifest = locator.read_manifest()?;
+                let reads = crate::loader::ModuleSourceReads::default();
+                let sources = crate::prepared_cache::replay_module_manifest(source.sources, &manifest, &reads)?;
+                locator.closure_entry(&sources, &manifest).read_module_image()
+            };
+            let image = lookup().expect("replay the cold manifest without a workspace or checker");
+            let modified = helper.metadata().unwrap().modified().unwrap();
+            std::fs::write(&helper, old.replace("{ 1 }", "{ 2 }")).unwrap();
+            std::fs::File::options().write(true).open(&helper).unwrap().set_modified(modified).unwrap();
+            assert!(lookup().is_none());
+            std::fs::write(&helper, old).unwrap();
+            assert_eq!(lookup().as_ref(), Some(&image));
+            let nearer = plugins.join("helper.xsh");
+            std::fs::write(&nearer, old).unwrap();
+            assert!(lookup().is_none());
+            std::fs::remove_file(nearer).unwrap();
+            assert_eq!(lookup().as_ref(), Some(&image));
+        });
     }
 
     #[test]
@@ -9109,7 +9192,7 @@ mod module_image_cache_tests {
             forget_workspace(&roots);
             let mut workspace = crate::loader::DynamicLoadWorkspace::default();
             let bytes = std::fs::read(&module).unwrap();
-            let loaded = workspace.load_entry(module.to_str().unwrap(), bytes, &roots, &crate::loader::ModuleSourceReads::default()).ok().unwrap();
+            let loaded = workspace.load_entry(module.to_str().unwrap(), &module, bytes, &roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
             let sources = Arc::new(loaded.sources);
             let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap();
             let digests = super::super::prepared_image::source_digests(&sources);

@@ -594,11 +594,16 @@ fn recipe_loader(fixture: &Fixture, name: &str, prelude: &str) -> PathBuf {
 #[test]
 fn prepared_cache_refuses_writable_and_linked_module_images() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
     let loader = recipe_loader(&fixture, "loader.xsh", "");
     let cache = fixture.cache("module-entries");
+    assert_same_run("missing plugin", &xsh(&loader, &[], None), &xsh(&loader, &[], Some(&cache)));
+    let entry_files = stored_entries(&cache);
+    std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
     let expected = xsh(&loader, &[], None);
-    assert_cached_runs_match("private", &loader, &[], &cache);
+    let files = assert_cached_runs_match("private", &loader, &[], &cache);
+    let manifests = files.iter().filter(|(name, _)| name.ends_with(".manifest.xshprep") && !entry_files.contains_key(*name)).collect::<Vec<_>>();
+    let [(manifest, original)] = manifests[..] else { panic!("expected the plugin closure manifest") };
+    assert_writable_and_linked_image_rebuilds(&cache.join(manifest), original, fixture.root.path(), &expected, || xsh(&loader, &[], Some(&cache)));
     let [(name, original)] = module_images(&cache).into_iter().collect::<Vec<_>>().try_into().expect("one module image");
     assert_writable_and_linked_image_rebuilds(&cache.join(name), &original, fixture.root.path(), &expected, || xsh(&loader, &[], Some(&cache)));
 }
@@ -765,6 +770,47 @@ fn prepared_cache_keeps_module_build_errors_catchable() {
     assert_eq!(module_images(&cache).len(), 1, "the repaired module stored no image");
     std::fs::write(&module, bad).expect("break module again");
     assert_same_run("broken after a stored image", &rejected, &xsh(&loader, &[], Some(&cache)));
+}
+
+#[test]
+fn prepared_cache_reports_module_failures_at_the_load_site() {
+    let fixture = Fixture::new();
+    let plugin = fixture.script("checked.xsh", PLUGIN);
+    let cache = fixture.cache("load-errors");
+    let load = format!("module.load(p{plugin:?})");
+    let caught = fixture.script("caught.xsh", &format!(
+        "match {load} {{\n  Ok(_) => print \"loaded\"\n  Err(e) => print f\"caught {{e.message}}\"\n}}\nprint \"after\"\n",
+    ));
+    let raised = fixture.script("raised.xsh", &format!(
+        "proc open_plugin() {{\n  let _ = {load}?\n}}\nopen_plugin()\n",
+    ));
+    assert_cached_runs_match("valid plugin", &caught, &[], &cache);
+    for (label, source, diagnostic, initialized) in [
+        ("syntax", "##! P.\nexport let value = [\n", "failed to parse", false),
+        ("type", "##! P.\n## Value.\nexport let value: Int = \"bad\"\n", "failed to check", false),
+        ("missing import", "##! P.\nuse absent\n## Value.\nexport let value = absent.x\n", "absent", false),
+        ("initializer", "##! P.\nlet zero = 0\n## Value.\nexport let value = 1 / zero\n", "division by zero", true),
+    ] {
+        let before = module_images(&cache);
+        std::fs::write(&plugin, source).unwrap();
+        let expected = xsh(&caught, &[], None);
+        assert_eq!(expected.status.code(), Some(0), "{label}: {expected:?}");
+        let stdout = String::from_utf8_lossy(&expected.stdout);
+        assert!(stdout.starts_with("caught ") && stdout.contains(diagnostic) && stdout.ends_with("\nafter\n"), "{label}: {stdout}");
+        for script in [&caught, &raised] {
+            let expected = xsh(script, &[], None);
+            if script == &raised {
+                let stderr = String::from_utf8_lossy(&expected.stderr);
+                assert_eq!(expected.status.code(), Some(3), "{label}: {stderr}");
+                assert!(stderr.contains(diagnostic) && stderr.contains("raised.xsh:"), "{label}: {stderr}");
+            }
+            assert_same_run(label, &expected, &xsh(script, &[], Some(&cache)));
+            let stored = module_images(&cache);
+            assert_same_run(label, &expected, &xsh(script, &[], Some(&cache)));
+            assert_eq!(module_images(&cache), stored, "{label}: the warm run rewrote an image");
+        }
+        assert_eq!(module_images(&cache) != before, initialized, "{label}: unexpected module publication");
+    }
 }
 
 #[test]
