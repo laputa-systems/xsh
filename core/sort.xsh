@@ -108,6 +108,10 @@ Full documentation <https://www.gnu.org/software/coreutils/sort>
 or available locally via: info '(coreutils) sort invocation'
 """
 
+## Integers whose decimal text is at most 18 bytes, so the general key rules cannot read them differently.
+const BULK_KEY_LOW = -99999999999999999
+const BULK_KEY_HIGH = 999999999999999999
+
 type SortOptions = {
   reverse: Bool,
   unique: Bool,
@@ -1204,34 +1208,40 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
   }
 }
 
+## The field of a lone plain integer key, or -1 for the whole line, when records compare by that integer and then by the whole line.
+pure ordinary_numeric_key_field(opts: SortOptions, plan: SortRecordPlan) -> Int? {
+  return null unless plan.last_resort and ! opts.blank and ! opts.fold_case and ! opts.dictionary and ! opts.ignore_nonprinting and
+    (opts.thousands_separator.len() != 1 or ! is_ascii_digit(opts.thousands_separator.byte_at(0) ?? 0))
+  let whole_numeric = ! plan.has_key and plan.mode.numeric
+  let delimiter = sort_delimiter(opts)
+  let field = if plan.has_key and opts.key.len() == 1 { key_index(opts.key[0]) } else { -1 }
+  let field_spec = f"{field + 1}"
+  let field_numeric = field >= 0 and delimiter.byte_len() == 1 and plan.key_modes[0].mode.numeric and
+    opts.key[0] in [f"{field_spec},{field_spec}", f"{field_spec},{field_spec}n", f"{field_spec}n,{field_spec}", f"{field_spec}n,{field_spec}n"]
+  if field_numeric { field } else if whole_numeric { -1 } else { null }
+}
+
 pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord] {
   let unique_input = if opts.unique { records |> unique-by .bytes } else { records }
   return unique_input when opts.merge
-  if plan.last_resort and ! opts.blank and ! opts.fold_case and ! opts.dictionary and ! opts.ignore_nonprinting and
-    (opts.thousands_separator.len() != 1 or ! is_ascii_digit(opts.thousands_separator.byte_at(0) ?? 0)) {
-    let whole_numeric = ! plan.has_key and plan.mode.numeric
+  if let field = ordinary_numeric_key_field(opts, plan) {
+    let field_numeric = field >= 0
     let delimiter = sort_delimiter(opts)
-    let field = if plan.has_key and opts.key.len() == 1 { key_index(opts.key[0]) } else { -1 }
-    let field_spec = f"{field + 1}"
-    let field_numeric = field >= 0 and delimiter.byte_len() == 1 and plan.key_modes[0].mode.numeric and
-      opts.key[0] in [f"{field_spec},{field_spec}", f"{field_spec},{field_spec}n", f"{field_spec}n,{field_spec}", f"{field_spec}n,{field_spec}n"]
-    if whole_numeric or field_numeric {
-      var valid = true
-      let ordered = collect {
-        for record in unique_input {
-          guard let raw = record.text else { valid = false; break }
-          let key = if field_numeric { raw.split(delimiter).get(field) ?? "" } else { raw }
-          let whole: Int? = if key.byte_len() <= 18 {
-            if let Ok(n) = key.parse_int_decimal() { n } else { null }
-          } else { null }
-          let primary = if let n = whole { n } else { leading_integer(key, opts.decimal_point, opts.thousands_separator) }
-          if let number = primary {
-            yield {record: record, key: {primary: number, raw: raw}}
-          } else { valid = false; break }
-        }
+    var valid = true
+    let ordered = collect {
+      for record in unique_input {
+        guard let raw = record.text else { valid = false; break }
+        let key = if field_numeric { raw.split(delimiter).get(field) ?? "" } else { raw }
+        let whole: Int? = if key.byte_len() <= 18 {
+          if let Ok(n) = key.parse_int_decimal() { n } else { null }
+        } else { null }
+        let primary = if let n = whole { n } else { leading_integer(key, opts.decimal_point, opts.thousands_separator) }
+        if let number = primary {
+          yield {record: record, key: {primary: number, raw: raw}}
+        } else { valid = false; break }
       }
-      if valid { return [entry.record for entry in ordered |> sort-by(desc: opts.reverse) .key] }
     }
+    if valid { return [entry.record for entry in ordered |> sort-by(desc: opts.reverse) .key] }
   }
   ## UTF-8 string order matches raw byte order only when every record is valid UTF-8.
   if plan.plain_whole_line {
@@ -1785,6 +1795,39 @@ pure legacy_key_args(argv: List[Str], traditional: Bool) -> List[Str] {
     }
   }
   normalized
+}
+
+## Orders one text file by a plain integer key and then the whole line with a few whole-input operations.
+## Returns null whenever any line needs the general key rules, leaving the ordinary route to decide.
+pure bulk_numeric_order(text: Str, delimiter: Str, field: Int, reverse: Bool) -> Str? {
+  return null when text.is_empty() or text.find("\"") != null or text.find("\r") != null
+  let body = if text.ends_with("\n") { text.byte_slice(0, length: text.byte_len() - 1) } else { text }
+  let lines = body.split("\n")
+  let keys = if field < 0 {
+    body.replace("\n", with: ",")
+  } else {
+    return null when text.starts_with("\u{feff}")
+    let table = csv.decode(text, headers: false, delimiter:) ?? { |_| return null }
+    let rows = table.require(List[List[Str]]) ?? { |_| return null }
+    return null when rows.len() != lines.len() or rows[0].len() <= field
+    (rows |> map .[field]).join(",")
+  }
+  let json_text = "[" + keys + "]"
+  let decoded = json.decode(json_text) ?? { |_| return null }
+  let numbers = decoded.require(List[Int]) ?? { |_| return null }
+  return null when numbers.len() != lines.len() or json.encode(numbers) != Ok(json_text)
+  let low = (numbers |> min()) ?? { |_| return null }
+  let high = (numbers |> max()) ?? { |_| return null }
+  return null when low < BULK_KEY_LOW or high > BULK_KEY_HIGH
+  let ordered = numbers |> zip(lines) |> sort(desc: reverse)
+  (ordered |> map .right).join("\n") + "\n"
+}
+
+proc bulk_numeric_sort(input: SortInput, opts: SortOptions, field: Int) [fs, error] -> Bytes? {
+  let data = input.path.read_bytes() ?? { |_| return null }
+  let text = data.utf8() ?? { |_| return null }
+  guard let ordered = bulk_numeric_order(text, sort_delimiter(opts), field, opts.reverse) else { return null }
+  bytes.from_text(ordered)
 }
 
 ## A final unterminated record in one operand ends before the next operand starts.
@@ -2487,6 +2530,18 @@ pure sort_needs_numeric_conventions(opts: SortOptions) -> Bool {
   false
 }
 
+proc write_sort_output(output_data: Bytes, has_output: Bool, output: Path, output_path: Str) [fs, io, env, process, error] -> Unit {
+  if has_output {
+    if let Err(failure) = output.write(output_data) {
+      let action = if let Ok(_) = fs.stat(output, follow_symlinks: true) { "write failed" } else { "open failed" }
+      gnu.error(f"{action}: {gnu.quote_maybe(output_path)}: {gnu.strerror(failure)}")
+      exit 2
+    }
+  } else {
+    finish_sort_stdout_bytes(output_data)
+  }
+}
+
 proc main(...argv: List[Str]) [fs, process, env, error, io] {
   let parsed_args = cli.applet(
     normalize_output_args(legacy_key_args(argv, traditional_key_syntax())),
@@ -2885,6 +2940,15 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     stream_sort_merge(inputs, opts, has_key)
     return
   }
+  if ! opts.merge and ! check_enabled and ! opts.debug and ! random_requested and ! opts.unique and ! opts.zero_terminated and
+    inputs.len() == 1 and inputs_are_regular and ! has_general_numeric_keys(opts) {
+    if let field = ordinary_numeric_key_field(opts, sort_record_plan(opts, has_key)) {
+      if let bulk_output = bulk_numeric_sort(inputs[0], opts, field) {
+        write_sort_output(bulk_output, has_output, output, output_path)
+        return
+      }
+    }
+  }
   let source_records = read_sort_records(inputs, opts.zero_terminated)
   if has_general_numeric_keys(opts) {
     let numeric_source_lines: List[SortRecord] = collect {
@@ -2938,13 +3002,5 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     sort_record_bytes(lines, line_ending)
   }
 
-  if has_output {
-    if let Err(failure) = output.write(output_data) {
-      let action = if let Ok(_) = fs.stat(output, follow_symlinks: true) { "write failed" } else { "open failed" }
-      gnu.error(f"{action}: {gnu.quote_maybe(output_path)}: {gnu.strerror(failure)}")
-      exit 2
-    }
-  } else {
-    finish_sort_stdout_bytes(output_data)
-  }
+  write_sort_output(output_data, has_output, output, output_path)
 }
