@@ -484,3 +484,70 @@ musl, `instructions:u` over the process tree):
   direct. A 29,027,768-byte `dist` `xsh` took 2,760M against 1.60M. BusyBox
   `wc -c < FILE` reads the whole file (1,474M instructions), and `sha256sum`
   takes 3,796M.
+
+## Fingerprinting and confined hashing
+
+`python3 -B -m dev.performance.fingerprint --xsh PATH` measures the hashing
+shapes of usr's ownership fingerprint and Laputa's confined per-file digests
+(XSH-241). It generates its fixtures under `.work/tmp` and deletes them
+afterwards: one 150 MiB file with a 16 MiB control, 2,400 files of 64 KiB,
+a metadata tree with modes, nested and empty directories and internal,
+dangling and outside links, and a standalone sparse file. `--shape` and
+`--row` select cases, `--repeats` sets the rotating samples (default 3, after
+one discarded warm-up round) and `--json PATH` writes them.
+
+`fingerprint_oracle.py` is the independent streaming oracle. It uses only the
+standard library, feeds SHA-256 in 64 KiB chunks and implements the canonical
+encoding `D <label> <mode>\n`, `F <label> <mode> <size>\n<bytes>` and
+`L <label> <mode> <target>\n`: pre-order, children sorted by raw name bytes,
+`lstat`, mode `& 0o7777` in bare octal, and header only for a sparse claim.
+Every run must exit 0, write no stderr and print the oracle's exact digest or
+manifest. Before timing, the runner changes one mode, one file's content and
+one link target in the metadata tree; each consumer row must follow the
+oracle through all three.
+
+Rows: `oracle-tree` and `oracle-manifest` run the oracle itself; `path-hash`
+is `hash.sha256(path)` over the same files with no traversal; `spool` is
+usr's spool-then-hash; `confined-read` is Laputa's `FsRoot.read_bytes` then
+hash; `stream` and `confined-stream` do the same work through
+`hash.digest_stream` and `FsRoot.read_chunks`. Instructions are user-mode
+(`perf stat`); CPU and peak RSS come from `/usr/bin/time` around the XSH
+process, so copy work done in the kernel shows in CPU but not in instructions.
+Scratch written is the spool plus every header written to the header file;
+scratch allocated is the blocks the scratch files hold afterwards.
+
+The runner prints which XSH-241 conditions hold: a consumer row at 1.5 times
+the `path-hash` instructions, peak RSS growing by more than 64 MiB from the
+16 MiB to the 150 MiB file, or a spool as large as the logical input. On
+many small files the instruction ratio is mostly per-entry traversal (stat,
+children, readlink and output) that `path-hash` does not perform; it is not
+a hashing cost.
+
+Measured on 2026-12-05 on the busy shared host (load 50 to 110), verification
+profile, `XSH_PREPARED_CACHE=off`, medians of three; base `bcd270924`:
+
+| Shape | Row | Instructions | CPU s | Peak RSS KiB | Scratch written |
+|---|---|---:|---:|---:|---:|
+| single-16 | path-hash | 50,060,460 | 0.02 | 27,076 | 0 |
+| single-16 | spool | 57,671,111 | 0.03 | 28,896 | 16,777,282 |
+| single-16 | stream | 58,143,133 | 0.03 | 29,456 | 0 |
+| single-16 | confined-read | 53,909,291 | 0.03 | 61,448 | 0 |
+| single-16 | confined-stream | 54,263,326 | 0.02 | 29,188 | 0 |
+| single-150 | path-hash | 410,370,383 | 0.18 | 27,008 | 0 |
+| single-150 | spool | 417,980,970 | 0.30 | 29,272 | 157,286,468 |
+| single-150 | stream | 425,363,428 | 0.20 | 29,072 | 0 |
+| single-150 | confined-read | 414,056,891 | 0.38 | 336,004 | 0 |
+| single-150 | confined-stream | 416,037,454 | 0.19 | 29,188 | 0 |
+| many-2400 | path-hash | 466,256,326 | 0.24 | 31,172 | 0 |
+| many-2400 | spool | 988,052,345 | 0.77 | 29,724 | 157,402,192 |
+| many-2400 | stream | 907,536,685 | 0.48 | 29,968 | 0 |
+| many-2400 | confined-read | 770,993,544 | 0.39 | 29,768 | 0 |
+| many-2400 | confined-stream | 797,121,522 | 0.41 | 31,868 | 0 |
+
+The Python oracle took 7.79 billion instructions for each 150 MiB shape; its
+SHA-256 does not use the CPU's SHA extensions, so it is a correctness
+reference, not a speed floor. Before the bounded interface, the spool wrote
+scratch equal to the logical input and `confined-read` grew from 61 MiB to
+336 MiB of peak RSS with file size. Through `hash.digest_stream` both stay
+at about 29 MiB, write no scratch, and the spool's kernel copy disappears
+from CPU (0.77 to 0.48 s on many files, 0.30 to 0.20 s on one large file).
