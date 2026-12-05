@@ -221,6 +221,6 @@ test test_tee_nopipe_mode_stops_when_stdout_and_file_fifo_readers_are_gone { |ct
   let output = fp"{root}/stdout"
   let file = fp"{root}/file"
   let script = fp"{ctx.core_dir}/tee.xsh"
-  let status = run.status timeout -s KILL 2 sh -c "mkfifo \"$2\" \"$3\" \"$4\"; exec 3<> \"$2\"; (exec 4< \"$3\") & reader=$!; exec 4> \"$3\"; wait \"\$reader\"; (exec 5< \"$4\") & exec \"$0\" \"$1\" -p \"$4\" < \"$2\" >&4" ${ctx.xsh_bin} $script $input $output $file
+  let status = run.status timeout -s KILL 2 sh -c "mkfifo \"$2\" \"$3\" \"$4\"; exec 3<> \"$2\"; (exec 4< \"$3\"; read ready <&3) & reader=$!; exec 4> \"$3\"; printf 'ready\\n' >&3; wait \"\$reader\"; (exec 5< \"$4\") & exec \"$0\" \"$1\" -p \"$4\" < \"$2\" >&4" ${ctx.xsh_bin} $script $input $output $file
   assert status.exited_with(0), "tee blocked on idle input after all output pipe readers closed"
 }
