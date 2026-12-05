@@ -620,6 +620,15 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::ListToSet,
                 ),
                 method(
+                    "to_queue",
+                    Vec::new(),
+                    Type::Stream(Box::new(Type::BuiltinParameter(
+                        BuiltinTypeParameter::Element,
+                    ))),
+                    false,
+                    RuntimeOp::ListToQueue,
+                ),
+                method(
                     "get",
                     vec![param("index", Type::Int)],
                     result(Type::BuiltinParameter(BuiltinTypeParameter::Element)),
@@ -663,15 +672,27 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
         },
         MethodReceiverSig {
             receiver: MethodReceiver::Stream,
-            methods: method_map(vec![method(
-                "collect",
-                Vec::new(),
-                Type::List(Box::new(Type::BuiltinParameter(
-                    BuiltinTypeParameter::Element,
-                ))),
-                true,
-                RuntimeOp::StreamCollect,
-            )]),
+            methods: method_map(vec![
+                method(
+                    "collect",
+                    Vec::new(),
+                    Type::List(Box::new(Type::BuiltinParameter(
+                        BuiltinTypeParameter::Element,
+                    ))),
+                    true,
+                    RuntimeOp::StreamCollect,
+                ),
+                method(
+                    "push",
+                    vec![param(
+                        "item",
+                        Type::BuiltinParameter(BuiltinTypeParameter::Element),
+                    )],
+                    Type::Unit,
+                    false,
+                    RuntimeOp::StreamPush,
+                ),
+            ]),
         },
         MethodReceiverSig {
             receiver: MethodReceiver::Str,

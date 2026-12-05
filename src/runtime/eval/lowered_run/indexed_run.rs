@@ -81,6 +81,7 @@ mod patterns;
 mod pipeline;
 mod process;
 mod values;
+mod work_list;
 
 pub(super) use assignments::lowered_shares_backing;
 use assignments::{
@@ -88,6 +89,7 @@ use assignments::{
     resolve_assign_index, apply_indexed_path_assignment,
 };
 pub(super) use calls::indexed_callable_identity;
+pub(super) use work_list::is_queue_method;
 use calls::{append_call_argument, indexed_typed_callee_kind};
 pub(in crate::runtime::eval) use operands::indexed_error;
 use operands::{

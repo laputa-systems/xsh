@@ -8442,6 +8442,9 @@ impl Evaluator {
         if name == "call" && matches!(receiver, LoweredValue::Callable(_)) {
             return self.eval_lowered_callable_values(&receiver, values, *span).map(ControlFlow::Continue);
         }
+        if indexed_run::is_queue_method(&receiver, name, values.len()) {
+            return self.eval_lowered_queue_method(receiver, name, values, *span).map(ControlFlow::Continue);
+        }
         match receiver {
             LoweredValue::Stream(stream) if name == "collect" && values.is_empty() => {
                 let values = self.collect_stream_values(*stream, *span)?;

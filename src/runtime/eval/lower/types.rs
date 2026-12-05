@@ -324,7 +324,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::List(_) => match name.as_str().as_str() {
-            "collect" | "len" | "is_empty" | "to_set" => arg_count == 0,
+            "collect" | "len" | "is_empty" | "to_set" | "to_queue" => arg_count == 0,
             "push" | "extend" => arg_count == 1,
             "get" => arg_count == 1,
             "join" => arg_count <= 1,
@@ -353,7 +353,11 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
                 })
             }),
         Type::NetJob => matches!(name.as_str().as_str(), "wait" | "cancel") && arg_count == 0,
-        Type::Stream(_) => name == "collect" && arg_count == 0,
+        Type::Stream(_) => match name.as_str().as_str() {
+            "collect" => arg_count == 0,
+            "push" => arg_count == 1,
+            _ => false,
+        },
         _ => false,
     }
 }

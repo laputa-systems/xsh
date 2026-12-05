@@ -7,9 +7,11 @@ use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIn
 use crate::runtime::eval::indexed::full::scalar_calls::{FastRegexSource, ScalarCall};
 use super::serial_pipeline::{
     IndexedLiveSerialStage, IndexedSerialPipeline, IndexedSerialStep, IndexedStageEngine,
-    IndexedStageStep,
-    indexed_for_pipeline_input, indexed_value_pipeline_input,
+    IndexedStageStep, IndexedWorkListInput, ParMapCallback,
+    indexed_for_pipeline_input, indexed_value_pipeline_input, indexed_work_list_input,
+    par_map_jobs,
 };
+use super::work_list::{WorkList, WorkListStep};
 use super::super::LoweredRetryDelays;
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, BindingNamespaceLease, ControlFlow,
@@ -1574,6 +1576,11 @@ enum FrameContinuation {
         stages: Box<smallvec::SmallVec<[IndexedLiveSerialStage; 4]>>,
         next: Box<FrameContinuation>,
     },
+    ForWorkListInput(Box<WorkListSetup>),
+    ForWorkListJobs {
+        setup: Box<WorkListSetup>,
+        queue: Box<StreamValue>,
+    },
     StageResult,
     ForStrLines {
         slot: usize,
@@ -1691,6 +1698,7 @@ impl FrameContinuation {
             | C::ForItems { .. }
             | C::ForPipelineInput { .. }
             | C::StageValueInput { .. }
+            | C::ForWorkListInput(_)
             | C::StageResult
             | C::ForStrLines { .. }
             | C::While { .. }
@@ -1702,6 +1710,9 @@ impl FrameContinuation {
             | C::PrintArgument(_)
             | C::StatementRun { .. } => {}
             C::ExprPatternIf(state) => state.next.visit_retained_values(visitor),
+            C::ForWorkListJobs { queue, .. } => {
+                visitor(crate::runtime::eval::RetainedValueRef::Stream(queue));
+            }
             C::RetryDelay(state, next) => {
                 state.visit_retained_values(visitor);
                 next.visit_retained_values(visitor);
@@ -2008,6 +2019,24 @@ struct WorkForStreamState {
         span: Span,
     }
 
+struct WorkListSetup {
+    target: Box<LoweredCompTarget>,
+    body: u32,
+    span: Span,
+    iter: u32,
+    pipeline_span: Span,
+    callback: ParMapCallback,
+    jobs: Option<u32>,
+    stages: smallvec::SmallVec<[IndexedLiveSerialStage; 4]>,
+}
+
+struct WorkForWorkListState {
+    target: Box<LoweredCompTarget>,
+    body: u32,
+    span: Span,
+    list: WorkList,
+}
+
 struct WorkExpressionBoundaryState {
     policy: ExpressionBoundaryPolicy,
     next: FrameContinuation,
@@ -2053,6 +2082,7 @@ enum FrameWork {
     /// A loop over a script producer: each step pulls one item and re-arms
     /// itself, so the loop never holds the whole stream.
     ForStream(WorkForStreamState),
+    ForWorkList(Box<WorkForWorkListState>),
     ForPipeline {
         slot: usize,
         pipeline: Box<IndexedSerialPipeline>,
@@ -2916,6 +2946,9 @@ impl ProducerFrameState {
                 FrameWork::ForStream(state) => { let WorkForStreamState { stream, .. } = state; {
                     visitor(crate::runtime::eval::RetainedValueRef::Stream(stream));
                 } }
+                FrameWork::ForWorkList(state) => {
+                    visitor(crate::runtime::eval::RetainedValueRef::Stream(state.list.queue()));
+                }
                 FrameWork::ForPipeline { pipeline, .. } => {
                     pipeline.visit_retained_values(visitor);
                 }
@@ -4932,6 +4965,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if matches!(self.calls[index].work.last(), Some(FrameWork::ForStream(_))) {
             return self.step_for_stream(index);
         }
+        if matches!(self.calls[index].work.last(), Some(FrameWork::ForWorkList(_))) {
+            return self.step_for_work_list(index);
+        }
         let work = self.calls[index].work.pop().expect("indexed frame work");
         match work {
             FrameWork::ClearSlots(slots) => {
@@ -4944,6 +4980,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 unreachable!("cleanup and discard work is stepped in place")
             }
             FrameWork::ForStream(_) => unreachable!("stream loop work is stepped in place"),
+            FrameWork::ForWorkList(_) => unreachable!("work-list loop work is stepped in place"),
             FrameWork::GuardFailureEnd(span) => {
                 Err(RuntimeError::new("guard", "guard else block must diverge").with_span(span))
             }
@@ -6177,6 +6214,26 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.declare_target(index, &target);
+        if let Some(IndexedWorkListInput { input, span: pipeline_span, callback, jobs, stages }) =
+            indexed_work_list_input(execution, iter, span, self.evaluator.coverage.is_some())?
+        {
+            self.push_expr(
+                index,
+                input,
+                pipeline_span,
+                FrameContinuation::ForWorkListInput(Box::new(WorkListSetup {
+                    target: Box::new(target),
+                    body,
+                    span,
+                    iter,
+                    pipeline_span,
+                    callback,
+                    jobs,
+                    stages,
+                })),
+            );
+            return Ok(());
+        }
         if let LoweredCompTarget::Slot(slot) = target
             && let Some((input, pipeline_span, stages)) =
                 indexed_for_pipeline_input(execution, iter, span, self.evaluator.coverage.is_some())?
@@ -8928,6 +8985,48 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => {
                     self.push_value(index, FrameValue::Break(value), *next);
+                }
+            },
+            FrameContinuation::ForWorkListInput(setup) => match value {
+                FrameValue::Value(LoweredValue::Stream(queue)) if queue.is_queue() => {
+                    match setup.jobs {
+                        Some(jobs) => {
+                            let span = setup.pipeline_span;
+                            self.push_expr(
+                                index,
+                                jobs,
+                                span,
+                                FrameContinuation::ForWorkListJobs { setup, queue },
+                            );
+                        }
+                        None => self.start_work_list(index, *setup, *queue, None)?,
+                    }
+                }
+                FrameValue::Value(input) => {
+                    let WorkListSetup { target, body, span, iter, pipeline_span, stages, .. } = *setup;
+                    let next = self.expr_wrappers(index, iter, span)?.wrap(
+                        iter,
+                        span,
+                        FrameContinuation::ForItems { target, body, span },
+                    );
+                    let pipeline = IndexedStageEngine::new_frame(input, stages, pipeline_span)?;
+                    self.pipeline_frame_bound = self.pipeline_frame_bound.max(index + 1);
+                    self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
+                        pipeline: Box::new(pipeline),
+                        span: pipeline_span,
+                        next,
+                    })));
+                }
+                FrameValue::Break(value) => {
+                    return self.complete_call(index, StmtFlow::Propagate(value));
+                }
+            },
+            FrameContinuation::ForWorkListJobs { setup, queue } => match value {
+                FrameValue::Value(jobs) => {
+                    self.start_work_list(index, *setup, *queue, Some(jobs))?;
+                }
+                FrameValue::Break(value) => {
+                    return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
             FrameContinuation::StageResult => {
@@ -11759,6 +11858,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     | FrameWork::ForMap { .. }
                     | FrameWork::ForItems { .. }
                     | FrameWork::ForStream(_)
+                    | FrameWork::ForWorkList(_)
                     | FrameWork::ForPipeline { .. }
                     | FrameWork::ForStrLines { .. }
                     | FrameWork::While { .. }
@@ -11940,6 +12040,115 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // The loop work stays below the body, so a `continue` reaches the
         // next item and a `break` discards this item and stops the producer.
         self.push_statement_block(index, body, span)
+    }
+
+    fn start_work_list(
+        &mut self,
+        index: usize,
+        setup: WorkListSetup,
+        queue: StreamValue,
+        jobs: Option<LoweredValue>,
+    ) -> Result<(), RuntimeError> {
+        let WorkListSetup { target, body, span, pipeline_span, callback, .. } = setup;
+        let jobs = par_map_jobs(jobs.as_ref(), pipeline_span)?;
+        let execution = self.calls[index]
+            .execution
+            .retained(self.evaluator.indexed_program.as_ref())
+            .ok_or_else(|| {
+                RuntimeError::new("indexed-ir", "a work-list par-map lost its executable program owner")
+                    .with_span(pipeline_span)
+            })?;
+        if let Some(profile) = &mut self.evaluator.profile {
+            profile.dropped = profile.dropped.saturating_add(1);
+        }
+        self.calls[index].work.push(FrameWork::ForWorkList(Box::new(WorkForWorkListState {
+            target,
+            body,
+            span,
+            list: WorkList::new(queue, callback, execution, jobs, pipeline_span),
+        })));
+        Ok(())
+    }
+
+    fn step_for_work_list(&mut self, index: usize) -> Result<(), RuntimeError> {
+        let mut state = match self.calls[index].work.pop() {
+            Some(FrameWork::ForWorkList(state)) => state,
+            _ => unreachable!("work-list loop work is on top"),
+        };
+        let span = state.span;
+        if let Err(error) = self.evaluator.service_pending_signal(span) {
+            return self.leave_work_list(index, state, Err(error));
+        }
+        if self.evaluator.shutting_down() {
+            return self.leave_work_list(index, state, Ok(()));
+        }
+        if let Err(error) = self.publish_caller_bindings(index, span) {
+            return self.leave_work_list(index, state, Err(error));
+        }
+        let advanced = {
+            let call = &self.calls[index];
+            state.list.advance(self.evaluator, &call.slots)
+        };
+        if let Err(error) = self.refresh_caller_bindings(index, span) {
+            return self.leave_work_list(index, state, Err(error));
+        }
+        let item = match advanced {
+            Ok(WorkListStep::Item(item)) => item,
+            Ok(WorkListStep::Drained) => {
+                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", false); }
+                return Ok(());
+            }
+            Ok(WorkListStep::Failed { item_index, error }) => {
+                let error = self
+                    .evaluator
+                    .stream_item_runtime_error_before_unwind("par-map", item_index, error);
+                return self.leave_work_list(index, state, Err(error));
+            }
+            Ok(WorkListStep::Left { flow, traceback }) => {
+                let (target, body) = (state.target.clone(), state.body);
+                self.leave_work_list(index, state, Ok(()))?;
+                self.evaluator.pending_traceback = traceback;
+                let ControlFlow::Break(value) =
+                    self.evaluator.preserve_lexical_expression_flow::<()>(flow)
+                else {
+                    unreachable!("a callback flow leaves the loop")
+                };
+                self.push_value(index, FrameValue::Break(value), FrameContinuation::ForItems { target, body, span });
+                return Ok(());
+            }
+            Err(error) => return self.leave_work_list(index, state, Err(error)),
+        };
+        if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", true); }
+        let call = &mut self.calls[index];
+        if let Err(error) = bind_lowered_comp_target(&state.target, item, &mut call.slots, span) {
+            return self.leave_work_list(index, state, Err(error));
+        }
+        let body = state.body;
+        self.calls[index].work.push(FrameWork::ForWorkList(state));
+        self.push_statement_block(index, body, span)
+    }
+
+    fn leave_work_list(
+        &mut self,
+        index: usize,
+        mut state: Box<WorkForWorkListState>,
+        primary: Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        let span = state.span;
+        state.list.abandon(self.evaluator);
+        let cancelled = self.cancel_stream_with_bindings(index, state.list.queue_mut(), span);
+        match (primary, cancelled) {
+            (Err(error), Err(cleanup)) => {
+                if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
+                    return Err(cleanup);
+                }
+                let contexts = self.evaluator.cleanup_error_contexts.clone();
+                self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
+                Err(error)
+            }
+            (Err(error), Ok(())) => Err(error),
+            (Ok(()), cancelled) => cancelled,
+        }
     }
 
     fn step_for_pipeline(
@@ -13109,6 +13318,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.calls[index].work.push(FrameWork::Discard(state));
                 }
             } }
+            FrameWork::ForWorkList(mut work) => {
+                let span = work.span;
+                work.list.abandon(self.evaluator);
+                self.calls[index].work.push(FrameWork::Discard(Box::new(state)));
+                if let Err(error) = self.cancel_stream_with_bindings(index, work.list.queue_mut(), span) {
+                    if error.abort.as_ref().is_some_and(|signal| signal.force) {
+                        return Err(error);
+                    }
+                    let traceback = self.evaluator.pending_traceback.take();
+                    let Some(FrameWork::Discard(mut state)) = self.calls[index].work.pop() else {
+                        unreachable!("discard cursor follows work-list cancellation");
+                    };
+                    self.record_discard_error(&mut state, error, traceback);
+                    self.calls[index].work.push(FrameWork::Discard(state));
+                }
+            }
             FrameWork::ForPipeline {
                 mut pipeline, span, ..
             } => {

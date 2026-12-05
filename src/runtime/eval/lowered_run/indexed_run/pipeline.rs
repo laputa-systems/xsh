@@ -12,7 +12,7 @@ use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
 use crate::trace::TraceEvent;
 
-struct ParMapWorkerOwnership {
+pub(super) struct ParMapWorkerOwnership {
     indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
     module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
     binding_values: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Binding>>,
@@ -20,7 +20,7 @@ struct ParMapWorkerOwnership {
 }
 
 impl ParMapWorkerOwnership {
-    fn capture(worker: &Evaluator) -> Self {
+    pub(super) fn capture(worker: &Evaluator) -> Self {
         Self {
             indexed_dynamic_functions: Arc::clone(&worker.indexed_dynamic_functions),
             module_export_signatures: Arc::clone(&worker.module_export_signatures),
@@ -490,7 +490,7 @@ impl Evaluator {
         }
     }
 
-    fn adopt_par_map_worker_ownership(&mut self, ownership: &ParMapWorkerOwnership) -> bool {
+    pub(super) fn adopt_par_map_worker_ownership(&mut self, ownership: &ParMapWorkerOwnership) -> bool {
         let mut bindings_added = false;
         if !Arc::ptr_eq(&ownership.indexed_dynamic_functions, &self.indexed_dynamic_functions) {
             for (name, function) in ownership.indexed_dynamic_functions.iter() {

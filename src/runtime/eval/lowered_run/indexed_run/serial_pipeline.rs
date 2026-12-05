@@ -296,6 +296,76 @@ pub(super) fn indexed_value_pipeline_input(
     Ok((input, span, decoded))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ParMapCallback {
+    pub(super) slot: usize,
+    pub(super) body: Option<u32>,
+    pub(super) value: u32,
+}
+
+pub(super) struct IndexedWorkListInput {
+    pub(super) input: u32,
+    pub(super) span: Span,
+    pub(super) callback: ParMapCallback,
+    pub(super) jobs: Option<u32>,
+    pub(super) stages: SmallVec<[IndexedLiveSerialStage; 4]>,
+}
+
+pub(super) fn indexed_work_list_input(
+    execution: &FullExecution<'_>,
+    instruction: u32,
+    call_span: Span,
+    coverage: bool,
+) -> Result<Option<IndexedWorkListInput>, RuntimeError> {
+    let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
+    if tag != FullTag::ExprPipeline {
+        return Ok(None);
+    }
+    let ExprView::ListPipeline { input, stages, span } =
+        ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, call_span))?
+    else {
+        unreachable!("pipeline tag has a matching borrowed view")
+    };
+    if stages.len() != 1 {
+        return Ok(None);
+    }
+    let stages = decode_serial_complete(execution, stages, span, coverage)?;
+    let stage = stages.first().expect("one decoded stage");
+    let (callback, jobs) = match execution
+        .stage_view(stage.instruction)
+        .map_err(|error| indexed_error(error, span))?
+    {
+        StageView::ParMap { slot, jobs, value } => (
+            ParMapCallback { slot, body: None, value: value.raw() },
+            jobs.map(|jobs| jobs.raw()),
+        ),
+        StageView::ParMapBlock { slot, body, jobs, value } => (
+            ParMapCallback { slot, body: Some(body.block_id()), value: value.raw() },
+            jobs.map(|jobs| jobs.raw()),
+        ),
+        _ => return Ok(None),
+    };
+    Ok(Some(IndexedWorkListInput { input: input.raw(), span, callback, jobs, stages }))
+}
+
+pub(super) fn par_map_jobs(jobs: Option<&LoweredValue>, span: Span) -> Result<usize, RuntimeError> {
+    match jobs {
+        None => Ok(std::thread::available_parallelism()
+            .map_or(1, |count| count.get().min(DEFAULT_PAR_MAP_WORKERS))),
+        Some(LoweredValue::Int(value)) if *value > 0 => Ok(*value as usize),
+        Some(LoweredValue::Int(_)) => Err(RuntimeError::new(
+            "stream-jobs",
+            "stream worker count must be positive",
+        )
+        .with_span(span)),
+        Some(value) => Err(RuntimeError::new(
+            "type-error",
+            format!("stream worker count expected Int, found {}", value.type_name()),
+        )
+        .with_span(span)),
+    }
+}
+
 // The expression runner drains this cursor; a `for` frame keeps it between body
 // executions. Both retain the source, stage counters, and flat-map expansion.
 pub(super) struct IndexedSerialPipeline {
@@ -419,7 +489,6 @@ struct IndexedParMapStage {
     value: u32,
     flatten: Option<bool>,
     reduce: Option<(usize, u32, u32, ReduceByOp)>,
-    jobs: Option<usize>,
     inputs: Option<Vec<LoweredValue>>,
     position: usize,
     results: Vec<LoweredValue>,
@@ -723,7 +792,6 @@ impl IndexedMaterializedStage {
                     value: value.raw(),
                     flatten: None,
                     reduce: None,
-                    jobs: None,
                     inputs: None,
                     position: 0,
                     results: Vec::new(),
@@ -742,7 +810,6 @@ impl IndexedMaterializedStage {
                     value: value.raw(),
                     flatten: None,
                     reduce: None,
-                    jobs: None,
                     inputs: None,
                     position: 0,
                     results: Vec::new(),
@@ -771,7 +838,6 @@ impl IndexedMaterializedStage {
                     value: value.raw(),
                     flatten: Some(flatten),
                     reduce: Some((reduce_item_slot, reduce_body.block_id(), reduce_value.raw(), op)),
-                    jobs: None,
                     inputs: None,
                     position: 0,
                     results: Vec::new(),
@@ -1311,36 +1377,9 @@ impl IndexedMaterializedStage {
             par_map.position += 1;
         }
         if par_map.inputs.is_none() {
-            if let Some(value) = self.argument_values.first() {
-                match value {
-                    LoweredValue::Int(value) if *value > 0 => {
-                        par_map.jobs = Some(*value as usize);
-                    }
-                    LoweredValue::Int(_) => {
-                        return Err(RuntimeError::new(
-                            "stream-jobs",
-                            "stream worker count must be positive",
-                        )
-                        .with_span(self.span));
-                    }
-                    value => {
-                        return Err(RuntimeError::new(
-                            "type-error",
-                            format!(
-                                "stream worker count expected Int, found {}",
-                                value.type_name()
-                            ),
-                        )
-                        .with_span(self.span));
-                    }
-                }
-            }
+            let jobs = par_map_jobs(self.argument_values.first(), self.span)?;
             let input = self.input.take().expect("par-map input is evaluated once");
             par_map.inputs = Some(evaluator.lowered_pipeline_input_items(input, self.span)?);
-            let jobs = par_map.jobs.unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map_or(1, |count| count.get().min(DEFAULT_PAR_MAP_WORKERS))
-            });
             let item_count = par_map.inputs.as_ref().expect("par-map input collected").len();
             if par_map.flatten.is_some()
                 || jobs > 1 && item_count > 1

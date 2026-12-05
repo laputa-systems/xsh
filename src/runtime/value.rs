@@ -1439,6 +1439,53 @@ impl StreamValue {
         Self::from_live("range", IntRangeStream::new(start, end))
     }
 
+    pub(crate) fn from_queue(values: Vec<Value>) -> Self {
+        Self::from_live(
+            QUEUE_STREAM,
+            QueueStream {
+                items: values.into(),
+                ended: false,
+            },
+        )
+    }
+
+    pub(crate) fn is_queue(&self) -> bool {
+        self.source.as_ref().is_some_and(|source| source.name == QUEUE_STREAM)
+    }
+
+    pub(crate) fn queue_take(&self, span: Span) -> Result<Option<Value>, RuntimeError> {
+        match &self.source {
+            Some(source) => Ok(source.with_queue(span, |queue| queue.items.pop_front())?.flatten()),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn queue_push(&self, item: Value, span: Span) -> Result<(), RuntimeError> {
+        let pushed = match &self.source {
+            Some(source) => source.with_queue(span, |queue| {
+                if queue.ended {
+                    return false;
+                }
+                queue.items.push_back(item);
+                true
+            })?,
+            None => None,
+        };
+        match pushed {
+            Some(true) => Ok(()),
+            Some(false) => Err(RuntimeError::new(
+                "stream-push",
+                "the queue was already drained to its end",
+            )
+            .with_span(span)),
+            None => Err(RuntimeError::new(
+                "stream-push",
+                "only a queue from `List.to_queue()` accepts pushed items",
+            )
+            .with_span(span)),
+        }
+    }
+
     pub(crate) fn from_live(name: &'static str, source: impl LiveStream + 'static) -> Self {
         Self {
             contract: None,
@@ -1518,6 +1565,21 @@ struct ValuesStream {
 impl LiveStream for ValuesStream {
     fn next(&mut self, _span: Span) -> Result<Option<Value>, RuntimeError> {
         Ok(self.values.next())
+    }
+}
+
+const QUEUE_STREAM: &str = "queue";
+
+struct QueueStream {
+    items: std::collections::VecDeque<Value>,
+    ended: bool,
+}
+
+impl LiveStream for QueueStream {
+    fn next(&mut self, _span: Span) -> Result<Option<Value>, RuntimeError> {
+        let item = self.items.pop_front();
+        self.ended |= item.is_none();
+        Ok(item)
     }
 }
 
@@ -1605,6 +1667,29 @@ impl StreamSource {
             RuntimeError::new("stream-canceled", format!("{} stream was canceled", self.name))
                 .with_span(span)
         })?.next(span)
+    }
+
+    fn with_queue<R>(
+        &self,
+        span: Span,
+        action: impl FnOnce(&mut QueueStream) -> R,
+    ) -> Result<Option<R>, RuntimeError> {
+        let mut source = self.state.lock().map_err(|_| {
+            RuntimeError::new(
+                "stream-state",
+                format!("{} stream state is poisoned", self.name),
+            )
+            .with_span(span)
+        })?;
+        let Some(source) = source.as_mut() else {
+            if self.name == QUEUE_STREAM {
+                return Err(RuntimeError::new("stream-canceled", "queue stream was canceled")
+                    .with_span(span));
+            }
+            return Ok(None);
+        };
+        let source: &mut dyn Any = &mut **source;
+        Ok(source.downcast_mut::<QueueStream>().map(action))
     }
 
     pub(crate) fn cancel(&self, span: Span) -> Result<(), RuntimeError> {

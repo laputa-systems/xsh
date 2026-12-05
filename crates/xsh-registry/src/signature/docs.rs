@@ -2116,6 +2116,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Collect only at a random-access boundary; preserve streaming for large or unbounded sources.",
             &["stream", "materialization", "ownership"],
         )),
+        ("Stream", "push") => Some((
+            "Adds an item to the end of a queue.",
+            "Only a queue from List.to_queue accepts items, and only from the code that owns it: any other stream, a queue that a consumer has already drained to its end, and a call from inside a par-map callback fail. Items leave in the order they were pushed; aliases of the queue share its items.",
+            &["stream", "queue", "work-list"],
+        )),
         ("Bytes", "utf8") => Some((
             "Decodes bytes as UTF-8 text.",
             "Invalid byte sequences are an error; keep Bytes when text validity is not guaranteed.",
@@ -2367,6 +2372,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Tests whether a value has no elements.",
             "True for the empty string, empty bytes, a list with no items, a map with no entries, and a set with no elements; it is `len() == 0` (for `Str`, `byte_len() == 0`) said directly.",
             &["collection", "text"],
+        )),
+        ("List", "to_queue") => Some((
+            "Returns a queue stream that starts with the list's items.",
+            "A queue is a Stream that push extends. A pull takes the oldest item, and a pull from an empty queue ends it. A for loop over the queue followed by one par-map stage runs the queue as a work list: each result reaches the loop body as its item completes, the body may push more items, and the loop ends when the queue is empty and no item is running.",
+            &["list", "stream", "queue", "work-list"],
         )),
         ("List", "to_set") => Some((
             "Returns the set of a list's elements.",

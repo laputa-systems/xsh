@@ -258,6 +258,9 @@ impl Evaluator {
         values: Vec<LoweredValue>,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
+        if super::work_list::is_queue_method(&receiver, &plan.name, values.len()) {
+            return self.eval_lowered_queue_method(receiver, &plan.name, values, span);
+        }
         match receiver {
             LoweredValue::Stream(stream) if plan.receiver == Some(crate::modules::MethodReceiver::Stream) && &*plan.name == "collect" && values.is_empty() => {
                 let items = self.collect_stream_values(*stream, span)?;
@@ -312,6 +315,9 @@ impl Evaluator {
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let (domain, name, signature) = crate::modules::api_spec().registered_method(method)
             .ok_or_else(|| RuntimeError::new("invalid-method", "verified method identity is not registered").with_span(span))?;
+        if super::work_list::is_queue_method(&receiver, name, values.len()) {
+            return self.eval_lowered_queue_method(receiver, name, values, span).map(ControlFlow::Continue);
+        }
         if !signature.sig.pure
             && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb)
         {

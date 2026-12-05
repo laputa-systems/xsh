@@ -7419,6 +7419,20 @@ impl<'p> FullExecution<'p> {
         self.program.clone()
     }
 
+    pub(in crate::runtime::eval) fn retained(
+        &self,
+        root: Option<&Arc<FullProgram>>,
+    ) -> Option<FullExecution<'static>> {
+        let program = self.program.dispatch_arc(root)?;
+        Some(FullExecution::new(
+            ProgramOwner::Shared(program),
+            self.owner,
+            self.instruction_range.clone(),
+            self.slot_count,
+            self.verified,
+        ))
+    }
+
     fn decoder(&self) -> FullDecoder<'_> {
         FullDecoder {
             store: self.store(),

@@ -3320,6 +3320,7 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "last",
     "to_set",
     "to_list",
+    "to_queue",
     "add",
 ];
 
