@@ -5696,18 +5696,22 @@ impl AstArena {
         self.spans.get(index).to_span(source_id)
     }
 
+    #[inline]
     fn span_source_id_for(&self, index: usize, overrides: &[ArenaSpanSource]) -> SourceId {
-        if overrides.is_empty() {
-            return self.span_source_id.expect("arena span without source id");
+        if let Some(first) = overrides.first() {
+            let span_index = raw_index(index);
+            if let Some(override_index) = span_index.checked_sub(first.span) {
+                return match overrides.get(override_index as usize) {
+                    Some(source) if source.span == span_index => source.source_id,
+                    _ => self.searched_span_source_id(span_index, overrides),
+                };
+            }
         }
-        let span_index = raw_index(index);
-        let first_override = overrides[0].span;
-        if let Some(override_index) = span_index.checked_sub(first_override)
-            && let Some(source) = overrides.get(override_index as usize)
-            && source.span == span_index
-        {
-            return source.source_id;
-        }
+        self.span_source_id.expect("arena span without source id")
+    }
+
+    #[inline(never)]
+    fn searched_span_source_id(&self, span_index: u32, overrides: &[ArenaSpanSource]) -> SourceId {
         overrides
             .binary_search_by_key(&span_index, |source| source.span)
             .ok()
