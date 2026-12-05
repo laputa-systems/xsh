@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 257
+Next: 258
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-257 · P2 · `xsh --version` does not report the source revision
+
+- **Area:** CLI, release identity
+- **Where:** the `--version` and `--help` output of the `xsh` binary
+- **Problem:** The binary reports only `xsh 0.0.1`, so nothing on a host can check a binary against the `SOURCE_REVISION` column of usr's runtime lock (`bootstrap/xsh-runtime.lock`). usr's XS-5 qualification journey has to take the revision as a declared input (`XSH_QUALIFY_XSH_REVISION`) and report it as declared, not observed.
+- **Recommendation:** Embed the 40-hex source revision at build time, plus a dirty marker when the tree was modified, and print it from `xsh --version`, for example `xsh 0.0.1 (4c98de932de01835eedbd06ab5de3f6b1b55f951)`. Keep reproducible builds byte-identical for the same revision. Acceptance: a release asset's `--version` names the revision in its release tag, and a test checks the format.
+- **Effort:** S
 
 ### XSH-256 · P2 · Breaking out of a `run.stream` loop intermittently hangs on Linux arm64
 
