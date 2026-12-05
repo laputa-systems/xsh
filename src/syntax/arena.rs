@@ -22,15 +22,18 @@ macro_rules! id_type {
         pub struct $name(NonZeroU32);
 
         impl $name {
+            #[inline]
             fn new(index: usize) -> Self {
                 let raw = u32::try_from(index + 1).expect("AST arena exceeded u32 node ids");
                 Self(NonZeroU32::new(raw).expect("arena ids are one-based"))
             }
 
+            #[inline]
             pub fn from_index(index: usize) -> Self {
                 Self::new(index)
             }
 
+            #[inline]
             pub fn index(self) -> usize {
                 self.0.get() as usize - 1
             }
@@ -800,6 +803,7 @@ pub struct ArenaRange {
 }
 
 impl ArenaRange {
+    #[inline]
     fn new(start: usize, len: usize) -> Self {
         Self {
             start: u32::try_from(start).expect("AST arena exceeded u32 list offsets"),
@@ -807,6 +811,7 @@ impl ArenaRange {
         }
     }
 
+    #[inline]
     pub fn len(self) -> usize {
         self.len as usize
     }
@@ -918,6 +923,7 @@ pub struct ArenaByteSpan {
 }
 
 impl ArenaByteSpan {
+    #[inline]
     fn from_span(span: Span) -> Self {
         Self {
             start: raw_index(span.start()),
@@ -925,6 +931,7 @@ impl ArenaByteSpan {
         }
     }
 
+    #[inline]
     fn to_span(self, source_id: SourceId) -> Span {
         let start = self.start as usize;
         Span::new(source_id, start, start + self.len as usize)
@@ -946,6 +953,7 @@ impl ArenaByteSpan16 {
         })
     }
 
+    #[inline]
     fn to_span(self) -> ArenaByteSpan {
         ArenaByteSpan {
             start: self.start as u32,
@@ -1015,10 +1023,10 @@ impl ArenaByteSpans {
         }
     }
 
+    #[inline]
     fn get(&self, index: usize) -> ArenaByteSpan {
         match self {
-            Self::U16(spans) => spans[index].to_span(),
-            Self::U16Checked(spans) => spans[index].to_span(),
+            Self::U16(spans) | Self::U16Checked(spans) => spans[index].to_span(),
             Self::U32(spans) => spans[index],
         }
     }
@@ -5720,6 +5728,7 @@ impl AstArena {
             .expect("arena span without source id")
     }
 
+    #[inline]
     fn inline_span(
         &self,
         span: ArenaByteSpan,
@@ -5736,6 +5745,7 @@ impl AstArena {
         }
     }
 
+    #[inline]
     pub fn stmt_span(&self, id: StmtId) -> Span {
         let index = id.index();
         self.inline_span(self.stmt_spans.get(index), index, &self.stmt_span_source_overrides)
@@ -5921,11 +5931,13 @@ impl AstArena {
         }
     }
 
+    #[inline]
     pub fn expr_span(&self, id: ExprId) -> Span {
         let index = id.index();
         self.inline_span(self.expr_spans.get(index), index, &self.expr_span_source_overrides)
     }
 
+    #[inline]
     pub fn expr_tag(&self, id: ExprId) -> ArenaExprTag {
         self.expr_tags[id.index()]
     }
@@ -6783,6 +6795,7 @@ fn vec_capacity_bytes<T: ArenaTableCapacity>(items: &T) -> usize {
     items.retained_capacity_bytes()
 }
 
+#[inline]
 fn range_slice<T>(items: &[T], range: ArenaRange) -> &[T] {
     let start = range.start as usize;
     let end = start + range.len();
@@ -6792,6 +6805,7 @@ fn range_slice<T>(items: &[T], range: ArenaRange) -> &[T] {
 const ARENA_ABSENT: u32 = u32::MAX;
 const ARENA_RUN_FORM_FLAG: u32 = 1 << 31;
 
+#[inline]
 fn raw_index(index: usize) -> u32 {
     u32::try_from(index).expect("AST arena exceeded u32 indexes")
 }
@@ -6877,6 +6891,7 @@ fn optional_raw_expr_id(id: Option<ExprId>) -> u32 {
     id.map(raw_expr_id).unwrap_or(ARENA_ABSENT)
 }
 
+#[inline]
 fn optional_expr_id(raw: u32) -> Option<ExprId> {
     (raw != ARENA_ABSENT).then(|| ExprId::new(raw as usize))
 }
@@ -6885,6 +6900,7 @@ fn optional_raw_type_expr_id(id: Option<TypeExprId>) -> u32 {
     id.map(raw_type_expr_id).unwrap_or(ARENA_ABSENT)
 }
 
+#[inline]
 fn optional_type_expr_id(raw: u32) -> Option<TypeExprId> {
     (raw != ARENA_ABSENT).then(|| TypeExprId::new(raw as usize))
 }
@@ -6941,6 +6957,7 @@ fn range_stmt_data(range: ArenaRange) -> ArenaStmtData {
     ArenaStmtData::new(range.start, range.len)
 }
 
+#[inline]
 fn range_from_stmt_data(data: ArenaStmtData) -> ArenaRange {
     ArenaRange {
         start: data.lhs,
@@ -6952,6 +6969,7 @@ fn range_data(range: ArenaRange) -> ArenaExprData {
     ArenaExprData::new(range.start, range.len)
 }
 
+#[inline]
 fn range_from_data(data: ArenaExprData) -> ArenaRange {
     ArenaRange {
         start: data.lhs,
@@ -6982,6 +7000,7 @@ fn binary_expr_tag(op: BinaryOp) -> ArenaExprTag {
     }
 }
 
+#[inline]
 fn binary_op_from_expr_tag(tag: ArenaExprTag) -> BinaryOp {
     match tag {
         ArenaExprTag::BinaryResultFallback => BinaryOp::ResultFallback,
