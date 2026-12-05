@@ -1059,6 +1059,14 @@ impl Regex {
     /// ```
     #[inline]
     pub fn is_match_at(&self, haystack: &str, start: usize) -> bool {
+        if let Some(matched) = self.pikevm.try_fast_search(
+            haystack.as_bytes(),
+            start,
+            haystack.len(),
+            &mut [],
+        ) {
+            return matched;
+        }
         let mut cache = self.pool.get();
         self.pikevm.search(
             &mut cache,
@@ -1103,16 +1111,26 @@ impl Regex {
         haystack: &'h str,
         start: usize,
     ) -> Option<Match<'h>> {
-        let mut cache = self.pool.get();
         let mut slots = [None, None];
-        let matched = self.pikevm.search(
-            &mut cache,
+        let matched = match self.pikevm.try_fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
-            false,
             &mut slots,
-        );
+        ) {
+            Some(matched) => matched,
+            None => {
+                let mut cache = self.pool.get();
+                self.pikevm.search(
+                    &mut cache,
+                    haystack.as_bytes(),
+                    start,
+                    haystack.len(),
+                    false,
+                    &mut slots,
+                )
+            }
+        };
         if !matched {
             return None;
         }
@@ -1158,15 +1176,25 @@ impl Regex {
             slots: self.capture_locations(),
             pikevm: Arc::clone(&self.pikevm),
         };
-        let mut cache = self.pool.get();
-        let matched = self.pikevm.search(
-            &mut cache,
+        let matched = match self.pikevm.try_fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
-            false,
             &mut caps.slots.0,
-        );
+        ) {
+            Some(matched) => matched,
+            None => {
+                let mut cache = self.pool.get();
+                self.pikevm.search(
+                    &mut cache,
+                    haystack.as_bytes(),
+                    start,
+                    haystack.len(),
+                    false,
+                    &mut caps.slots.0,
+                )
+            }
+        };
         if !matched {
             return None;
         }
@@ -1253,15 +1281,25 @@ impl Regex {
         haystack: &'h str,
         start: usize,
     ) -> Option<Match<'h>> {
-        let mut cache = self.pool.get();
-        let matched = self.pikevm.search(
-            &mut cache,
+        let matched = match self.pikevm.try_fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
-            false,
             &mut locs.0,
-        );
+        ) {
+            Some(matched) => matched,
+            None => {
+                let mut cache = self.pool.get();
+                self.pikevm.search(
+                    &mut cache,
+                    haystack.as_bytes(),
+                    start,
+                    haystack.len(),
+                    false,
+                    &mut locs.0,
+                )
+            }
+        };
         if !matched {
             return None;
         }
@@ -2653,7 +2691,7 @@ impl RegexBuilder {
     pub fn build(&self) -> Result<Regex, Error> {
         let hir = Hir::parse(self.hir_config, &self.pattern)?;
         let nfa = NFA::new(self.nfa_config, self.pattern.clone(), &hir)?;
-        let pikevm = Arc::new(PikeVM::new(nfa));
+        let pikevm = Arc::new(PikeVM::new(nfa, &hir));
         let pool = {
             let pikevm = Arc::clone(&pikevm);
             let create = Box::new(move || Cache::new(&pikevm));

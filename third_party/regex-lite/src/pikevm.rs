@@ -1,11 +1,342 @@
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use crate::{
+    hir::{Hir, HirKind, Look},
     int::{NonMaxUsize, U32},
     nfa::{State, StateID, NFA},
     pool::CachePoolGuard,
     utf8,
 };
+
+const MAX_FAST_SLOTS: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+struct AsciiSet([u64; 2]);
+
+impl AsciiSet {
+    fn from_char(ch: char) -> Option<Self> {
+        if !ch.is_ascii() {
+            return None;
+        }
+        let mut bits = [0u64; 2];
+        let b = ch as u8;
+        bits[(b >> 6) as usize] |= 1u64 << (b & 63);
+        Some(Self(bits))
+    }
+
+    fn from_class(class: &crate::hir::Class) -> Option<Self> {
+        if class.ranges.is_empty() {
+            return None;
+        }
+        let mut bits = [0u64; 2];
+        for range in &class.ranges {
+            if !range.end.is_ascii() {
+                return None;
+            }
+            for b in (range.start as u8)..=(range.end as u8) {
+                bits[(b >> 6) as usize] |= 1u64 << (b & 63);
+            }
+        }
+        Some(Self(bits))
+    }
+
+    #[inline(always)]
+    fn contains(self, b: u8) -> bool {
+        b < 128 && (self.0[(b >> 6) as usize] & (1u64 << (b & 63))) != 0
+    }
+
+    #[inline(always)]
+    fn is_disjoint(self, other: Self) -> bool {
+        (self.0[0] & other.0[0]) == 0 && (self.0[1] & other.0[1]) == 0
+    }
+}
+
+#[derive(Clone, Debug)]
+enum LinearStep {
+    Literal(Box<[u8]>),
+    ClassRun {
+        set: AsciiSet,
+        min: usize,
+        max: Option<usize>,
+    },
+    Save(usize),
+}
+
+#[derive(Clone, Debug)]
+struct LinearPlan {
+    steps: Box<[LinearStep]>,
+    anchored_end: bool,
+    slot_count: usize,
+}
+
+impl LinearPlan {
+    #[inline]
+    fn run(
+        &self,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        slots: &mut [Option<NonMaxUsize>],
+    ) -> bool {
+        if start > 0 {
+            return false;
+        }
+        let mut saved = [None; MAX_FAST_SLOTS];
+        let mut pos = 0usize;
+        for step in &self.steps {
+            match step {
+                LinearStep::Literal(lit) => {
+                    let next = pos + lit.len();
+                    if next > end || &haystack[pos..next] != lit.as_ref() {
+                        return false;
+                    }
+                    pos = next;
+                }
+                LinearStep::ClassRun { set, min, max } => {
+                    let run_start = pos;
+                    let limit = match max {
+                        Some(m) => end.min(run_start.saturating_add(*m)),
+                        None => end,
+                    };
+                    while pos < limit && set.contains(haystack[pos]) {
+                        pos += 1;
+                    }
+                    if pos - run_start < *min {
+                        return false;
+                    }
+                }
+                LinearStep::Save(slot) => {
+                    saved[*slot] = NonMaxUsize::new(pos);
+                }
+            }
+        }
+        if self.anchored_end && pos != end {
+            return false;
+        }
+        let copy_len = slots.len().min(self.slot_count);
+        slots[..copy_len].copy_from_slice(&saved[..copy_len]);
+        true
+    }
+}
+
+#[derive(Clone, Debug)]
+enum FastAnchored {
+    None,
+    Prefix(Box<[u8]>),
+    Linear(LinearPlan),
+}
+
+impl FastAnchored {
+    fn compile(hir: &Hir) -> Self {
+        if !hir.is_start_anchored() {
+            return Self::None;
+        }
+        if let Some(plan) = Self::compile_linear(hir) {
+            return Self::Linear(plan);
+        }
+        let mut prefix = Vec::new();
+        Self::collect_anchored_prefix(hir, &mut prefix);
+        if !prefix.is_empty() {
+            Self::Prefix(prefix.into_boxed_slice())
+        } else {
+            Self::None
+        }
+    }
+
+    fn collect_anchored_prefix(hir: &Hir, out: &mut Vec<u8>) -> bool {
+        match hir.kind() {
+            HirKind::Empty => true,
+            HirKind::Look(Look::Start) => true,
+            HirKind::Char(ch) => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                true
+            }
+            HirKind::Capture(cap) => Self::collect_anchored_prefix(&cap.sub, out),
+            HirKind::Concat(subs) => {
+                for sub in subs {
+                    if !Self::collect_anchored_prefix(sub, out) {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn compile_linear(hir: &Hir) -> Option<LinearPlan> {
+        let mut raw = Vec::new();
+        let mut saw_start = false;
+        let mut saw_end = false;
+        let mut max_slot = 1usize;
+        raw.push(LinearStep::Save(0));
+        Self::flatten_linear(hir, &mut raw, &mut saw_start, &mut saw_end, &mut max_slot)?;
+        raw.push(LinearStep::Save(1));
+        if !saw_start {
+            return None;
+        }
+        let slot_count = max_slot + 1;
+        if slot_count > MAX_FAST_SLOTS {
+            return None;
+        }
+        let mut steps: Vec<LinearStep> = Vec::with_capacity(raw.len());
+        let mut pending_lit = Vec::new();
+        for step in raw {
+            match step {
+                LinearStep::Literal(lit) => pending_lit.extend_from_slice(&lit),
+                other => {
+                    if !pending_lit.is_empty() {
+                        steps.push(LinearStep::Literal(
+                            core::mem::take(&mut pending_lit).into_boxed_slice(),
+                        ));
+                    }
+                    steps.push(other);
+                }
+            }
+        }
+        if !pending_lit.is_empty() {
+            steps.push(LinearStep::Literal(pending_lit.into_boxed_slice()));
+        }
+        for i in 0..steps.len() {
+            let LinearStep::ClassRun { set, min, max } = steps[i] else {
+                continue;
+            };
+            if max == Some(min) {
+                continue;
+            }
+            for next in &steps[i + 1..] {
+                match next {
+                    LinearStep::Save(_) => continue,
+                    LinearStep::Literal(lit) => {
+                        if set.contains(lit[0]) {
+                            return None;
+                        }
+                        break;
+                    }
+                    LinearStep::ClassRun { set: next_set, min: next_min, .. } => {
+                        if !set.is_disjoint(*next_set) {
+                            return None;
+                        }
+                        if *next_min > 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Some(LinearPlan {
+            steps: steps.into_boxed_slice(),
+            anchored_end: saw_end,
+            slot_count,
+        })
+    }
+
+    fn flatten_linear(
+        hir: &Hir,
+        out: &mut Vec<LinearStep>,
+        saw_start: &mut bool,
+        saw_end: &mut bool,
+        max_slot: &mut usize,
+    ) -> Option<()> {
+        if *saw_end {
+            return match hir.kind() {
+                HirKind::Empty => Some(()),
+                _ => None,
+            };
+        }
+        match hir.kind() {
+            HirKind::Empty => Some(()),
+            HirKind::Look(Look::Start) => {
+                if !out.iter().all(|s| matches!(s, LinearStep::Save(_))) {
+                    return None;
+                }
+                *saw_start = true;
+                Some(())
+            }
+            HirKind::Look(Look::End) => {
+                *saw_end = true;
+                Some(())
+            }
+            HirKind::Char(ch) => {
+                if !ch.is_ascii() {
+                    return None;
+                }
+                out.push(LinearStep::Literal(Box::new([*ch as u8])));
+                Some(())
+            }
+            HirKind::Class(class) => {
+                let set = AsciiSet::from_class(class)?;
+                out.push(LinearStep::ClassRun { set, min: 1, max: Some(1) });
+                Some(())
+            }
+            HirKind::Repetition(rep) => {
+                if !rep.greedy {
+                    return None;
+                }
+                let set = match rep.sub.kind() {
+                    HirKind::Char(ch) => AsciiSet::from_char(*ch)?,
+                    HirKind::Class(class) => AsciiSet::from_class(class)?,
+                    _ => return None,
+                };
+                out.push(LinearStep::ClassRun {
+                    set,
+                    min: rep.min as usize,
+                    max: rep.max.map(|m| m as usize),
+                });
+                Some(())
+            }
+            HirKind::Capture(cap) => {
+                let start_slot = (cap.index as usize).checked_mul(2)?;
+                let end_slot = start_slot.checked_add(1)?;
+                if end_slot >= MAX_FAST_SLOTS {
+                    return None;
+                }
+                if end_slot > *max_slot {
+                    *max_slot = end_slot;
+                }
+                out.push(LinearStep::Save(start_slot));
+                Self::flatten_linear(&cap.sub, out, saw_start, saw_end, max_slot)?;
+                out.push(LinearStep::Save(end_slot));
+                Some(())
+            }
+            HirKind::Concat(subs) => {
+                for sub in subs {
+                    Self::flatten_linear(sub, out, saw_start, saw_end, max_slot)?;
+                }
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn try_search(
+        &self,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        slots: &mut [Option<NonMaxUsize>],
+    ) -> Option<bool> {
+        if start > end {
+            return Some(false);
+        }
+        if end != haystack.len() {
+            return None;
+        }
+        match self {
+            Self::None => None,
+            Self::Prefix(prefix) => {
+                if start > 0 || !haystack[..end].starts_with(prefix) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Self::Linear(plan) => Some(plan.run(haystack, start, end, slots)),
+        }
+    }
+}
 
 /// A PikeVM searcher.
 ///
@@ -14,12 +345,25 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) struct PikeVM {
     nfa: NFA,
+    fast: FastAnchored,
 }
 
 impl PikeVM {
     /// Create a new PikeVM searcher that uses the given NFA.
-    pub(crate) fn new(nfa: NFA) -> PikeVM {
-        PikeVM { nfa }
+    pub(crate) fn new(nfa: NFA, hir: &Hir) -> PikeVM {
+        let fast = FastAnchored::compile(hir);
+        PikeVM { nfa, fast }
+    }
+
+    #[inline(always)]
+    pub(crate) fn try_fast_search(
+        &self,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        slots: &mut [Option<NonMaxUsize>],
+    ) -> Option<bool> {
+        self.fast.try_search(haystack, start, end, slots)
     }
 
     /// Return the underlying NFA used by this PikeVM.
@@ -78,6 +422,9 @@ impl PikeVM {
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
     ) -> bool {
+        if let Some(matched) = self.fast.try_search(haystack, start, end, slots) {
+            return matched;
+        }
         cache.setup_search(slots.len());
         if start > end {
             return false;

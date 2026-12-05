@@ -130,4 +130,52 @@ mod tests {
                 .all(|literal| literal.prepared.get().unwrap().is_err())
         );
     }
+
+    #[test]
+    fn anchored_linear_regex_matches_unicode_crlf_and_boundaries() {
+        let cap_re = regex_lite::Regex::new(
+            r"^#define[ \t]+(CAP_[A-Z0-9_]+)[ \t]+([0-9]+)[ \t]*$",
+        )
+        .unwrap();
+        let mut locs = cap_re.capture_locations();
+        for (input, expected) in [
+            ("#define CAP_CHOWN 0", Some(("CAP_CHOWN", "0"))),
+            ("#define\tCAP_NET_BIND_SERVICE\t  10  \t", Some(("CAP_NET_BIND_SERVICE", "10"))),
+            ("#define CAP_CHOWN 0\r", None),
+            ("#define CAP_CHOWN 0\n", None),
+            (" #define CAP_CHOWN 0", None),
+            ("#define CAP_CHOWN 0 extra", None),
+            ("#define CAP_Ü 0", None),
+            ("#define CAP_CHOWN", None),
+            ("/* comment */", None),
+            ("", None),
+        ] {
+            let caps = cap_re.captures(input);
+            let read = cap_re.captures_read(&mut locs, input);
+            assert_eq!(cap_re.is_match(input), expected.is_some(), "is_match: {input:?}");
+            assert_eq!(cap_re.find(input).is_some(), expected.is_some(), "find: {input:?}");
+            assert_eq!(read.is_some(), expected.is_some(), "captures_read: {input:?}");
+            match expected {
+                Some((g1, g2)) => {
+                    let caps = caps.expect("captures");
+                    assert_eq!(&caps[1], g1);
+                    assert_eq!(&caps[2], g2);
+                    let r1 = locs.get(1).unwrap();
+                    let r2 = locs.get(2).unwrap();
+                    assert_eq!(&input[r1.0..r1.1], g1);
+                    assert_eq!(&input[r2.0..r2.1], g2);
+                }
+                None => assert!(caps.is_none()),
+            }
+        }
+        assert!(cap_re.captures_read_at(&mut locs, "#define CAP_CHOWN 0", 1).is_none());
+        let opt_re = regex_lite::Regex::new(r"^prefix([a-z]+)?([0-9]+)$").unwrap();
+        let caps = opt_re.captures("prefix42").unwrap();
+        assert!(caps.get(1).is_none());
+        assert_eq!(&caps[2], "42");
+        assert!(opt_re.captures("other42").is_none());
+        let overlap_re = regex_lite::Regex::new(r"^([a-z]*)a$").unwrap();
+        let caps = overlap_re.captures("abca").unwrap();
+        assert_eq!(&caps[1], "abc");
+    }
 }

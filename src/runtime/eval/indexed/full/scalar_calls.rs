@@ -6,7 +6,7 @@
 //! statement checkpoint, and checked integer operations retain their spans.
 
 use super::decode::CallArgView;
-use super::schema::{ExprView, StmtView};
+use super::schema::{ExprView, FullPatternTag, PatternView, StmtView};
 use super::schemes::{FullCallableContract, FullSchemeId};
 use super::{
     BinaryOp, ExecutableOwner, FullExecution, FullTag, FxHashMap, LoweredFunctionKey,
@@ -283,11 +283,171 @@ fn compile_expression(
     Some(())
 }
 
+#[derive(Debug)]
+pub(in crate::runtime::eval) enum FastRegexSource {
+    Prepared(Arc<regex_lite::Regex>),
+    Slot(usize),
+}
+
+#[derive(Debug)]
+pub(in crate::runtime::eval) struct FastPatternIf {
+    pub(in crate::runtime::eval) body_block: u32,
+    pub(in crate::runtime::eval) captures: Box<[usize]>,
+    pub(in crate::runtime::eval) regex: FastRegexSource,
+    pub(in crate::runtime::eval) text_slot: usize,
+    pub(in crate::runtime::eval) pattern_slots: Box<[Option<usize>]>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct FastPatternIfSites {
+    sites: FxHashMap<u32, OnceLock<Option<Box<FastPatternIf>>>>,
+}
+
+impl Clone for FastPatternIfSites {
+    fn clone(&self) -> Self {
+        Self { sites: self.sites.keys().map(|&id| (id, OnceLock::new())).collect() }
+    }
+}
+
+impl FastPatternIfSites {
+    fn from_tags(tags: &[FullTag]) -> Self {
+        Self {
+            sites: tags.iter().enumerate()
+                .filter(|(_, tag)| **tag == FullTag::StmtPatternIf)
+                .map(|(id, _)| (id as u32, OnceLock::new()))
+                .collect(),
+        }
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.sites.capacity() * size_of::<(u32, OnceLock<Option<Box<FastPatternIf>>>)>()
+            + self.sites.values().filter_map(OnceLock::get).filter_map(Option::as_deref)
+                .map(|site| {
+                    size_of::<FastPatternIf>()
+                        + std::mem::size_of_val(site.captures.as_ref())
+                        + std::mem::size_of_val(site.pattern_slots.as_ref())
+                })
+                .sum::<usize>()
+    }
+}
+
+impl FastPatternIf {
+    fn prepare(execution: &FullExecution<'_>, instruction: u32) -> Option<Self> {
+        let (tag, payload) = execution.instruction_id(instruction).ok()?;
+        let StmtView::PatternIf { mut branches, else_body, .. } =
+            StmtView::decode(execution, tag, payload).ok()?
+        else {
+            return None;
+        };
+        if else_body.is_some() || branches.len() != 1 {
+            return None;
+        }
+        let (condition, body, captures) = branches.next()?.ok()?;
+        let (cond_tag, cond_payload) = execution.instruction_id(condition.raw()).ok()?;
+        if cond_tag != FullTag::ExprMatch {
+            return None;
+        }
+        let ExprView::MatchExpr { value: subject, mut arms, .. } =
+            ExprView::decode(execution, cond_tag, cond_payload).ok()?
+        else {
+            return None;
+        };
+        if arms.len() != 2 {
+            return None;
+        }
+        let (pat0, guard0, body0) = arms.next()?.ok()?;
+        let (pat1, guard1, body1) = arms.next()?.ok()?;
+        if guard0.is_some() || guard1.is_some() {
+            return None;
+        }
+        let (b0_tag, b0_payload) = execution.instruction_id(body0.raw()).ok()?;
+        let (b1_tag, b1_payload) = execution.instruction_id(body1.raw()).ok()?;
+        if b0_tag != FullTag::ExprBool || b1_tag != FullTag::ExprBool {
+            return None;
+        }
+        if !matches!(ExprView::decode(execution, b0_tag, b0_payload).ok()?, ExprView::Bool(true))
+            || !matches!(ExprView::decode(execution, b1_tag, b1_payload).ok()?, ExprView::Bool(false))
+        {
+            return None;
+        }
+        let (p1_tag, _) = execution.pattern(pat1.raw()).ok()?;
+        if p1_tag != FullPatternTag::Wildcard {
+            return None;
+        }
+        let (p0_tag, p0_payload) = execution.pattern(pat0.raw()).ok()?;
+        let PatternView::List { elements, rest: None } =
+            PatternView::decode(execution, p0_tag, p0_payload).ok()?
+        else {
+            return None;
+        };
+        let mut pattern_slots = Vec::with_capacity(elements.len());
+        for element in elements {
+            let elem_id = element.ok()?.raw();
+            let (etag, epayload) = execution.pattern(elem_id).ok()?;
+            match PatternView::decode(execution, etag, epayload).ok()? {
+                PatternView::Wildcard => pattern_slots.push(None),
+                PatternView::Bind { slot } => pattern_slots.push(Some(slot)),
+                _ => return None,
+            }
+        }
+        let (stag, spayload) = execution.instruction_id(subject.raw()).ok()?;
+        if stag != FullTag::ExprMethod {
+            return None;
+        }
+        let ExprView::Method { receiver, name, mut args, .. } =
+            ExprView::decode(execution, stag, spayload).ok()?
+        else {
+            return None;
+        };
+        if name != "captures" || args.len() != 1 {
+            return None;
+        }
+        let arg = args.next()?.ok()?;
+        let (atag, apayload) = execution.instruction_id(arg.raw()).ok()?;
+        let ExprView::Param(text_slot) = ExprView::decode(execution, atag, apayload).ok()? else {
+            return None;
+        };
+        let (rtag, rpayload) = execution.instruction_id(receiver.raw()).ok()?;
+        let regex = match ExprView::decode(execution, rtag, rpayload).ok()? {
+            ExprView::PreparedRegex(value) => FastRegexSource::Prepared(Arc::clone(&value.regex)),
+            ExprView::PreparedConstant(value) => match &value.0 {
+                LoweredValue::Regex(regex) => FastRegexSource::Prepared(Arc::clone(&regex.regex)),
+                _ => return None,
+            },
+            ExprView::Param(slot) => FastRegexSource::Slot(slot),
+            _ => return None,
+        };
+        let captures = captures.collect::<Result<Vec<_>, _>>().ok()?;
+        Some(Self {
+            body_block: body.block_id(),
+            captures: captures.into_boxed_slice(),
+            regex,
+            text_slot,
+            pattern_slots: pattern_slots.into_boxed_slice(),
+        })
+    }
+}
+
 impl FullExecution<'_> {
     pub(in crate::runtime::eval) fn scalar_call(&self, instruction: u32) -> Option<&ScalarCall> {
         let store = self.store();
         let sites = store.scalar_calls.get_or_init(|| ScalarCallSites::from_tags(&store.tags));
         sites.sites.get(&instruction)?.get_or_init(|| ScalarCall::prepare(self, instruction).map(Box::new)).as_deref()
+    }
+
+    pub(in crate::runtime::eval) fn fast_pattern_if(&self, instruction: u32) -> Option<&FastPatternIf> {
+        let store = self.store();
+        let sites = store.fast_pattern_ifs.get_or_init(|| FastPatternIfSites::from_tags(&store.tags));
+        sites.sites.get(&instruction)?.get_or_init(|| FastPatternIf::prepare(self, instruction).map(Box::new)).as_deref()
+    }
+
+    pub(in crate::runtime::eval) fn single_block_fast_pattern_if(&self, block_raw: u32) -> Option<&FastPatternIf> {
+        let mut statements = self.statement_block_view(block_raw).ok()?;
+        if statements.len() != 1 {
+            return None;
+        }
+        let stmt = statements.next()?.ok()?.raw();
+        self.fast_pattern_if(stmt)
     }
 }
 

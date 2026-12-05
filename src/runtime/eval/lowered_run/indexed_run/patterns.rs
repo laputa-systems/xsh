@@ -50,8 +50,10 @@ impl Evaluator {
                     LoweredValue::Tag(value) if value.type_name == type_name => Some(value),
                     _ => None,
                 }) else {
-                    for variant in variants {
-                        variant.map_err(|error| indexed_error(error, span))?;
+                    if !execution.is_verified() {
+                        for variant in variants {
+                            variant.map_err(|error| indexed_error(error, span))?;
+                        }
                     }
                     return Ok(false);
                 };
@@ -64,9 +66,15 @@ impl Evaluator {
             }
             PatternView::RecordTest { fields } => {
                 let mut matched = matches!(value, LoweredValue::Record(_) | LoweredValue::RecordVec(_));
+                if !matched && execution.is_verified() {
+                    return Ok(false);
+                }
                 for field in fields {
                     let (name, child) = field.map_err(|error| indexed_error(error, span))?;
                     if !matched {
+                        if execution.is_verified() {
+                            return Ok(false);
+                        }
                         continue;
                     }
                     let Some(field) = lowered_record_field(value, &name.as_str()) else {
@@ -123,11 +131,17 @@ impl Evaluator {
                 let mut matched = tag.is_some_and(|value| {
                     value.type_name == type_name && value.name.as_ref() == name.as_str()
                 });
+                if !matched && execution.is_verified() {
+                    return Ok(false);
+                }
                 let mut field_index = 0;
                 for child in fields {
                     let child = child.map_err(|error| indexed_error(error, span))?;
                     if matched {
                         let Some(field) = tag.and_then(|tag| tag.fields.get(field_index)) else {
+                            if execution.is_verified() {
+                                return Ok(false);
+                            }
                             matched = false;
                             field_index += 1;
                             continue;
@@ -140,6 +154,9 @@ impl Evaluator {
                             span,
                             bind,
                         )? {
+                            if execution.is_verified() {
+                                return Ok(false);
+                            }
                             matched = false;
                         }
                     }
@@ -212,11 +229,17 @@ impl Evaluator {
                 let mut matched = items.is_some_and(|items| {
                     items.len() >= count && (rest.is_some() || items.len() == count)
                 });
+                if !matched && execution.is_verified() {
+                    return Ok(false);
+                }
                 let mut index = 0;
                 for child in elements {
                     let child = child.map_err(|error| indexed_error(error, span))?;
                     if matched {
                         let Some(item) = items.and_then(|items| items.get(index)) else {
+                            if execution.is_verified() {
+                                return Ok(false);
+                            }
                             matched = false;
                             index += 1;
                             continue;
@@ -229,6 +252,9 @@ impl Evaluator {
                             span,
                             bind,
                         )? {
+                            if execution.is_verified() {
+                                return Ok(false);
+                            }
                             matched = false;
                         }
                     }

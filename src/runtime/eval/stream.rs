@@ -2,9 +2,10 @@
 
 use super::{Evaluator, ScopedProducerContext};
 use crate::runtime::value::{
-    LiveStream, RuntimeError, ScriptStreamState, ScriptStreamStep, StreamValue, Value,
+    LineScanStep, LiveStream, RuntimeError, ScriptStreamState, ScriptStreamStep, StreamValue, Value,
 };
 use crate::source::Span;
+use std::sync::Arc;
 
 struct AttachedScriptParent {
     state: ScriptStreamState,
@@ -332,6 +333,37 @@ pub(super) struct FileLineStream {
 impl LiveStream for FileLineStream {
     fn next(&mut self, span: Span) -> Result<Option<Value>, RuntimeError> {
         use std::io::BufRead;
+        let available = self.reader.fill_buf().map_err(|error| {
+            RuntimeError::host("fs-read", &error).with_span(span)
+        })?;
+        if available.is_empty() {
+            return Ok(None);
+        }
+        if let Some(newline) = memchr::memchr(b'\n', available) {
+            let line_end = if newline > 0 && available[newline - 1] == b'\r' {
+                newline - 1
+            } else {
+                newline
+            };
+            let slice = &available[..line_end];
+            let result = if slice.is_ascii() {
+                // SAFETY: `is_ascii()` guarantees every byte is < 0x80, which is valid UTF-8.
+                Ok(Value::Str(Arc::from(unsafe { std::str::from_utf8_unchecked(slice) })))
+            } else {
+                match std::str::from_utf8(slice) {
+                    Ok(text) => Ok(Value::Str(Arc::from(text))),
+                    Err(_) => {
+                        let error = std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "stream did not contain valid UTF-8",
+                        );
+                        Err(RuntimeError::host("invalid-utf8", &error).with_span(span))
+                    }
+                }
+            };
+            self.reader.consume(newline + 1);
+            return result.map(Some);
+        }
         self.buffer.clear();
         let bytes = self.reader.read_line(&mut self.buffer).map_err(|error| {
             let kind = if error.kind() == std::io::ErrorKind::InvalidData {
@@ -351,6 +383,80 @@ impl LiveStream for FileLineStream {
             }
         }
         Ok(Some(Value::Str(self.buffer.as_str().into())))
+    }
+
+    fn scan_lines_matching(
+        &mut self,
+        span: Span,
+        budget: usize,
+        matcher: &mut dyn FnMut(&str) -> bool,
+    ) -> Option<Result<LineScanStep, RuntimeError>> {
+        use std::io::BufRead;
+        for _ in 0..budget {
+            let available = match self.reader.fill_buf() {
+                Ok(buf) => buf,
+                Err(error) => return Some(Err(RuntimeError::host("fs-read", &error).with_span(span))),
+            };
+            if available.is_empty() {
+                return Some(Ok(LineScanStep::Eof));
+            }
+            if let Some(newline) = memchr::memchr(b'\n', available) {
+                let line_end = if newline > 0 && available[newline - 1] == b'\r' {
+                    newline - 1
+                } else {
+                    newline
+                };
+                let slice = &available[..line_end];
+                let text = if slice.is_ascii() {
+                    // SAFETY: `is_ascii()` guarantees every byte is < 0x80, which is valid UTF-8.
+                    unsafe { std::str::from_utf8_unchecked(slice) }
+                } else {
+                    match std::str::from_utf8(slice) {
+                        Ok(text) => text,
+                        Err(_) => {
+                            self.reader.consume(newline + 1);
+                            let error = std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "stream did not contain valid UTF-8",
+                            );
+                            return Some(Err(RuntimeError::host("invalid-utf8", &error).with_span(span)));
+                        }
+                    }
+                };
+                if matcher(text) {
+                    let line = Arc::from(text);
+                    self.reader.consume(newline + 1);
+                    return Some(Ok(LineScanStep::Matched(line)));
+                }
+                self.reader.consume(newline + 1);
+                continue;
+            }
+            self.buffer.clear();
+            let bytes = match self.reader.read_line(&mut self.buffer) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let kind = if error.kind() == std::io::ErrorKind::InvalidData {
+                        "invalid-utf8"
+                    } else {
+                        "fs-read"
+                    };
+                    return Some(Err(RuntimeError::host(kind, &error).with_span(span)));
+                }
+            };
+            if bytes == 0 {
+                return Some(Ok(LineScanStep::Eof));
+            }
+            if self.buffer.ends_with('\n') {
+                self.buffer.pop();
+                if self.buffer.ends_with('\r') {
+                    self.buffer.pop();
+                }
+            }
+            if matcher(&self.buffer) {
+                return Some(Ok(LineScanStep::Matched(Arc::from(self.buffer.as_str()))));
+            }
+        }
+        Some(Ok(LineScanStep::More))
     }
 }
 

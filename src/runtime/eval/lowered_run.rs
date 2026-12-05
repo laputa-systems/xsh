@@ -7461,7 +7461,7 @@ impl Evaluator {
                     StreamValue::from_live(
                         "Path.bytes_lines",
                         super::stream::FileBytesLineStream {
-                            reader: std::io::BufReader::new(file),
+                            reader: std::io::BufReader::with_capacity(64 * 1024, file),
                             buffer: Vec::new(),
                         },
                     )
@@ -7469,7 +7469,7 @@ impl Evaluator {
                     StreamValue::from_live(
                         "Path.lines",
                         super::stream::FileLineStream {
-                            reader: std::io::BufReader::new(file),
+                            reader: std::io::BufReader::with_capacity(64 * 1024, file),
                             buffer: String::new(),
                         },
                     )

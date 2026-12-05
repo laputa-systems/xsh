@@ -1452,9 +1452,13 @@ impl Evaluator {
         };
         let flow = result?;
         publication?;
-        let mut flow = match flow {
-            ControlFlow::Continue(value) => ControlFlow::Continue(retain_indexed_scheme_callable(self, execution, instruction, value, call_span)?),
-            ControlFlow::Break(value) => ControlFlow::Break(value),
+        let mut flow = if execution.program().has_scheme_callable_values() {
+            match flow {
+                ControlFlow::Continue(value) => ControlFlow::Continue(retain_indexed_scheme_callable(self, execution, instruction, value, call_span)?),
+                ControlFlow::Break(value) => ControlFlow::Break(value),
+            }
+        } else {
+            flow
         };
         self.register_returned_lowered_streams(&mut flow, call_span)?;
         Ok(flow)

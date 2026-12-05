@@ -27,6 +27,7 @@ macro_rules! raw_full_rows {
                     semantic,
                     in_place: std::sync::OnceLock::new(),
                     scalar_calls: std::sync::OnceLock::new(),
+                    fast_pattern_ifs: std::sync::OnceLock::new(),
                 };
                 (store, symbols)
             }

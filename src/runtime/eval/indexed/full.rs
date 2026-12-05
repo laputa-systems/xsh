@@ -894,6 +894,7 @@ struct FullStore {
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
     in_place: std::sync::OnceLock<Vec<bool>>,
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
+    fast_pattern_ifs: std::sync::OnceLock<scalar_calls::FastPatternIfSites>,
 }
 
 impl Default for FullStore {
@@ -1017,6 +1018,7 @@ impl Default for FullStore {
             semantic: SemanticPools::default(),
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
+            fast_pattern_ifs: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1362,6 +1364,7 @@ impl FullStore {
                 .get()
                 .map_or(0, |marks| marks.capacity() * size_of::<bool>())
             + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
+            + self.fast_pattern_ifs.get().map_or(0, scalar_calls::FastPatternIfSites::retained_bytes)
             + self
                 .semantic
                 .retained_bytes()
@@ -7439,6 +7442,10 @@ impl<'p> FullExecution<'p> {
             prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
+    }
+
+    pub(in crate::runtime::eval) fn is_verified(&self) -> bool {
+        self.verified
     }
 
     pub(in crate::runtime::eval) fn thread_local(&self) -> Self {

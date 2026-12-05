@@ -1449,6 +1449,26 @@ impl StreamValue {
         }
     }
 
+    pub(crate) fn scan_lines_matching(
+        &self,
+        span: Span,
+        budget: usize,
+        matcher: &mut dyn FnMut(&str) -> bool,
+    ) -> Option<Result<LineScanStep, RuntimeError>> {
+        if !self.items.is_empty() || self.script.is_some() {
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        source.scan_lines_matching(span, budget, matcher).map(|result| {
+            result.map_err(|mut error| {
+                if error.abort.is_none() {
+                    error.propagated = true;
+                }
+                error
+            })
+        })
+    }
+
     pub(crate) fn next_live(&self, span: Span) -> Result<Option<Value>, RuntimeError> {
         match &self.source {
             // A host source failing mid-iteration (an unreadable directory
@@ -1472,8 +1492,23 @@ pub struct StreamItem {
     pub source_span: Option<Span>,
 }
 
+pub(crate) enum LineScanStep {
+    Matched(Arc<str>),
+    More,
+    Eof,
+}
+
 pub(crate) trait LiveStream: Send + Any {
     fn next(&mut self, span: Span) -> Result<Option<Value>, RuntimeError>;
+
+    fn scan_lines_matching(
+        &mut self,
+        _span: Span,
+        _budget: usize,
+        _matcher: &mut dyn FnMut(&str) -> bool,
+    ) -> Option<Result<LineScanStep, RuntimeError>> {
+        None
+    }
 }
 
 struct ValuesStream {
@@ -1530,6 +1565,32 @@ impl StreamSource {
             name,
             state: Arc::new(Mutex::new(Some(Box::new(source)))),
         }
+    }
+
+    fn scan_lines_matching(
+        &self,
+        span: Span,
+        budget: usize,
+        matcher: &mut dyn FnMut(&str) -> bool,
+    ) -> Option<Result<LineScanStep, RuntimeError>> {
+        let mut source = match self.state.lock() {
+            Ok(source) => source,
+            Err(_) => {
+                return Some(Err(RuntimeError::new(
+                    "stream-state",
+                    format!("{} stream state is poisoned", self.name),
+                )
+                .with_span(span)));
+            }
+        };
+        let Some(live) = source.as_mut() else {
+            return Some(Err(RuntimeError::new(
+                "stream-canceled",
+                format!("{} stream was canceled", self.name),
+            )
+            .with_span(span)));
+        };
+        live.scan_lines_matching(span, budget, matcher)
     }
 
     fn next(&self, span: Span) -> Result<Option<Value>, RuntimeError> {
