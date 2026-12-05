@@ -541,9 +541,7 @@ impl Evaluator {
         allow_take: bool,
     ) -> LoweredValue {
         for item in &mut suffix {
-            if crate::runtime::eval::lowered_ops::contains_transient_binding_value(item) {
-                *item = crate::runtime::eval::lowered_ops::canonical_binding_item(std::mem::replace(item, LoweredValue::Unit));
-            }
+            crate::runtime::eval::lowered_ops::normalize_binding_item(item);
         }
         let has_edges = (!self.binding_graph_edges.is_empty()
             || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)

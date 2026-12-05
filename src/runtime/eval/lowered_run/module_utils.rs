@@ -88,7 +88,7 @@ pub(super) fn own_cross_program_record_keys(value: &mut LoweredValue) {
         }).collect();
         *value = LoweredValue::Record(Arc::new(entries));
     } else {
-        for_each_lowered_child_mut(value, &mut own_cross_program_record_keys, &mut |_| {});
+        value.visit_children_mut(&mut own_cross_program_record_keys, &mut |_| {});
     }
 }
 
@@ -166,22 +166,6 @@ pub(super) fn lowered_reaches_callable(value: &LoweredValue, matches: &impl Fn(&
     }
 }
 
-fn for_each_lowered_child_mut(value: &mut LoweredValue, visit: &mut impl FnMut(&mut LoweredValue), visit_runtime: &mut impl FnMut(&mut Value)) {
-    match value {
-        LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { visit(value); },
-        LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { visit(value); },
-        LoweredValue::StatsBlob(stats) => for value in stats.blobs.values_mut() { visit(value); },
-        LoweredValue::List(values) => for value in values { visit(value); },
-        LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
-        LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
-        LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
-        LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
-        LoweredValue::ResultOk(value) => visit(value),
-        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
-        _ => {}
-    }
-}
-
 pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut LoweredValue, edges: &mut Vec<u64>) {
     if !lowered_reaches_callable(value, &|callable| callable.has_binding_lease_state()) { return; }
     if let LoweredValue::Callable(callable) = value {
@@ -189,8 +173,7 @@ pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut Lo
         return;
     }
     let mut runtime_edges = Vec::new();
-    for_each_lowered_child_mut(
-        value,
+    value.visit_children_mut(
         &mut |value| internalize_lowered_binding_value(value, edges),
         &mut |value| internalize_binding_value(value, &mut runtime_edges),
     );
@@ -229,8 +212,7 @@ impl Evaluator {
             }
             return;
         }
-        for_each_lowered_child_mut(
-            value,
+        value.visit_children_mut(
             &mut |value| self.promote_lowered_binding_value(value),
             &mut |value| self.promote_binding_value(value),
         );

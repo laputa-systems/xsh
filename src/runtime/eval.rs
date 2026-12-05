@@ -2577,15 +2577,7 @@ impl LoweredStatsValue {
     }
 
     pub(in crate::runtime::eval) fn to_record_vec(&self) -> Vec<(Name, LoweredValue)> {
-        vec![
-            (Name::intern("blanks"), LoweredValue::Int(self.blanks)),
-            (
-                Name::intern("blobs"),
-                LoweredValue::Map(Arc::new(self.blobs.clone())),
-            ),
-            (Name::intern("code"), LoweredValue::Int(self.code)),
-            (Name::intern("comments"), LoweredValue::Int(self.comments)),
-        ]
+        lowered_stats_to_record_vec(self.blanks, self.blobs.clone(), self.code, self.comments)
     }
 
     pub(in crate::runtime::eval) fn to_record_map(&self) -> RecordMap {
@@ -2633,11 +2625,17 @@ pub(in crate::runtime::eval) fn lowered_inline_stats_to_record_vec(
     code: i64,
     comments: i64,
 ) -> Vec<(Name, LoweredValue)> {
+    lowered_stats_to_record_vec(blanks, BTreeMap::new(), code, comments)
+}
+
+fn lowered_stats_to_record_vec(
+    blanks: i64, blobs: BTreeMap<MapKey, LoweredValue>, code: i64, comments: i64,
+) -> Vec<(Name, LoweredValue)> {
     vec![
         (Name::intern("blanks"), LoweredValue::Int(blanks)),
         (
             Name::intern("blobs"),
-            LoweredValue::Map(Arc::new(BTreeMap::new())),
+            LoweredValue::Map(Arc::new(blobs)),
         ),
         (Name::intern("code"), LoweredValue::Int(code)),
         (Name::intern("comments"), LoweredValue::Int(comments)),
@@ -3135,6 +3133,22 @@ mod semantic_float_equality_tests {
 }
 
 impl LoweredValue {
+    fn visit_children_mut(&mut self, visit: &mut impl FnMut(&mut LoweredValue), visit_runtime: &mut impl FnMut(&mut Value)) {
+        match self {
+            LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { visit(value); },
+            LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { visit(value); },
+            LoweredValue::StatsBlob(stats) => for value in stats.blobs.values_mut() { visit(value); },
+            LoweredValue::List(values) => for value in values { visit(value); },
+            LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
+            LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
+            LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
+            LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+            LoweredValue::ResultOk(value) => visit(value),
+            LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
+            _ => {}
+        }
+    }
+
     fn materialize_validated_list(self, ty: &Type) -> Self {
         if matches!(ty.unvalidated(), Type::List(_)) { self.materialize_list() } else { self }
     }

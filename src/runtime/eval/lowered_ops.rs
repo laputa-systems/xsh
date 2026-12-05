@@ -1349,36 +1349,43 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
     }
 }
 
-pub(super) fn contains_transient_binding_value(value: &LoweredValue) -> bool {
+fn contains_compact_stats(value: &LoweredValue) -> bool {
     match value {
-        LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)
-        | LoweredValue::StrView(_) | LoweredValue::BytesView(_) => true,
-        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(contains_transient_binding_value),
-        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| contains_transient_binding_value(value)),
-        LoweredValue::Map(fields) => fields.values().any(contains_transient_binding_value),
-        LoweredValue::List(items) => items.iter().any(contains_transient_binding_value),
-        LoweredValue::SharedList(items) => items.iter().any(contains_transient_binding_value),
-        LoweredValue::Tag(tag) => tag.fields.iter().any(contains_transient_binding_value),
-        LoweredValue::ResultOk(item) => contains_transient_binding_value(item),
+        LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => true,
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(contains_compact_stats),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| contains_compact_stats(value)),
+        LoweredValue::Map(fields) => fields.values().any(contains_compact_stats),
+        LoweredValue::List(items) => items.iter().any(contains_compact_stats),
+        LoweredValue::SharedList(items) => items.iter().any(contains_compact_stats),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(contains_compact_stats),
+        LoweredValue::ResultOk(item) => contains_compact_stats(item),
         _ => false,
     }
 }
 
-pub(super) fn canonical_binding_item(value: LoweredValue) -> LoweredValue {
+pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
     match value {
-        LoweredValue::Stats { blanks, code, comments } => LoweredValue::RecordVec(Arc::new(
-            super::lowered_inline_stats_to_record_vec(blanks, code, comments),
-        )),
-        LoweredValue::StrView(view) => LoweredValue::Str(view.into_arc()),
-        LoweredValue::BytesView(view) => LoweredValue::Bytes(Arc::from(view.as_slice())),
-        value if contains_transient_binding_value(&value) => lowered_value_from_runtime_any(&value.into_value())
-            .expect("a published value has a lowered representation"),
-        value => value,
+        LoweredValue::Stats { blanks, code, comments } => {
+            *value = LoweredValue::RecordVec(Arc::new(
+                super::lowered_inline_stats_to_record_vec(*blanks, *code, *comments),
+            ));
+        }
+        LoweredValue::StatsBlob(stats) => {
+            for item in stats.blobs.values_mut() { normalize_binding_item(item); }
+            *value = LoweredValue::RecordVec(Arc::new(super::lowered_stats_to_record_vec(
+                stats.blanks, std::mem::take(&mut stats.blobs), stats.code, stats.comments,
+            )));
+        }
+        value if contains_compact_stats(value) => {
+            value.visit_children_mut(&mut normalize_binding_item, &mut |_| {});
+        }
+        _ => {}
     }
 }
 
-pub(super) fn stored_binding_value(value: LoweredValue) -> LoweredValue {
-    match canonical_binding_item(value) {
+pub(super) fn stored_binding_value(mut value: LoweredValue) -> LoweredValue {
+    normalize_binding_item(&mut value);
+    match value {
         LoweredValue::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
         LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
         value => value,
@@ -2355,9 +2362,9 @@ pub(super) fn lowered_bytes_method_value(
                 }
                 None => None,
             };
-            Ok(LoweredValue::Bytes(
-                crate::modules::bytes::slice(bytes.to_vec(), *offset, length, span)?.into(),
-            ))
+            let range = crate::modules::bytes::slice_range(bytes.len(), *offset, length, span)?;
+            let (backing, start, _) = lowered_bytes_parts(receiver).expect("checked bytes receiver");
+            Ok(lowered_bytes_view_value(backing, start + range.start, start + range.end))
         }
         "utf8" if args.is_empty() => match std::str::from_utf8(bytes) {
             Ok(text) => Ok(LoweredValue::ResultOk(Box::new(LoweredValue::Str(
