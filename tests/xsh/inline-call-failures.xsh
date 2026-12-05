@@ -55,7 +55,7 @@ print f"{{fail(0, [1, 2, 3])}}"
 
 proc compare_forms(ctx, imported: Bool) {
   let modules = test.temp_dir(ctx, name: "inline-call-failures")?
-  let script_name = regex.compile("inline-form-[0-9]+")?
+  let script_name = rx"inline-form-[0-9]+"
   fp"{modules}/helper.xsh".write(shapes_helper_source())
   for form in forms() {
     let prefix = if imported { "helper." } else { "" }
@@ -121,7 +121,7 @@ print (total(5, [1, 2, 3]))
 test test_failing_imported_call_through_procedures_keeps_the_traceback { |ctx|
   let modules = test.temp_dir(ctx, name: "inline-call-failures-frames")?
   fp"{modules}/helper.xsh".write(shapes_helper_source())
-  let script_name = regex.compile("inline-form-[0-9]+")?
+  let script_name = rx"inline-form-[0-9]+"
   for shape in [
     {inline: "helper.divide(v) + 1", bound: "r + 1"},
     {inline: "xs[helper.divide(v)] + 1", bound: "xs[r] + 1"},
