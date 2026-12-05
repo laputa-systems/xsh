@@ -165,11 +165,11 @@ proc check_failures(ctx, caller: Str) -> Result[Unit] {
 }
 
 test test_typed_tail_failures_report_the_failing_operator { |ctx|
-  check_failures(ctx, "print \${{call}}\n")?
+  check_failures(ctx, "print \${{call}}\n")
 }
 
 test test_typed_tail_failures_inside_nested_procedures_report_the_failing_operator { |ctx|
-  check_failures(ctx, "proc middle() -> Str {\n  let value = {call}\n  f\"{value}\"\n}\nproc top() -> Str {\n  middle() + \"!\"\n}\nprint \${top()}\n")?
+  check_failures(ctx, "proc middle() -> Str {\n  let value = {call}\n  f\"{value}\"\n}\nproc top() -> Str {\n  middle() + \"!\"\n}\nprint \${top()}\n")
 }
 
 test test_typed_tail_results_match_local_and_imported { |ctx|

@@ -78,11 +78,11 @@ proc compare_forms(ctx, imported: Bool) {
 }
 
 test test_failing_imported_call_inside_an_expression_matches_the_bound_form { |ctx|
-  compare_forms(ctx, true)?
+  compare_forms(ctx, true)
 }
 
 test test_failing_local_call_inside_an_expression_matches_the_bound_form { |ctx|
-  compare_forms(ctx, false)?
+  compare_forms(ctx, false)
 }
 
 test test_failing_imported_call_as_a_binary_operand_reports_the_callee { |ctx|

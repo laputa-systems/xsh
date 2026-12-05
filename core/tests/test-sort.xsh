@@ -1975,7 +1975,7 @@ test test_sort_integer_key_file_operands_match_general_rules { |ctx|
   ]
   for case in cases {
     let input = fp"{root}/input"
-    input.write(case.input)?
+    input.write(case.input)
     let result = process.run(process.command_argv(ctx.xsh_bin,
       [ctx.xsh_bin, "--", script, @case.args, f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
     assert result.exit_code()? == 0
