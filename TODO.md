@@ -11,6 +11,14 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-229 · P2 · Each run re-checks and re-lowers the script's whole module closure
+
+- **Area:** Runtime, startup
+- **Where:** script entry (`xsh FILE`): parse, check, lower and verify of the entry script and every `use`d module
+- **Problem:** No prepared program persists between processes, so a large script pays its full front-end cost on every invocation, even when it does almost nothing. usr sync's XSH executor (`tools/sync/sync.xsh`, about 40 modules) spends 0.31–0.32 s user CPU on `sync launchers fd`, which only prints one line, against near zero for a one-line script. `xsht check` attributes 0.38 s of thread time to the same closure (load 0.06 s, check 0.20 s, lower 0.12 s). Paired benchmarks on macOS arm64 at `e1b2e08b6` (7 interleaved rounds, busy host, usr `tools/bench/bench.py --xsh`) measure XSH at 1.57–1.87x Python's CPU on every sync command, and Python reuses cached bytecode. For short commands the fixed front-end cost dominates.
+- **Recommendation:** Cache the verified prepared program on disk, keyed by the runtime build and the content digests of the entry and every module in its closure, and load it instead of rebuilding when every key matches. Store the cache under the user cache directory and fall back to a rebuild on any mismatch or read error. Measure a cold run, a warm run, and a run with one module edited. Add tests that an edited module, a changed runtime, and a corrupt cache entry each force a rebuild.
+- **Effort:** L
+
 ### XSH-228 · P2 · Every durable write on macOS is a full device flush
 
 - **Area:** Standard library, filesystem, performance
