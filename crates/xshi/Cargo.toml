@@ -21,7 +21,7 @@ benchmark = []
 laputa-asterinas = ["dep:libc", "dep:mimalloc", "dep:rustc-hash", "dep:rustix", "dep:sha2", "dep:xsh", "dep:xsh-root"]
 
 [dev-dependencies]
-laputa-ptytest = "0.4"
+laputa-ptytest = "0.5"
 rustybench = "0.6"
 tempfile = "3"
 
