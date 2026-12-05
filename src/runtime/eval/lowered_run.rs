@@ -2985,7 +2985,7 @@ fn lowered_process_handle_list_arg(
     span: Span,
     owner: &Arc<()>,
 ) -> Result<Result<Vec<ProcessHandleValue>, RunError>, RuntimeError> {
-    let LoweredValue::List(items) = value else {
+    let Some(items) = value.into_list_items() else {
         return Err(RuntimeError::new(
             "type-error",
             format!("{operation} expects List[ProcessHandle]"),

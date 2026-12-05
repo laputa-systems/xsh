@@ -3111,6 +3111,14 @@ impl LoweredValue {
         }
     }
 
+    fn into_list_items(self) -> Option<Vec<LoweredValue>> {
+        match self.materialize_list() {
+            Self::List(items) => Some(items),
+            Self::SharedList(items) => Some(lower::take_shared(items)),
+            _ => None,
+        }
+    }
+
     fn into_value(self) -> Value {
         match self {
             Self::OmittedArgument => unreachable!("omitted argument escaped callee entry"),

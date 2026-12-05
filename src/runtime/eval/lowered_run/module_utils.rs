@@ -50,7 +50,7 @@ pub(super) fn utils_cache_arguments(
         other => return Err(RuntimeError::new("type-error", format!("utils.cache expected a callable, found {}", other.type_name())).with_span(span)),
     };
     let args = if values.is_empty() { Vec::new() } else {
-        let LoweredValue::List(args) = values.remove(0) else {
+        let Some(args) = values.remove(0).into_list_items() else {
             return Err(RuntimeError::new("type-error", "utils.cache expected List args").with_span(span));
         };
         args
