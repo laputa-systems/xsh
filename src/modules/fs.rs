@@ -2862,13 +2862,17 @@ pub(crate) fn lock_path(
     nonblocking: bool,
     span: Span,
 ) -> Result<std::fs::File, RuntimeError> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))?;
+    let flags = rfs::OFlags::RDWR | rfs::OFlags::CREATE | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC;
+    let file = match rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666)) {
+        Ok(descriptor) => std::fs::File::from(descriptor),
+        Err(rustix::io::Errno::LOOP) if std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_symlink()) => {
+            let error = std::io::Error::from(rustix::io::Errno::LOOP);
+            return Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
+                .with_host_facet(&error)
+                .with_span(span));
+        }
+        Err(error) => return Err(RuntimeError::host("fs-lock", &error).with_span(span)),
+    };
     let operation = match (shared, nonblocking) {
         (true, true) => FlockOperation::NonBlockingLockShared,
         (true, false) => FlockOperation::LockShared,
