@@ -826,6 +826,8 @@ fn system_report_pci_keeps_numeric_ids_without_a_label_database_or_helper() {
     );
     std::fs::write(&script, source).expect("write database-free collector script");
     let trace = root.join("process-and-files.trace");
+    let missing_home = Path::new("/nonexistent");
+    assert!(!missing_home.exists(), "{} exists before the collector runs", missing_home.display());
     let output = Command::new("/usr/bin/strace")
         .args(["-f", "-qq", "-s", "4096", "-e", "trace=process,file", "-o"])
         .arg(&trace)
@@ -845,6 +847,7 @@ fn system_report_pci_keeps_numeric_ids_without_a_label_database_or_helper() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(!missing_home.exists(), "the collector run as root created its missing HOME {}", missing_home.display());
     let syscall_trace = std::fs::read_to_string(&trace).expect("read collector trace");
     assert_no_child_process_trace(&syscall_trace);
     for database in ["pci.ids", "usb.ids", "hwdb.bin", "/usr/share/hwdata"] {

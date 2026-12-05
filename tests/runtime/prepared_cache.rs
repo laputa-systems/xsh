@@ -311,6 +311,30 @@ fn prepared_cache_defaults_to_the_user_cache_directory_and_turns_off_by_setting(
 }
 
 #[test]
+fn prepared_cache_never_creates_a_missing_home() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let home = fixture.root.path().join("missing-home");
+    let xdg = fixture.root.path().join("xdg");
+    let run = |xdg_cache: Option<&Path>| {
+        let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+        command.arg(&greet).env("HOME", &home).env_remove("XDG_CACHE_HOME").env_remove(CACHE_ENV).stdin(Stdio::null());
+        if let Some(xdg_cache) = xdg_cache {
+            command.env("XDG_CACHE_HOME", xdg_cache);
+        }
+        command.output().expect("run xsh")
+    };
+    let expected = xsh(&greet, &[], None);
+    assert_same_run("missing home", &expected, &run(None));
+    assert!(!home.exists(), "a run created the missing home directory {}", home.display());
+    if !cfg!(target_os = "macos") {
+        assert_same_run("missing home with XDG_CACHE_HOME", &expected, &run(Some(&xdg)));
+        assert!(!stored_entries(&xdg.join("xsh/prepared")).is_empty(), "XDG_CACHE_HOME was not used");
+        assert!(!home.exists(), "a run with XDG_CACHE_HOME created the missing home directory");
+    }
+}
+
+#[test]
 fn prepared_cache_keys_include_import_resolution() {
     let fixture = Fixture::new();
     let failing_helper = "##! Shared.\nproc inner() -> Result[Int, Error] {\n  fail \"helper failed\"\n}\n## Value.\nexport proc value() -> Result[Int, Error] {\n  let v = inner()?\n  Ok(v)\n}\n";

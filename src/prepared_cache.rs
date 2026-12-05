@@ -5,7 +5,6 @@ use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -39,16 +38,32 @@ impl EntryKind {
 }
 
 pub(crate) struct PreparedCache {
-    directory: PathBuf,
+    location: CacheLocation,
     identity: Vec<u8>,
+}
+
+struct CacheLocation {
+    existing_base: PathBuf,
+    created_below: PathBuf,
+}
+
+impl CacheLocation {
+    fn under_root(directory: &Path) -> Option<Self> {
+        let created_below = directory.strip_prefix("/").ok()?.to_path_buf();
+        Some(Self { existing_base: PathBuf::from("/"), created_below })
+    }
+
+    fn directory(&self) -> PathBuf {
+        self.existing_base.join(&self.created_below)
+    }
 }
 
 impl PreparedCache {
     pub(crate) fn from_env() -> Option<Self> {
         static IDENTITY: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-        let directory = cache_directory(std::env::var_os(PREPARED_CACHE_ENV).as_deref(), |name| std::env::var_os(name))?;
-        let identity = IDENTITY.get_or_init(|| runtime_identity(&directory)).clone()?;
-        Some(Self { directory, identity })
+        let location = cache_location(std::env::var_os(PREPARED_CACHE_ENV).as_deref(), |name| std::env::var_os(name))?;
+        let identity = IDENTITY.get_or_init(|| runtime_identity(&location)).clone()?;
+        Some(Self { location, identity })
     }
 
     pub(crate) fn entry(&self, digests: SourceDigests, program: &ArenaProgram, scope: EntryScope) -> PreparedCacheEntry<'_> {
@@ -93,23 +108,35 @@ impl PreparedCache {
     }
 
     fn open_directory(&self) -> Option<OwnedFd> {
-        open_private_directory(&self.directory)
+        open_private_directory(&self.location.directory())
     }
 
     fn create_directory(&self) -> Option<OwnedFd> {
-        create_private_directory(&self.directory)
+        create_private_directory(&self.location)
     }
 }
 
 fn open_private_directory(path: &Path) -> Option<OwnedFd> {
-    let directory = rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
-    let stat = rustix::fs::fstat(&directory).ok()?;
-    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0).then_some(directory)
+    private_directory(rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?)
 }
 
-fn create_private_directory(path: &Path) -> Option<OwnedFd> {
-    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
-    open_private_directory(path)
+fn create_private_directory(location: &CacheLocation) -> Option<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut directory = rustix::fs::open(&location.existing_base, flags, Mode::empty()).ok()?;
+    for component in location.created_below.components() {
+        let name = component.as_os_str();
+        match rustix::fs::mkdirat(&directory, name, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(_) => return None,
+        }
+        directory = rustix::fs::openat(&directory, name, flags, Mode::empty()).ok()?;
+    }
+    private_directory(directory)
+}
+
+fn private_directory(directory: OwnedFd) -> Option<OwnedFd> {
+    let stat = rustix::fs::fstat(&directory).ok()?;
+    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0).then_some(directory)
 }
 
 fn read_private_file(directory: &OwnedFd, name: &str) -> Option<Vec<u8>> {
@@ -161,18 +188,18 @@ fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bo
     stored
 }
 
-fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+fn cache_location(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<CacheLocation> {
     if let Some(setting) = setting {
-        let directory = Path::new(setting);
-        return directory.is_absolute().then(|| directory.to_path_buf());
+        return CacheLocation::under_root(Path::new(setting));
     }
     let absolute = |name: &str| environment(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    let base = if cfg!(target_os = "macos") {
-        absolute("HOME")?.join("Library/Caches")
-    } else {
-        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
-    };
-    Some(base.join(CACHE_SUBDIRECTORY))
+    if !cfg!(target_os = "macos")
+        && let Some(cache_home) = absolute("XDG_CACHE_HOME")
+    {
+        return CacheLocation::under_root(&cache_home.join(CACHE_SUBDIRECTORY));
+    }
+    let user_caches = if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" };
+    Some(CacheLocation { existing_base: absolute("HOME")?, created_below: Path::new(user_caches).join(CACHE_SUBDIRECTORY) })
 }
 
 fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
@@ -279,18 +306,18 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn runtime_identity(directory: &Path) -> Option<Vec<u8>> {
+fn runtime_identity(location: &CacheLocation) -> Option<Vec<u8>> {
     let mut file = File::open("/proc/self/exe").ok()?;
     if let Some(build_id) = elf_build_id(&mut file) {
         return Some([b"elf-build-id:".as_slice(), &build_id].concat());
     }
     file.seek(SeekFrom::Start(0)).ok()?;
-    let digest = memoized_executable_digest(file, directory)?;
+    let digest = memoized_executable_digest(file, location)?;
     Some([b"executable-blake3:".as_slice(), &digest].concat())
 }
 
 #[cfg(target_os = "linux")]
-fn memoized_executable_digest(mut file: File, directory: &Path) -> Option<[u8; 32]> {
+fn memoized_executable_digest(mut file: File, location: &CacheLocation) -> Option<[u8; 32]> {
     let stat = rustix::fs::fstat(&file).ok()?;
     let mut stamp = blake3::Hasher::new();
     stamp.update(b"xsh executable stamp v1\0");
@@ -306,7 +333,7 @@ fn memoized_executable_digest(mut file: File, directory: &Path) -> Option<[u8; 3
         stamp.update(&word.to_le_bytes());
     }
     let name = format!("{}{EXECUTABLE_SUFFIX}", hex(stamp.finalize().as_bytes()));
-    if let Some(directory) = open_private_directory(directory)
+    if let Some(directory) = open_private_directory(&location.directory())
         && let Some(bytes) = read_private_file(&directory, &name)
         && let Some(digest) = unseal(&bytes).and_then(|body| <[u8; 32]>::try_from(body).ok())
     {
@@ -315,7 +342,7 @@ fn memoized_executable_digest(mut file: File, directory: &Path) -> Option<[u8; 3
     let mut hasher = blake3::Hasher::new();
     std::io::copy(&mut file, &mut hasher).ok()?;
     let digest = *hasher.finalize().as_bytes();
-    if let Some(directory) = create_private_directory(directory) {
+    if let Some(directory) = create_private_directory(location) {
         publish_sealed_file(&directory, &name, digest.to_vec());
     }
     Some(digest)
@@ -374,7 +401,7 @@ fn elf_build_id(file: &mut File) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn runtime_identity(_directory: &Path) -> Option<Vec<u8>> {
+fn runtime_identity(_location: &CacheLocation) -> Option<Vec<u8>> {
     unsafe extern "C" {
         unsafe fn _dyld_get_image_header(image_index: u32) -> *const u8;
     }
@@ -431,7 +458,7 @@ fn mach_o_uuid(image: &[u8]) -> Option<[u8; 16]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE_SUBDIRECTORY, MACH_HEADER_64_BYTES, cache_directory, mach_o_uuid};
+    use super::{CACHE_SUBDIRECTORY, MACH_HEADER_64_BYTES, cache_location, mach_o_uuid};
     use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
 
@@ -474,29 +501,33 @@ mod tests {
         let root = tempfile::tempdir().expect("create fixture directory");
         let executable = root.path().join("program");
         let cache = root.path().join("cache");
+        let location = super::CacheLocation { existing_base: root.path().to_path_buf(), created_below: PathBuf::from("cache") };
         let open = || std::fs::File::open(&executable).expect("open executable");
         let memos = || -> Vec<PathBuf> {
             std::fs::read_dir(&cache).expect("list cache").map(|entry| entry.expect("cache entry").path())
                 .filter(|path| path.extension() == Some(OsStr::new("xshexe"))).collect()
         };
         std::fs::write(&executable, b"first build").expect("write executable");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"first build").as_bytes()));
+        assert_eq!(super::memoized_executable_digest(open(), &location), Some(*blake3::hash(b"first build").as_bytes()));
         let [memo] = memos().try_into().expect("one memo for one executable");
         let forged = *blake3::hash(b"forged").as_bytes();
         std::fs::write(&memo, [forged.as_slice(), blake3::hash(&forged).as_bytes()].concat()).expect("forge memo");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(forged), "the memo was not consulted");
+        assert_eq!(super::memoized_executable_digest(open(), &location), Some(forged), "the memo was not consulted");
         std::fs::write(&executable, b"second build!").expect("rewrite executable");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"second build!").as_bytes()));
+        assert_eq!(super::memoized_executable_digest(open(), &location), Some(*blake3::hash(b"second build!").as_bytes()));
         let current = memos().into_iter().find(|path| *path != memo).expect("a memo for the rewritten executable");
         std::fs::write(&current, b"damaged").expect("damage memo");
-        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"second build!").as_bytes()));
+        assert_eq!(super::memoized_executable_digest(open(), &location), Some(*blake3::hash(b"second build!").as_bytes()));
     }
 
     #[test]
-    fn cache_directory_takes_an_absolute_setting_and_otherwise_the_user_cache() {
+    fn cache_location_takes_an_absolute_setting_and_otherwise_the_user_cache() {
         let environment = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
         };
+        fn cache_directory(setting: Option<&OsStr>, environment: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+            cache_location(setting, environment).map(|location| location.directory())
+        }
         let full = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "/var/cache/user")]);
         assert_eq!(cache_directory(Some(OsStr::new("/srv/prepared")), &full), Some(PathBuf::from("/srv/prepared")));
         for disabled in ["off", "", "relative/dir"] {

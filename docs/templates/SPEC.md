@@ -381,7 +381,9 @@ otherwise `xsh/prepared` under `XDG_CACHE_HOME` (when absolute) or under
 `~/.cache`, and `~/Library/Caches/xsh/prepared` on macOS. Any other value of
 `XSH_PREPARED_CACHE`, such as `off`, turns the cache off. `xsh` creates the
 directory private to the user and never reads or writes a cache directory
-that is owned by another user or writable by group or others.
+that is owned by another user or writable by group or others. Under the home
+directory it creates only the directories below an existing home; when the
+home directory is missing, `xsh` runs without the cache.
 
 ### 3.2 Script arguments, `main`, and `cli main`
 
