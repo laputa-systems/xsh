@@ -75,14 +75,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Keep the current error contract (owner, 2026-12-05): every build failure of a loaded module stays a catchable `module.load` error, reported at load time. Operational tools such as usr sync depend on precise failure handling and recovery. The lazy-module branch is rejected as designed, and no deferred or data-only preparation mode that moves failure timing is authorized. Reduce repeated preparation through the prepared-program cache, extended to `module.load` preparations, and exact reuse of checked, lowered and verified imports instead. Deferred lowering is acceptable only if a cheap load-time check reports exactly the same failures with the same text.
 - **Effort:** L
 
-### XSH-231 · P2 · An optional module call with `??` fails to compile with an internal IR verification error
-
-- **Area:** Runtime, lowering
-- **Where:** driver-slot lowering of `MatchExpr` temporaries for optional chaining (`plugin?.value(..) ?? default`); the error comes from full IR verification
-- **Problem:** With `var plugin: M? = module.load(path)?.require(M)?` for `type M = module { export proc value(n: Int) [] -> Result[Int, Error] }`, the top-level statement `let r = plugin?.value(4) ?? Ok(-1)` aborts before running with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: temporary driver slot type fact disagrees with its MatchExpr initializer`. The checker accepts the program, so this is a lowering bug, not a user error. Reproduced at `7d7e1a30d` (verification build, Linux x86_64); found during review of the frame-call changes on 2026-12-05, unrelated to them.
-- **Recommendation:** Make the temporary driver slot's type fact agree with the lowered `MatchExpr` initializer for optional-call results (likely `Result[Int, Error]?` against the unwrapped arm type). Add a native regression test with the script above, writing the module to a temporary directory.
-- **Effort:** S
-
 ### XSH-232 · P2 · Path.exists reports a dangling symlink as existing
 
 - **Area:** Standard library, filesystem
