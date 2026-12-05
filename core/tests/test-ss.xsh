@@ -213,13 +213,20 @@ test test_ss_single_state_filters_drop_the_state_column { |ctx|
     "Recv-Q Send-Q Local Address:Port  Peer Address:Port",
     f"0      4          127.0.0.1:{scene.a}      0.0.0.0:*",
   ]
-  # Closing the client side leaves the accepted socket in CLOSE-WAIT and the
-  # closer in FIN-WAIT-2; the state keywords select each.
+  # Closing the client side moves the accepted socket to CLOSE-WAIT once the
+  # FIN arrives; the state keyword selects it. The scene's 100 unread bytes
+  # make the socket readable before then, so wait for the state itself.
   let c = linux.net_constants()
   linux.shutdown(scene.client4, c.SHUT_WR)
-  assert unix.poll_fd(scene.server4, ["readable"], 1000)? == ["readable"]
-  let waiting = ss(ctx, ["-tnH", "state", "close-wait", "sport", "=", f":{scene.a}"])?
-  assert waiting.stdout.lines().len() == 1, waiting.stdout
+  let waiting_args = ["-tnH", "state", "close-wait", "sport", "=", f":{scene.a}"]
+  var waiting = ss(ctx, waiting_args)?
+  let received = try {
+    wait until {
+      waiting = ss(ctx, waiting_args)?
+      waiting.stdout.lines().len() == 1
+    } within 30s every 10ms
+  }
+  assert received is Ok(_), f"the server never reached CLOSE-WAIT: {waiting.stdout}"
   assert waiting.stdout.fields()[0] == "101", waiting.stdout
   let excluded = ss(ctx, ["-tn", "exclude", "established", "exclude", "listening", "sport", "=", f":{scene.a}"])?
   assert excluded.stdout.lines()[0].starts_with("State      Recv-Q"), excluded.stdout
@@ -272,11 +279,20 @@ test test_ss_extended_and_timer_text { |ctx|
   assert has(six.stdout, " v6only:1 <->"), six.stdout
 
   # A half-closed connection shows its shutdown directions and, with -o, the
-  # armed keepalive timer.
+  # armed keepalive timer. Until the peer acknowledges the FIN the closer is in
+  # FIN-WAIT-1 with the retransmit timer armed instead.
   let c = linux.net_constants()
   linux.setsockopt_int(scene.client4, c.SOL_SOCKET, c.SO_KEEPALIVE, 1)
   linux.shutdown(scene.client4, c.SHUT_WR)
-  let half = ss(ctx, ["-tneoH", f"sport = :{scene.ca} and dport = :{scene.a}"])?
+  let half_args = ["-tneoH", f"sport = :{scene.ca} and dport = :{scene.a}"]
+  var half = ss(ctx, half_args)?
+  let acknowledged = try {
+    wait until {
+      half = ss(ctx, half_args)?
+      !half.stdout.starts_with("FIN-WAIT-1")
+    } within 30s every 10ms
+  }
+  assert acknowledged is Ok(_), f"the FIN stayed unacknowledged: {half.stdout}"
   assert half.status == 0, half.stderr
   assert rx"timer:\(keepalive,[0-9a-z.]+,0\) .* <--\n$".matches(half.stdout), half.stdout
 }
