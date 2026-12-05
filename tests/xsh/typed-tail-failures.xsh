@@ -139,7 +139,7 @@ pure without_executable(stderr: Str) -> Str {
   report
 }
 
-proc check_failures(ctx, caller: Str) -> Result[Unit] {
+proc check_failures(ctx, caller: Str) {
   let modules = test.temp_dir(ctx, name: "typed-tail-failures")?
   fp"{modules}/typed_tails.xsh".write(helper_source("export "))
   let script = rx"[^ ]*typed-tail-[0-9]+"
