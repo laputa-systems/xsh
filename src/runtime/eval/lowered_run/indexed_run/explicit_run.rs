@@ -1411,6 +1411,7 @@ struct RecordUpdateBaseState {
 struct BinaryRightState {
         op: BinaryOp,
         left: LoweredValue,
+        consume: Option<usize>,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -1487,6 +1488,7 @@ enum FrameContinuation {
     BinaryLeft {
         op: BinaryOp,
         right: u32,
+        consume: Option<usize>,
         span: Span,
         next: Box<FrameContinuation>,
     },
@@ -2706,6 +2708,26 @@ fn take_consumed_receiver(
         std::mem::replace(current, LoweredValue::Unit)
     } else {
         receiver
+    }
+}
+
+/// Take the left operand of `x = x + rhs` out of `x` once the right operand is
+/// known to be a list, so the sum appends in place instead of copying `x`.
+///
+/// Only a list sum with a list is infallible, so the slot is never left empty
+/// by a failing operation.
+fn take_consumed_list_operand(
+    slots: &mut [LoweredValue],
+    consume: Option<usize>,
+    left: LoweredValue,
+    right: &LoweredValue,
+) -> LoweredValue {
+    if matches!(left, LoweredValue::SharedList(_))
+        && matches!(right, LoweredValue::List(_) | LoweredValue::SharedList(_))
+    {
+        take_consumed_receiver(slots, consume, left)
+    } else {
+        left
     }
 }
 
@@ -5873,6 +5895,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             return Ok(());
                         }
                     }
+                    if op == AssignOp::Set
+                        && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, &execution, value_raw, slot, value_span)?
+                    {
+                        let left = self.calls[index].slots[slot].clone();
+                        if let Some(addend) = self.try_eval_fast_expr(index, right, sum_span, 6)? {
+                            let left = take_consumed_list_operand(&mut self.calls[index].slots, Some(slot), left, &addend);
+                            let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
+                            self.apply_fast_slot_assignment(index, slot, AssignOp::Set, sum, false, value_span)?;
+                            return Ok(());
+                        }
+                    }
                     if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
                         let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
                             (value_raw, false)
@@ -6779,6 +6812,41 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && self.evaluator.call_stack.len() < MAX_CALL_DEPTH
     }
 
+    /// The right operand and span of `value` when it is `slot + rhs` over a list
+    /// held in `slot` that no published root binding shares.
+    fn list_sum_overwrites_left(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'_>,
+        value: u32,
+        slot: usize,
+        span: Span,
+    ) -> Result<Option<(u32, Span)>, RuntimeError> {
+        if !matches!(
+            self.calls[index].slots.get(slot),
+            Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
+        ) || self
+            .evaluator
+            .indexed_root_binds(&self.calls[index].slots, slot)
+        {
+            return Ok(None);
+        }
+        let (tag, payload) = indexed_value(execution.instruction_id(value), span)?;
+        if tag != FullTag::ExprBinary {
+            return Ok(None);
+        }
+        let ExprView::Binary { op, left, right, span: sum_span } = ExprView::decode(execution, tag, payload)
+            .map_err(|error| indexed_error(error, span))?
+        else {
+            return Ok(None);
+        };
+        if op != BinaryOp::Add || indexed_slot_read(execution, left.raw(), span)? != Some(slot) {
+            return Ok(None);
+        }
+        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
+        Ok(Some((right.raw(), sum_span)))
+    }
+
     fn apply_fast_slot_assignment(
         &mut self,
         index: usize,
@@ -7418,6 +7486,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("binary tag has a binary view")
                 };
+                let consume = match &next {
+                    FrameContinuation::Assign(state) if op == BinaryOp::Add
+                        && state.op == AssignOp::Set
+                        && state.check.is_none()
+                        && !self
+                            .evaluator
+                            .indexed_root_binds(&self.calls[index].slots, state.slot)
+                        && indexed_slot_read(execution, left.raw(), value_span)?
+                            == Some(state.slot) =>
+                    {
+                        Some(state.slot)
+                    }
+                    _ => None,
+                };
                 if !matches!(op, BinaryOp::And | BinaryOp::Or)
                     && self.evaluator.pending_value_block_flow.is_none()
                     && self.can_eval_inline_expr(index, left.raw(), value_span, 6)?
@@ -7433,6 +7515,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
                     };
+                    let left_val = take_consumed_list_operand(&mut self.calls[index].slots, consume, left_val, &right_val);
                     let value = lowered_binary_value(op, left_val, right_val, value_span)?;
                     self.push_value(index, FrameValue::Value(value), next);
                     return Ok(());
@@ -7440,7 +7523,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let continuation = if self.evaluator.coverage.is_some() && matches!(op, BinaryOp::And | BinaryOp::Or) {
                     self.coverage_bool_left(index, op, left.raw(), right.raw(), value_span, next)
                 } else {
-                    FrameContinuation::BinaryLeft { op, right: right.raw(), span: value_span, next: self.evaluator.frame_scratch.take_continuation(next) }
+                    FrameContinuation::BinaryLeft { op, right: right.raw(), consume, span: value_span, next: self.evaluator.frame_scratch.take_continuation(next) }
                 };
                 self.push_expr(
                     index,
@@ -8501,7 +8584,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let continuation = if self.evaluator.coverage.is_some() && matches!(op, BinaryOp::And | BinaryOp::Or) {
                     self.coverage_bool_left(index, op, left, right, op_span, next)
                 } else {
-                    FrameContinuation::BinaryLeft { op, right, span: op_span, next: self.evaluator.frame_scratch.take_continuation(next) }
+                    FrameContinuation::BinaryLeft { op, right, consume: None, span: op_span, next: self.evaluator.frame_scratch.take_continuation(next) }
                 };
                 self.push_expr(
                     index,
@@ -9017,6 +9100,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameContinuation::BinaryLeft {
                 op,
                 right,
+                consume,
                 span,
                 next,
             } => match value {
@@ -9041,6 +9125,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     FrameContinuation::BinaryRight(BinaryRightState {
                         op,
                         left,
+                        consume,
                         span,
                         next,
                     }),
@@ -9052,10 +9137,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameContinuation::BinaryRight(state) => { let BinaryRightState {
                 op,
                 left,
+                consume,
                 span,
                 next,
             } = state; match value {
                 FrameValue::Value(right) => {
+                    let left = take_consumed_list_operand(&mut self.calls[index].slots, consume, left, &right);
                     let value = lowered_binary_value(op, left, right, span)?;
                     let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
                     self.push_value(index, FrameValue::Value(value), next);
@@ -15077,6 +15164,7 @@ proc parent() {
                         next: FrameContinuation::BinaryRight(BinaryRightState {
                             op: BinaryOp::Add,
                             left: retained_root.clone(),
+                            consume: None,
                             span,
                             next: Box::new(FrameContinuation::Discard(span)),
                         }),
@@ -15202,6 +15290,7 @@ proc parent() {
                     next: FrameContinuation::BinaryRight(BinaryRightState {
                         op: BinaryOp::Add,
                         left: continuation_value,
+                        consume: None,
                         span,
                         next: Box::new(FrameContinuation::Discard(span)),
                     }),

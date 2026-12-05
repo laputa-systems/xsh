@@ -302,3 +302,106 @@ fn record_reads_do_not_copy_the_record() {
          64-field {small_per_read:.2}, 1024-field {large_per_read:.2}"
     );
 }
+
+fn append_form_cost(form: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/list-append-forms-scaling.xsh");
+    let report = temp_path(&format!("list-append-form-{form}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_LIST_APPEND_SIZE", size.to_string())
+        .env("XSH_LIST_APPEND_FORM", form.to_string())
+        .output()
+        .expect("run list append form fixture");
+    assert!(
+        output.status.success(),
+        "form={form} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let bytes = json_u64(json_field(json_field(&report_json, "execution"), "alloc_bytes"));
+    let cpu = json_u64(json_field(
+        json_field(&report_json, "cpu_time_ns"),
+        "execution_exclusive",
+    ));
+    let _ = std::fs::remove_file(&report);
+    (
+        bytes,
+        cpu,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Every way of growing a list variable by one element must stay linear in
+/// both allocation traffic and execution time. Sixteen times as many appends
+/// may cost about sixteen times as much; copying or scanning the whole list
+/// per append costs many times more.
+#[test]
+fn list_append_forms_scale_linearly_in_allocation_and_time() {
+    for (form, name) in [(0, "push"), (1, "extend"), (2, "plus"), (3, "compound")] {
+        let small = append_form_cost(form, 2000);
+        let large = append_form_cost(form, 32000);
+        assert_eq!(small.2, "2000 1999\n", "{name}");
+        assert_eq!(large.2, "32000 31999\n", "{name}");
+        let bytes_ratio = large.0 as f64 / small.0 as f64;
+        let cpu_ratio = large.1 as f64 / small.1.max(1) as f64;
+        assert!(
+            bytes_ratio < 40.0,
+            "{name} appends grew allocation bytes {bytes_ratio:.1}x for 16x the appends"
+        );
+        assert!(
+            cpu_ratio < 35.0,
+            "{name} appends grew execution time {cpu_ratio:.1}x for 16x the appends"
+        );
+    }
+}
+
+/// A published top-level list and a procedure-local list both keep the copies
+/// taken before later appends, in every append form.
+#[test]
+fn list_append_forms_keep_copies_taken_before_the_appends() {
+    let output = run_temp_script(
+        "list-append-copies",
+        r#"var published: List[Int] = []
+var index = 0
+while index < 40 {
+  published = published + [index]
+  index += 1
+}
+let published_copy = published
+published = published + [40]
+published = published.extend([41])
+published = published.push(42)
+published += [43]
+print f"{published_copy.len()} {published.len()}"
+
+proc local_copies() [io] {
+  var items: List[Int] = []
+  var count = 0
+  while count < 40 {
+    items = items + [count]
+    count += 1
+  }
+  let copy = items
+  items = items + [40]
+  items = items.extend([41])
+  items = items.push(42)
+  items += [43]
+  print f"{copy.len()} {items.len()}"
+}
+
+local_copies()
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "40 44\n40 44\n");
+}

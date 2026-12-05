@@ -3078,24 +3078,6 @@ pub(super) fn lowered_list_method_ref(
         "join" if args.is_empty() || args.len() == 1 => {
             lowered_join_list(items, &args, span).map(Some)
         }
-        "extend" if args.len() == 1 => {
-            let materialized = args.into_iter().next().unwrap().materialize_list();
-            let other = match &materialized {
-                LoweredValue::List(other) => other.as_slice(),
-                LoweredValue::SharedList(other) => other.as_slice(),
-                other => {
-                    return Err(RuntimeError::new(
-                        "type-error",
-                        format!("extend expected List, found {}", other.type_name()),
-                    )
-                    .with_span(span));
-                }
-            };
-            let mut values = Vec::with_capacity(items.len() + other.len());
-            values.extend(items.iter().cloned());
-            values.extend(other.iter().cloned());
-            Ok(Some(LoweredValue::List(values)))
-        }
         _ => Ok(None),
     }
 }
