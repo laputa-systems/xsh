@@ -6,7 +6,7 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
@@ -109,9 +109,13 @@ impl PreparedCache {
 }
 
 fn open_private_directory(path: &Path) -> Option<OwnedFd> {
-    let directory = rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let leaf = path.components().collect::<PathBuf>();
+    if !matches!(leaf.components().next_back(), Some(Component::Normal(_))) {
+        return None;
+    }
+    let directory = rustix::fs::open(&leaf, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?;
     let stat = rustix::fs::fstat(&directory).ok()?;
-    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0).then_some(directory)
+    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o077 == 0).then_some(directory)
 }
 
 fn create_private_directory(directory: &CacheDirectory) -> Option<OwnedFd> {
@@ -133,6 +137,8 @@ fn read_private_file(directory: &OwnedFd, name: &str) -> Option<Vec<u8>> {
     let size = u64::try_from(stat.st_size).ok()?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != rustix::process::geteuid().as_raw()
+        || stat.st_mode & 0o022 != 0
+        || stat.st_nlink != 1
         || size > ENTRY_LIMIT_BYTES
     {
         return None;
@@ -153,8 +159,7 @@ fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bo
     }
     let checksum = blake3::hash(&body);
     body.extend_from_slice(checksum.as_bytes());
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
-    let temporary = format!(".{name}.{}.{nonce}{TEMPORARY_SUFFIX}", std::process::id());
+    let temporary = temporary_name(name);
     let Ok(file) = rustix::fs::openat(
         directory,
         &temporary,
@@ -169,6 +174,11 @@ fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bo
         let _ = rustix::fs::unlinkat(directory, &temporary, AtFlags::empty());
     }
     stored
+}
+
+fn temporary_name(name: &str) -> String {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
+    format!(".{name}.{}.{nonce}{TEMPORARY_SUFFIX}", std::process::id())
 }
 
 fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<CacheDirectory> {
@@ -262,8 +272,7 @@ fn evict_oldest(directory: &OwnedFd, limit: u64) {
     for entry in entries {
         let Ok(entry) = entry else { return };
         let name = entry.file_name();
-        let bytes = name.to_bytes();
-        if ![ENTRY_SUFFIX, EXECUTABLE_SUFFIX, TEMPORARY_SUFFIX].iter().any(|suffix| bytes.ends_with(suffix.as_bytes())) {
+        if !is_generated_name(name.to_bytes()) {
             continue;
         }
         let Ok(stat) = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
@@ -284,6 +293,34 @@ fn evict_oldest(directory: &OwnedFd, limit: u64) {
             total -= size;
         }
     }
+}
+
+fn is_generated_name(name: &[u8]) -> bool {
+    let Some(temporary) = name.strip_prefix(b".").and_then(|name| name.strip_suffix(TEMPORARY_SUFFIX.as_bytes())) else {
+        return is_published_name(name);
+    };
+    let mut parts = temporary.rsplitn(3, |byte| *byte == b'.');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(nonce), Some(process), Some(published)) if is_decimal(nonce) && is_decimal(process) && is_published_name(published)
+    )
+}
+
+fn is_published_name(name: &[u8]) -> bool {
+    let Some((key, rest)) = name.split_at_checked(64) else { return false };
+    if !key.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return false;
+    }
+    if rest == EXECUTABLE_SUFFIX.as_bytes() {
+        return true;
+    }
+    rest.strip_prefix(b".").and_then(|rest| rest.strip_suffix(ENTRY_SUFFIX.as_bytes())).is_some_and(|tag| {
+        matches!(tag, b"whole" | b"command-none" | b"cli") || tag.strip_prefix(b"command-").is_some_and(is_decimal)
+    })
+}
+
+fn is_decimal(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -443,7 +480,11 @@ fn mach_o_uuid(image: &[u8]) -> Option<[u8; 16]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE_SUBDIRECTORY, CacheDirectory, MACH_HEADER_64_BYTES, cache_directory, mach_o_uuid};
+    use super::{
+        CACHE_SUBDIRECTORY, CacheDirectory, EXECUTABLE_SUFFIX, EntryKind, MACH_HEADER_64_BYTES, cache_directory, hex, is_generated_name,
+        mach_o_uuid, temporary_name,
+    };
+    use crate::runtime::eval::PreparedImageSelection;
     use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
 
@@ -503,6 +544,40 @@ mod tests {
         let current = memos().into_iter().find(|path| *path != memo).expect("a memo for the rewritten executable");
         std::fs::write(&current, b"damaged").expect("damage memo");
         assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"second build!").as_bytes()));
+    }
+
+    #[test]
+    fn only_names_this_cache_generates_are_eviction_candidates() {
+        let key = hex(&[0xa5; 32]);
+        let kinds = [
+            EntryKind::Image(PreparedImageSelection::WholeEntry),
+            EntryKind::Image(PreparedImageSelection::Command(None)),
+            EntryKind::Image(PreparedImageSelection::Command(Some(12))),
+            EntryKind::CliIndex,
+        ];
+        let published = kinds.iter().map(|kind| format!("{key}.{}.xshprep", kind.file_tag()))
+            .chain([format!("{key}{EXECUTABLE_SUFFIX}")]).collect::<Vec<_>>();
+        for name in &published {
+            assert!(is_generated_name(name.as_bytes()), "{name}");
+            assert!(is_generated_name(temporary_name(name).as_bytes()), "temporary for {name}");
+        }
+        let short = &key[1..];
+        for foreign in [
+            "x.tmp".to_owned(),
+            "y.xshprep".to_owned(),
+            "z.xshexe".to_owned(),
+            format!("{short}.whole.xshprep"),
+            format!("{}.whole.xshprep", key.to_uppercase()),
+            format!("{key}.other.xshprep"),
+            format!("{key}.command-.xshprep"),
+            format!("{key}.whole.xshprep.tmp"),
+            format!(".{key}.whole.xshprep.1.tmp"),
+            format!(".{key}.whole.xshprep.x.2.tmp"),
+            ".notes.1.2.tmp".to_owned(),
+            format!("{key}.whole.xshprep.1.2.tmp"),
+        ] {
+            assert!(!is_generated_name(foreign.as_bytes()), "{foreign}");
+        }
     }
 
     #[test]

@@ -99,14 +99,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Validate the run state and the CLI index against the verified program before installing them: index ranges, unique parameter names, slot counts and types against the target function, byte-argument flags against the entry's `args` type, and `CliDescriptorPlan` through the same normalization as a fresh build. Any failure is a miss. Add resealed-image tests for each. Do this with XSH-235, which makes verified provenance a type.
 - **Effort:** M
 
-### XSH-242 · P2 · The prepared-cache directory and entry checks admit a symlinked directory and writable entries
-
-- **Area:** Runner, filesystem trust
-- **Where:** `open_private_directory`, `read_private_file` and `evict_oldest` in `src/prepared_cache.rs`
-- **Problem:** From an independent review (2026-12-05), confirmed by reading the code. `open_private_directory` opens the configured path without `O_NOFOLLOW` and accepts any directory the user owns that group and other cannot write, so 0755 passes and a symlink planted where the leaf should be (possible when `XSH_PREPARED_CACHE` names a path under a shared parent) redirects the cache into another directory the user owns; entries are then written there and `evict_oldest` may unlink any `*.tmp`, `*.xshprep` or `*.xshexe` file in it. `read_private_file` checks type, owner and size but not the mode, so an entry that is group- or other-writable (restored from a backup, or created under a loose umask by other tooling) can be rewritten in place by another user with a valid seal and the victim's source digests, and the verifier checks soundness, not correspondence to source. The default location under the user's own cache directory is not exposed to the symlink case.
-- **Recommendation:** Open the leaf with `O_NOFOLLOW`, require mode 0700 on it (no group or other access), and refuse an entry with any group or other write bit or more than one link. Restrict eviction and temporary-file cleanup to names this cache generates. Each refusal is a miss with no write. Add tests for a symlinked leaf, a 0755 directory, a 0660 entry and a foreign `*.tmp` file.
-- **Effort:** S
-
 ### XSH-240 · P2 · Live deadlines, signal hooks and child handles turn off the scalar fast paths
 
 - **Area:** Runtime, performance

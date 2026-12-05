@@ -372,18 +372,21 @@ of every source file, each `use` resolution, and the selected entry are all
 unchanged. A reused program is verified again before it runs and behaves
 exactly like a freshly prepared one, with the same output, diagnostics,
 tracebacks, and exit status. A program with errors is never cached. An entry
-that is damaged, unreadable, or owned by another user is ignored and the
-script is prepared again. Modules loaded at run time with `module.load` are
+that is damaged, unreadable, owned by another user, writable by group or
+others, or linked under more than one name is ignored and the script is
+prepared again. Modules loaded at run time with `module.load` are
 prepared on each load.
 
 The cache directory is `XSH_PREPARED_CACHE` when it holds an absolute path,
 otherwise `xsh/prepared` under `XDG_CACHE_HOME` (when absolute) or under
 `~/.cache`, and `~/Library/Caches/xsh/prepared` on macOS. Any other value of
 `XSH_PREPARED_CACHE`, such as `off`, turns the cache off. `xsh` creates the
-directory private to the user and never reads or writes a cache directory
-that is owned by another user or writable by group or others. A default
-location under a `HOME` that does not exist turns the cache off; `xsh` never
-creates the home directory.
+directory with mode `0700` and never reads or writes a cache directory that
+is a symbolic link, is owned by another user, or grants group or others any
+access. Its parent directories are not checked. Removing files from the cache
+directory touches only names `xsh` generates there. A default location under
+`HOME` requires an existing home directory. If it is missing, `xsh` skips
+the cache and leaves the home path absent.
 
 ### 3.2 Script arguments, `main`, and `cli main`
 

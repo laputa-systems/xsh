@@ -359,3 +359,169 @@ fn prepared_cache_keys_include_import_resolution() {
     assert!(stored_entries(&cache).len() > first_stored.len(), "a different resolution reused the first prepared program");
     assert_same_run("first order warm", &first_expected, &run(&[&first, &second], Some(&cache)));
 }
+
+#[cfg(target_os = "linux")]
+struct DirectoryWatch {
+    fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(target_os = "linux")]
+impl DirectoryWatch {
+    fn new(directory: &Path) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: inotify_init1 takes no pointers; a nonnegative result is a new descriptor this watch owns.
+        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(raw >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+        // SAFETY: `raw` is a fresh descriptor owned by nothing else.
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+        let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).expect("path without NUL");
+        let events = libc::IN_OPEN | libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_MODIFY;
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        let watch = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), events) };
+        assert!(watch >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+        Self { fd }
+    }
+
+    fn touched_names(&self) -> Vec<String> {
+        use std::os::fd::AsRawFd;
+        let header = std::mem::size_of::<libc::inotify_event>();
+        let mut buffer = vec![0u8; 64 << 10];
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: the buffer is valid for its whole length, which is passed as its size.
+            let read = unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            let Ok(read) = usize::try_from(read) else { break };
+            if read == 0 {
+                break;
+            }
+            let mut at = 0;
+            while at + header <= read {
+                // SAFETY: the kernel wrote a whole inotify_event header at `at`; read_unaligned allows any alignment.
+                let event = unsafe { std::ptr::read_unaligned(buffer[at..].as_ptr().cast::<libc::inotify_event>()) };
+                let name = &buffer[at + header..at + header + event.len as usize];
+                let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+                if !name.is_empty() {
+                    names.push(String::from_utf8_lossy(name).into_owned());
+                }
+                at += header + event.len as usize;
+            }
+        }
+        names
+    }
+}
+
+fn directory_listing(directory: &Path) -> BTreeMap<String, StoredEntry> {
+    std::fs::read_dir(directory)
+        .expect("list directory")
+        .map(|entry| entry.expect("read directory entry"))
+        .map(|entry| {
+            let inode = std::fs::symlink_metadata(entry.path()).expect("stat entry").ino();
+            let name = entry.file_name().into_string().expect("names are UTF-8");
+            (name, StoredEntry { inode, bytes: std::fs::read(entry.path()).expect("read entry") })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_refuses_a_symlinked_cache_directory() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let expected = xsh(&greet, &[], None);
+    let target = fixture.cache("target");
+    assert_cached_runs_match("private target", &greet, &[], &target);
+    std::fs::write(target.join("x.tmp"), b"foreign temporary").expect("write foreign temporary");
+    std::fs::write(target.join("y.xshprep"), b"foreign entry").expect("write foreign entry");
+    let before = directory_listing(&target);
+    let leaf = fixture.cache("leaf");
+    std::os::unix::fs::symlink(&target, &leaf).expect("plant symlinked cache directory");
+    let watch = DirectoryWatch::new(&target);
+    for setting in [leaf.clone(), leaf.join(""), leaf.join(".")] {
+        assert_same_run(&format!("symlinked leaf {}", setting.display()), &expected, &xsh(&greet, &[], Some(&setting)));
+    }
+    assert_eq!(watch.touched_names(), Vec::<String>::new(), "the run used the symlink target");
+    assert_eq!(directory_listing(&target), before, "the symlink target changed");
+    assert!(std::fs::symlink_metadata(&leaf).expect("stat leaf").file_type().is_symlink());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_refuses_a_directory_readable_by_others() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let expected = xsh(&greet, &[], None);
+    let cache = fixture.cache("readable");
+    let stored = assert_cached_runs_match("private", &greet, &[], &cache);
+    for mode in [0o755, 0o750, 0o701] {
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(mode)).expect("loosen cache directory");
+        let watch = DirectoryWatch::new(&cache);
+        assert_same_run(&format!("mode {mode:o}"), &expected, &xsh(&greet, &[], Some(&cache)));
+        assert_eq!(watch.touched_names(), Vec::<String>::new(), "a {mode:o} cache directory was used");
+        assert_eq!(stored_entries(&cache), stored, "a {mode:o} cache directory changed");
+    }
+    for (name, _) in &stored {
+        std::fs::remove_file(cache.join(name)).expect("remove entry");
+    }
+    assert_same_run("mode 701 without entries", &expected, &xsh(&greet, &[], Some(&cache)));
+    assert!(stored_entries(&cache).is_empty(), "a cache directory open to others received an entry");
+}
+
+#[test]
+fn prepared_cache_refuses_writable_and_linked_entries() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let expected = xsh(&greet, &[], None);
+    let cache = fixture.cache("entries");
+    let stored = assert_cached_runs_match("private", &greet, &[], &cache);
+    let [(name, original)] = stored.into_iter().collect::<Vec<_>>().try_into().expect("one whole-entry image");
+    let path = cache.join(&name);
+    for mode in [0o660, 0o602] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("loosen entry");
+        let loose_inode = std::fs::metadata(&path).expect("stat entry").ino();
+        assert_same_run(&format!("entry mode {mode:o}"), &expected, &xsh(&greet, &[], Some(&cache)));
+        let rebuilt = std::fs::metadata(&path).expect("stat rebuilt entry");
+        assert_ne!(rebuilt.ino(), loose_inode, "a {mode:o} entry was reused");
+        assert_eq!(rebuilt.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).expect("read rebuilt entry"), original.bytes);
+    }
+    let outside = fixture.root.path().join("outside.xshprep");
+    std::fs::hard_link(&path, &outside).expect("link entry");
+    assert_same_run("linked entry", &expected, &xsh(&greet, &[], Some(&cache)));
+    assert_ne!(std::fs::metadata(&path).expect("stat rebuilt entry").ino(), std::fs::metadata(&outside).expect("stat link").ino(), "a linked entry was reused");
+    assert_eq!(std::fs::metadata(&outside).expect("stat link").nlink(), 1);
+    assert_eq!(std::fs::read(&outside).expect("read link"), original.bytes, "the linked file was written");
+}
+
+#[test]
+fn prepared_cache_evicts_only_names_it_generates() {
+    let fixture = Fixture::new();
+    let first = fixture.script("first.xsh", "print \"first\"\n");
+    let second = fixture.script("second.xsh", "print \"second\"\n");
+    let cache = fixture.cache("eviction");
+    assert_cached_runs_match("first", &first, &[], &cache);
+    let key = "ab".repeat(32);
+    let sparse = |name: &str, megabytes: u64, mtime: u64| {
+        let file = std::fs::File::create(cache.join(name)).expect("create sparse file");
+        file.set_len(megabytes << 20).expect("size sparse file");
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);
+        file.set_times(std::fs::FileTimes::new().set_accessed(time).set_modified(time)).expect("date sparse file");
+    };
+    let foreign = ["x.tmp", "notes.tmp", "y.xshprep", "z.xshexe"];
+    for name in foreign {
+        sparse(name, 600, 1_000);
+    }
+    let temporary = format!(".{key}.whole{ENTRY_SUFFIX}.42.7.tmp");
+    let entry = format!("{key}.cli{ENTRY_SUFFIX}");
+    let memo = format!("{key}{EXECUTABLE_SUFFIX}");
+    sparse(&temporary, 300, 2_000);
+    sparse(&entry, 300, 3_000);
+    sparse(&memo, 300, 4_000);
+    assert_same_run("second", &xsh(&second, &[], None), &xsh(&second, &[], Some(&cache)));
+    let names = std::fs::read_dir(&cache).expect("list cache").map(|entry| entry.expect("cache entry").file_name().into_string().expect("UTF-8")).collect::<Vec<_>>();
+    for name in foreign {
+        assert!(names.iter().any(|kept| kept == name), "eviction removed the foreign file {name}");
+    }
+    assert!(!names.contains(&temporary) && !names.contains(&entry), "the oldest generated files were kept: {names:?}");
+    assert!(names.contains(&memo), "eviction went past the limit: {names:?}");
+    assert_eq!(names.iter().filter(|name| name.ends_with(ENTRY_SUFFIX) && name.len() > 64 && **name != entry).count(), 2, "{names:?}");
+}
