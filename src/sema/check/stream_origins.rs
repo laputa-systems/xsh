@@ -84,8 +84,8 @@ impl FromIterator<(ProjectionPath, TransferUse)> for TransferSet {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ProjectionDomain {
-    paths: BTreeSet<ProjectionPath>,
-    opaque: BTreeSet<ProjectionPath>,
+    paths: std::sync::Arc<BTreeSet<ProjectionPath>>,
+    opaque: std::sync::Arc<BTreeSet<ProjectionPath>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -210,16 +210,19 @@ pub(super) struct StreamOriginInputs {
     provisional: StreamOriginSummaries,
     transfers: std::sync::Arc<StreamOriginTransfers>,
     pub(super) flow_memo: super::stmt::FlowMemo,
+    record_domains: std::collections::VecDeque<(crate::sema::types::RecordFields, ProjectionDomain)>,
 }
+
+const RECORD_DOMAIN_CAPACITY: usize = 16;
 
 impl StreamOriginInputs {
     pub(super) fn new(dependencies: std::sync::Arc<StreamOriginSummaries>, provisional: StreamOriginSummaries) -> Self {
-        Self { dependencies, provisional, transfers: std::sync::Arc::default(), flow_memo: Default::default() }
+        Self { dependencies, provisional, transfers: std::sync::Arc::default(), flow_memo: Default::default(), record_domains: Default::default() }
     }
 
     pub(super) fn for_probe(dependencies: std::sync::Arc<StreamOriginSummaries>, probe: StreamOriginProbe) -> Self {
         let transfers = StreamOriginTransfers { recording: probe.record_transfers, ..StreamOriginTransfers::default() };
-        Self { dependencies, provisional: probe.provisional, transfers: std::sync::Arc::new(transfers), flow_memo: Default::default() }
+        Self { dependencies, provisional: probe.provisional, transfers: std::sync::Arc::new(transfers), flow_memo: Default::default(), record_domains: Default::default() }
     }
 
     fn declaration(&self, owner: &EffectDeclarationId) -> Option<&StreamReturnSummary> {
@@ -242,11 +245,12 @@ impl StreamOriginInputs {
 
 impl ProjectionDomain {
     fn from_type(ty: &Type) -> Result<Self, StreamOriginBoundaryError> {
-        let mut output = Self::default();
+        let mut paths = BTreeSet::new();
+        let mut opaque = BTreeSet::new();
         let mut pending = vec![(ty, ProjectionPath::default(), 0usize)];
         while let Some((ty, path, depth)) = pending.pop() {
             if depth > crate::sema::constraints::MAX_TYPE_DEPTH { return Err(StreamOriginBoundaryError::TypeDepth); }
-            output.paths.insert(path.clone());
+            paths.insert(path.clone());
             match ty {
                 Type::Result(ok, _) => pending.push((ok, path.append(&[StreamProjection::Success])?, depth + 1)),
                 Type::List(item) | Type::Set(item) | Type::Stream(item) => pending.push((item, path.append(&[StreamProjection::Element])?, depth + 1)),
@@ -257,11 +261,11 @@ impl ProjectionDomain {
                 Type::Optional(value) => pending.push((value, path, depth + 1)),
                 Type::Validated(value) => pending.push((value.base(), path, depth + 1)),
                 Type::Any | Type::Unknown | Type::Invalid | Type::Inference(_) | Type::BuiltinParameter(_)
-                    | Type::Tag(_) | Type::ErasedRecord | Type::DynamicModule => { output.opaque.insert(path); }
+                    | Type::Tag(_) | Type::ErasedRecord | Type::DynamicModule => { opaque.insert(path); }
                 _ => {}
             }
         }
-        Ok(output)
+        Ok(Self { paths: std::sync::Arc::new(paths), opaque: std::sync::Arc::new(opaque) })
     }
 
     fn boundary(&self, path: &ProjectionPath) -> Result<Option<ProjectionPath>, StreamOriginBoundaryError> {
@@ -1718,7 +1722,7 @@ impl Checker {
             }
         }
         for (&binding, origin) in &mut header {
-            match ProjectionDomain::from_type(&types[&binding]).and_then(|domain| origin.validate_storage(&domain, &self.stream_origin_inputs.transfers)) {
+            match self.projection_domain(&types[&binding]).and_then(|domain| origin.validate_storage(&domain, &self.stream_origin_inputs.transfers)) {
                 Ok(checked) => *origin = checked,
                 Err(error) => { self.report_stream_origin_failure(identity.body, error); *origin = StreamOrigins::opaque(); }
             }
@@ -1768,7 +1772,7 @@ impl Checker {
         }
         let Some(mut frame) = self.boundary.stream_loops.pop() else { return };
         for (&binding, origin) in &mut frame.header {
-            match ProjectionDomain::from_type(&frame.types[&binding]).and_then(|domain| origin.validate_storage(&domain, &self.stream_origin_inputs.transfers)) {
+            match self.projection_domain(&frame.types[&binding]).and_then(|domain| origin.validate_storage(&domain, &self.stream_origin_inputs.transfers)) {
                 Ok(checked) => *origin = checked,
                 Err(error) => { self.report_stream_origin_failure(frame.identity.body, error); *origin = StreamOrigins::opaque(); }
             }
@@ -1851,15 +1855,37 @@ impl Checker {
         self.finish_recorded_stream_return_summary(arena, definition, expected);
     }
 
-    pub(super) fn finish_recorded_stream_return_summary(&mut self, arena: &ArenaProgram, definition: &crate::syntax::arena::ArenaFunctionDef, expected: &Type) {
-        let owner = self.effect_declaration_id(arena, definition.body);
-        let shape = ProjectionDomain::from_type(expected);
-        let parameters = arena.arena.params(definition.params).iter().map(|param| {
+    fn projection_domain(&mut self, ty: &Type) -> Result<ProjectionDomain, StreamOriginBoundaryError> {
+        let Type::Record(fields) = ty else { return ProjectionDomain::from_type(ty) };
+        let memo = &mut self.stream_origin_inputs.record_domains;
+        if let Some(index) = memo.iter().position(|(known, _)| crate::sema::types::Composite::ptr_eq(known, fields))
+            && let Some(entry) = memo.remove(index)
+        {
+            let domain = entry.1.clone();
+            memo.push_back(entry);
+            return Ok(domain);
+        }
+        let domain = ProjectionDomain::from_type(ty)?;
+        if memo.len() == RECORD_DOMAIN_CAPACITY { memo.pop_front(); }
+        memo.push_back((fields.clone(), domain.clone()));
+        Ok(domain)
+    }
+
+    fn parameter_projection_domains(&mut self, arena: &ArenaProgram, definition: &crate::syntax::arena::ArenaFunctionDef) -> Result<Vec<ProjectionDomain>, StreamOriginBoundaryError> {
+        let mut domains = Vec::new();
+        for param in arena.arena.params(definition.params) {
             let span = arena.arena.span(param.span);
             let ty = self.parameter_types.get(&span).cloned().unwrap_or(Type::Unknown);
             let ty = self.type_constraints.resolve(&ty).unwrap_or(Type::Unknown);
-            ProjectionDomain::from_type(&ty)
-        }).collect::<Result<Vec<_>, _>>();
+            domains.push(self.projection_domain(&ty)?);
+        }
+        Ok(domains)
+    }
+
+    pub(super) fn finish_recorded_stream_return_summary(&mut self, arena: &ArenaProgram, definition: &crate::syntax::arena::ArenaFunctionDef, expected: &Type) {
+        let owner = self.effect_declaration_id(arena, definition.body);
+        let shape = self.projection_domain(expected);
+        let parameters = self.parameter_projection_domains(arena, definition);
         let (output, parameters) = match (shape, parameters) {
             (Ok(output), Ok(parameters)) => (output, parameters),
             (Err(error), _) | (_, Err(error)) => { self.report_stream_origin_failure(owner.body, error); return; }
@@ -2627,6 +2653,59 @@ pure blob_deep(stats: Stats) -> Stats {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_record_domains_match_their_derivation() {
+        use super::{ProjectionDomain, Type};
+        use crate::sema::types::Composite;
+        let owner = crate::symbol::SymbolOwner::new();
+        let fields = |items: Type| BTreeMap::from([
+            (owner.intern("items"), items),
+            (owner.intern("extra"), Type::Any),
+            (owner.intern("label"), Type::Optional(Box::new(Type::Str))),
+        ]);
+        let row = Type::Record(Composite::new(fields(Type::Stream(Box::new(Type::Int)))));
+        let rebuilt = Type::Record(Composite::new(fields(Type::Stream(Box::new(Type::Int)))));
+        let other = Type::Record(Composite::new(fields(Type::Int)));
+        let deep = (0..=crate::sema::constraints::MAX_TYPE_DEPTH).fold(Type::Int, |ty, _| Type::List(Box::new(ty)));
+        let too_deep = Type::Record(Composite::new(BTreeMap::from([(owner.intern("nested"), deep)])));
+        let mut checker = super::Checker::new(super::super::CheckOptions::for_execution());
+        for _ in 0..2 {
+            for ty in [&row, &rebuilt, &other, &too_deep] {
+                assert_eq!(checker.projection_domain(ty), ProjectionDomain::from_type(ty), "{ty:?}");
+            }
+        }
+        assert!(ProjectionDomain::from_type(&too_deep).is_err());
+        assert_ne!(ProjectionDomain::from_type(&row), ProjectionDomain::from_type(&other));
+        let first = checker.projection_domain(&row).unwrap();
+        let again = checker.projection_domain(&row.clone()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first.paths, &again.paths));
+    }
+
+    #[test]
+    fn record_domain_reuse_keeps_a_bounded_recent_set() {
+        use super::{ProjectionDomain, Type, RECORD_DOMAIN_CAPACITY};
+        use crate::sema::types::Composite;
+        let owner = crate::symbol::SymbolOwner::new();
+        let shared = Type::Record(Composite::new(BTreeMap::from([(owner.intern("shared"), Type::Str)])));
+        let mut checker = super::Checker::new(super::super::CheckOptions::for_execution());
+        let first = checker.projection_domain(&shared).unwrap();
+        for index in 0..RECORD_DOMAIN_CAPACITY * 3 {
+            let fresh = Type::Record(Composite::new(BTreeMap::from([(owner.intern(&format!("field_{index}")), Type::Int)])));
+            assert_eq!(checker.projection_domain(&fresh), ProjectionDomain::from_type(&fresh));
+            assert!(checker.stream_origin_inputs.record_domains.len() <= RECORD_DOMAIN_CAPACITY);
+            let again = checker.projection_domain(&shared).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&first.paths, &again.paths), "a record in recent use keeps its domain");
+        }
+        for index in 0..RECORD_DOMAIN_CAPACITY {
+            let fresh = Type::Record(Composite::new(BTreeMap::from([(owner.intern(&format!("evict_{index}")), Type::Int)])));
+            checker.projection_domain(&fresh).unwrap();
+        }
+        assert_eq!(checker.stream_origin_inputs.record_domains.len(), RECORD_DOMAIN_CAPACITY);
+        let rederived = checker.projection_domain(&shared).unwrap();
+        assert_eq!(rederived, first);
+        assert!(!std::sync::Arc::ptr_eq(&first.paths, &rederived.paths), "an evicted record derives its domain again");
     }
 
     #[test]
