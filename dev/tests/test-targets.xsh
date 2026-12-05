@@ -88,6 +88,11 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   assert "target-cpu=x86-64-v3" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "-march=x86-64-v3" in x86_env.CFLAGS_x86_64_unknown_linux_musl.require(Str)?
   assert "target-feature=-sve,-sve2" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-C link-arg=--build-id=sha1" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-C link-arg=--build-id=sha1" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "build-id" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
+  let driver_flags = target_policy.mold_driver_rustflags(x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?)
+  assert "-C link-arg=-Wl,--build-id=sha1" in driver_flags and "link-arg=--" not in driver_flags, driver_flags
   assert darwin_env.MACOSX_DEPLOYMENT_TARGET == "27.0"
   assert "linker=rust-lld" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   assert target_policy.native_execution(x86_target, target_policy.Linux, target_policy.X86_64)
@@ -839,7 +844,7 @@ test test_gate_docker_mounts_mold_and_kache_with_the_pinned_abi_flags {
   assert "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol" in argv
 }
 
-test test_musl_linker_translates_direct_defsym_arguments_and_preserves_others { |ctx|
+test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { |ctx|
   let root = test.temp_dir(ctx, name: "musl-linker-adapter")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -854,7 +859,7 @@ printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
   let adapter = fp"{repository}/dev/musl-linker.sh"
   let command = process.command_argv(
     adapter,
-    [adapter, "--defsym=__isoc23_sscanf=sscanf", "a path with spaces", "-Wl,--defsym=already=passed"],
+    [adapter, "--defsym=__isoc23_sscanf=sscanf", "--build-id=sha1", "a path with spaces", "-Wl,--defsym=already=passed"],
     cwd: root,
     env: {
       PATH: tools,
@@ -867,6 +872,7 @@ printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
     "--ld-path=/usr/local/bin/mold",
     "--target=x86_64-unknown-linux-musl",
     "-Wl,--defsym=__isoc23_sscanf=sscanf",
+    "-Wl,--build-id=sha1",
     "a path with spaces",
     "-Wl,--defsym=already=passed",
   ]

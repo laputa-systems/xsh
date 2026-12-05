@@ -486,7 +486,7 @@ mod tests {
     };
     use crate::runtime::eval::PreparedImageSelection;
     use std::ffi::{OsStr, OsString};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn mach_o(commands: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let body = commands.iter().map(|(command, payload)| {
@@ -544,6 +544,55 @@ mod tests {
         let current = memos().into_iter().find(|path| *path != memo).expect("a memo for the rewritten executable");
         std::fs::write(&current, b"damaged").expect("damage memo");
         assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"second build!").as_bytes()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_same_size_replacement_does_not_reuse_the_memoized_digest() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().expect("create fixture directory");
+        let executable = root.path().join("program");
+        let cache = root.path().join("cache");
+        let directory = CacheDirectory { path: cache.clone(), home: None };
+        let open = || std::fs::File::open(&executable).expect("open executable");
+        let forged = *blake3::hash(b"forged").as_bytes();
+        let forge_memos = || {
+            for entry in std::fs::read_dir(&cache).expect("list cache") {
+                let path = entry.expect("cache entry").path();
+                std::fs::write(&path, [forged.as_slice(), blake3::hash(&forged).as_bytes()].concat()).expect("forge memo");
+            }
+        };
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let install = |path: &Path, contents: &[u8]| {
+            std::fs::write(path, contents).expect("write executable");
+            let file = std::fs::File::options().write(true).open(path).expect("open executable for dating");
+            file.set_times(std::fs::FileTimes::new().set_accessed(modified).set_modified(modified)).expect("date executable");
+        };
+        let identity = || {
+            let metadata = std::fs::metadata(&executable).expect("stat executable");
+            (metadata.dev(), metadata.ino(), metadata.size(), metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec())
+        };
+        install(&executable, b"first build");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"first build").as_bytes()));
+        forge_memos();
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(forged), "the memo was not consulted");
+
+        let first = identity();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        install(&executable, b"other build");
+        let rewritten = identity();
+        assert_eq!((rewritten.0, rewritten.1, rewritten.2, rewritten.3, rewritten.4), (first.0, first.1, first.2, first.3, first.4));
+        assert_ne!((rewritten.5, rewritten.6), (first.5, first.6), "the rewrite landed in the same ctime tick");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"other build").as_bytes()), "an in-place rewrite reused the memo");
+
+        forge_memos();
+        let staged = root.path().join("program.new");
+        install(&staged, b"third build");
+        std::fs::rename(&staged, &executable).expect("replace executable");
+        let replaced = identity();
+        assert_eq!((replaced.0, replaced.2, replaced.3, replaced.4), (first.0, first.2, first.3, first.4));
+        assert_ne!(replaced.1, rewritten.1, "the replacement kept its inode");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"third build").as_bytes()), "a renamed replacement reused the memo");
     }
 
     #[test]

@@ -22,6 +22,11 @@ is built in a separate Cargo invocation with `xsht/native-tests`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
 or fixture environment overrides. Linux products link statically against musl: with the
 host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
+Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
+`dev/targets.xsh`), so each product carries a content-derived
+`NT_GNU_BUILD_ID` note that names its build to the prepared-program cache, and
+`dev/verify.xsh` rejects a Linux product without one. Neither linker emits the
+note by default, nor does the pinned clang driver; lld rejects `sha256`.
 
 Darwin products link through the system C compiler driver without ICF: Apple's
 `ld` has no ICF option, and the pinned `rust-lld` cannot read the macOS 27 SDK

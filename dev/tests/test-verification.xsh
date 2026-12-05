@@ -181,3 +181,53 @@ main()?
     env: {PATH: tools, XSH_MODULE_PATH: module_path},
   )?
 }
+
+test test_linux_verification_requires_an_elf_build_id { |ctx|
+  let root = test.temp_dir(ctx, name: "verify-build-id")?
+  let product = fp"{root}/target/x86_64-unknown-linux-musl/dist/xsh"
+  product.parent().mkdir()
+  let padding = (["x"]
+    |> repeat(1020)
+    |> collect()).join("")
+  product.write("\u{7f}ELF" + padding, mode: 0o755)
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let repository = fs.cwd()?
+  let module_path = fp"{repository}/dev".display()
+  let script = f"""
+use context
+use stage as stages
+use targets as target_policy
+use verify
+
+proc main() [fs, process, error, io] -> Result[Unit] {{
+  let ctx: context.Context = {verification_context_source(root)}
+  match verify.binary(ctx, "xsh", false) {{
+    Ok(_) => print "verified"
+    Err(stages.StageError.Failed {{stage, ..}}) => print $stage
+    Err(error) => print ${{error.message}}
+  }}
+}}
+
+main()?
+"""
+  let cases = [
+    {notes: "", expected: "verify-build-id"},
+    {notes: "  GNU  0x00000014  NT_GNU_ABI_TAG (ABI version tag)", expected: "verify-build-id"},
+    {notes: "  GNU  0x00000014  NT_GNU_BUILD_ID (unique build ID bitstring)", expected: "verified"},
+  ]
+  for case in cases {
+    write_fake_tool(
+      fp"{tools}/readelf",
+      ctx.xsh_bin,
+      f"""if "-h" in args {{
+  print "Machine: Advanced Micro Devices X86-64"
+}} else if "-n" in args {{
+  print "{case.notes}"
+}} else {{
+  print ""
+}}""",
+    )
+    test.expect(ctx, script, status: 0, stdout: [case.expected], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
+  }
+}

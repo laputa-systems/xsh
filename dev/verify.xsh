@@ -74,6 +74,18 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
         ),
       )
     }
+
+    let notes = run.capture --text readelf -n $product
+
+    if ! notes.status.ok or "NT_GNU_BUILD_ID" not in notes.stdout {
+      return Err(
+        stages.StageError.Failed(
+          stage: "verify-build-id",
+          target: ctx.target.triple,
+          detail: f"no ELF build ID in {product}",
+        ),
+      )
+    }
   } else {
     let description = run.capture --text file -b $product
 

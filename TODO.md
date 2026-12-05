@@ -75,14 +75,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Give the CLI cases a fixture that really projects, and assert the entry kind each run stored and reused (XSH-238's receipt makes that direct). Add a resealed image that decodes and then fails verification, one that verifies and then fails installation, a damaged CLI index, an eviction past the limit, a read through an existing group-writable directory, and a same-size executable replacement. Fold these into the transition journey of the roadmap's operational supplement.
 - **Effort:** S
 
-### XSH-245 · P2 · Shipped Linux products carry no ELF build ID, so their cache identity is a stat-keyed memo
-
-- **Area:** Release engineering, runner
-- **Where:** `runtime_identity` and `memoized_executable_digest` in `src/prepared_cache.rs`; link flags for the `dist` profile (docs/RELENG.md)
-- **Problem:** `target/x86_64-unknown-linux-musl/dist/xsh` has no `NT_GNU_BUILD_ID` note (the verification build has one), so every shipped Linux run takes the fallback: a digest of the executable memoized under device, inode, size, mtime and ctime. A same-size replacement within one timestamp tick, a coarse-timestamp filesystem, or a clock step back can reuse a stale digest and load images written by a different build. The first run after each install also hashes the whole executable. Likelihood of a stale reuse is low and unmeasured; the weaker identity on the shipping path is certain.
-- **Recommendation:** Emit a content-derived build ID in every Linux link (for example `--build-id=sha256`) and assert in the release checks that each product has one. Then decide whether the memo fallback still has a consumer; if it stays, add a same-size-replacement test.
-- **Effort:** S
-
 ### XSH-244 · P3 · A sealed image can demand unbounded work before the verifier runs
 
 - **Area:** Runner, image decoding
