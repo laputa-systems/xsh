@@ -1811,6 +1811,7 @@ struct LoweredBindingIdentity {
 }
 
 struct RootBinding {
+    refresh_failed: bool,
     identity: RuntimeBindingIdentity,
     kind: LoweredType,
     index: usize,
@@ -1825,6 +1826,7 @@ impl RootBinding {
     ) {
         if bindings.len() <= slot.slot { bindings.resize_with(slot.slot + 1, || None); }
         bindings[slot.slot] = Some(Self {
+            refresh_failed: false,
             identity: identity.clone(),
             kind: slot.kind,
             index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),

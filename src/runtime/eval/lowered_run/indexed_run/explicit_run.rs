@@ -14930,6 +14930,67 @@ mod tests {
     }
 
     #[test]
+    fn failed_root_refresh_runs_defer_and_returns_error_once() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("proc consume(n: Int) { defer { print \"cleanup\" }; print $n }\n");
+            program.symbol_owner().with_current(|| {
+                for missing in [true, false] {
+                    let mut evaluator = Evaluator::new(Vec::new());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let span = Span::at(source_id, 0);
+                    let identity = RuntimeBindingIdentity {
+                        namespace: program.binding_namespace(), name: "n".into(), source: "probe".into(),
+                        start: 0, len: 1, owner: None,
+                    };
+                    let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                    frames.push_call(LoweredFunctionKey::Name(Name::intern("consume")), CallableKind::Proc,
+                        vec![LoweredValue::Int(2)], span, None).unwrap();
+                    for _ in 0..32 {
+                        if !frames.calls[0].defers.is_empty() { break; }
+                        frames.step(0).unwrap();
+                    }
+                    assert!(!frames.calls[0].defers.is_empty(), "cleanup registered before suspension");
+                    let eval = &mut frames.evaluator;
+                    let store = Arc::make_mut(&mut eval.binding_values);
+                    store.insert(identity.clone(), Binding { value: LoweredValue::Int(2), revision: 0, mutable: true });
+                    let index = store.get_index_of(&identity).unwrap();
+                    eval.indexed_root_slots = Some(IndexedRootSlots {
+                        address: frames.calls[0].slots.as_ptr() as usize, scope_revision: eval.scope_write_revision,
+                        bindings: vec![Some(RootBinding { refresh_failed: false, identity: identity.clone(), kind: LoweredType::Int,
+                            index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
+                    });
+                    let store = Arc::make_mut(&mut eval.binding_values);
+                    if missing {
+                        store.swap_remove(&identity);
+                        eval.binding_keys_revision += 1;
+                    } else {
+                        let binding = store.get_mut(&identity).unwrap();
+                        binding.value = LoweredValue::Bool(false);
+                        binding.revision += 1;
+                    }
+                    eval.scope_write_revision += 1;
+                    eval.update_root_refresh_pending();
+                    let mut errors = 0;
+                    for _ in 0..64 {
+                        if frames.result.is_some() { break; }
+                        if let Err(error) = frames.step(frames.calls.len() - 1) {
+                            errors += 1;
+                            assert_eq!(errors, 1, "refresh preempted its own unwind");
+                            frames.begin_error_unwind(error);
+                            frames.evaluator.scope_write_revision += 1;
+                            frames.evaluator.update_root_refresh_pending();
+                        }
+                    }
+                    let error = frames.result.take().expect("cleanup must finish").unwrap_err();
+                    assert_eq!(error.kind, if missing { "unknown-name" } else { "type-error" });
+                    assert_eq!(frames.evaluator.stdout, b"cleanup\n");
+                }
+            });
+        });
+    }
+
+    #[test]
     fn scalar_call_argument_refreshes_mutated_root_binding() {
         let source = "var value = 3\nproc advance() -> Int { value += 2; return value }\npure id(n: Int) -> Int { n }\nvar total = 0\nfor i in range(3) {\n  total += id(value)\n  value = advance()\n}\nprint f\"{total} {value}\"\n";
         let mut sources = SourceMap::new();

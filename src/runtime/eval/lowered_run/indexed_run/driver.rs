@@ -669,29 +669,37 @@ impl Evaluator {
             self.indexed_root_slots = Some(root);
             return Ok(());
         }
-        let result = (|| {
-            if root.scope_revision == self.scope_write_revision { return Ok(()); }
+        let mut result = Ok(());
+        if root.scope_revision != self.scope_write_revision {
+            root.scope_revision = self.scope_write_revision;
             for (slot, binding) in slots.iter_mut().zip(&mut root.bindings) {
                 let Some(binding) = binding else { continue };
-                let handle = binding.store_index(&self.binding_values, self.binding_keys_revision).ok_or_else(|| {
-                    RuntimeError::new("unknown-name", binding.identity.name.to_string()).with_span(span)
-                })?;
-                if self.binding_values.get_index(handle).expect("resolved binding index").1.revision == binding.write_revision {
-                    continue;
-                }
-                let stored = self.binding_by_identity(&binding.identity).expect("resolved binding identity");
-                let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
-                    RuntimeError::new("type-error", format!("driver binding `{}` no longer matches its checked type", binding.identity.name))
-                        .with_span(span)
-                })?;
-                *slot = Self::share_indexed_root_value(value);
-                binding.write_revision = stored.revision;
+                let refreshed = self.refresh_root_binding(binding, slot, span);
+                let previously_failed = std::mem::replace(&mut binding.refresh_failed, refreshed.is_err());
+                if !previously_failed && result.is_ok() { result = refreshed; }
             }
-            root.scope_revision = self.scope_write_revision;
-            Ok(())
-        })();
+        }
         self.indexed_root_slots = Some(root);
         self.update_root_refresh_pending();
         result
     }
+    fn refresh_root_binding(
+        &self, binding: &mut crate::runtime::eval::RootBinding, slot: &mut LoweredValue, span: Span,
+    ) -> Result<(), RuntimeError> {
+        let handle = binding.store_index(&self.binding_values, self.binding_keys_revision);
+        let unknown = || RuntimeError::new("unknown-name", binding.identity.name.to_string()).with_span(span);
+        let handle = handle.ok_or_else(unknown)?;
+        let Some((identity, entry)) = self.binding_values.get_index(handle) else { return Err(unknown()); };
+        if !binding.refresh_failed && entry.revision == binding.write_revision { return Ok(()); }
+        if identity != &binding.identity { return Err(unknown()); }
+        let stored = self.binding_by_identity(identity).ok_or_else(unknown)?;
+        let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
+            RuntimeError::new("type-error", format!("driver binding `{}` no longer matches its checked type", binding.identity.name))
+                .with_span(span)
+        })?;
+        *slot = Self::share_indexed_root_value(value);
+        binding.write_revision = stored.revision;
+        Ok(())
+    }
+
 }
