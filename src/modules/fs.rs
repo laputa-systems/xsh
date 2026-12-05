@@ -2165,9 +2165,9 @@ fn file_identity(stat: &rfs::Stat) -> (u64, u64) {
 ///
 /// With `grant_owner_access`, a subdirectory the owner cannot list or empty is
 /// given owner read, write, and search permission before it is entered. The
-/// change goes through the descriptor, or through the entry itself without
-/// following a link when the directory cannot be opened, so only directories
-/// inside the tree are touched. It applies on macOS only.
+/// change goes through the descriptor, or through a no-follow handle on the
+/// entry itself when the directory cannot be opened, so only directories inside
+/// the tree are touched.
 fn empty_directory_tree(root: std::fs::File, grant_owner_access: bool) -> std::io::Result<()> {
     struct Level {
         name: OsString,
@@ -2191,13 +2191,12 @@ fn empty_directory_tree(root: std::fs::File, grant_owner_access: bool) -> std::i
         Ok((directory, file_identity(&stat)))
     }
 
-    // Darwin re-opens "." to list a directory and to open ".." from it, and
-    // both need search permission, so the owner's access is restored first.
     fn open_level_granting_access(
         parent: &std::fs::File,
         name: &std::ffi::OsStr,
     ) -> std::io::Result<(std::fs::File, (u64, u64))> {
-        let grant = |mode: rfs::RawMode| rfs::Mode::from_raw_mode(mode | OWNER_ACCESS as rfs::RawMode);
+        let grant =
+            |mode: rfs::RawMode| rfs::Mode::from_raw_mode(mode | OWNER_ACCESS as rfs::RawMode);
         match rfs::openat(parent, name, OPEN_DIRECTORY, rfs::Mode::empty()) {
             Ok(directory) => {
                 let directory = std::fs::File::from(directory);
@@ -2209,13 +2208,47 @@ fn empty_directory_tree(root: std::fs::File, grant_owner_access: bool) -> std::i
                 Ok((directory, file_identity(&stat)))
             }
             Err(rustix::io::Errno::ACCESS) => {
-                let stat = rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+                // Linux fchmodat rejects AT_SYMLINK_NOFOLLOW; pin the directory
+                // with O_PATH | O_DIRECTORY | O_NOFOLLOW and chmod via /proc/self/fd.
+                #[cfg(target_os = "linux")]
+                let stat = {
+                    let path_fd = rfs::openat(
+                        parent,
+                        name,
+                        rfs::OFlags::PATH
+                            | rfs::OFlags::DIRECTORY
+                            | rfs::OFlags::NOFOLLOW
+                            | rfs::OFlags::CLOEXEC,
+                        rfs::Mode::empty(),
+                    )
                     .map_err(std::io::Error::from)?;
-                if rfs::FileType::from_raw_mode(stat.st_mode as _) != rfs::FileType::Directory {
-                    return Err(std::io::Error::from(rustix::io::Errno::ACCESS));
-                }
-                rfs::chmodat(parent, name, grant(stat.st_mode as rfs::RawMode), AtFlags::SYMLINK_NOFOLLOW)
+                    let stat = rfs::fstat(&path_fd).map_err(std::io::Error::from)?;
+                    let proc_path = format!("/proc/self/fd/{}", path_fd.as_raw_fd());
+                    rfs::chmodat(
+                        CWD,
+                        proc_path.as_str(),
+                        grant(stat.st_mode as rfs::RawMode),
+                        AtFlags::empty(),
+                    )
                     .map_err(std::io::Error::from)?;
+                    stat
+                };
+                #[cfg(not(target_os = "linux"))]
+                let stat = {
+                    let stat = rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(std::io::Error::from)?;
+                    if rfs::FileType::from_raw_mode(stat.st_mode as _) != rfs::FileType::Directory {
+                        return Err(std::io::Error::from(rustix::io::Errno::ACCESS));
+                    }
+                    rfs::chmodat(
+                        parent,
+                        name,
+                        grant(stat.st_mode as rfs::RawMode),
+                        AtFlags::SYMLINK_NOFOLLOW,
+                    )
+                    .map_err(std::io::Error::from)?;
+                    stat
+                };
                 let (directory, identity) = open_level(parent, name)?;
                 if identity != file_identity(&stat) {
                     return Err(std::io::Error::other(
@@ -2227,8 +2260,6 @@ fn empty_directory_tree(root: std::fs::File, grant_owner_access: bool) -> std::i
             Err(error) => Err(error.into()),
         }
     }
-
-    let grant_owner_access = grant_owner_access && cfg!(target_os = "macos");
 
     // Unlinks everything that is not a directory and returns the directories
     // still to be emptied. Linux reports EISDIR for unlink on a directory;
