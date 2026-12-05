@@ -411,6 +411,7 @@ macro_rules! with_unix_call_rows {
                     let Some(key) = key.as_str() else { return Err(RuntimeError::new("type-error", "unix.exec_env expected Str keys").with_span($span)); };
                     let value: Vec<u8> = match value {
                         LoweredValue::Str(value) => value.as_bytes().to_vec(),
+                        LoweredValue::StrView(value) => value.as_str().as_bytes().to_vec(),
                         LoweredValue::Bytes(value) => value.to_vec(),
                         LoweredValue::BytesView(value) => value.as_slice().to_vec(),
                         _ => return Err(RuntimeError::new("type-error", "unix.exec_env expected Str or Bytes values").with_span($span)),

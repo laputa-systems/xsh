@@ -1895,7 +1895,7 @@ fn lowered_float_method_value(
             Ok(LoweredValue::Float(crate::runtime::value::FloatValue::new(value.0.atan2(other.0))))
         }
         "format_number" if (1..=2).contains(&args.len()) => {
-            let Some(LoweredValue::Str(conversion)) = args.first() else {
+            let Some(conversion) = args.first().and_then(lowered_str_value) else {
                 return Err(RuntimeError::new("type-error", "format_number conversion expected Str").with_span(span));
             };
             let precision = match args.get(1) {

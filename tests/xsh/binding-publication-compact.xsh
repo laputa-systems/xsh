@@ -81,3 +81,15 @@ print $tail
 """, status: 0, args: [plugin, fp"{root}/shared.xsh"])?
   assert result.stdout == "{\"original_foreign_key\":1}\n{\"payload\":[{\"dynamic_key_269\":269}]}\n", result.stdout
 }
+
+test test_published_slice_views_at_native_consumers { |ctx|
+  let result = test.expect(ctx, r"""let directive = "xf"[1..]
+assert 12.375.format_number(directive, precision: 2)? == "12.38"
+let data = b"xhello".slice(1)
+run cat < $data
+let columns = ["xname"[1..]]
+[{name: "ok"}] |> table.print(columns: columns)
+""", status: 0)?
+  assert result.stdout.starts_with("hello")
+  assert result.stdout.contains("name") && result.stdout.contains("ok")
+}

@@ -4201,7 +4201,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, span))?
         {
             for (value, parameter) in values.iter_mut().zip(parameters.iter()) {
-                if let LoweredValue::Str(text) = value
+                if let Some(text) = super::lowered_str_value(value)
                     && let Some(path) = crate::runtime::eval::script_main_path_argument(parameter, text)
                 { *value = LoweredValue::Path(path); }
             }

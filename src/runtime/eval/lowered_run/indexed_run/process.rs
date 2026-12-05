@@ -100,6 +100,10 @@ impl Evaluator {
         span: Span,
         value: LoweredValue,
     ) -> Result<ProcessRedirection, RuntimeError> {
+        let value = match value {
+            LoweredValue::BytesView(view) => LoweredValue::Bytes(view.as_slice().into()),
+            other => other,
+        };
         if let LoweredValue::Bytes(bytes) = value {
             if kind != RedirectionKind::StdinRead || mode == RUN_ARG_SPLICE {
                 return Err(RuntimeError::new(

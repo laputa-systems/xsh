@@ -1732,6 +1732,7 @@ impl IndexedMaterializedStage {
                             .into_iter()
                             .map(|value| match value {
                                 LoweredValue::Str(text) => Ok(text.to_string()),
+                                LoweredValue::StrView(text) => Ok(text.as_str().to_string()),
                                 _ => Err(RuntimeError::new(
                                     "type-error",
                                     "table columns must be Str",

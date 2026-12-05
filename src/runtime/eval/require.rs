@@ -267,7 +267,7 @@ impl PreparedSchema {
             error
         };
         let value = if lexical {
-            match value { LoweredValue::Str(text) => self.lexical_atom(&text).unwrap_or(LoweredValue::Str(text)), other => other }
+            super::lowered_ops::lowered_str_value(&value).and_then(|text| self.lexical_atom(text)).unwrap_or(value)
         } else { value };
         match self {
             Self::UnknownFields(policy, schema) => schema.decode_at(evaluator, value, path, span, *policy, lexical),
@@ -342,8 +342,7 @@ impl PreparedSchema {
                     _ => Ok(decoded),
                 }
             }
-            Self::Union(_, members) if lexical && matches!(value, LoweredValue::Str(_)) && !members.iter().any(|schema| schema.admits_text()) => {
-                let LoweredValue::Str(text) = &value else { unreachable!("lexical scalar union") };
+            Self::Union(_, members) if lexical && let Some(text) = super::lowered_ops::lowered_str_value(&value) && !members.iter().any(|schema| schema.admits_text()) => {
                 let mut accepted: Option<(LoweredValue, LoweredValue)> = None;
                 for schema in members {
                     let primitive = schema.lexical_atom(text).unwrap_or_else(|| value.clone());
@@ -358,7 +357,7 @@ impl PreparedSchema {
             Self::Union(ty, members) => {
                 let mut decoded = None;
                 crate::sema::types::first_accepting_union_member(members, |schema| {
-                    decoded = schema.decode_at(evaluator, value.clone(), path, span, policy, lexical && !matches!(value, LoweredValue::Str(_))).ok();
+                    decoded = schema.decode_at(evaluator, value.clone(), path, span, policy, lexical && super::lowered_ops::lowered_str_value(&value).is_none()).ok();
                     decoded.is_some()
                 });
                 decoded
@@ -555,7 +554,7 @@ fn scalar_matches(value: &LoweredValue, ty: &Type) -> bool {
     matches!(
         (value, ty),
         (LoweredValue::Int(_), Type::Int)
-            | (LoweredValue::Str(_), Type::Str)
+            | (LoweredValue::Str(_) | LoweredValue::StrView(_), Type::Str)
             | (LoweredValue::Bool(_), Type::Bool)
             | (LoweredValue::Float(_), Type::Float)
     )
