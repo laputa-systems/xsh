@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -157,6 +158,20 @@ class EvaluateTest(unittest.TestCase):
         self.assertIn(expected, evaluate([run()], [run()], [report(workers=0)]))
         self.assertIn(expected, evaluate([run()], [run()], [report(workers=1)]))
         self.assertIn(expected, evaluate([run()], [run()], [report(overlapping=False)]))
+
+
+class FreshSourceLaunchTests(unittest.TestCase):
+    def test_child_environment_gets_fresh_source_whatever_the_caller_sets(self):
+        root = Path('/var/tmp/laputa')
+        for caller in (None, '/var/tmp/caller-prepared-cache'):
+            with self.subTest(caller_cache=caller), patch.dict(os.environ):
+                os.environ.pop('XSH_PREPARED_CACHE', None)
+                if caller is not None:
+                    os.environ['XSH_PREPARED_CACHE'] = caller
+                with patch.object(m1, 'execute', side_effect=StopIteration) as launch:
+                    with self.assertRaises(StopIteration):
+                        m1.run(root, root, 'xsh', 'xsht', 'musl', 1)
+                self.assertEqual(launch.call_args.args[2]['XSH_PREPARED_CACHE'], 'off')
 
 
 if __name__ == '__main__':

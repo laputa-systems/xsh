@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -87,6 +88,20 @@ class AbstractionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires a cause and citation'):
             evaluate('pair', 'a', 'b', 'ok', [sample('ok', 1)], [sample('ok', 2)],
                      cause={'description': 'helper frame'})
+
+
+class FreshSourceLaunchTests(unittest.TestCase):
+    def test_child_gets_fresh_source_whatever_the_caller_sets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            xsh = Path(directory) / 'xsh'
+            xsh.write_text("#!/bin/sh\nprintf '%s\\n' \"${XSH_PREPARED_CACHE-unset}\"\n")
+            xsh.chmod(0o755)
+            for caller in (None, '/var/tmp/caller-prepared-cache'):
+                with self.subTest(caller_cache=caller), patch.dict(os.environ):
+                    os.environ.pop('XSH_PREPARED_CACHE', None)
+                    if caller is not None:
+                        os.environ['XSH_PREPARED_CACHE'] = caller
+                    self.assertEqual(execute([str(xsh)], directory)[0], 'off\n')
 
 
 if __name__ == '__main__':
