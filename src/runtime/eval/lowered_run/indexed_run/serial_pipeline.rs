@@ -11,10 +11,10 @@ use super::{
     lowered_str_view_value, lowered_table_print_value, lowered_value_argv_len,
     lowered_value_from_runtime_any,
 };
-use crate::runtime::eval::indexed::full::decode::ListView;
+use crate::runtime::eval::indexed::full::decode::{ListView, StatementListPosition};
 use crate::runtime::eval::indexed::full::schema::ExprView;
 use crate::runtime::eval::indexed::full::{LoweredPipelineStage, StageView};
-use super::pipeline::IndexedItemPredicate;
+use super::pipeline::{IndexedItemPredicate, IndexedScalarExpr, IndexedScalarResult};
 use crate::map_key::MapKey;
 use crate::runtime::eval::lowered_ops::lowered_scalar_key_ref;
 use crate::runtime::eval::lowered_values_semantically_equal;
@@ -194,7 +194,10 @@ pub(super) struct IndexedLiveSerialStage {
     state: IndexedSerialState,
     map_projection: Option<(Arc<str>, Span)>,
     where_predicate: Option<Arc<IndexedItemPredicate>>,
+    scalar: Option<Arc<IndexedScalarExpr>>,
 }
+
+const SCALAR_BURST: u32 = 256;
 
 #[derive(Clone, Copy)]
 enum IndexedSerialState {
@@ -386,6 +389,7 @@ pub(super) struct IndexedSerialPipeline {
     span: Span,
     awaiting: Option<SerialAwait>,
     callback_result: Option<ControlFlow<LoweredValue, LoweredValue>>,
+    scalar_burst: u32,
 }
 
 pub(super) struct IndexedStageEngine {
@@ -469,6 +473,8 @@ struct IndexedFoldStage {
     accumulator: Option<LoweredValue>,
     awaiting_body: bool,
     awaiting_value: bool,
+    scalar: Option<IndexedScalarExpr>,
+    scalar_burst: u32,
 }
 
 struct IndexedReduceByStage {
@@ -742,7 +748,23 @@ impl IndexedMaterializedStage {
             }
             StageView::Fold { acc_slot, item_slot, initial, body, value } => {
                 arguments.push(initial.raw());
+                let body_is_empty = StatementListPosition::open(execution, body.block_id())
+                    .and_then(|mut statements| statements.next(execution))
+                    .map_err(|error| indexed_error(error, span))?
+                    .is_none();
+                let scalar = if body_is_empty && evaluator.coverage.is_none() {
+                    Evaluator::indexed_scalar_expr(
+                        execution,
+                        value.raw(),
+                        &[acc_slot, item_slot],
+                        span,
+                    )?
+                } else {
+                    None
+                };
                 fold = Some(IndexedFoldStage {
+                    scalar,
+                    scalar_burst: 0,
                     accumulator_slot: acc_slot,
                     item_slot,
                     body: body.block_id(),
@@ -1149,20 +1171,37 @@ impl IndexedMaterializedStage {
             let input = self.input.take().expect("fold input is evaluated once");
             self.items = Some(IndexedPipelineItems::new(evaluator, input, self.span)?);
         }
-        let next = self
-            .items
-            .as_mut()
-            .expect("fold source initialized")
-            .next(evaluator, self.span)?;
-        let Some(item) = next else {
-            let mut items = self.items.take().expect("fold source remains active");
-            items.cancel(evaluator, self.span)?;
+        let item = loop {
+            let next = self
+                .items
+                .as_mut()
+                .expect("fold source initialized")
+                .next(evaluator, self.span)?;
+            let Some(item) = next else {
+                let mut items = self.items.take().expect("fold source remains active");
+                items.cancel(evaluator, self.span)?;
+                let fold = self.fold.as_mut().expect("fold state remains active");
+                slots[fold.accumulator_slot] = LoweredValue::Unit;
+                slots[fold.item_slot] = LoweredValue::Unit;
+                return Ok(IndexedMaterializedStep::Done(
+                    fold.accumulator.take().expect("fold initialized its accumulator"),
+                ));
+            };
             let fold = self.fold.as_mut().expect("fold state remains active");
-            slots[fold.accumulator_slot] = LoweredValue::Unit;
-            slots[fold.item_slot] = LoweredValue::Unit;
-            return Ok(IndexedMaterializedStep::Done(
-                fold.accumulator.take().expect("fold initialized its accumulator"),
-            ));
+            if let Some(scalar) = &fold.scalar {
+                if fold.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
+                    fold.scalar_burst = SCALAR_BURST;
+                }
+                if fold.scalar_burst > 0
+                    && let Some(accumulator) = fold.accumulator.as_ref()
+                    && let Some(result) = scalar.eval(&[accumulator, &item])
+                {
+                    fold.scalar_burst -= 1;
+                    fold.accumulator = Some(result.into_value());
+                    continue;
+                }
+            }
+            break item;
         };
         let fold = self.fold.as_mut().expect("fold state remains active");
         slots[fold.accumulator_slot] = fold
@@ -2047,6 +2086,7 @@ impl IndexedSerialPipeline {
             span,
             awaiting: None,
             callback_result: None,
+            scalar_burst: 0,
         }))
     }
 
@@ -2247,6 +2287,28 @@ impl IndexedSerialPipeline {
                 return Ok(IndexedSerialStep::Item(Some(value)));
             }
             let stage = &mut self.stages[stage_index];
+            if let Some(scalar) = stage.scalar.as_ref() {
+                if self.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
+                    self.scalar_burst = SCALAR_BURST;
+                }
+                if self.scalar_burst > 0 {
+                    match (stage.tag, scalar.eval(&[&value])) {
+                        (FullStageTag::Map, Some(result)) => {
+                            self.scalar_burst -= 1;
+                            self.pending.push((stage_index + 1, result.into_value()));
+                            continue;
+                        }
+                        (FullStageTag::Where, Some(IndexedScalarResult::Bool(keep))) => {
+                            self.scalar_burst -= 1;
+                            if keep {
+                                self.pending.push((stage_index + 1, value));
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let view = execution
                 .stage_view(stage.instruction)
                 .map_err(|error| indexed_error(error, self.span))?;
@@ -2763,6 +2825,7 @@ fn decode_serial_stages(
         let tag = view.tag();
         let mut map_projection = None;
         let mut where_predicate = None;
+        let mut scalar = None;
         let state = match view {
             StageView::Tee { .. }
             | StageView::Each { .. }
@@ -2783,6 +2846,10 @@ fn decode_serial_stages(
                     coverage,
                 )?
                 .map(Arc::new);
+                if where_predicate.is_none() && !coverage {
+                    scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span)?
+                        .map(Arc::new);
+                }
                 IndexedSerialState::Stateless
             }
             StageView::Map { slot, value } => {
@@ -2793,6 +2860,10 @@ fn decode_serial_stages(
                     span,
                 )?
                 .map(|(field, field_span)| (Arc::from(field), field_span));
+                if map_projection.is_none() && !coverage {
+                    scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span)?
+                        .map(Arc::new);
+                }
                 IndexedSerialState::Stateless
             }
             StageView::Drop(_) => IndexedSerialState::Drop { count: 0, seen: 0 },
@@ -2810,6 +2881,7 @@ fn decode_serial_stages(
             state,
             map_projection,
             where_predicate,
+            scalar,
         };
         prefix.push(decoded);
         if stop_after_terminal

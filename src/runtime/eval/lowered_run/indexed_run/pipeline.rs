@@ -8,6 +8,7 @@ use super::{
     lowered_stats_field_value, lowered_str_value, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::Binding;
+use crate::runtime::eval::indexed::full::schema::{BoolView, IntView, StmtView};
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
 use crate::trace::TraceEvent;
@@ -82,7 +83,187 @@ pub(super) enum IndexedItemPredicate {
     Coverage { source: Arc<crate::source::SourceMap>, span: Span, predicate: Box<Self> },
 }
 
+#[derive(Debug)]
+pub(super) enum IndexedScalarExpr {
+    Slot(usize),
+    Int(i64),
+    Binary { op: BinaryOp, left: Box<Self>, right: Box<Self> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IndexedScalarResult {
+    Int(i64),
+    Bool(bool),
+}
+
+impl IndexedScalarResult {
+    pub(super) fn into_value(self) -> LoweredValue {
+        match self {
+            Self::Int(value) => LoweredValue::Int(value),
+            Self::Bool(value) => LoweredValue::Bool(value),
+        }
+    }
+}
+
+const SCALAR_EXPR_DEPTH_LIMIT: usize = 16;
+
+impl IndexedScalarExpr {
+    pub(super) fn eval(&self, bindings: &[&LoweredValue]) -> Option<IndexedScalarResult> {
+        match self {
+            Self::Slot(index) => match bindings.get(*index)? {
+                LoweredValue::Int(value) => Some(IndexedScalarResult::Int(*value)),
+                _ => None,
+            },
+            Self::Int(value) => Some(IndexedScalarResult::Int(*value)),
+            Self::Binary { op, left, right } => {
+                let IndexedScalarResult::Int(left) = left.eval(bindings)? else {
+                    return None;
+                };
+                let IndexedScalarResult::Int(right) = right.eval(bindings)? else {
+                    return None;
+                };
+                Some(match op {
+                    BinaryOp::Eq => IndexedScalarResult::Bool(left == right),
+                    BinaryOp::Ne => IndexedScalarResult::Bool(left != right),
+                    BinaryOp::Lt => IndexedScalarResult::Bool(left < right),
+                    BinaryOp::Le => IndexedScalarResult::Bool(left <= right),
+                    BinaryOp::Gt => IndexedScalarResult::Bool(left > right),
+                    BinaryOp::Ge => IndexedScalarResult::Bool(left >= right),
+                    _ => IndexedScalarResult::Int(
+                        crate::arith::checked_int_binary(*op, left, right)?.ok()?,
+                    ),
+                })
+            }
+        }
+    }
+}
+
 impl Evaluator {
+    pub(super) fn indexed_scalar_expr(
+        execution: &FullExecution<'_>,
+        instruction: u32,
+        slots: &[usize],
+        span: Span,
+    ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
+        Self::indexed_scalar_node(execution, instruction, slots, span, 0)
+    }
+
+    fn indexed_scalar_node(
+        execution: &FullExecution<'_>,
+        instruction: u32,
+        slots: &[usize],
+        span: Span,
+        depth: usize,
+    ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
+        if depth >= SCALAR_EXPR_DEPTH_LIMIT {
+            return Ok(None);
+        }
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        match tag {
+            FullTag::IntInt | FullTag::IntSlot | FullTag::IntBinary => {
+                return match IntView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?
+                {
+                    IntView::Int(value) => Ok(Some(IndexedScalarExpr::Int(value))),
+                    IntView::Slot(slot) => {
+                        Ok(slots.iter().position(|bound| *bound == slot).map(IndexedScalarExpr::Slot))
+                    }
+                    IntView::Binary { op, left, right, .. } => {
+                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                    }
+                    _ => Ok(None),
+                };
+            }
+            FullTag::BoolIntCompare => {
+                return match BoolView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?
+                {
+                    BoolView::IntCompare { op, left, right } => {
+                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                    }
+                    _ => Ok(None),
+                };
+            }
+            FullTag::ExprValueBlock => {
+                let ExprView::ValueBlock { mut body, span: block_span } =
+                    ExprView::decode(execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    return Ok(None);
+                };
+                if body.len() != 1 {
+                    return Ok(None);
+                }
+                let Some(statement) = body
+                    .next()
+                    .transpose()
+                    .map_err(|error| indexed_error(error, block_span))?
+                    .map(|id| id.raw())
+                else {
+                    return Ok(None);
+                };
+                if execution.transfers_resource(statement) {
+                    return Ok(None);
+                }
+                let (statement_tag, statement_payload) =
+                    indexed_value(execution.instruction_id(statement), block_span)?;
+                let StmtView::Value { value } =
+                    StmtView::decode(execution, statement_tag, statement_payload)
+                        .map_err(|error| indexed_error(error, block_span))?
+                else {
+                    return Ok(None);
+                };
+                return Self::indexed_scalar_node(execution, value.raw(), slots, span, depth + 1);
+            }
+            FullTag::ExprInt | FullTag::ExprParam | FullTag::ExprBinary => {}
+            _ => return Ok(None),
+        }
+        match ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            ExprView::Int(value) => Ok(Some(IndexedScalarExpr::Int(value))),
+            ExprView::Param(slot) => {
+                Ok(slots.iter().position(|bound| *bound == slot).map(IndexedScalarExpr::Slot))
+            }
+            ExprView::Binary { op, left, right, .. } => {
+                Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn indexed_scalar_binary(
+        execution: &FullExecution<'_>,
+        op: BinaryOp,
+        left: u32,
+        right: u32,
+        slots: &[usize],
+        span: Span,
+        depth: usize,
+    ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
+        if !matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+        ) {
+            return Ok(None);
+        }
+        let Some(left) = Self::indexed_scalar_node(execution, left, slots, span, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(right) = Self::indexed_scalar_node(execution, right, slots, span, depth + 1)? else {
+            return Ok(None);
+        };
+        Ok(Some(IndexedScalarExpr::Binary { op, left: Box::new(left), right: Box::new(right) }))
+    }
+
     /// Returned Result values stay in-band. A `?` failure leaves its
     /// `Propagate` flow pending, as in `map`, so the caller stops the stage and
     /// the enclosing function returns the `Err` instead of raising a runtime
