@@ -158,6 +158,7 @@ type SortRecord = {bytes: Bytes, text: Str?}
 type SortRecordOrder = {record: SortRecord, key: Str}
 type SortRecordMode = {month: Bool, human_numeric: Bool, general_numeric: Bool, version: Bool, numeric: Bool}
 type SortKeyMode = {spec: Str, mode: SortRecordMode}
+type SortKeyPatterns = {number: Regex, digits: Regex, plain_numeric: Bool, grouping: Str}
 type SortRecordPlan = {has_key: Bool, mode: SortRecordMode, key_modes: List[SortKeyMode], plain_whole_line: Bool, last_resort: Bool}
 type GeneralNumericInput = {text: Str, source_ends: List[Int]}
 ## `compressed` names the program that wrote a temporary run; null marks plain input or a plain run.
@@ -1221,6 +1222,153 @@ pure ordinary_numeric_key_field(opts: SortOptions, plan: SortRecordPlan) -> Int?
   if field_numeric { field } else if whole_numeric { -1 } else { null }
 }
 
+## The numeric order key from two pattern matches when the locale conventions fit the patterns.
+pure numeric_order_key_text(selected: Str, key_opts: SortOptions, patterns: SortKeyPatterns) -> Str {
+  return numeric_order_key_raw(bytes.from_text(selected), key_opts) unless patterns.plain_numeric
+  let head = patterns.number.captures(selected)
+  let whole_digits = if patterns.grouping == "" { head[2] } else { head[2].delete(patterns.grouping) }
+  let parts = patterns.digits.captures(whole_digits + head[3])
+  let significant = parts[2]
+  return "1" when significant == ""
+  let exponent = whole_digits.byte_len() - parts[1].byte_len() - 1
+  let inverted = "0123456789"
+  let mirrored = "9876543210"
+  if head[1] == "-" {
+    let exponent_key = if exponent < 0 {
+      "2" + padded_decimal(0 - exponent, 19)
+    } else if exponent == 0 {
+      "19999999999999999999"
+    } else {
+      "0" + padded_decimal(exponent, 19).translate(inverted, mirrored)
+    }
+    "0" + exponent_key + significant.translate(inverted, mirrored) + ":"
+  } else {
+    let exponent_key = if exponent < 0 {
+      "0" + padded_decimal(0 - exponent, 19).translate(inverted, mirrored)
+    } else if exponent == 0 {
+      "10000000000000000000"
+    } else {
+      "2" + padded_decimal(exponent, 19)
+    }
+    "2" + exponent_key + significant + "!"
+  }
+}
+
+## The order keys of every record for each key, in key order, then the whole line when it breaks ties.
+## Fields are cut by the delimiter, or are runs of non-blanks that keep their leading blanks when there is none; one pattern per key
+## captures the key text, which is empty when a field is missing. Returns null when a key cannot be held as text.
+pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[List[Str]]? {
+  let lines: List[Str] = collect {
+    for record in records {
+      guard let text = record.text else { return null }
+      yield text
+    }
+  }
+  let delimiter = sort_delimiter(opts)
+  let grouping = if opts.thousands_separator.len() == 1 { opts.thousands_separator.utf8() ?? "\0" } else { "" }
+  let point = if opts.decimal_point == "." { "\\." } else { "," }
+  let number = regex.compile(f"^[ \\t]*(-?)([0-9{grouping}]*)(?:{point}([0-9]*))?") ?? { |_| return null }
+  let patterns = {
+    number: number,
+    digits: rx"^(0*)([0-9]*?)0*$",
+    plain_numeric: opts.decimal_point in [".", ","] and grouping in ["", ",", ".", " ", "'"] and grouping != opts.decimal_point,
+    grouping: grouping,
+  }
+  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode}] }
+  var keys = []
+  for column in columns {
+    let {spec, mode} = column
+    let key_opts = if plan.has_key { key_effective_options(spec, opts) } else { opts }
+    let start = key_index(spec)
+    let end = key_end_field_index(spec)
+    let skip_blanks = if plan.has_key {
+      delimiter.is_empty() and (key_opts.blank or "b" in key_flags(spec.split(",").get(0) ?? "") or is_numeric_sort(key_opts) or
+        is_human_numeric_sort(key_opts) or is_general_numeric_sort(key_opts) or is_month_sort(key_opts))
+    } else {
+      opts.blank and ! (mode.month or mode.human_numeric or mode.general_numeric or mode.version or mode.numeric)
+    }
+    let simple = ! ("." in spec) and start >= 0 and (end ?? 0) >= 0 and delimiter.byte_len() <= 1
+    var valid = true
+    let selected: List[Str] = if ! plan.has_key and skip_blanks {
+      [line.byte_slice(leading_blank_count(line)) for line in lines]
+    } else if ! plan.has_key {
+      lines
+    } else if simple and (end ?? start) < start {
+      ["" for _ in lines]
+    } else if simple {
+      let span = (end ?? 0) - start
+      let pattern = if delimiter.is_empty() {
+        let field = "[^ \\t]+"
+        let gap = "[ \\t]+"
+        let before = if start == 0 { "" } else { f"[ \\t]*{field}(?:{gap}{field}){{{start - 1}}}" }
+        let lead = if start == 0 { "[ \\t]*" } else { gap }
+        let body = if end != null { f"{field}(?:{gap}{field}){{{span}}}" } else { f"{field}(?s:.*)" }
+        if skip_blanks { f"^(?:{before}{lead}({body})|)" } else { f"^(?:{before}({lead}{body})|)" }
+      } else {
+        let byte = delimiter.byte_at(0) ?? 0
+        let mark = if is_ascii_letter(byte) or is_ascii_digit(byte) {
+          delimiter
+        } else {
+          "\\x" + "0123456789abcdef".byte_slice(byte / 16, length: 1) + "0123456789abcdef".byte_slice(byte % 16, length: 1)
+        }
+        let part = f"[^{mark}]*"
+        let before = if start == 0 { "" } else { f"(?:{part}{mark}){{{start}}}" }
+        let body = if end != null { f"{part}(?:{mark}{part}){{{span}}}" } else { "(?s:.*)" }
+        f"^(?:{before}({body})|)"
+      }
+      let compiled = regex.compile(pattern) ?? { |_| return null }
+      [compiled.captures(line)[1] for line in lines]
+    } else {
+      collect {
+        for record in records {
+          if let Ok(text) = key_range_bytes_raw(record.bytes, bytes.from_text(delimiter), spec, key_opts).utf8() {
+            yield text
+          } else {
+            valid = false
+            break
+          }
+        }
+      }
+    }
+    return null unless valid
+    let texts: List[Str] = if mode.month {
+      [padded_decimal(month_order(text, opts), 2) for text in selected]
+    } else if mode.human_numeric {
+      [human_numeric_order_key_raw(bytes.from_text(text), key_opts) for text in selected]
+    } else if mode.general_numeric {
+      [opts.general_numeric_keys[sort_direction_bytes(bytes.from_text(text), false)].key for text in selected]
+    } else if mode.version {
+      [version_key_bytes(bytes.from_text(text)) for text in selected]
+    } else if mode.numeric {
+      [numeric_order_key_text(text, key_opts, patterns) for text in selected]
+    } else if key_opts.dictionary or key_opts.ignore_nonprinting {
+      [character_order_key(text, key_opts.dictionary, key_opts.ignore_nonprinting, key_opts.fold_case) for text in selected]
+    } else if key_opts.fold_case {
+      [text.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ") for text in selected]
+    } else {
+      selected
+    }
+    keys += [texts]
+  }
+  if plan.last_resort { keys += [lines] }
+  keys
+}
+
+## Orders text records by one stable native pass per key, last key first, then the whole line.
+## Returns null when a key cannot be held as text, leaving the byte-encoded route to decide.
+pure sort_records_by_columns(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord]? {
+  guard let keys = sort_column_keys(records, opts, plan) else { return null }
+  let specs = if plan.has_key { opts.key } else { [""] }
+  let descending = [opts.reverse != key_reversed(spec) for spec in specs] + (if plan.last_resort { [opts.reverse] } else { [] })
+  var order = [index for index in range(records.len())]
+  for position in range(keys.len()) {
+    let column = keys.len() - 1 - position
+    let column_keys = keys[column]
+    order = order |> sort-by(desc: descending[column]) { |index| column_keys[index] }
+  }
+  [records[index] for index in order]
+}
+
 pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord] {
   let unique_input = if opts.unique { records |> unique-by .bytes } else { records }
   return unique_input when opts.merge
@@ -1253,44 +1401,7 @@ pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecord
       return unique_input |> sort-by(desc: opts.reverse) { |record| record.text ?? "" }
     }
   }
-  if plan.last_resort and ! opts.reverse and plan.has_key and opts.key.len() == 1 and
-    ! opts.blank and ! opts.fold_case and ! opts.dictionary and ! opts.ignore_nonprinting and
-    ! plan.mode.month and ! plan.mode.human_numeric and ! plan.mode.general_numeric and
-    ! plan.mode.version and ! plan.mode.numeric {
-    let spec = opts.key[0]
-    let field = key_index(spec)
-    let delimiter = sort_delimiter(opts)
-    if field >= 0 and spec == f"{field + 1},{field + 1}" and delimiter.byte_len() == 1 {
-      var all_text = true
-      for record in unique_input {
-        guard record.text != null else { all_text = false; break }
-      }
-      if all_text {
-        let ordered = collect {
-          for record in unique_input {
-            let raw = record.text ?? ""
-            yield {record: record, key: {primary: raw.split(delimiter).get(field) ?? "", raw: raw}}
-          }
-        }
-        return [entry.record for entry in ordered |> sort-by .key]
-      }
-    }
-  }
-  if plan.last_resort and ! opts.reverse {
-    var all_text = true
-    for record in unique_input {
-      guard record.text != null else { all_text = false; break }
-    }
-    if all_text {
-      let primary_plan = {...plan, last_resort: false}
-      let ordered = collect {
-        for record in unique_input {
-          yield {record: record, key: {primary: sort_record_order(record, opts, primary_plan), raw: record.text ?? ""}}
-        }
-      }
-      return [entry.record for entry in ordered |> sort-by .key]
-    }
-  }
+  if let ordered = sort_records_by_columns(unique_input, opts, plan) { return ordered }
   let ordered: List[SortRecordOrder] = collect {
     for record in unique_input { yield {record: record, key: sort_record_order(record, opts, plan)} }
   }
@@ -1302,8 +1413,22 @@ pure same_sort_record_key(left: SortRecord, right: SortRecord, opts: SortOptions
   sort_record_primary_keys(left, opts, plan) == sort_record_primary_keys(right, opts, plan)
 }
 
+## Sorted text records keep the first of each run with equal keys, comparing the precomputed keys of neighbours.
+pure unique_records_by_columns(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord]? {
+  guard let keys = sort_column_keys(records, opts, plan) else { return null }
+  var same = [index > 0 for index in range(records.len())]
+  for column in range(keys.len()) {
+    let column_keys = keys[column]
+    same = [same[index] and column_keys[index] == column_keys[index - 1] for index in range(records.len())]
+  }
+  [records[index] for index in range(records.len()) if ! same[index]]
+}
+
 pure unique_sorted_records(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord] {
   return records unless opts.unique
+  if ! plan.plain_whole_line {
+    if let kept = unique_records_by_columns(records, opts, plan) { return kept }
+  }
   var unique: List[SortRecord] = []
   for record in records {
     if unique.is_empty() or ! same_sort_record_key(unique[-1], record, opts, plan) {

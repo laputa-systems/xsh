@@ -1983,3 +1983,58 @@ test test_sort_integer_key_file_operands_match_general_rules { |ctx|
     assert stderr.read_bytes()?.is_empty()
   }
 }
+
+test test_sort_key_columns_match_general_rules { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-key-columns")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let cases = [
+    {args: ["-k2,2nr", "-k1,1"], input: b"b 3\na 3\nc -1\nd 2.5\ne\nf 10\ng 2.50\nh 2.5\n", expected: b"f 10\na 3\nb 3\nd 2.5\ng 2.50\nh 2.5\ne\nc -1\n"},
+    {args: ["-s", "-k2,2n"], input: b"x 2\ny 1\nz 2\nw 1\nv 02\n", expected: b"y 1\nw 1\nx 2\nz 2\nv 02\n"},
+    {args: ["-s", "-r", "-k2,2n"], input: b"x 2\ny 1\nz 2\nw 1\nv 02\n", expected: b"x 2\nz 2\nv 02\ny 1\nw 1\n"},
+    {args: ["-r", "-k2,2n"], input: b"x 2\ny 1\nz 2\nw 1\nv 02\n", expected: b"z 2\nx 2\nv 02\ny 1\nw 1\n"},
+    {args: ["-t:", "-k3,3", "-k1,1r"], input: b"b:1:z\na:2:y\nc:3\nd:4:z\ne:5:\n:6:y\n", expected: b"e:5:\nc:3\na:2:y\n:6:y\nd:4:z\nb:1:z\n"},
+    {args: ["-t:", "-k2,3"], input: b"a:b:c:d\nx:b:a:z\ny:a:z\nz\n", expected: b"z\ny:a:z\nx:b:a:z\na:b:c:d\n"},
+    {args: ["-t:", "-k3,2"], input: b"a:b:c\nb:a:z\n", expected: b"a:b:c\nb:a:z\n"},
+    {args: ["-t:", "-k2"], input: b"a:y:1\nb:x:2\nc:x\nd\n", expected: b"d\nc:x\nb:x:2\na:y:1\n"},
+    {args: ["-k2,2"], input: b"a  zz\nb y\nc   y\n d x\n", expected: b"c   y\na  zz\n d x\nb y\n"},
+    {args: ["-k2,2b"], input: b"a  zz\nb y\nc   y\n d x\n", expected: b"c   y\na  zz\n d x\nb y\n"},
+    {args: ["-k2b"], input: b"a  zz\nb y\nc   y\n d x\n", expected: b" d x\nb y\nc   y\na  zz\n"},
+    {args: ["-b"], input: b"  b\na\n\tb\n c\n", expected: b"a\n\tb\n  b\n c\n"},
+    {args: ["-k2"], input: b"a  zz\nb y\nc   y\n d x\n", expected: b"c   y\na  zz\n d x\nb y\n"},
+    {args: ["-f", "-k1,1"], input: b"b\nA\na\nB\n_\n", expected: b"A\na\nB\nb\n_\n"},
+    {args: ["-d", "-k1,1"], input: b"a-b\nab\na b\nA_c\n", expected: b"A_c\na b\na-b\nab\n"},
+    {args: ["-i"], input: b"a\x01b\nab\nab\x02c\n", expected: b"a\x01b\nab\nab\x02c\n"},
+    {args: ["-fr"], input: b"b\nA\na\nB\n_\n", expected: b"_\nb\nB\na\nA\n"},
+    {args: ["-M"], input: b"Mar\nJAN\nfoo\n feb\nJan x\n", expected: b"foo\nJAN\nJan x\n feb\nMar\n"},
+    {args: ["-k2,2M", "-r"], input: b"x Mar\ny JAN\nz foo\nw feb\n", expected: b"x Mar\nw feb\ny JAN\nz foo\n"},
+    {args: ["-h"], input: b"1K\n1M\n2k\n999\n1G\n-1K\n", expected: b"-1K\n999\n1K\n2k\n1M\n1G\n"},
+    {args: ["-V", "-r"], input: b"1.10\n1.9\n1.2.10\n1.2.9\n", expected: b"1.10\n1.9\n1.2.10\n1.2.9\n"},
+    {args: ["-g"], input: b"1e2\n9\n-5\n0.5\nabc\n+3\n", expected: b"abc\n-5\n0.5\n+3\n9\n1e2\n"},
+    {args: ["-u", "-k2,2n"], input: b"a 2\nb 1\nc 2.0\nd 1\ne 3\n", expected: b"b 1\na 2\ne 3\n"},
+    {args: ["-k1.2,1.3"], input: b"xba\nyab\nzaa\nwb\n", expected: b"zaa\nyab\nwb\nxba\n"},
+    {args: ["-k1.2n"], input: b"x5\nx10\nx-3\nx\n", expected: b"x-3\nx\nx5\nx10\n"},
+    {args: ["-k2,2nr", "-k3,3n"], input: b"a 1 9\nb 1 3\nc 2 5\nd 1 3\ne 2\n", expected: b"e 2\nc 2 5\nb 1 3\nd 1 3\na 1 9\n"},
+    {args: ["-k2,2n"], input: b"a 1,000\nb 999\nc 1000.5\n", expected: b"a 1,000\nb 999\nc 1000.5\n"},
+    {args: ["-n", "-k2"], input: b"a 3\nb 20\nc 1\n", expected: b"c 1\na 3\nb 20\n"},
+    {args: ["-k1,1"], input: b"\xff 1\na 2\n\xfe 3\n", expected: b"a 2\n\xfe 3\n\xff 1\n"},
+    {args: ["-k2,2nr"], input: b"\xc3\xa9 1\nz 2\n\xc3\x89 3\n\xe6\x97\xa5 2\n", expected: b"\xc3\x89 3\nz 2\n\xe6\x97\xa5 2\n\xc3\xa9 1\n"},
+    {args: ["-z", "-k2,2n"], input: b"a 3\0b 1\nc\0c 2\0", expected: b"b 1\nc\0c 2\0a 3\0"},
+    {args: ["-k2,2n", "-k1,1"], input: b"b 0.0010\na 1e3\nc -0.5\nd 0\ne -0\nf -.5\ng .5\nh 5.\n", expected: b"c -0.5\nf -.5\nd 0\ne -0\nb 0.0010\ng .5\na 1e3\nh 5.\n"},
+    {args: ["-u", "-k1,1", "-k2,2n"], input: b"a 2\nb 1\na 2.0\na 3\nb 1\nb 01\nc\n", expected: b"a 2\na 3\nb 1\nc\n"},
+    {args: ["-u", "-s", "-k2,2nr"], input: b"x 2\ny 1\nz 2.0\nw 1\nv 3\n", expected: b"v 3\nx 2\ny 1\n"},
+    {args: ["-u", "-t:", "-k2,2"], input: b"a:y:1\nb:x:2\nc:x:3\nd:y\ne\nf\n", expected: b"e\nb:x:2\na:y:1\n"},
+    {args: ["-u", "-f", "-k1,1"], input: b"b\nB\na\nA\nb x\n", expected: b"a\nb\n"},
+    {args: ["-u", "-r", "-k2,2b"], input: b"a  z\nb z\nc y\nd   y\n", expected: b"b z\nc y\na  z\nd   y\n"},
+  ]
+  for case in cases {
+    let input = fp"{root}/input"
+    input.write(case.input)
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args, f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert result.exit_code()? == 0
+    assert stdout.read_bytes()? == case.expected, case.args.join(" ")
+    assert stderr.read_bytes()?.is_empty()
+  }
+}
