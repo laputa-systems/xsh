@@ -1688,10 +1688,15 @@ pure has_random_key(opts: SortOptions) -> Bool {
 
 ## Random order compares an MD5 digest of the salt and the key, so equal keys get
 ## equal digests and stay adjacent for -u. Only the first key is hashed.
-pure random_sort_records(records: List[SortRecord], opts: SortOptions, has_key: Bool, salt: Bytes) -> List[SortRecord] {
+pure random_sort_records(records: List[SortRecord], opts: SortOptions, key_modes: List[SortKeyMode], salt: Bytes) -> List[SortRecord] {
+  let has_key = ! key_modes.is_empty()
+  let delimiter = bytes.from_text(sort_delimiter(opts))
   records |> sort-by(desc: opts.reverse) { |record| {
     digest: {
-      let selected = if has_key { primary_key_spec(opts) |> sort_record_key_bytes(record, _, opts) } else { record.bytes }
+      let selected = if has_key {
+        let key = key_modes[0]
+        key_field_value_raw(record.bytes, delimiter, key.range, opts.blank, opts.debug_byte_columns, key.blank, key_fields_raw(record.bytes, delimiter))
+      } else { record.bytes }
       let key = if let Ok(value) = selected.utf8() {
         bytes.from_text(character_order_key(value, opts.dictionary, opts.ignore_nonprinting, opts.fold_case))
       } else {
@@ -3089,7 +3094,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   let sorted = if random_requested {
-    random_sort_records(input_lines, opts, has_key, random_salt(opts.random_source))
+    random_sort_records(input_lines, opts, plan.key_modes, random_salt(opts.random_source))
   } else {
     sort_records(input_lines, opts, plan)
   }
