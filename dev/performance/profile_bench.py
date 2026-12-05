@@ -52,28 +52,62 @@ def profile_report(path: Path, allow_empty: bool) -> dict[str, str | int]:
     return {'attribution': 'present' if report['sites'] else 'absent', 'sites': len(report['sites'])}
 
 
+def counted(command: core_bench.Command, stat: Path) -> core_bench.Command:
+    return core_bench.Command(command.name, command.expected_stdout,
+        ('perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat), '--', *command.arguments))
+
+
+def user_instructions(stat: Path) -> int:
+    for line in stat.read_text().splitlines():
+        fields = line.split(',')
+        if len(fields) > 2 and fields[2].startswith('instructions:u') and fields[0].isdigit():
+            return int(fields[0])
+    raise ValueError('perf stat reported no user instructions')
+
+
 def profile_case(case: workloads.Workload, xsh: Path, xsht: Path, directory: Path, report: Path,
-                 repeats: int, *, allow_empty: bool = False, window_lock: Path | None = None) -> dict[str, object]:
+                 repeats: int, *, allow_empty: bool = False, window_lock: Path | None = None,
+                 instructions: bool = False, base_xsht: Path | None = None) -> dict[str, object]:
     ordinary = core_bench.Command(case.name, case.expected_stdout, tuple(case.argv(xsh)))
     observed = core_bench.Command(case.name, case.expected_stdout,
         (str(xsht), 'profile', '--quiet', '--json', str(report), *case.argv(xsh)[1:]))
+    arms = [('plain', ordinary), ('profile', observed)]
+    reports = {'profile': report}
+    if base_xsht is not None:
+        base_report = report.with_name('base-' + report.name)
+        arms.append(('base-profile', core_bench.Command(case.name, case.expected_stdout,
+            (str(base_xsht), 'profile', '--quiet', '--json', str(base_report), *case.argv(xsh)[1:]))))
+        reports['base-profile'] = base_report
+    metrics = ('wall', 'cpu', 'instructions') if instructions else ('wall', 'cpu')
+    stat = report.with_name('perf-stat.csv')
     pairs = []
     for index in range(repeats + 1):
         row = {}
-        for name, command in ([('plain', ordinary), ('profile', observed)] if index % 2 == 0
-                              else [('profile', observed), ('plain', ordinary)]):
-            if name == 'profile':
-                report.unlink(missing_ok=True)
+        order = arms[index % len(arms):] + arms[:index % len(arms)] if len(arms) > 2 else (
+            arms if index % 2 == 0 else arms[::-1])
+        for name, command in order:
+            if name in reports:
+                reports[name].unlink(missing_ok=True)
+            if instructions:
+                stat.unlink(missing_ok=True)
+                command = counted(command, stat)
             sample = core_bench.measure(xsh, command, directory, timeout=240, window_lock=window_lock)
             row[name] = {'wall': sample.wall, 'cpu': sample.cpu}
-            if name == 'profile':
-                row['report'] = profile_report(report, allow_empty)
+            if instructions:
+                row[name]['instructions'] = user_instructions(stat)
+            if name in reports:
+                row['report' if name == 'profile' else name + '-report'] = profile_report(reports[name], allow_empty)
         pairs.append(row)
+    names = [name for name, _ in arms]
     summary = {name: {metric: core_bench.describe([row[name][metric] for row in pairs[1:]])
-                      for metric in ('wall', 'cpu')} for name in ('plain', 'profile')}
+                      for metric in metrics} for name in names}
     ratios = {metric: core_bench.describe([row['profile'][metric] / row['plain'][metric] for row in pairs[1:]])
-              for metric in ('wall', 'cpu')}
-    return {'first': pairs[0], 'pairs': pairs[1:], 'summary': summary, 'profile_to_plain_ratio': ratios}
+              for metric in metrics}
+    result = {'first': pairs[0], 'pairs': pairs[1:], 'summary': summary, 'profile_to_plain_ratio': ratios}
+    if base_xsht is not None:
+        result['profile_to_base_profile_ratio'] = {metric: core_bench.describe(
+            [row['profile'][metric] / row['base-profile'][metric] for row in pairs[1:]]) for metric in metrics}
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--source-root', type=Path, default=ROOT, help='XSH source checkout')
     parser.add_argument('--repeats', type=int, default=5, help='number of measured pairs (default: 5)')
     parser.add_argument('--json', type=Path, help='write completed cases as JSON')
+    parser.add_argument('--instructions', action='store_true', help='also count user instructions with perf stat')
+    parser.add_argument('--base-xsht', type=Path, help='also run this XSHT as a baseline profiler arm')
     parser.add_argument('--window-lock', type=Path, help='serialize each measured child with this lock')
     args = parser.parse_args(argv)
     if args.repeats < 1:
@@ -145,7 +181,9 @@ def main(argv: list[str] | None = None) -> int:
                     cwd = Path(case.arguments[0])
             results[name] = profile_case(case, args.xsh.resolve(), args.xsht.resolve(), cwd,
                                          root / 'profile.json', args.repeats,
-                                         allow_empty=name in ('pm-help', 'spawn-128'), window_lock=args.window_lock)
+                                         allow_empty=name in ('pm-help', 'spawn-128'), window_lock=args.window_lock,
+                                         instructions=args.instructions,
+                                         base_xsht=args.base_xsht.resolve() if args.base_xsht else None)
             if args.json:
                 core_bench.write_json(args.json, results)
             print(json.dumps({name: results[name]}), flush=True)
