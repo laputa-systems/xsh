@@ -625,10 +625,6 @@ pure key_flags(spec: Str) -> Str {
   flags
 }
 
-pure key_options_are_explicit(spec: Str) -> Bool {
-  key_flags(spec) != ""
-}
-
 pure key_effective_options(spec: Str, opts: SortOptions) -> SortOptions {
   let flags = key_flags(spec)
   return opts when flags == ""
@@ -744,10 +740,6 @@ pure key_bounds_fields(line: Bytes, delimiter: Bytes, fields: List[Int], key: So
     }
   }
   {start: start, end: end}
-}
-
-pure key_skip_blanks(opts: SortOptions) -> Bool {
-  opts.blank or is_numeric_sort(opts) or is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)
 }
 
 pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, end_blank: Bool, blank: Bool, fields: List[Int]) -> Bytes {
@@ -1073,7 +1065,9 @@ pure trim_leading_blanks(line: Str) -> Str {
 pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> Bytes {
   let delimiter = bytes.from_text(sort_delimiter(opts))
   let key_opts = key_effective_options(spec, opts)
-  key_field_value_raw(record.bytes, delimiter, key_range_plan(spec), key_opts.blank, key_opts.debug_byte_columns, key_skip_blanks(key_opts), key_fields_raw(record.bytes, delimiter))
+  let mode = sort_record_mode(key_opts)
+  let blank = key_opts.blank or mode.numeric or mode.human_numeric or mode.general_numeric or mode.month
+  key_field_value_raw(record.bytes, delimiter, key_range_plan(spec), key_opts.blank, key_opts.debug_byte_columns, blank, key_fields_raw(record.bytes, delimiter))
 }
 
 pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions, delimiter: Bytes, fields: List[Int]) -> Str {
@@ -1150,8 +1144,9 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
     if has_key {
       for spec in opts.key {
         let key_opts = key_effective_options(spec, opts)
-        yield {spec: spec, mode: sort_record_mode(key_opts), reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec),
-          blank: key_skip_blanks(key_opts), dictionary: key_opts.dictionary, ignore_nonprinting: key_opts.ignore_nonprinting, fold_case: key_opts.fold_case}
+        let key_mode = sort_record_mode(key_opts)
+        yield {spec: spec, mode: key_mode, reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec),
+          blank: key_opts.blank or key_mode.numeric or key_mode.human_numeric or key_mode.general_numeric or key_mode.month, dictionary: key_opts.dictionary, ignore_nonprinting: key_opts.ignore_nonprinting, fold_case: key_opts.fold_case}
       }
     }
   }
@@ -1234,7 +1229,7 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     plain_numeric: opts.decimal_point in [".", ","] and grouping in ["", ",", ".", " ", "'"] and grouping != opts.decimal_point,
     grouping: grouping,
   }
-  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, reverse: opts.reverse, range: key_range_plan(""), blank: key_skip_blanks(opts),
+  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, reverse: opts.reverse, range: key_range_plan(""), blank: opts.blank or plan.mode.numeric or plan.mode.human_numeric or plan.mode.general_numeric or plan.mode.month,
     dictionary: opts.dictionary, ignore_nonprinting: opts.ignore_nonprinting, fold_case: opts.fold_case}] }
   let field_rows: List[List[Int]] = if plan.key_modes.len() > 1 {
     [key_fields_raw(record.bytes, delimiter_bytes) for record in records]
@@ -1396,10 +1391,6 @@ pure unique_sorted_records(records: List[SortRecord], opts: SortOptions, plan: S
   unique
 }
 
-pure sort_record_precedes(left: SortRecord, right: SortRecord, opts: SortOptions, plan: SortRecordPlan) -> Bool {
-  sort_record_order(left, opts, plan) < sort_record_order(right, opts, plan)
-}
-
 pure sort_merge_reader_order(reader: SortMergeReader, opts: SortOptions, plan: SortRecordPlan) -> SortMergeReader {
   if let current = reader.current {
     {...reader, current_order: sort_record_order(current, opts, plan)}
@@ -1497,10 +1488,6 @@ pure debug_key_text(line: Str, opts: SortOptions, spec: Str) -> Str {
   }
 }
 
-pure debug_visible_line(line: Str) -> Str {
-  line.replace("\t", with: ">")
-}
-
 pure leading_blank_count(line: Str) -> Int {
   let input = bytes.from_text(line)
   var at = 0
@@ -1526,7 +1513,7 @@ pure debug_sort_text(lines: List[Str], opts: SortOptions, has_key: Bool) -> Str 
   let has_last_resort = has_key or is_month_sort(opts) or is_numeric_sort(opts) or is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_version_sort(opts) or opts.blank or opts.fold_case or opts.dictionary or opts.ignore_nonprinting
   var output = ""
   for line in lines {
-    output += debug_visible_line(line) + "\n"
+    output += line.replace("\t", with: ">") + "\n"
     if has_key {
       for spec in opts.key {
         let key_opts = key_effective_options(spec, opts)
@@ -1636,7 +1623,9 @@ pure debug_sort_records(records: List[SortRecord], opts: SortOptions, has_key: B
           for spec in opts.key {
             let key_opts = key_effective_options(spec, opts)
             let delimiter = bytes.from_text(sort_delimiter(opts))
-            let start = key_bounds_fields(record.bytes, delimiter, key_fields_raw(record.bytes, delimiter), key_range_plan(spec), key_opts.blank, key_skip_blanks(key_opts)).start
+            let mode = sort_record_mode(key_opts)
+            let blank = key_opts.blank or mode.numeric or mode.human_numeric or mode.general_numeric or mode.month
+            let start = key_bounds_fields(record.bytes, delimiter, key_fields_raw(record.bytes, delimiter), key_range_plan(spec), key_opts.blank, blank).start
             let selected = sort_record_key_bytes(record, spec, opts)
             let numeric_blanks = if is_month_sort(key_opts) or is_human_numeric_sort(key_opts) or is_numeric_sort(
               key_opts,
@@ -1948,7 +1937,7 @@ pure merge_sort_records(sources: List[List[SortRecord]], opts: SortOptions, has_
           if let current_index = selected {
             let candidate = sources[index][position]
             let current = sources[current_index][positions[current_index]]
-            if sort_record_precedes(candidate, current, opts, plan) {
+            if sort_record_order(candidate, opts, plan) < sort_record_order(current, opts, plan) {
               selected = index
             }
           } else {
@@ -2826,7 +2815,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   # A key's own ordering letters are checked here; global -d and -i are not, because
   # a key that names its own ordering does not inherit them.
   for spec in opts.key {
-    if key_options_are_explicit(spec) {
+    if key_flags(spec) != "" {
       let key_opts = key_effective_options(spec, opts)
       let key_mode = if key_opts.numeric { "n" } else if key_opts.human_numeric { "h" } else if key_opts.general_numeric { "g" } else if key_opts.month { "M" } else { "" }
       if key_mode != "" and (key_opts.dictionary or key_opts.ignore_nonprinting) {
