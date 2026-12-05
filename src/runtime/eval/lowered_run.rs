@@ -1602,18 +1602,32 @@ fn prepare_dynamic_module(
             ));
         }
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
+        let shared_sources = Arc::new(module_sources.clone());
         let mut module_program =
-            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_with_scope(
-                program,
-                &declarations,
-                module_text,
-                Arc::new(module_sources.clone()),
-                module_source_id,
-                false,
-                super::lower::StdlibLowerLinkage::External,
-                &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
-            ))
-            .map_err(|error| {
+            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+                let cache = crate::prepared_cache::module_cache();
+                let image = cache.as_deref().and_then(|cache| cache.module_entry(key, module_roots, &shared_sources, module_source_id, program));
+                if let Some(cached) = image.as_ref().and_then(|image| cached_module_program(image, &shared_sources)) {
+                    return Ok(cached);
+                }
+                let built = super::indexed::full::FullBuilder::build_compact_with_scope(
+                    program,
+                    &declarations,
+                    module_text,
+                    Arc::clone(&shared_sources),
+                    module_source_id,
+                    false,
+                    super::lower::StdlibLowerLinkage::External,
+                    &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
+                )?;
+                if let Some(image) = &image
+                    && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, image.digests())
+                {
+                    image.store_module_image(&bytes);
+                }
+                Ok(built)
+            })
+            .map_err(|error: super::indexed::IrBuildError| {
                 let message = match error.detail {
                     Some(detail) => format!(
                         "loaded module could not encode `{}`: {detail}",
@@ -1689,6 +1703,14 @@ fn prepare_dynamic_module(
             harvest,
         })
     })
+}
+
+fn cached_module_program(
+    image: &crate::prepared_cache::PreparedCacheEntry<'_>,
+    sources: &Arc<crate::source::SourceMap>,
+) -> Option<super::indexed::full::FullProgram> {
+    let bytes = image.read_module_image()?;
+    super::indexed::full::program_image::decode_verified_module_image(&bytes, Arc::clone(sources), image.digests()).ok()
 }
 
 fn validate_dynamic_module_top_level(

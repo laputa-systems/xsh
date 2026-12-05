@@ -1,21 +1,25 @@
 use crate::loader::EntryScope;
-use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests};
+use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
+use crate::source::{SourceId, SourceMap};
 use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
 use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
 
 const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
 const KEY_DOMAIN: &[u8] = b"xsh prepared entry v2\0";
+const MODULE_KEY_DOMAIN: &[u8] = b"xsh prepared module v1\0";
 const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
 const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
 const DIRECTORY_LIMIT_BYTES: u64 = 512 << 20;
+const MODULE_TAG: &str = "module";
 const ENTRY_SUFFIX: &str = ".xshprep";
 const EXECUTABLE_SUFFIX: &str = ".xshexe";
 const TEMPORARY_SUFFIX: &str = ".tmp";
@@ -25,6 +29,7 @@ const CHECKSUM_BYTES: usize = 32;
 enum EntryKind {
     Image(PreparedImageSelection),
     CliIndex,
+    Module,
 }
 
 impl EntryKind {
@@ -34,8 +39,19 @@ impl EntryKind {
             Self::Image(PreparedImageSelection::Command(None)) => "command-none".to_owned(),
             Self::Image(PreparedImageSelection::Command(Some(index))) => format!("command-{index}"),
             Self::CliIndex => "cli".to_owned(),
+            Self::Module => MODULE_TAG.to_owned(),
         }
     }
+}
+
+static MODULE_CACHE: RwLock<Option<Arc<PreparedCache>>> = RwLock::new(None);
+
+pub(crate) fn set_module_cache(cache: Option<Arc<PreparedCache>>) {
+    *MODULE_CACHE.write().expect("module cache setting poisoned") = cache;
+}
+
+pub(crate) fn module_cache() -> Option<Arc<PreparedCache>> {
+    MODULE_CACHE.read().expect("module cache setting poisoned").clone()
 }
 
 pub(crate) struct PreparedCache {
@@ -58,33 +74,12 @@ impl PreparedCache {
         Some(Self { directory, identity })
     }
 
-    pub(crate) fn entry(&self, digests: SourceDigests, program: &ArenaProgram, scope: EntryScope) -> PreparedCacheEntry<'_> {
+    pub(crate) fn entry(&self, sources: &SourceMap, program: &ArenaProgram, scope: EntryScope) -> Option<PreparedCacheEntry<'_>> {
+        let digests = source_digests(sources);
         let mut hasher = blake3::Hasher::new();
         hasher.update(KEY_DOMAIN);
         hash_bytes(&mut hasher, &self.identity);
-        hasher.update(&(digests.len() as u64).to_le_bytes());
-        for (name, digest) in &digests {
-            hash_bytes(&mut hasher, name.as_bytes());
-            hasher.update(digest);
-        }
-        hasher.update(&(program.modules.len() as u64).to_le_bytes());
-        for module in &program.modules {
-            hash_bytes(&mut hasher, module.key.as_bytes());
-            hasher.update(&(module.source_id.raw() as u64).to_le_bytes());
-            hasher.update(&[u8::from(module.internal)]);
-        }
-        hasher.update(&(program.arena.use_stmts.len() as u64).to_le_bytes());
-        for use_stmt in &program.arena.use_stmts {
-            match &use_stmt.resolved {
-                Some(key) => {
-                    hasher.update(&[1]);
-                    hash_bytes(&mut hasher, key.as_bytes());
-                }
-                None => {
-                    hasher.update(&[0]);
-                }
-            }
-        }
+        hash_closure(&mut hasher, &digests, sources, program)?;
         let projection = match scope {
             EntryScope::Complete => [0, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::DeclaredHelp) => [1, 0, 0, 0],
@@ -96,7 +91,29 @@ impl PreparedCache {
         for word in projection {
             hasher.update(&word.to_le_bytes());
         }
-        PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests }
+        Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })
+    }
+
+    pub(crate) fn module_entry(
+        &self,
+        module_key: &str,
+        module_roots: &[PathBuf],
+        sources: &SourceMap,
+        entry: SourceId,
+        program: &ArenaProgram,
+    ) -> Option<PreparedCacheEntry<'_>> {
+        let digests = source_digests(sources);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(MODULE_KEY_DOMAIN);
+        hash_bytes(&mut hasher, &self.identity);
+        hash_bytes(&mut hasher, module_key.as_bytes());
+        hasher.update(&(module_roots.len() as u64).to_le_bytes());
+        for root in module_roots {
+            hash_bytes(&mut hasher, root.as_os_str().as_bytes());
+        }
+        hasher.update(&source_ordinal(sources, entry)?.to_le_bytes());
+        hash_closure(&mut hasher, &digests, sources, program)?;
+        Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })
     }
 
     fn open_directory(&self) -> Option<OwnedFd> {
@@ -197,6 +214,37 @@ fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str)
     Some(CacheDirectory { path: base.join(CACHE_SUBDIRECTORY), home: Some(home) })
 }
 
+fn hash_closure(hasher: &mut blake3::Hasher, digests: &SourceDigests, sources: &SourceMap, program: &ArenaProgram) -> Option<()> {
+    hasher.update(&(digests.len() as u64).to_le_bytes());
+    for (name, digest) in digests {
+        hash_bytes(hasher, name.as_bytes());
+        hasher.update(digest);
+    }
+    hasher.update(&(program.modules.len() as u64).to_le_bytes());
+    for module in &program.modules {
+        hash_bytes(hasher, module.key.as_bytes());
+        hasher.update(&source_ordinal(sources, module.source_id)?.to_le_bytes());
+        hasher.update(&[u8::from(module.internal)]);
+    }
+    hasher.update(&(program.arena.use_stmts.len() as u64).to_le_bytes());
+    for use_stmt in &program.arena.use_stmts {
+        match &use_stmt.resolved {
+            Some(key) => {
+                hasher.update(&[1]);
+                hash_bytes(hasher, key.as_bytes());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+    }
+    Some(())
+}
+
+fn source_ordinal(sources: &SourceMap, id: SourceId) -> Option<u64> {
+    sources.files().binary_search_by_key(&id, crate::source::SourceFile::id).ok().map(|ordinal| ordinal as u64)
+}
+
 fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(&(bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
@@ -219,6 +267,17 @@ impl PreparedCacheEntry<'_> {
 
     pub(crate) fn read_cli_index(&self) -> Option<Vec<u8>> {
         self.read(EntryKind::CliIndex)
+    }
+
+    pub(crate) fn read_module_image(&self) -> Option<Vec<u8>> {
+        self.read(EntryKind::Module)
+    }
+
+    pub(crate) fn store_module_image(&self, image: &[u8]) {
+        let Some(directory) = self.cache.create_directory() else { return };
+        if self.write(&directory, EntryKind::Module, image) {
+            evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
+        }
     }
 
     pub(crate) fn store(&self, prepared: PreparedImageBytes) {
@@ -315,7 +374,9 @@ fn is_published_name(name: &[u8]) -> bool {
         return true;
     }
     rest.strip_prefix(b".").and_then(|rest| rest.strip_suffix(ENTRY_SUFFIX.as_bytes())).is_some_and(|tag| {
-        matches!(tag, b"whole" | b"command-none" | b"cli") || tag.strip_prefix(b"command-").is_some_and(is_decimal)
+        matches!(tag, b"whole" | b"command-none" | b"cli")
+            || tag == MODULE_TAG.as_bytes()
+            || tag.strip_prefix(b"command-").is_some_and(is_decimal)
     })
 }
 
@@ -603,6 +664,7 @@ mod tests {
             EntryKind::Image(PreparedImageSelection::Command(None)),
             EntryKind::Image(PreparedImageSelection::Command(Some(12))),
             EntryKind::CliIndex,
+            EntryKind::Module,
         ];
         let published = kinds.iter().map(|kind| format!("{key}.{}.xshprep", kind.file_tag()))
             .chain([format!("{key}{EXECUTABLE_SUFFIX}")]).collect::<Vec<_>>();
@@ -618,6 +680,10 @@ mod tests {
             format!("{short}.whole.xshprep"),
             format!("{}.whole.xshprep", key.to_uppercase()),
             format!("{key}.other.xshprep"),
+            format!("{key}.backup.module.xshprep"),
+            format!("{short}.module.xshprep"),
+            format!("{}.module.xshprep", key.to_uppercase()),
+            format!(".{key}.backup.module.xshprep.42.7.tmp"),
             format!("{key}.command-.xshprep"),
             format!("{key}.whole.xshprep.tmp"),
             format!(".{key}.whole.xshprep.1.tmp"),

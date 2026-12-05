@@ -374,8 +374,12 @@ exactly like a freshly prepared one, with the same output, diagnostics,
 tracebacks, and exit status. A program with errors is never cached. An entry
 that is damaged, unreadable, owned by another user, writable by group or
 others, or linked under more than one name is ignored and the script is
-prepared again. Modules loaded at run time with `module.load` are
-prepared on each load.
+prepared again.
+
+A module loaded at run time with `module.load` is
+still read and checked on each load, so a module that fails to load reports the
+same error at the same point; the lowered program of a module that loads is
+reused from the same cache under the same conditions.
 
 The cache directory is `XSH_PREPARED_CACHE` when it holds an absolute path,
 otherwise `xsh/prepared` under `XDG_CACHE_HOME` (when absolute) or under

@@ -264,6 +264,7 @@ pub(super) struct ImageWriter {
     effect_ids: BTreeMap<u64, u64>,
     owners: BTreeMap<u64, u64>,
     symbols: SymbolCanon,
+    sources: Option<Arc<SourceMap>>,
 }
 
 impl ImageWriter {
@@ -689,13 +690,22 @@ impl ImageCodec for FunctionName {
 
 impl ImageCodec for SourceId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        let Ok(raw) = u32::try_from(self.raw()) else { return unsupported("source id exceeds u32") };
-        output.u32(raw);
+        let word = match &output.sources {
+            Some(sources) => sources.files().binary_search_by_key(self, crate::source::SourceFile::id)
+                .map_err(|_| ImageError::Unsupported("a source id names no file of the program's source map".into()))?,
+            None => self.raw(),
+        };
+        let Ok(word) = u32::try_from(word) else { return unsupported("source id exceeds u32") };
+        output.u32(word);
         Ok(())
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        Ok(SourceId::new(input.u32()? as usize))
+        let word = input.u32()? as usize;
+        match input.sources {
+            Some(sources) => sources.files().get(word).map(crate::source::SourceFile::id).map_or_else(|| malformed("a source ordinal names no loaded file"), Ok),
+            None => Ok(SourceId::new(word)),
+        }
     }
 }
 
@@ -2007,6 +2017,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
 }
 
 pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG03";
+const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD01";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
@@ -2097,6 +2108,39 @@ pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDig
 }
 
 pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &ImageRunState) -> ImageResult<EncodedImage> {
+    encode_program(program, &source_digests(&program.sources), IMAGE_MAGIC, |output| {
+        let start = output.position();
+        state.put(output)?;
+        Ok(vec![("runtime declarations", output.position() - start)])
+    }).map(|(image, _)| image)
+}
+
+pub(in crate::runtime::eval) fn encode_module_image(program: &FullProgram, digests: &SourceDigests) -> ImageResult<Vec<u8>> {
+    let (image, identities) = encode_program(program, digests, MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
+    if !identities.program_owned() {
+        return unsupported("the module program shares identities with its checker");
+    }
+    Ok(image.bytes)
+}
+
+struct ImageIdentities {
+    scheme_callable_owners: usize,
+    type_variables: usize,
+    effect_variables: usize,
+}
+
+impl ImageIdentities {
+    fn program_owned(&self) -> bool {
+        self.scheme_callable_owners <= 1 && self.type_variables == 0 && self.effect_variables == 0
+    }
+}
+
+fn encode_program(
+    program: &FullProgram,
+    digests: &SourceDigests,
+    magic: &[u8; 8],
+    put_tail: impl Fn(&mut ImageWriter) -> ImageResult<Vec<(&'static str, usize)>>,
+) -> ImageResult<(EncodedImage, ImageIdentities)> {
     if program.dynamic_identities.is_some() {
         return unsupported("dynamic module callable identities");
     }
@@ -2111,33 +2155,50 @@ pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &Imag
         program.statement_spans.put(output)?;
         sizes.push(("statement spans", output.position() - start));
         sizes.extend(rows.put_image(output)?);
-        let start = output.position();
-        state.put(output)?;
-        sizes.push(("runtime declarations", output.position() - start));
+        sizes.extend(put_tail(output)?);
         Ok(sizes)
     };
     let table = canonical_symbol_table(&rows, |collector| put_named(collector, &rows).map(drop))?;
     let (canonical, packed) = canonical_packed_rows(rows, &table)?;
-    let mut output = ImageWriter { symbols: SymbolCanon::Canonical(canonical), ..ImageWriter::default() };
-    output.bytes.extend_from_slice(IMAGE_MAGIC);
+    let mut output = ImageWriter {
+        symbols: SymbolCanon::Canonical(canonical),
+        sources: Some(Arc::clone(&program.sources)),
+        ..ImageWriter::default()
+    };
+    output.bytes.extend_from_slice(magic);
     let mut sizes = Vec::new();
     let start = output.position();
-    source_digests(&program.sources).put(&mut output)?;
+    digests.put(&mut output)?;
     sizes.push(("source digests", output.position() - start));
     let start = output.position();
     table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>().put(&mut output)?;
     sizes.push(("symbol table", output.position() - start));
     sizes.extend(put_named(&mut output, &packed)?);
-    Ok(EncodedImage {
+    let identities = ImageIdentities {
+        scheme_callable_owners: output.owners.len(),
+        type_variables: output.type_ids.len(),
+        effect_variables: output.effect_ids.len(),
+    };
+    Ok((EncodedImage {
         bytes: output.bytes,
         #[cfg(test)]
         sizes,
-    })
+    }, identities))
 }
 
 pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
+    decode_program(bytes, sources, digests, IMAGE_MAGIC, ImageRunState::take).map(|(program, state, _)| (program, state))
+}
+
+fn decode_program<T>(
+    bytes: &[u8],
+    sources: Arc<SourceMap>,
+    digests: &SourceDigests,
+    magic: &[u8; 8],
+    take_tail: impl FnOnce(&mut ImageReader<'_>) -> ImageResult<T>,
+) -> ImageResult<(FullProgram, T, ImageIdentities)> {
     let mut input = ImageReader::with_sources(bytes, &sources);
-    if &input.array::<8>()? != IMAGE_MAGIC {
+    if &input.array::<8>()? != magic {
         return malformed("image magic differs");
     }
     if Vec::<(String, [u8; 32])>::take(&mut input)? != *digests {
@@ -2157,8 +2218,13 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
     let function_definition_spans = ImageCodec::take(&mut input)?;
     let statement_spans: Arc<[Option<Span>]> = ImageCodec::take(&mut input)?;
     let mut rows = RawFullRows::take_image(&mut input, symbols.clone())?;
-    let state = ImageRunState::take(&mut input)?;
+    let tail = take_tail(&mut input)?;
     map_packed_symbols(&mut rows, |word| input.symbol(word).map(|name| name.symbol().raw()))?;
+    let identities = ImageIdentities {
+        scheme_callable_owners: input.owners.len(),
+        type_variables: input.type_ids.len(),
+        effect_variables: input.effect_ids.len(),
+    };
     input.finish()?;
     if statement_spans.len() != rows.tags.len() {
         return malformed("statement spans do not match the instruction count");
@@ -2171,13 +2237,22 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
         function_definition_spans,
         statement_spans,
     }.into_program();
-    Ok((program, state))
+    Ok((program, tail, identities))
 }
 
 pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
     let (program, state) = decode_image(bytes, sources, digests)?;
     FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
     Ok((program, state))
+}
+
+pub(in crate::runtime::eval) fn decode_verified_module_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<FullProgram> {
+    let (program, (), identities) = decode_program(bytes, sources, digests, MODULE_IMAGE_MAGIC, |_| Ok(()))?;
+    if !identities.program_owned() {
+        return malformed("the module image shares identities with a checker");
+    }
+    FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded module program failed verification: {}", error.message)))?;
+    Ok(program)
 }
 
 const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN01";

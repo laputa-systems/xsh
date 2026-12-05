@@ -6,8 +6,8 @@ use crate::loader::{
     EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::{PreparedCache, PreparedCacheEntry};
-use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection, source_digests};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, set_module_cache};
+use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -45,6 +45,7 @@ struct PreparedRun {
     module_roots: Vec<PathBuf>,
     coverage_trace_dir: Option<PathBuf>,
     route_witness: Option<crate::runtime::eval::route_witness::ChildCapture>,
+    module_cache: Option<Arc<PreparedCache>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,6 +76,7 @@ impl PreparedRun {
             .map(crate::runtime::eval::route_witness::ChildCapture::sink);
         let evaluator = self.evaluator;
         let plan = self.plan;
+        set_module_cache(self.module_cache);
         let output = observe_phase_time(execution, || evaluator.eval_installed_compact_indexed_only(plan));
         let mut output = match output {
             Ok(output) => output,
@@ -735,10 +737,11 @@ fn prepare_parsed_entry(
     let sources = Arc::new(sources);
     let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
         .then(PreparedCache::from_env)
-        .flatten();
-    let cache_entry = cache.as_ref().map(|cache| cache.entry(source_digests(&sources), &arena, scope));
-    if let Some(entry) = &cache_entry
-        && let Some(prepared) = prepared_from_cache(options, &sources, &arena, entry, &module_roots, source_id)
+        .flatten()
+        .map(Arc::new);
+    let cache_entry = cache.as_ref().and_then(|cache| cache.entry(&sources, &arena, scope).map(|entry| (cache, entry)));
+    if let Some((cache, entry)) = &cache_entry
+        && let Some(prepared) = prepared_from_cache(options, &sources, &arena, entry, &module_roots, source_id, cache)
     {
         return Ok(prepared);
     }
@@ -807,11 +810,12 @@ fn prepare_parsed_entry(
         }
         Err(_) => return Err(diagnostic_attempt(evaluator.into_sources(), source_id, module_roots)),
     };
-    if let Some(entry) = &cache_entry
+    if let Some((_, entry)) = &cache_entry
         && let Some(prepared) = evaluator.prepared_image(&plan, byte_arguments)
     {
         entry.store(prepared);
     }
+    drop(cache_entry);
     drop(arena);
     Ok(PreparedRun {
         evaluator,
@@ -820,6 +824,7 @@ fn prepare_parsed_entry(
         module_roots,
         coverage_trace_dir,
         route_witness: None,
+        module_cache: cache,
     })
 }
 
@@ -830,6 +835,7 @@ fn prepared_from_cache(
     entry: &PreparedCacheEntry<'_>,
     module_roots: &[PathBuf],
     source_id: crate::source::SourceId,
+    cache: &Arc<PreparedCache>,
 ) -> Option<PreparedRun> {
     let cached_evaluator = |byte_arguments| {
         evaluator_with_script_arguments(&options.args, byte_arguments, Arc::clone(sources), script_command_name(&options.script))
@@ -857,6 +863,7 @@ fn prepared_from_cache(
         module_roots: module_roots.to_vec(),
         coverage_trace_dir: None,
         route_witness: None,
+        module_cache: Some(Arc::clone(cache)),
     })
 }
 

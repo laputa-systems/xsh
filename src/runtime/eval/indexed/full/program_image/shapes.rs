@@ -317,11 +317,11 @@ impl<'a> PayloadScan<'a> {
         Ok(())
     }
 
-    fn row(&mut self, fields: Vec<PayloadShape>, data: IrData, row: &str) -> Result<(), String> {
+    fn row(&mut self, fields: Vec<PayloadShape>, data: IrData, row: impl Fn() -> String) -> Result<(), String> {
         let start = data.lhs as usize;
         let end = start.checked_add(data.rhs as usize).filter(|end| *end <= self.extra.len())
-            .ok_or_else(|| format!("{row} payload leaves the word table"))?;
-        self.exact(&PayloadShape::Fields(fields), start, end).map_err(|error| format!("{row}: {error}"))
+            .ok_or_else(|| format!("{} payload leaves the word table", row()))?;
+        self.exact(&PayloadShape::Fields(fields), start, end).map_err(|error| format!("{}: {error}", row()))
     }
 }
 
@@ -332,19 +332,19 @@ pub(super) fn extra_symbol_positions(rows: &RawFullRows) -> Result<BTreeSet<usiz
         return Err("a row table and its payload table differ in length".into());
     }
     for (index, (tag, data)) in rows.tags.iter().zip(&rows.data).enumerate() {
-        scan.row(tag.payload_shape(), *data, &format!("instruction {index} {tag:?}"))?;
+        scan.row(tag.payload_shape(), *data, || format!("instruction {index} {tag:?}"))?;
     }
     for (index, (tag, data)) in rows.patterns.iter().zip(&rows.pattern_data).enumerate() {
-        scan.row(tag.payload_shape(), *data, &format!("pattern {index} {tag:?}"))?;
+        scan.row(tag.payload_shape(), *data, || format!("pattern {index} {tag:?}"))?;
     }
     for (index, (tag, data)) in rows.stages.iter().zip(&rows.stage_data).enumerate() {
-        scan.row(tag.payload_shape(), *data, &format!("stage {index} {tag:?}"))?;
+        scan.row(tag.payload_shape(), *data, || format!("stage {index} {tag:?}"))?;
     }
     for (index, (tag, data)) in rows.values.iter().zip(&rows.value_data).enumerate() {
-        scan.row(tag.payload_shape(), *data, &format!("value {index} {tag:?}"))?;
+        scan.row(tag.payload_shape(), *data, || format!("value {index} {tag:?}"))?;
     }
     for (index, step) in rows.driver_steps.iter().enumerate() {
-        scan.row(step.tag.payload_shape(), step.data, &format!("driver step {index} {:?}", step.tag))?;
+        scan.row(step.tag.payload_shape(), step.data, || format!("driver step {index} {:?}", step.tag))?;
     }
     Ok(scan.symbols)
 }
