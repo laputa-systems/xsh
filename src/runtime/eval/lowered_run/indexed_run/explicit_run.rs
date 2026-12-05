@@ -45,7 +45,7 @@ use super::{
 use crate::runtime::eval::indexed::full::ProgramOwner;
 use super::{LoweredMapCursor, LoweredScalarCursor};
 use crate::map_key::MapKey;
-use crate::runtime::eval::indexed::IrBlockId;
+use crate::runtime::eval::indexed::{IrBlockId, IrFunctionId};
 use crate::runtime::eval::indexed::full::schema::{
     BoolView, ExprView, ExprViewKind, InstructionKind, IntView,
 };
@@ -2236,6 +2236,66 @@ impl FrameNamespaceGuards {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FunctionIdentityTarget {
+    Reference(IrFunctionId),
+    Owner(usize),
+}
+
+struct FunctionIdentityEntry {
+    program: usize,
+    function: FunctionIdentityTarget,
+    key: LoweredFunctionKey,
+    kind: CallableKind,
+    traceback: crate::trace::TracebackName,
+    _symbols: crate::symbol::SymbolOwner,
+    _program: Option<std::sync::Weak<FullProgram>>,
+}
+
+#[derive(Default)]
+struct FunctionIdentities {
+    seen: [Option<(usize, FunctionIdentityTarget)>; 2],
+    next_seen: usize,
+    next_evict: usize,
+    entries: Vec<FunctionIdentityEntry>,
+}
+
+impl FunctionIdentities {
+    const CAPACITY: usize = 8;
+
+    fn lookup(&self, program: usize, function: FunctionIdentityTarget) -> Option<(LoweredFunctionKey, CallableKind)> {
+        self.entries
+            .iter()
+            .find(|entry| entry.program == program && entry.function == function)
+            .map(|entry| (entry.key, entry.kind))
+    }
+
+    fn traceback_name(&self, function: LoweredFunctionKey) -> crate::trace::TracebackName {
+        self.entries
+            .iter()
+            .find(|entry| entry.key == function)
+            .map_or_else(|| function.traceback_name(), |entry| entry.traceback.clone())
+    }
+
+    fn seen_before(&mut self, program: usize, function: FunctionIdentityTarget) -> bool {
+        if self.seen.contains(&Some((program, function))) {
+            return true;
+        }
+        self.seen[self.next_seen] = Some((program, function));
+        self.next_seen ^= 1;
+        false
+    }
+
+    fn insert(&mut self, entry: FunctionIdentityEntry) {
+        if self.entries.len() < Self::CAPACITY {
+            self.entries.push(entry);
+        } else {
+            self.entries[self.next_evict] = entry;
+            self.next_evict = (self.next_evict + 1) % Self::CAPACITY;
+        }
+    }
+}
+
 struct InstantiatedCall {
     instruction: u32,
     target: usize,
@@ -2284,6 +2344,7 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     /// corrected by any collection that finds fewer.
     open_context_boundaries: usize,
     pipeline_frame_bound: usize,
+    identities: FunctionIdentities,
 }
 
 struct ResolvedCall<'p> {
@@ -3168,7 +3229,40 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             block_flow: None,
             open_context_boundaries: 0,
             pipeline_frame_bound: 0,
+            identities: FunctionIdentities::default(),
         }
+    }
+
+    fn static_call_identity(
+        &mut self,
+        index: usize,
+        function: FunctionIdentityTarget,
+        resolve: impl FnOnce(&FullExecution<'p>) -> Result<(LoweredFunctionKey, CallableKind), super::IrVerifyError>,
+    ) -> Result<(LoweredFunctionKey, CallableKind), super::IrVerifyError> {
+        let execution = &self.calls[index].execution;
+        let program = execution.program() as *const FullProgram as usize;
+        if let Some(identity) = self.identities.lookup(program, function) {
+            return Ok(identity);
+        }
+        if !self.identities.seen_before(program, function) {
+            return resolve(execution);
+        }
+        let symbols = execution.program().symbol_owner();
+        let (key, kind) = symbols.with_current(|| resolve(execution))?;
+        let retained = match execution.program_owner() {
+            ProgramOwner::Shared(program) => Some(Arc::downgrade(&program)),
+            _ => None,
+        };
+        self.identities.insert(FunctionIdentityEntry {
+            program,
+            function,
+            key,
+            kind,
+            traceback: key.traceback_name(),
+            _symbols: symbols.clone(),
+            _program: retained,
+        });
+        Ok((key, kind))
     }
 
     fn run(&mut self) -> Result<LoweredValue, RuntimeError> {
@@ -5195,7 +5289,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.evaluator.pending_traceback = None;
         self.evaluator.call_stack.push(TracebackFrame {
             kind: frame_kind,
-            name: function.traceback_name(),
+            name: self.identities.traceback_name(function),
             definition_span: Some(definition_span),
             call_span: Some(call_span),
         });
@@ -8277,11 +8371,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         args,
                         span,
                     } => {
-                        let (function, kind) = function.identity(execution).map_err(|error| indexed_error(error, span))?;
+                        let (function, kind) = self
+                            .static_call_identity(index, FunctionIdentityTarget::Reference(function.id), |execution| function.identity(execution))
+                            .map_err(|error| indexed_error(error, span))?;
                         (function, kind, args, span)
                     }
                     ExprView::SelfCall { args, span } => {
-                        let (function, kind) = self.calls[index].execution.function_identity().map_err(|error| indexed_error(error, span))?;
+                        let owner = self.calls[index].execution.owner_function().ok().flatten().map(|view| view.index());
+                        let (function, kind) = match owner {
+                            Some(owner) => self.static_call_identity(index, FunctionIdentityTarget::Owner(owner), |execution| execution.function_identity()),
+                            None => self.calls[index].execution.function_identity(),
+                        }
+                        .map_err(|error| indexed_error(error, span))?;
                         (function, kind, args, span)
                     }
                     _ => unreachable!("static call tag has a typed call view"),
