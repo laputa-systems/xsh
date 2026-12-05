@@ -2038,3 +2038,162 @@ test test_sort_key_columns_match_general_rules { |ctx|
     assert stderr.read_bytes()?.is_empty()
   }
 }
+
+test test_sort_check_reports_first_disorder_for_key_columns { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-check-columns")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = fp"{root}/input"
+  let cases = [
+    {args: ["-c"], input: b"a\nb\nb\nc\n", number: 0, line: b""},
+    {args: ["-c"], input: b"a\nc\nb\nd\n", number: 3, line: b"b"},
+    {args: ["-c"], input: b"a\nc\nb", number: 3, line: b"b"},
+    {args: ["-c"], input: b"a\n\n", number: 2, line: b""},
+    {args: ["-c"], input: b"a\r\nb\r\na\r\n", number: 3, line: b"a\r"},
+    {args: ["-c"], input: b"a\n\xff\nb\n", number: 3, line: b"b"},
+    {args: ["-c", "-r"], input: b"c\nb\na\n", number: 0, line: b""},
+    {args: ["-c", "-r"], input: b"c\nb\nd\n", number: 3, line: b"d"},
+    {args: ["-c", "-u"], input: b"a\nb\nb\nc\n", number: 3, line: b"b"},
+    {args: ["-c", "-u", "-r"], input: b"c\nb\nb\n", number: 3, line: b"b"},
+    {args: ["-c", "-u"], input: b"a\nb\nc\n", number: 0, line: b""},
+    {args: ["-c", "-n"], input: b"-5\n0\n7\n10\n", number: 0, line: b""},
+    {args: ["-c", "-n"], input: b"1\n2\n10\n9\n", number: 4, line: b"9"},
+    {args: ["-c", "-n"], input: b"1\n1\n01\n", number: 3, line: b"01"},
+    {args: ["-c", "-n", "-r"], input: b"5\n3\n", number: 0, line: b""},
+    {args: ["-c", "-n", "-r"], input: b"3\n5\n", number: 2, line: b"5"},
+    {args: ["-c", "-k2,2n", "-t,"], input: b"a,1\nb,1\n", number: 0, line: b""},
+    {args: ["-c", "-k2,2n", "-t,"], input: b"b,1\na,1\n", number: 2, line: b"a,1"},
+    {args: ["-c", "-k2,2n", "-t,"], input: b"x,-5\ny,3\nz,10\nw,2\n", number: 4, line: b"w,2"},
+    {args: ["-c", "-k2,2n", "-t,"], input: b"x,3\ny,\nz,10\n", number: 2, line: b"y,"},
+    {args: ["-c", "-k2,2", "-t,"], input: b"x,b\ny,a\n", number: 2, line: b"y,a"},
+    {args: ["-c", "-k2,2", "-t,", "-r"], input: b"y,a\nx,b\n", number: 2, line: b"x,b"},
+    {args: ["-c", "-k2,2", "-t,"], input: b"a,\xc3\xa9\nb,z\n", number: 2, line: b"b,z"},
+    {args: ["-c", "-k2,2", "-t,"], input: b"a,b\nc\n", number: 2, line: b"c"},
+    {args: ["-c", "-k2,2", "-t,"], input: b"a,\"y\nb,\"x\n", number: 2, line: b"b,\"x"},
+  ]
+  for position in range(cases.len()) {
+    let case = cases[position]
+    input.write(case.input)
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args, f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    let label = f"case {position}: {case.args.join(" ")}"
+    assert stdout.read_bytes()?.is_empty(), label
+    if case.number == 0 {
+      assert result.exit_code()? == 0, label
+      assert stderr.read_bytes()?.is_empty(), label
+    } else {
+      assert result.exit_code()? == 1, label
+      assert stderr.read_bytes()? == bytes.concat([bytes.from_text(f"sort: {input}:{case.number}: disorder: "), case.line, b"\n"]), label
+    }
+  }
+
+  input.write(b"b,1\na,1\n")
+  let quiet_failure = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-C", "-k2,2n", "-t,", f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+  assert quiet_failure.exit_code()? == 1
+  assert stderr.read_bytes()?.is_empty()
+
+  let rows = [f"{index:05}" for index in range(300)]
+  var broken = rows
+  broken[136] = "00000"
+  broken[250] = "00001"
+  input.write(bytes.from_text(broken.join("\n") + "\n"))
+  let first_of_two = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-c", f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+  assert first_of_two.exit_code()? == 1
+  assert stderr.read_text()? == f"sort: {input}:137: disorder: 00000\n"
+  let numbers = [f"{index * 3 - 100}" for index in range(300)]
+  var out_of_order = numbers
+  out_of_order[299] = "-100"
+  input.write(bytes.from_text(out_of_order.join("\n") + "\n"))
+  let last = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-c", "-n", f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+  assert last.exit_code()? == 1
+  assert stderr.read_text()? == f"sort: {input}:300: disorder: -100\n"
+}
+
+test test_sort_merge_keeps_ties_and_unsorted_inputs_in_merge_order { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-merge-columns")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let cases = [
+    {args: ["-m"], files: [b"a\nc\ne\n", b"b\nd\n", b"a\nf\n"], expected: b"a\na\nb\nc\nd\ne\nf\n"},
+    {args: ["-m"], files: [b"a\nc", b"b\nd"], expected: b"a\nb\nc\nd\n"},
+    {args: ["-m"], files: [b"", b"b\n", b""], expected: b"b\n"},
+    {args: ["-m"], files: [b"", b""], expected: b""},
+    {args: ["-m"], files: [b"b\na\n", b"c\n"], expected: b"b\na\nc\n"},
+    {args: ["-m"], files: [b"a\n\xff\n", b"b\n"], expected: b"a\nb\n\xff\n"},
+    {args: ["-m", "-r"], files: [b"e\nc\na\n", b"f\nb\n"], expected: b"f\ne\nc\nb\na\n"},
+    {args: ["-m", "-u"], files: [b"a\nb\nb\n", b"b\nc\n"], expected: b"a\nb\nc\n"},
+    {args: ["-m", "-n"], files: [b"-5\n0\n7\n", b"-5\n3\n10\n"], expected: b"-5\n-5\n0\n3\n7\n10\n"},
+    {args: ["-m", "-n"], files: [b"1\n01\n", b"1\n"], expected: b"1\n01\n1\n"},
+    {args: ["-m", "-n", "-r"], files: [b"10\n3\n", b"7\n-1\n"], expected: b"10\n7\n3\n-1\n"},
+    {args: ["-m", "-k2,2n", "-t,"], files: [b"a,1\nb,3\n", b"c,1\nd,2\n"], expected: b"a,1\nc,1\nd,2\nb,3\n"},
+    {args: ["-m", "-k2,2n", "-t,", "-r"], files: [b"b,3\na,1\n", b"d,2\nc,1\n"], expected: b"b,3\nd,2\nc,1\na,1\n"},
+    {args: ["-m", "-k2,2", "-t,"], files: [b"b,a\nc,b\n", b"a,a\nd,c\n"], expected: b"a,a\nb,a\nc,b\nd,c\n"},
+    {args: ["-m", "-k2,2", "-t,"], files: [b"x,b\nw,a\n", b"y,a\n"], expected: b"y,a\nx,b\nw,a\n"},
+    {args: ["-m", "-s", "-k2,2", "-t,"], files: [b"z,a\nb,b\n", b"a,a\nc,b\n"], expected: b"z,a\na,a\nb,b\nc,b\n"},
+    {args: ["-m", "-s", "-k1,1"], files: [b"a 2\nb 1\n", b"a 1\nb 2\n"], expected: b"a 2\na 1\nb 1\nb 2\n"},
+  ]
+  for position in range(cases.len()) {
+    let case = cases[position]
+    let operands = collect {
+      for index in range(case.files.len()) {
+        let operand = fp"{root}/input-{index}"
+        operand.write(case.files[index])
+        yield f"{operand}"
+      }
+    }
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args, @operands], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    let label = f"case {position}: {case.args.join(" ")}"
+    assert result.exit_code()? == 0, label
+    assert stdout.read_bytes()? == case.expected, label
+    assert stderr.read_bytes()?.is_empty(), label
+  }
+}
+
+test test_sort_check_spans_report_the_first_disorder_across_span_boundaries { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-check-spans")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = fp"{root}/input"
+  let pad = ["x" for _ in range(80)].join("")
+  let kinds = [
+    {args: ["-c"], rows: [f"\u{e9}-{index:06}-{pad}" for index in range(400)], smaller: "\u{e9}-000000"},
+    {args: ["-c", "-r"], rows: [f"\u{e9}-{1000 - index:06}-{pad}" for index in range(400)], smaller: "\u{e9}-999999"},
+    {args: ["-c", "-n"], rows: [f"{100000000000000000 + index * 7}" for index in range(1300)], smaller: "-5"},
+    {args: ["-c", "-k2,2n", "-t,"], rows: [f"r,{1000 + index * 7},{pad}" for index in range(400)], smaller: "r,-5"},
+    {args: ["-c", "-k2,2", "-t,"], rows: [f"r,{index:06}\u{e9},{pad}" for index in range(400)], smaller: "r,000000"},
+  ]
+  for kind in kinds {
+    input.write(bytes.from_text(kind.rows.join("\n") + "\n"))
+    let sorted = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @kind.args, f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert sorted.exit_code()? == 0, kind.args.join(" ")
+    assert stderr.read_bytes()?.is_empty(), kind.args.join(" ")
+    var total = 0
+    var boundary = 0
+    for index in range(kind.rows.len()) {
+      total += kind.rows[index].byte_len() + 1
+      if total > 16384 {
+        boundary = index
+        break
+      }
+    }
+    assert boundary > 0 and boundary + 3 < kind.rows.len(), kind.args.join(" ")
+    for position in [boundary - 1, boundary, boundary + 1, boundary + 2] {
+      var rows = kind.rows
+      rows[position] = kind.smaller
+      input.write(bytes.from_text(rows.join("\n") + "\n"))
+      let failed = process.run(process.command_argv(ctx.xsh_bin,
+        [ctx.xsh_bin, "--", script, @kind.args, f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+      assert failed.exit_code()? == 1, f"{kind.args.join(" ")} {position}"
+      assert stderr.read_text()? == f"sort: {input}:{position + 1}: disorder: {kind.smaller}\n", f"{kind.args.join(" ")} {position}"
+      assert stdout.read_bytes()?.is_empty()
+    }
+  }
+}
