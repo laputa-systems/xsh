@@ -2156,6 +2156,19 @@ fn profile_scalar_helper_allocations_do_not_scale_with_calls() {
 }
 
 #[test]
+fn profile_keeps_scalar_routes_for_inlined_forwarded_and_pipeline_calls() {
+    let report = run_profile_fixture("scalar-routes.xsh");
+    let pure = report.sites.iter().filter(|site| site.kind == "pure").collect::<Vec<_>>();
+    let totals = |name: &str| {
+        let sites = pure.iter().filter(|site| site.name == name);
+        (sites.clone().map(|site| site.calls).sum::<u64>(), sites.map(|site| site.scalar_plan_calls).sum::<u64>())
+    };
+    for (name, calls) in [("both", 100), ("apply", 100), ("bump", 50), ("sq", 150), ("inc", 200)] {
+        assert_eq!(totals(name), (calls, calls), "{name} runs on its scalar plan and is attributed once per call");
+    }
+}
+
+#[test]
 fn profile_nested_calls_reconcile() {
     let report = run_profile_fixture("nested.xsh");
     for (caller, callee, calls) in [("outer", "middle", 3), ("middle", "leaf", 12)] {
