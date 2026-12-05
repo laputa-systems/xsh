@@ -166,6 +166,7 @@ type SortInput = {name: Bytes, path: Path, stdin: Bool, compressed: Str?}
 type SortMergeReader = {fd: Int, name: Bytes, pending: Bytes, pending_at: Int, eof: Bool, current: SortRecord?, current_order: Str?}
 type SortKeyError = {kind: Str, value: Str}
 type SortIntPair = {left: Int, right: Str}
+type SortTextPair = {left: Str, right: Str}
 type SortBulk = {kind: Str, field: Int}
 type SortCheck = {index: Int, line: Str, count: Int}
 
@@ -1963,10 +1964,32 @@ proc bulk_numeric_sort(input: SortInput, opts: SortOptions, field: Int) [fs, err
   bytes.from_text(ordered)
 }
 
+pure ordinary_text_key_field(opts: SortOptions, plan: SortRecordPlan) -> Int? {
+  return null unless plan.last_resort and plan.has_key and opts.key.len() == 1 and ! opts.blank and ! opts.fold_case and
+    ! opts.dictionary and ! opts.ignore_nonprinting
+  let delimiter = sort_delimiter(opts)
+  return null unless delimiter.byte_len() == 1 and delimiter not in ["\n", "\r", "\""]
+  let mode = plan.key_modes[0].mode
+  return null when mode.month or mode.human_numeric or mode.general_numeric or mode.version or mode.numeric
+  let field = key_index(opts.key[0])
+  if field >= 0 and opts.key[0] == f"{field + 1},{field + 1}" { field } else { null }
+}
+
+pure bulk_text_pairs(text: Str, delimiter: Str, field: Int) -> List[SortTextPair]? {
+  return null when text.is_empty() or text.find("\"") != null or text.find("\r") != null or text.starts_with("\u{feff}")
+  let body = if text.ends_with("\n") { text.byte_slice(0, length: text.byte_len() - 1) } else { text }
+  let lines = body.split("\n")
+  let table = csv.decode(text, headers: false, delimiter:) ?? { |_| return null }
+  let rows = table.require(List[List[Str]]) ?? { |_| return null }
+  return null when rows.len() != lines.len() or rows[0].len() <= field
+  (rows |> map .[field]) |> zip(lines)
+}
+
 pure sort_bulk_kind(opts: SortOptions, plan: SortRecordPlan, random_requested: Bool) -> SortBulk? {
   return null when opts.debug or opts.zero_terminated or random_requested or has_general_numeric_keys(opts)
   return {kind: "line", field: -1} when plan.plain_whole_line
   if let field = ordinary_numeric_key_field(opts, plan) { return {kind: "number", field: field} }
+  if let field = ordinary_text_key_field(opts, plan) { return {kind: "text", field: field} }
   null
 }
 
@@ -1977,6 +2000,21 @@ pure bulk_lines(text: Str) -> List[Str] {
 
 pure items_in_order(items: List[SortIntPair], reverse: Bool) -> Bool {
   items == (items |> sort(desc: reverse))
+}
+
+pure texts_in_order(items: List[SortTextPair], reverse: Bool) -> Bool {
+  items == (items |> sort(desc: reverse))
+}
+
+pure first_text_disorder(items: List[SortTextPair], reverse: Bool) -> Int {
+  return -1 when texts_in_order(items, reverse)
+  var low = 0
+  var high = items.len() - 1
+  while high - low > 1 {
+    let middle = (low + high) / 2
+    if texts_in_order(items[low..middle + 1], reverse) { low = middle } else { high = middle }
+  }
+  high
 }
 
 pure lines_in_order(lines: List[Str], reverse: Bool, strict: Bool) -> Bool {
@@ -2013,8 +2051,13 @@ pure bulk_check_text(text: Str, opts: SortOptions, bulk: SortBulk) -> SortCheck?
     let index = first_disorder_strict(lines, opts.reverse, opts.unique)
     return {index: index, line: if index >= 0 { lines[index] } else { "" }, count: lines.len()}
   }
-  guard let pairs = bulk_numeric_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
-  let index = first_disorder(pairs, opts.reverse)
+  if bulk.kind == "number" {
+    guard let pairs = bulk_numeric_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
+    let index = first_disorder(pairs, opts.reverse)
+    return {index: index, line: if index >= 0 { pairs[index].right } else { "" }, count: pairs.len()}
+  }
+  guard let pairs = bulk_text_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
+  let index = first_text_disorder(pairs, opts.reverse)
   {index: index, line: if index >= 0 { pairs[index].right } else { "" }, count: pairs.len()}
 }
 
@@ -2065,11 +2108,23 @@ pure bulk_merge_text(texts: List[Str], opts: SortOptions, bulk: SortBulk) -> Str
     let kept = if opts.unique { ordered |> unique-by { |line| line } } else { ordered }
     return kept.join("\n") + "\n"
   }
-  let merged: List[SortIntPair] = collect {
+  if bulk.kind == "number" {
+    let merged: List[SortIntPair] = collect {
+      for text in texts {
+        continue when text.is_empty()
+        guard let part = bulk_numeric_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
+        return null unless items_in_order(part, opts.reverse)
+        yield @part
+      }
+    }
+    return "" when merged.is_empty()
+    return ((merged |> sort(desc: opts.reverse)) |> map .right).join("\n") + "\n"
+  }
+  let merged: List[SortTextPair] = collect {
     for text in texts {
       continue when text.is_empty()
-      guard let part = bulk_numeric_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
-      return null unless items_in_order(part, opts.reverse)
+      guard let part = bulk_text_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
+      return null unless texts_in_order(part, opts.reverse)
       yield @part
     }
   }
