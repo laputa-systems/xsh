@@ -387,7 +387,10 @@ impl PreparedSchema {
                 let mut value = value;
                 if policy == UnknownFields::Reject {
                     let unexpected = match &value {
-                        LoweredValue::Record(values) => values.keys().find(|name| !fields.iter().any(|(field, _)| field.as_str().as_str() == name.as_ref())).map(|name| name.to_string()),
+                        LoweredValue::Record(values) => values.keys().find(|name| {
+                            !Name::with_lookup(name, |name| fields.iter().any(|(field, _)| *field == name))
+                                .unwrap_or(false)
+                        }).map(|name| name.to_string()),
                         LoweredValue::RecordVec(values) => values.iter().map(|(name, _)| name).find(|name| !fields.iter().any(|(field, _)| field == *name)).map(|name| name.to_string()),
                         _ => None,
                     };
@@ -400,15 +403,14 @@ impl PreparedSchema {
                 for (field, schema) in fields {
                     if policy == UnknownFields::Preserve && !lexical
                         && let PreparedSchema::Validate(ty) = &**schema
-                        && let Some(stored) = record_vec_field(&value, *field)
+                        && matches!(value, LoweredValue::RecordVec(_))
+                        && let Some(stored) = super::lower::lowered_record_field(&value, *field)
                         && scalar_matches(stored, ty)
                     {
                         continue;
                     }
                     let field_path = SchemaPath::Field(path, *field);
-                    let selected = record_vec_field(&value, *field)
-                        .cloned()
-                        .or_else(|| super::lowered_run::lowered_record_field_value(&value, &field.as_str()))
+                    let selected = super::lowered_run::lowered_record_field_value(&value, *field)
                         .ok_or_else(|| failure(format!("missing required field {field}")))?;
                     let storage = match &selected {
                         LoweredValue::Module(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_) => Some(selected.clone()),
@@ -540,13 +542,6 @@ impl PreparedSchema {
                 Ok(LoweredValue::Map(Arc::new(converted)))
             }
         }
-    }
-}
-
-fn record_vec_field(value: &LoweredValue, field: Name) -> Option<&LoweredValue> {
-    match value {
-        LoweredValue::RecordVec(entries) => entries.iter().find_map(|(name, stored)| (*name == field).then_some(stored)),
-        _ => None,
     }
 }
 

@@ -1669,7 +1669,7 @@ fn actual_constructor_context(
             }
             schema::ExprView::Field { base, name, .. } => {
                 let context = actual_constructor_context(store, decoder, base.raw() as usize, scheme_scope, slots, scopes, effect_scopes, budget, depth + 1)?;
-                return Ok(context.and_then(|context| context.value_context().children.get(&crate::sema::constants::SchemaComponent::Field(Name::intern(name))).cloned()));
+                return Ok(context.and_then(|context| context.value_context().children.get(&crate::sema::constants::SchemaComponent::Field(name)).cloned()));
             }
             schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. } => {
                 if check.schema.is_some() { return Ok(Some(Default::default())); }
@@ -3029,7 +3029,7 @@ fn verify_body_expression(
         }
         schema::ExprView::Field { base, name, .. } if wrapper_sites.contains_key(&instruction) => {
             let base = child(base, budget)?;
-            if let Some(contribution) = wrappers::verify_field_site(store, decoder.owner, scheme_scope, effect_scopes, instruction, wrapper_sites[&instruction], &base, Name::intern(name), ty, slots.captures_error(), boundary, budget)? {
+            if let Some(contribution) = wrappers::verify_field_site(store, decoder.owner, scheme_scope, effect_scopes, instruction, wrapper_sites[&instruction], &base, name, ty, slots.captures_error(), boundary, budget)? {
                 completion_contributions.push(contribution);
             }
             budget.charge_scheme_clone(ty)?;
@@ -3037,7 +3037,7 @@ fn verify_body_expression(
         }
         schema::ExprView::Field { base, name, .. } if operation_sites.contains_key(&instruction) => {
             let receiver = child(base, budget)?;
-            let actual = operations::verify_field_site(store, scheme_scope, operation_sites[&instruction], &receiver, Name::intern(name), budget)?;
+            let actual = operations::verify_field_site(store, scheme_scope, operation_sites[&instruction], &receiver, name, budget)?;
             if !body_types_equal(&actual, ty) && guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
                 producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
             {
@@ -3051,11 +3051,11 @@ fn verify_body_expression(
             let mut base = child(base, budget)?;
             while let SchemeType::Validated(_, inner) = base { budget.charge(1)?; base = *inner; }
             let actual = match base {
-                SchemeType::Record { fields, .. } => fields.get(&Name::intern(name)).cloned(),
+                SchemeType::Record { fields, .. } => fields.get(&name).cloned(),
                 _ => match base.closed_ground_type() {
                     Some(ty) => match ty.unvalidated() {
-                        Type::Record(fields) => fields.get(&Name::intern(name)).cloned().map(SchemeType::Ground),
-                        receiver => crate::sema::check::Checker::fixed_field_type(receiver, Name::intern(name)).flatten().map(SchemeType::Ground),
+                        Type::Record(fields) => fields.get(&name).cloned().map(SchemeType::Ground),
+                        receiver => crate::sema::check::Checker::fixed_field_type(receiver, name).flatten().map(SchemeType::Ground),
                     },
                     None => None,
                 },
@@ -6009,7 +6009,7 @@ fn checked_argument_type_inner<'store>(
                 ensure_closed_type(&base_type)?;
                 match base_type.into_unvalidated() {
                     Type::Record(fields) => {
-                        let field = Name::intern(name);
+                        let field = name;
                         let Some(field_type) = fields.get(&field) else {
                             return Ok(None);
                         };

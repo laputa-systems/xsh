@@ -28,7 +28,7 @@ use super::{
     lowered_path_method_value, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list, lowered_process_run_error,
     lowered_record_field_value, lowered_record_vec_append_or_replace_unsorted,
-    lowered_record_vec_get, lowered_record_vec_or_stats, lowered_reduce_fields_owned,
+    lowered_record_vec_or_stats, lowered_reduce_fields_owned,
     lowered_reduce_group_insert, lowered_reduce_key_value_owned, lowered_result_err_value,
     lowered_result_ok, lowered_slice_value, lowered_sort_key_orderable, lowered_splice_arg_items,
     lowered_stats_field_value, lowered_status_segment_record, lowered_stmt_flow_to_flow,

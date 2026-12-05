@@ -437,12 +437,14 @@ impl Evaluator {
     pub(super) fn indexed_field_value(
         &mut self,
         base: LoweredValue,
-        name: &str,
+        name: Name,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         if let Some(value) = self.indexed_borrowed_field_value(&base, name, span)? {
             return Ok(value);
         }
+        let spelling = name.as_str();
+        let name = spelling.as_str();
         match base {
             LoweredValue::Error(value) => {
                 let errno = match value.as_ref() {
@@ -504,7 +506,7 @@ impl Evaluator {
     pub(super) fn indexed_borrowed_field_value(
         &mut self,
         base: &LoweredValue,
-        name: &str,
+        name: Name,
         span: Span,
     ) -> Result<Option<LoweredValue>, RuntimeError> {
         match base {
@@ -514,11 +516,11 @@ impl Evaluator {
             | LoweredValue::Stats { .. }
             | LoweredValue::StatsBlob(_) => lowered_record_field_value(base, name)
                 .map(Some)
-                .ok_or_else(|| RuntimeError::new("missing-field", name).with_span(span)),
+                .ok_or_else(|| RuntimeError::new("missing-field", name.to_string()).with_span(span)),
             LoweredValue::FsEntry(entry) => {
                 let value = entry
-                    .field_value(name)
-                    .ok_or_else(|| RuntimeError::new("missing-field", name).with_span(span))?
+                    .field_value(name.as_str().as_str())
+                    .ok_or_else(|| RuntimeError::new("missing-field", name.to_string()).with_span(span))?
                     .map_err(|error| error.with_span(span))?;
                 lowered_value_from_runtime_any(&value)
                     .map(Some)
@@ -689,11 +691,11 @@ fn typed_int_slot(slots: &[LoweredValue], slot: usize, call_span: Span) -> Resul
     Ok(value)
 }
 
-fn typed_int_field(slots: &[LoweredValue], slot: usize, field: &str, span: Span) -> Result<i64, RuntimeError> {
+fn typed_int_field(slots: &[LoweredValue], slot: usize, field: Name, span: Span) -> Result<i64, RuntimeError> {
     match lowered_record_field_value(&slots[slot], field) {
         Some(LoweredValue::Int(value)) => Ok(value),
         Some(_) => Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(span)),
-        None => Err(RuntimeError::new("missing-field", field).with_span(span)),
+        None => Err(RuntimeError::new("missing-field", field.to_string()).with_span(span)),
     }
 }
 

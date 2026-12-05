@@ -336,7 +336,7 @@ impl ProducerPrefixContext<'_> {
                 schema::ExprView::Field { .. } | schema::ExprView::Method { .. } | schema::ExprView::Index { .. } => {
                     self.evidence.work.borrow_mut().charge(1)?;
                     let (base, field) = match source.expression_view(instruction)? {
-                        schema::ExprView::Field { base, name, .. } => (base, Name::intern(name)),
+                        schema::ExprView::Field { base, name, .. } => (base, name),
                         schema::ExprView::Index { base, index, .. } => {
                             let Some(index) = index.ordinary() else { return Ok(None); };
                             let Some(field) = source.checked_literal_string(index.raw() as usize)? else { return Ok(None); };
@@ -882,7 +882,7 @@ impl ProducerPrefixContext<'_> {
             instruction = value;
             match decoder.expression_view(instruction)? {
                 schema::ExprView::Field { base, name, .. } if fields.len() < 128 => {
-                    fields.push(Name::intern(name));
+                    fields.push(name);
                     instruction = base.raw() as usize;
                 }
                 schema::ExprView::Param(slot) if slot == target.0 => {
@@ -3529,7 +3529,7 @@ impl<'a> ProducerProof<'a> {
         let base = base.raw() as usize;
         let Some(receiver) = self.need_context(decoder, base)? else { return Ok(None) };
         let Type::Module(module) = receiver.unvalidated() else { return Ok(None) };
-        let Some(ModuleExportType::Callable { kind, sig: signature, .. }) = module.exports.get(&Name::intern(name)) else { return Ok(None) };
+        let Some(ModuleExportType::Callable { kind, sig: signature, .. }) = module.exports.get(&name) else { return Ok(None) };
         let kind = *kind;
         ensure_closed_type(&receiver)?;
         let effects = signature.effects.concrete()
@@ -4535,7 +4535,7 @@ impl<'a> ProducerProof<'a> {
                         Type::Optional(payload) if self.optional_read_is_narrowed(decoder, receiver_instruction, &base)? => payload.unvalidated(),
                         receiver => receiver,
                     };
-                    let field = self.interned_name(name);
+                    let field = name;
                     match receiver {
                         Type::Record(fields) => return Ok(fields.get(&field).cloned().map(Arc::new)),
                         Type::Module(module) => return Ok(module.exports.get(&field).and_then(crate::sema::types::ModuleExportType::field_value_type).map(Arc::new)),
@@ -5068,7 +5068,7 @@ impl<'a> ProducerProof<'a> {
                                     let writer_decoder = self.owner(writer_owner)?;
                                     let (written, value) = match writer_decoder.statement_view(writer)? {
                                         schema::StmtView::Assign { value, .. } => (Vec::new(), value.raw() as usize),
-                                        schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(Name::intern(field))], value.raw() as usize),
+                                        schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(field)], value.raw() as usize),
                                         schema::StmtView::AssignPath { path, value, .. } => (path.map(|step| step.map(|step| match step { super::super::decode::AssignStepView::Field(field) => Some(FunctionProjection::Field(field)), super::super::decode::AssignStepView::Index(_) | super::super::decode::AssignStepView::IndexStore(_, _) => Some(FunctionProjection::Element), super::super::decode::AssignStepView::CompoundOperation(_) | super::super::decode::AssignStepView::StoreValue(_) => None })).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect::<Vec<_>>(), value.raw() as usize),
                                         _ => continue,
                                     };
@@ -5090,7 +5090,7 @@ impl<'a> ProducerProof<'a> {
                         self.budget.charge(1)?;
                         let (written, value) = match decoder.statement_view(writer)? {
                             schema::StmtView::Assign { value, .. } => (Vec::new(), value.raw() as usize),
-                            schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(Name::intern(field))], value.raw() as usize),
+                            schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(field)], value.raw() as usize),
                             schema::StmtView::AssignPath { path, value, .. } => {
                                 let written = path.map(|step| step.map(|step| match step { super::super::decode::AssignStepView::Field(field) => Some(FunctionProjection::Field(field)), super::super::decode::AssignStepView::Index(_) | super::super::decode::AssignStepView::IndexStore(_, _) => Some(FunctionProjection::Element), super::super::decode::AssignStepView::CompoundOperation(_) | super::super::decode::AssignStepView::StoreValue(_) => None })).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect::<Vec<_>>();
                                 (written, value.raw() as usize)
@@ -5293,7 +5293,7 @@ impl<'a> ProducerProof<'a> {
                     if let Some(value) = selected { pending.push((owner, CallableProducer::Expression(value), path)); }
                 }
                 schema::ExprView::Field { base, name, .. } => {
-                    path.push(FunctionProjection::Field(Name::intern(name)));
+                    path.push(FunctionProjection::Field(name));
                     pending.push((owner, CallableProducer::Expression(base.raw() as usize), path));
                 }
                 schema::ExprView::Record(mut entries) if !path.is_empty() => {
@@ -6419,7 +6419,7 @@ impl<'a> ProducerProof<'a> {
                 let ty = ty.ok_or_else(|| IrVerifyError::new("ground field producer has no receiver contract"))?;
                 if actual.is_none() {
                     let imported = match ty.unvalidated() {
-                        Type::Module(module) if module.exact => match module.get(&Name::intern(name)) {
+                        Type::Module(module) if module.exact => match module.get(&name) {
                             Some(ModuleExportType::GenericCallable { kind, optional: false }) => Some(*kind),
                             _ => None,
                         },
@@ -8495,7 +8495,7 @@ impl<'a> ProducerProof<'a> {
                     let ty = self.slot_context_type(decoder, instruction, slot)?.ok_or_else(|| IrVerifyError::new("scalar field read has no slot contract"))?;
                     ensure_substitution_type(&ty)?;
                     let Type::Record(fields) = ty.unvalidated() else { return Err(IrVerifyError::new("scalar field read has a non-record slot")); };
-                    if fields.get(&Name::intern(field)) != Some(&Type::Int) { return Err(IrVerifyError::new("scalar field read has no Int field")); }
+                    if fields.get(&field) != Some(&Type::Int) { return Err(IrVerifyError::new("scalar field read has no Int field")); }
                     self.slot(decoder.owner, instruction, slot, ty)?;
                 }
                 schema::IntView::ListIndexSlot { slot, .. } => {
@@ -9334,11 +9334,11 @@ impl<'a> ProducerProof<'a> {
                 self.verify_operands(decoder, instruction)
             },
             schema::StmtView::AssignField { field, value, op, .. } => {
-                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(Name::intern(field))])?;
+                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(field)])?;
                 self.storage_replacement(decoder, value.raw() as usize, op, target)
             }
             schema::StmtView::AssignFieldInt { field, .. } => {
-                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(Name::intern(field))])?;
+                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(field)])?;
                 Self::reject_unchecked_unsigned_integer_writer(&target)?;
                 if !Type::Int.matches_expected(&target) { return Err(IrVerifyError::new("integer field writer disagrees with its storage contract")); }
                 self.verify_operands(decoder, instruction)

@@ -219,6 +219,22 @@ impl SymbolOwner {
             .sum();
         (symbols.len(), bytes)
     }
+
+    pub(crate) fn retain_names(&self, names: &[Name]) {
+        let retained = self.0.symbols.read().expect("symbol owner poisoned");
+        if names.iter().all(|name| name.is_preloaded() || retained.contains_key(&name.symbol())) {
+            return;
+        }
+        drop(retained);
+        let mut symbols = self.0.symbols.write().expect("symbol owner poisoned");
+        let mut interner = interner().write().expect("symbol interner poisoned");
+        for &name in names {
+            let symbol = name.symbol();
+            if !name.is_preloaded() && symbols.insert(symbol, ()).is_none() {
+                interner.retain(symbol, self.identity());
+            }
+        }
+    }
 }
 
 impl Default for SymbolOwner {
@@ -323,6 +339,17 @@ impl Name {
             let symbol = interner.get(text)?;
             symbols.contains_key(&symbol).then_some(Self(symbol))
         })
+    }
+
+    /// Looks up a spelling across live owners without retaining it. The
+    /// callback must only use the name for comparison while the interner is
+    /// read-locked.
+    pub(crate) fn with_lookup<R>(text: &str, compare: impl FnOnce(Self) -> R) -> Option<R> {
+        if let Some(symbol) = preloaded_symbol(text) {
+            return Some(compare(Self(symbol)));
+        }
+        let interner = interner().read().expect("symbol interner poisoned");
+        interner.get(text).map(|symbol| compare(Self(symbol)))
     }
 
     pub fn intern(text: impl AsRef<str>) -> Self {

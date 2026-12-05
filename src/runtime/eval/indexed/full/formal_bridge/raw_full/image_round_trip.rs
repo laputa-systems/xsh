@@ -154,7 +154,7 @@ fn awk_program_image_round_trip_matches_the_checked_run() {
         assert_eq!(actual.stderr, expected.stderr);
         assert_eq!(actual.stdout, b"1\n");
         let mut legacy = image.bytes.clone();
-        legacy[..8].copy_from_slice(b"XSHIMG01");
+        legacy[..8].copy_from_slice(b"XSHIMG03");
         assert!(matches!(installed_from_image(&legacy), Err(ImageError::Malformed(_))));
         let mut truncated = image.bytes.clone();
         truncated.pop();

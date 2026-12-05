@@ -137,7 +137,7 @@ pub(super) fn apply_indexed_path_assignment(
             && position + 1 == path.len()
         {
             inline_field = Some(
-                lowered_record_field_value(selected, name.as_str().as_str()).ok_or_else(|| {
+                lowered_record_field_value(selected, *name).ok_or_else(|| {
                     RuntimeError::new("missing-field", name.to_string()).with_span(span)
                 })?,
             );
@@ -145,7 +145,7 @@ pub(super) fn apply_indexed_path_assignment(
         }
         selected = match (step, selected) {
             (ResolvedAssignStep::Field(name), record) => {
-                lowered_record_field(record, name.as_str().as_str()).ok_or_else(|| {
+                lowered_record_field(record, *name).ok_or_else(|| {
                     RuntimeError::new("missing-field", name.to_string()).with_span(span)
                 })?
             }

@@ -373,7 +373,8 @@ pub(super) fn lowered_membership_value(
             Ok(fields.contains_key(lowered_str_arg(needle, "in", span)?))
         }
         LoweredValue::RecordVec(fields) => {
-            Ok(lowered_record_vec_get(fields, lowered_str_arg(needle, "in", span)?).is_some())
+            let field = lowered_str_arg(needle, "in", span)?;
+            Ok(Name::with_lookup(field, |name| lowered_record_vec_get(fields, name)).flatten().is_some())
         }
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => Ok(matches!(
             lowered_str_arg(needle, "in", span)?,
@@ -2815,7 +2816,7 @@ pub(super) fn lowered_record_update_batch(
         let mut branch = &mut root;
         for field in path {
             selected =
-                super::lower::lowered_record_field(selected, &field.as_str()).ok_or_else(|| {
+                super::lower::lowered_record_field(selected, field).ok_or_else(|| {
                     RuntimeError::new(
                         "missing-field",
                         format!("record update field `{field}` is absent"),
@@ -2856,7 +2857,7 @@ pub(super) fn lowered_record_field_mut(
         LoweredValue::Record(fields) => Arc::make_mut(fields).get_mut(field.as_str().as_str()),
         LoweredValue::RecordVec(fields) => super::lowered_record_vec_get_mut(
             Arc::make_mut(fields).as_mut_slice(),
-            field.as_str().as_str(),
+            field,
         ),
         _ => {
             return Err(
@@ -2952,7 +2953,7 @@ pub(super) fn lowered_index_value(
         }
         (LoweredValue::RecordVec(fields), index) if lowered_str_value(&index).is_some() => {
             let index = lowered_str_value(&index).expect("checked string index");
-            lowered_record_vec_get(fields.as_slice(), index)
+            Name::with_lookup(index, |name| lowered_record_vec_get(&fields, name)).flatten()
                 .cloned()
                 .ok_or_else(|| {
                     RuntimeError::new("missing-field", index.to_string()).with_span(span)
@@ -3359,7 +3360,8 @@ fn lowered_record_vec_method_ref(
         "len" if args.is_empty() => Ok(Some(LoweredValue::Int(record.len() as i64))),
         "get" if args.len() == 1 => {
             let field = lowered_str_arg(&args[0], "get", span)?;
-            Ok(Some(match lowered_record_vec_get(record, field).cloned() {
+            let selected = Name::with_lookup(field, |name| lowered_record_vec_get(record, name)).flatten();
+            Ok(Some(match selected.cloned() {
                 Some(value) => LoweredValue::ResultOk(Box::new(value)),
                 None => lowered_result_err("missing-field", format!("missing field `{field}`")),
             }))

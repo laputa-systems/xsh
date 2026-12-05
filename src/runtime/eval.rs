@@ -2769,22 +2769,21 @@ fn lowered_stats_from_record_vec(record: &[(Name, LoweredValue)]) -> Option<Lowe
     })
 }
 
-pub(in crate::runtime::eval) fn lowered_record_vec_get<'a>(
-    record: &'a [(Name, LoweredValue)],
-    field: &str,
-) -> Option<&'a LoweredValue> {
-    record
-        .iter()
-        .find_map(|(key, value)| (key.as_str() == field).then_some(value))
+#[inline]
+fn lowered_record_vec_field_index(record: &[(Name, LoweredValue)], field: Name) -> Option<usize> {
+    record.iter().position(|(name, _)| *name == field)
 }
 
-pub(in crate::runtime::eval) fn lowered_record_vec_get_mut<'a>(
-    record: &'a mut [(Name, LoweredValue)],
-    field: &str,
-) -> Option<&'a mut LoweredValue> {
-    record
-        .iter_mut()
-        .find_map(|(key, value)| (key.as_str() == field).then_some(value))
+#[inline]
+fn lowered_record_vec_get(record: &[(Name, LoweredValue)], field: Name) -> Option<&LoweredValue> {
+    lowered_record_vec_field_index(record, field).map(|index| &record[index].1)
+}
+
+fn lowered_record_vec_get_mut(
+    record: &mut [(Name, LoweredValue)],
+    field: Name,
+) -> Option<&mut LoweredValue> {
+    lowered_record_vec_field_index(record, field).map(|index| &mut record[index].1)
 }
 
 pub(in crate::runtime::eval) fn lowered_record_vec_insert(
@@ -2792,7 +2791,7 @@ pub(in crate::runtime::eval) fn lowered_record_vec_insert(
     field: Name,
     value: LoweredValue,
 ) {
-    if let Some((_, slot)) = record.iter_mut().find(|(key, _)| *key == field) {
+    if let Some(slot) = lowered_record_vec_get_mut(record, field) {
         *slot = value;
     } else {
         record.push((field, value));
@@ -2867,17 +2866,11 @@ fn lowered_record_vec_eq_stats_value_with(
     equal: impl Fn(&LoweredValue, &LoweredValue) -> bool,
 ) -> bool {
     record.len() == 4
-        && lowered_record_vec_get(record, "blanks").is_some_and(|value| {
-            lowered_stats_value_field(stats, "blanks").is_some_and(|field| equal(value, &field))
-        })
-        && lowered_record_vec_get(record, "blobs").is_some_and(|value| {
-            lowered_stats_value_field(stats, "blobs").is_some_and(|field| equal(value, &field))
-        })
-        && lowered_record_vec_get(record, "code").is_some_and(|value| {
-            lowered_stats_value_field(stats, "code").is_some_and(|field| equal(value, &field))
-        })
-        && lowered_record_vec_get(record, "comments").is_some_and(|value| {
-            lowered_stats_value_field(stats, "comments").is_some_and(|field| equal(value, &field))
+        && ["blanks", "blobs", "code", "comments"].into_iter().all(|field| {
+            let value = Name::with_lookup(field, |name| lowered_record_vec_get(record, name)).flatten();
+            value.is_some_and(|value| {
+                lowered_stats_value_field(stats, field).is_some_and(|field| equal(value, &field))
+            })
         })
 }
 

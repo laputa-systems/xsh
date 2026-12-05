@@ -72,7 +72,7 @@ pub(super) fn lower_command_word_reference_in_domain(
                 scratch,
                 BuildExprRow::Field {
                     base: value,
-                    name: name.as_str(),
+                    name,
                     span,
                 },
             ) },

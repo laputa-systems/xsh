@@ -875,7 +875,7 @@ instruction_schema! {
         } => IntStrByteAtSlot = 5 [0; Operands; FrameApply];
         FieldSlot {
             slot: usize,
-            field: NameText,
+            field: Name,
             span: Span,
         } => IntFieldSlot = 161 [0; Operands; FrameApply];
         ListIndexSlot {
@@ -1038,9 +1038,7 @@ instruction_schema! {
         } => ExprPipeline = 55 [0; Scheduled; FrameControl];
         Field {
             base: BuildExprId,
-            // Scratch rows preserve generated static text without allocation while
-            // retaining an owned spelling for dynamic names.
-            name: NameText,
+            name: Name,
             span: Span,
         } => ExprField = 56 [0; Operands; FrameApply];
         Index {
@@ -1348,14 +1346,14 @@ instruction_schema! {
         } => StmtAssign = 120 [0; Scheduled; FrameControl];
         AssignField {
             slot: usize,
-            field: Arc<str>,
+            field: Name,
             op: AssignOp,
             value: BuildExprId,
             span: Span,
         } => StmtAssignField = 121 [0; Scheduled; FrameControl];
         AssignFieldInt {
             slot: usize,
-            field: Arc<str>,
+            field: Name,
             op: AssignOp,
             value: BuildIntId,
             span: Span,

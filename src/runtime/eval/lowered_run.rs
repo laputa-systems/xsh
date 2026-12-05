@@ -120,7 +120,7 @@ use super::{
     Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
-    lowered_inline_stats_to_record_vec, lowered_record_vec_get, lowered_record_vec_get_mut,
+    lowered_inline_stats_to_record_vec, lowered_record_vec_field_index, lowered_record_vec_get_mut,
     lowered_record_vec_insert, lowered_record_vec_or_stats, lowered_stats_field_value,
     lowered_str_view_value, module_error, module_io_error,
     path_absolute_value, path_value_from_pathbuf, pathbuf_from_path_value,
@@ -766,15 +766,15 @@ fn lowered_pipeline_item_count(value: &LoweredValue) -> Option<usize> {
 // fields. Validation and method reads share this owned view.
 pub(super) fn lowered_record_field_value(
     value: &LoweredValue,
-    field: &str,
+    field: Name,
 ) -> Option<LoweredValue> {
     match value {
         LoweredValue::Stats {
             blanks,
             code,
             comments,
-        } => lowered_inline_stats_field_value(*blanks, *code, *comments, field),
-        LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, field),
+        } => lowered_inline_stats_field_value(*blanks, *code, *comments, field.as_str().as_str()),
+        LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, field.as_str().as_str()),
         _ => lowered_record_field(value, field).cloned(),
     }
 }
@@ -815,12 +815,12 @@ fn lowered_reduce_fields_owned(
         LoweredValue::RecordVec(entries) => {
             let mut entries = take_shared(entries);
             let key_index =
-                lowered_record_vec_field_index(&entries, key_field).ok_or_else(|| {
+                Name::with_lookup(key_field, |name| lowered_record_vec_field_index(&entries, name)).flatten().ok_or_else(|| {
                     RuntimeError::new("reduce-by-key", "reduce-by record is missing field `key`")
                         .with_span(span)
                 })?;
             let value_index =
-                lowered_record_vec_field_index(&entries, value_field).ok_or_else(|| {
+                Name::with_lookup(value_field, |name| lowered_record_vec_field_index(&entries, name)).flatten().ok_or_else(|| {
                     RuntimeError::new(
                         "reduce-by-value",
                         "reduce-by record is missing field `value`",
@@ -947,13 +947,13 @@ fn lowered_reduce_group_insert(
     Ok(())
 }
 
-struct LoweredReduceProjection<'a> {
-    key_field: &'a str,
-    value_fields: Vec<(Name, &'a str)>,
+struct LoweredReduceProjection {
+    key_field: Name,
+    value_fields: Vec<(Name, Name)>,
 }
 
-struct LoweredProjectedReduceState<'a> {
-    projection: LoweredReduceProjection<'a>,
+struct LoweredProjectedReduceState {
+    projection: LoweredReduceProjection,
     record_indices: Option<LoweredProjectedRecordIndices>,
     output_fields_unique: bool,
 }
@@ -964,8 +964,8 @@ struct LoweredProjectedRecordIndices {
     values: Vec<usize>,
 }
 
-impl<'a> LoweredProjectedReduceState<'a> {
-    fn new(projection: LoweredReduceProjection<'a>) -> Self {
+impl LoweredProjectedReduceState {
+    fn new(projection: LoweredReduceProjection) -> Self {
         let output_fields_unique = lowered_projected_output_fields_unique(&projection);
         Self {
             projection,
@@ -988,7 +988,7 @@ impl<'a> LoweredProjectedReduceState<'a> {
     }
 }
 
-fn lowered_projected_output_fields_unique(projection: &LoweredReduceProjection<'_>) -> bool {
+fn lowered_projected_output_fields_unique(projection: &LoweredReduceProjection) -> bool {
     for index in 0..projection.value_fields.len() {
         let name = projection.value_fields[index].0;
         if projection.value_fields[..index]
@@ -1001,30 +1001,26 @@ fn lowered_projected_output_fields_unique(projection: &LoweredReduceProjection<'
     true
 }
 
-fn lowered_record_vec_field_index(record: &[(Name, LoweredValue)], field: &str) -> Option<usize> {
-    record.iter().position(|(name, _)| name.as_str() == field)
-}
-
 fn lowered_projected_record_indices(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     record: &[(Name, LoweredValue)],
 ) -> Option<LoweredProjectedRecordIndices> {
     let key = lowered_record_vec_field_index(record, projection.key_field)?;
     let mut values = Vec::with_capacity(projection.value_fields.len());
     for (_, source_field) in &projection.value_fields {
-        values.push(lowered_record_vec_field_index(record, source_field)?);
+        values.push(lowered_record_vec_field_index(record, *source_field)?);
     }
     Some(LoweredProjectedRecordIndices { key, values })
 }
 
 fn lowered_projected_record_indices_match(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     record: &[(Name, LoweredValue)],
     indices: &LoweredProjectedRecordIndices,
 ) -> bool {
     record
         .get(indices.key)
-        .is_some_and(|(name, _)| name.as_str() == projection.key_field)
+        .is_some_and(|(name, _)| *name == projection.key_field)
         && indices.values.len() == projection.value_fields.len()
         && indices
             .values
@@ -1033,12 +1029,12 @@ fn lowered_projected_record_indices_match(
             .all(|(index, (_, source_field))| {
                 record
                     .get(*index)
-                    .is_some_and(|(name, _)| name.as_str() == *source_field)
+                    .is_some_and(|(name, _)| name == source_field)
             })
 }
 
 fn lowered_projected_key_value(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     item: &LoweredValue,
     indices: Option<&LoweredProjectedRecordIndices>,
     span: Span,
@@ -1047,11 +1043,11 @@ fn lowered_projected_key_value(
         return Ok(record[indices.key].1.clone());
     }
     lowered_record_field_value(item, projection.key_field)
-        .ok_or_else(|| RuntimeError::new("missing-field", projection.key_field).with_span(span))
+        .ok_or_else(|| RuntimeError::new("missing-field", projection.key_field.to_string()).with_span(span))
 }
 
 fn lowered_projected_record_value(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     item: &LoweredValue,
     indices: Option<&LoweredProjectedRecordIndices>,
     span: Span,
@@ -1062,8 +1058,8 @@ fn lowered_projected_record_value(
         {
             record[indices.values[index]].1.clone()
         } else {
-            lowered_record_field_value(item, source_field)
-                .ok_or_else(|| RuntimeError::new("missing-field", *source_field).with_span(span))?
+            lowered_record_field_value(item, *source_field)
+                .ok_or_else(|| RuntimeError::new("missing-field", source_field.to_string()).with_span(span))?
         };
         value.push((*name, field_value));
     }
@@ -1071,7 +1067,7 @@ fn lowered_projected_record_value(
 }
 
 fn lowered_projected_acc_layout_matches(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     acc: &[(Name, LoweredValue)],
 ) -> bool {
     acc.len() == projection.value_fields.len()
@@ -3872,7 +3868,7 @@ fn bind_comp_target(
                     .with_span(span));
                 }
                 while let Some((name, target, field_span)) = fields.next(span, indexed_error)? {
-                    let selected = lowered_record_field_value(&value, &name.as_str()).ok_or_else(|| {
+                    let selected = lowered_record_field_value(&value, name).ok_or_else(|| {
                         RuntimeError::new(
                             "missing-field",
                             format!("missing destructured field `{name}`"),
@@ -8513,7 +8509,7 @@ impl Evaluator {
 
     fn eval_lowered_projected_reduce_by_item(
         &mut self,
-        state: &mut LoweredProjectedReduceState<'_>,
+        state: &mut LoweredProjectedReduceState,
         item: LoweredValue,
         groups: &mut BTreeMap<String, LoweredValue>,
         span: Span,
@@ -8546,9 +8542,9 @@ impl Evaluator {
                                 {
                                     record[indices.values[index]].1.clone()
                                 } else {
-                                    lowered_record_field_value(&item, source_field).ok_or_else(
+                                    lowered_record_field_value(&item, *source_field).ok_or_else(
                                         || {
-                                            RuntimeError::new("missing-field", *source_field)
+                                            RuntimeError::new("missing-field", source_field.to_string())
                                                 .with_span(span)
                                         },
                                     )?
@@ -8562,14 +8558,14 @@ impl Evaluator {
                         }
                     } else {
                         for (name, source_field) in &state.projection.value_fields {
-                            let field_value = lowered_record_field_value(&item, source_field)
+                            let field_value = lowered_record_field_value(&item, *source_field)
                                 .ok_or_else(|| {
-                                    RuntimeError::new("missing-field", *source_field)
+                                    RuntimeError::new("missing-field", source_field.to_string())
                                         .with_span(span)
                                 })?;
                             if let Some(acc_value) = lowered_record_vec_get_mut(
                                 Arc::make_mut(acc).as_mut_slice(),
-                                &name.as_str(),
+                                *name,
                             ) {
                                 *acc_value = lowered_sum_values(
                                     std::mem::replace(acc_value, LoweredValue::Unit),

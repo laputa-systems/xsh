@@ -1426,7 +1426,7 @@ struct BinaryRightState {
 struct FieldState {
         instruction: u32,
         mode: Option<crate::sema::wrapper_operation::WrapperMode>,
-        name: String,
+        name: Name,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -6044,7 +6044,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     Box::new(AssignPathState {
                         slot,
                         pending: smallvec::SmallVec::new(),
-                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(field)],
                         op,
                         value,
                         singleton,
@@ -6073,7 +6073,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     Box::new(AssignPathState {
                         slot,
                         pending: smallvec::SmallVec::new(),
-                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(field)],
                         op,
                         value,
                         singleton,
@@ -8180,7 +8180,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     unreachable!("field tag has a field view")
                 };
                 let base = base.raw();
-                let name = name.to_string();
                 let mode = self.calls[index].execution.wrapper_mode(instruction, &self.calls[index].applications).map_err(|error| indexed_error(error, span))?;
                 if mode.is_none() && !self.evaluator.force_frames
                     && let Some(base) = Evaluator::indexed_field_chain_ref(
@@ -8189,7 +8188,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         &self.calls[index].slots,
                         value_span,
                     )?
-                    && let Some(value) = super::lowered_record_field_value(base, &name)
+                    && let Some(value) = super::lowered_record_field_value(base, name)
                 {
                     let value = if matches!(value, LoweredValue::Callable(_)) && execution.program().has_invocation(instruction) {
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?
@@ -8750,7 +8749,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         },
                         _ => base,
                     };
-                    let value = self.evaluator.indexed_field_value(base, &name, span)?;
+                    let value = self.evaluator.indexed_field_value(base, name, span)?;
                     let value = if matches!(value, LoweredValue::Callable(_)) && self.calls[index].execution.program().has_invocation(instruction) {
                         let execution = &self.calls[index].execution;
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?

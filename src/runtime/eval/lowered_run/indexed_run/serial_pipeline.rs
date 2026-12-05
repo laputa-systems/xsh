@@ -1,7 +1,7 @@
 use super::{
     Arc, BTreeMap, ControlFlow, DEFAULT_PAR_MAP_WORKERS, Evaluator, FullExecution,
     FullStageTag, FullTag,
-    LoweredValue, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
+    LoweredValue, Name, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
     TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
     indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
@@ -192,7 +192,7 @@ pub(super) struct IndexedLiveSerialStage {
     instruction: u32,
     tag: FullStageTag,
     state: IndexedSerialState,
-    map_projection: Option<(Arc<str>, Span)>,
+    map_projection: Option<(Name, Span)>,
     where_predicate: Option<Arc<IndexedItemPredicate>>,
     scalar: Option<Arc<IndexedScalarExpr>>,
     callback: Option<(usize, u32)>,
@@ -624,7 +624,7 @@ struct IndexedMaterializedStage {
     awaiting_argument: bool,
     callback_result: Option<ControlFlow<LoweredValue, LoweredValue>>,
     keyed: Option<IndexedKeyedStage>,
-    key_projection: Option<(String, Span)>,
+    key_projection: Option<(Name, Span)>,
     fold: Option<IndexedFoldStage>,
     reduce: Option<IndexedReduceByStage>,
     par_map: Option<IndexedParMapStage>,
@@ -707,8 +707,7 @@ impl IndexedMaterializedStage {
                     key.raw(),
                     slot,
                     span,
-                )?
-                .map(|(field, field_span)| (field.to_owned(), field_span));
+                )?;
                 keyed = Some(IndexedKeyedStage::Sort {
                     slot,
                     key: key.raw(),
@@ -722,8 +721,7 @@ impl IndexedMaterializedStage {
                     key.raw(),
                     slot,
                     span,
-                )?
-                .map(|(field, field_span)| (field.to_owned(), field_span));
+                )?;
                 keyed = Some(IndexedKeyedStage::Group {
                     slot,
                     key: key.raw(),
@@ -1110,7 +1108,7 @@ impl IndexedMaterializedStage {
                 .slot_and_key();
             if let Some((field, field_span)) = self.key_projection.as_ref()
                 && let Some(key_value) =
-                    evaluator.indexed_borrowed_field_value(&item, field, *field_span)?
+                    evaluator.indexed_borrowed_field_value(&item, *field, *field_span)?
             {
                 self.keyed
                     .as_mut()
@@ -2446,7 +2444,7 @@ impl IndexedSerialPipeline {
                     let input = item.take().expect("map stage receives an item");
                     let projected = if !flat {
                         if let Some((field, field_span)) = stage.map_projection.as_ref() {
-                            match evaluator.indexed_borrowed_field_value(&input, field, *field_span) {
+                            match evaluator.indexed_borrowed_field_value(&input, *field, *field_span) {
                                 Ok(projected) => projected,
                                 Err(error) => {
                                     self.awaiting = Some(SerialAwait {
@@ -2871,8 +2869,7 @@ fn decode_serial_stages(
                     value.raw(),
                     slot,
                     span,
-                )?
-                .map(|(field, field_span)| (Arc::from(field), field_span));
+                )?;
                 if map_projection.is_none() {
                     if !coverage {
                         scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span)?

@@ -102,7 +102,7 @@ impl CompactLowerConstructProbe<'_, '_> {
                 Some(push_build_row!(
                     self,
                     int,
-                    BuildIntRow::FieldSlot { slot, field: name.clone(), span: *span }
+                    BuildIntRow::FieldSlot { slot, field: *name, span: *span }
                 ))
             }
             BuildExprRow::Index { base, index, span, .. }

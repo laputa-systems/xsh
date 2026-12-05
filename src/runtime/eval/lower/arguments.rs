@@ -476,7 +476,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         expr,
                         BuildExprRow::Field {
                             base,
-                            name: field.as_str(),
+                            name: field,
                             span: arg.span
                         }
                     );

@@ -82,7 +82,7 @@ impl LexicalScope {
                     scope = source_scope;
                 }
                 schema::ExprView::Field { base, name, .. } if field.is_none() => {
-                    field = Some(Name::intern(name));
+                    field = Some(name);
                     instruction = base.raw() as usize;
                 }
                 schema::ExprView::Record(mut entries) if field.is_some() => {
@@ -1431,7 +1431,7 @@ pub(super) fn verify_body(
                         let Some(Type::Module(module)) = binding.ty.closed_ground_type() else { return Err(IrVerifyError::new("generic callable projection has no exact module contract")); };
                         if !module.exact { return Err(IrVerifyError::new("generic namespace projection has no exact module contract")); }
                         let actual = claimed.closed_ground_type().ok_or_else(|| IrVerifyError::new("generic callable projection has no closed callable contract"))?;
-                        match (module.get(&Name::intern(name)), &actual) {
+                        match (module.get(&name), &actual) {
                             (Some(crate::sema::types::ModuleExportType::GenericCallable { kind, optional: false }), Type::SchemeCallable(id)) => {
                                 let relationship = store.semantic.scheme_callable_index(*id)?;
                                 let relationship = store.scheme_callable_values.get(relationship as usize).ok_or_else(|| IrVerifyError::new("generic namespace relationship is out of bounds"))?;
@@ -3752,10 +3752,11 @@ observe(null)?
         let range = program.store.function_instruction_range(owner).unwrap();
         let field = range.clone().find(|instruction| program.store.tags[*instruction] == super::super::super::FullTag::ExprField).unwrap();
         let decoder = super::super::decoder_for_function(&program.store, owner).unwrap();
-        let schema::ExprView::Field { base, name: "format", .. } = decoder.expression_view(field).unwrap() else { panic!("actual exported alias projection") };
+        let schema::ExprView::Field { base, name, .. } = decoder.expression_view(field).unwrap() else { panic!("actual exported alias projection") };
+        assert_eq!(name, "format");
         let field_words = program.store.data[field].range().bounds(program.store.extra.len()).unwrap();
         let mut wrong_export = program.clone();
-        let wrong_name = program.store.strings.iter().enumerate().find(|(index, _)| program.store.string(*index as u32 + 1).unwrap() == "prefix").unwrap().0 as u32 + 1;
+        let wrong_name = program.symbol_owner().intern("prefix").symbol().raw();
         wrong_export.store.extra[field_words.start + 1] = wrong_name;
         assert!(FullVerifier::verify(&wrong_export).is_err());
         let base_words = program.store.data[base.raw() as usize].range().bounds(program.store.extra.len()).unwrap();
@@ -3840,7 +3841,7 @@ test imported_declarations {
             let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "dormant").unwrap();
             let range = program.store.function_instruction_range(owner).unwrap();
             let decoder = super::super::decoder_for_function(&program.store, owner).unwrap();
-            let field = range.clone().find(|instruction| matches!(decoder.expression_view(*instruction), Ok(schema::ExprView::Field { name: "identity", .. }))).unwrap();
+            let field = range.clone().find(|instruction| matches!(decoder.expression_view(*instruction), Ok(schema::ExprView::Field { name, .. }) if name == "identity")).unwrap();
             let schema::ExprView::Field { base, .. } = decoder.expression_view(field).unwrap() else { unreachable!() };
             let field_words = program.store.data[field].range().bounds(program.store.extra.len()).unwrap();
             let mut wrong_export = program.clone();
@@ -5280,13 +5281,13 @@ let parent_absolute: Path = parent_transform(p"/a/b", 7)
         let (owner, _) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let (field, base) = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
-            Ok(schema::ExprView::Field { base, name: "ok", .. }) => Some((instruction, base.raw() as usize)),
+            Ok(schema::ExprView::Field { base, name, .. }) if name == "ok" => Some((instruction, base.raw() as usize)),
             _ => None,
         }).unwrap();
         let number = program.store.function_instruction_range(owner).unwrap().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(2)))).unwrap();
         assert_ne!(base, number);
         for name in ["kind", "projected"] {
-            let name = program.store.strings.iter().enumerate().find(|(index, _)| program.store.string(*index as u32 + 1).unwrap() == name).unwrap().0 as u32 + 1;
+            let name = program.symbol_owner().intern(name).symbol().raw();
             let mut changed = program.clone();
             changed.store.in_place.take();
             let words = changed.store.data[field].range().bounds(changed.store.extra.len()).unwrap();
@@ -7765,8 +7766,8 @@ pure label(name) -> Str {
         let path = range.clone().find_map(|instruction| match decoder.statement_view(instruction) {
             Ok(schema::StmtView::AssignPath { path, .. }) => Some(path.block_identity_for_test()), _ => None,
         }).unwrap();
-        let wrong = range.find(|instruction| matches!(decoder.expression_view(*instruction), Ok(schema::ExprView::Field { name: "wrong", .. }))).unwrap();
-        assert!(matches!(decoder.expression_view(wrong).unwrap(), schema::ExprView::Field { name: "wrong", .. }));
+        let wrong = range.find(|instruction| matches!(decoder.expression_view(*instruction), Ok(schema::ExprView::Field { name, .. }) if name == "wrong")).unwrap();
+        assert!(matches!(decoder.expression_view(wrong).unwrap(), schema::ExprView::Field { name, .. } if name == "wrong"));
         let wrong_name = program.symbol_owner().with_current(|| Name::intern("wrong").symbol().raw());
         let mut changed = program.clone();
         let words = changed.store.blocks[path.index()].instructions.bounds(changed.store.extra.len()).unwrap();
@@ -9034,7 +9035,7 @@ assert value.archive == "input"
             let mut instruction = program.store.scheme_guards[index].source_instruction as usize;
             for _ in program.store.function_instruction_range(owner).unwrap() {
                 match decoder.expression_view(instruction).ok()? {
-                    schema::ExprView::Field { name: "input_archive", .. } => return Some(instruction),
+                    schema::ExprView::Field { name, .. } if name == "input_archive" => return Some(instruction),
                     schema::ExprView::Param(slot) => {
                         instruction = program.store.function_instruction_range(owner).unwrap().find_map(|candidate| match decoder.statement_view(candidate) {
                             Ok(schema::StmtView::Let { slot: declared, value, .. }) if declared == slot => Some(value.raw() as usize),
@@ -9047,7 +9048,7 @@ assert value.archive == "input"
             }
             None
         }).unwrap();
-        let archive = program.store.strings.iter().enumerate().find(|(index, _)| program.store.string(*index as u32 + 1).unwrap() == "archive").unwrap().0 as u32 + 1;
+        let archive = program.symbol_owner().intern("archive").symbol().raw();
         let mut wrong_field = program.clone();
         let words = wrong_field.store.data[field].range().bounds(wrong_field.store.extra.len()).unwrap();
         wrong_field.store.extra[words.start + 1] = archive;
@@ -9067,9 +9068,9 @@ print (label({node: node, other: other}))
         FullVerifier::verify(&program).unwrap();
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "label").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
-        let fields = program.store.function_instruction_range(owner).unwrap().filter(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "node", .. }))).collect::<Vec<_>>();
+        let fields = program.store.function_instruction_range(owner).unwrap().filter(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "node")).collect::<Vec<_>>();
         assert_eq!(fields.len(), 2);
-        let other = program.store.strings.iter().enumerate().find(|(index, _)| program.store.string(*index as u32 + 1).unwrap() == "other").unwrap().0 as u32 + 1;
+        let other = program.symbol_owner().intern("other").symbol().raw();
         let mut forged = program.clone();
         forged.store.in_place.take();
         let words = forged.store.data[fields[1]].range().bounds(forged.store.extra.len()).unwrap();
@@ -9123,13 +9124,13 @@ assert 1 != 2
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "record_guard").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let range = program.store.function_instruction_range(owner).unwrap();
-        let field = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "diagnostic", .. }))).unwrap();
-        let other = program.store.strings.iter().enumerate().find(|(index, _)| program.store.string(*index as u32 + 1).unwrap() == "other").unwrap().0 as u32 + 1;
+        let field = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "diagnostic")).unwrap();
+        let other = program.symbol_owner().intern("other").symbol().raw();
         let mut wrong_field = program.clone();
         wrong_field.store.in_place.take();
         let words = wrong_field.store.data[field].range().bounds(wrong_field.store.extra.len()).unwrap();
         wrong_field.store.extra[words.start + 1] = other;
-        assert!(matches!(decoder_for_function(&wrong_field.store, owner).unwrap().expression_view(field).unwrap(), schema::ExprView::Field { name: "other", .. }));
+        assert!(matches!(decoder_for_function(&wrong_field.store, owner).unwrap().expression_view(field).unwrap(), schema::ExprView::Field { name, .. } if name == "other"));
         assert!(FullVerifier::verify(&wrong_field).is_err());
         let read = program.store.scheme_body_facts[guarded_record_fact(&program, "record_guard", true)].instruction as usize;
         let mut wrong_root = program.clone();
@@ -9148,7 +9149,7 @@ assert 1 != 2
         assert!(FullVerifier::verify(&null_succeeds).is_err());
         let foreign_owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "typed_record_guard").unwrap();
         let foreign_decoder = decoder_for_function(&program.store, foreign_owner).unwrap();
-        let foreign = program.store.function_instruction_range(foreign_owner).unwrap().find(|&instruction| matches!(foreign_decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "diagnostic", .. }))).unwrap();
+        let foreign = program.store.function_instruction_range(foreign_owner).unwrap().find(|&instruction| matches!(foreign_decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "diagnostic")).unwrap();
         let mut escaped = program.clone();
         escaped.store.in_place.take();
         let words = escaped.store.data[condition].range().bounds(escaped.store.extra.len()).unwrap();
@@ -10454,7 +10455,7 @@ observe()?
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "guarded_name").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let base = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
-            Ok(schema::ExprView::Field { base, name: "name", .. }) => Some(base.raw() as usize),
+            Ok(schema::ExprView::Field { base, name, .. }) if name == "name" => Some(base.raw() as usize),
             _ => None,
         }).unwrap();
         let (carriers, _, _) = guarded_record_carriers(&program, owner, base);
@@ -10479,7 +10480,7 @@ observe()?
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "written_record_guard").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let bases = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| match decoder.expression_view(instruction) {
-            Ok(schema::ExprView::Field { base, name: "flush", .. }) => Some(base.raw() as usize),
+            Ok(schema::ExprView::Field { base, name, .. }) if name == "flush" => Some(base.raw() as usize),
             _ => None,
         }).collect::<Vec<_>>();
         assert_eq!(bases.len(), 2);
@@ -10511,7 +10512,7 @@ observe()?
             let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == name).unwrap();
             let decoder = decoder_for_function(&program.store, owner).unwrap();
             let bases = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| match decoder.expression_view(instruction) {
-                Ok(schema::ExprView::Field { base, name: "flush", .. }) => Some(base.raw() as usize),
+                Ok(schema::ExprView::Field { base, name, .. }) if name == "flush" => Some(base.raw() as usize),
                 _ => None,
             }).collect::<Vec<_>>();
             assert_eq!(bases.len(), 2);
@@ -10545,14 +10546,14 @@ observe()?
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "guarded_record_continuation").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let range = program.store.function_instruction_range(owner).unwrap();
-        let field = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "diagnostic", .. }))).unwrap();
+        let field = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "diagnostic")).unwrap();
         let schema::ExprView::Field { base, .. } = decoder.expression_view(field).unwrap() else { unreachable!() };
-        let other = program.store.strings.iter().enumerate().find(|(index, _)| program.store.string(*index as u32 + 1).unwrap() == "other").unwrap().0 as u32 + 1;
+        let other = program.symbol_owner().intern("other").symbol().raw();
         let mut wrong_field = program.clone();
         wrong_field.store.in_place.take();
         let words = wrong_field.store.data[field].range().bounds(wrong_field.store.extra.len()).unwrap();
         wrong_field.store.extra[words.start + 1] = other;
-        assert!(matches!(decoder_for_function(&wrong_field.store, owner).unwrap().expression_view(field).unwrap(), schema::ExprView::Field { name: "other", .. }));
+        assert!(matches!(decoder_for_function(&wrong_field.store, owner).unwrap().expression_view(field).unwrap(), schema::ExprView::Field { name, .. } if name == "other"));
         assert!(FullVerifier::verify(&wrong_field).is_err());
         let mut wrong_source = program.clone();
         wrong_source.store.in_place.take();
@@ -10580,7 +10581,7 @@ observe()?
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "handler_record_continuation").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let bases = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| match decoder.expression_view(instruction) {
-            Ok(schema::ExprView::Field { base, name: "flush", .. }) => Some(base.raw() as usize),
+            Ok(schema::ExprView::Field { base, name, .. }) if name == "flush" => Some(base.raw() as usize),
             _ => None,
         }).collect::<Vec<_>>();
         assert_eq!(bases.len(), 2);
@@ -10626,7 +10627,7 @@ observe()?
             let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == name).unwrap();
             let decoder = decoder_for_function(&program.store, owner).unwrap();
             let bases = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| match decoder.expression_view(instruction) {
-                Ok(schema::ExprView::Field { base, name: "flush", .. }) => Some(base.raw() as usize),
+                Ok(schema::ExprView::Field { base, name, .. }) if name == "flush" => Some(base.raw() as usize),
                 _ => None,
             }).collect::<Vec<_>>();
             assert_eq!(bases.len(), 2);
@@ -10751,7 +10752,8 @@ pure nested(rows: List[Entry]) -> Bool {
         assert!(!head_splice && !middle_splice && tail_splice);
         let head = head.raw() as usize;
         assert_eq!(program.store.tags[head], FullTag::ExprPath);
-        let schema::ExprView::Field { base, name: "outputs", .. } = decoder.expression_view(tail.raw() as usize).unwrap() else { panic!("splice reads the actual comprehension field") };
+        let schema::ExprView::Field { base, name, .. } = decoder.expression_view(tail.raw() as usize).unwrap() else { panic!("splice reads the actual comprehension field") };
+        assert_eq!(name, "outputs");
         let base = base.raw() as usize;
         let schema::ExprView::Param(slot) = decoder.expression_view(base).unwrap() else { panic!("the field belongs to the comprehension target") };
         assert_ne!(slot, 0);

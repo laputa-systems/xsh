@@ -1015,12 +1015,11 @@ impl<'a> BodyCompiler<'a> {
         self.slot_map.iter().rev().find(|(s, _, _)| *s == raw_slot).map(|&(_, local, kind)| (local, kind))
     }
 
-    fn record_field_local(&mut self, slot: usize, field_name: &str) -> Option<u8> {
+    fn record_field_local(&mut self, slot: usize, field: Name) -> Option<u8> {
         let param_index = self.record_param_for_slot(slot)?;
         if self.param_layouts.get(param_index).copied() != Some(ScalarParamLayout::Record) {
             return None;
         }
-        let field = Name::intern(field_name);
         if let Some(types) = self.scheme_param_types {
             let Type::Record(fields) = types.get(param_index)? else { return None; };
             if fields.get(&field) != Some(&Type::Int) {

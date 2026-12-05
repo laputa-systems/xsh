@@ -306,9 +306,9 @@ impl<'a> ValueView<'a> {
 
     fn field(self, name: Name) -> Option<Self> {
         match self {
-            Self::Runtime(Value::Record(fields) | Value::Module(fields)) => name.with_str(|name| fields.get(name).map(Self::Runtime)),
+            Self::Runtime(Value::Record(fields) | Value::Module(fields)) => fields.get_name(name).map(Self::Runtime),
             Self::Lowered(LoweredValue::Record(fields) | LoweredValue::Module(fields)) => name.with_str(|name| fields.get::<str>(name).map(Self::Lowered)),
-            Self::Lowered(LoweredValue::RecordVec(fields)) => fields.iter().find(|(key, _)| *key == name).map(|(_, value)| Self::Lowered(value)),
+            Self::Lowered(LoweredValue::RecordVec(fields)) => super::lowered_record_vec_get(fields, name).map(Self::Lowered),
             Self::Runtime(Value::FsEntry(entry)) | Self::Lowered(LoweredValue::FsEntry(entry)) => name.with_str(|name| Self::entry_field(entry, name)),
             Self::Lowered(LoweredValue::Stats { blanks, code, comments }) => name.with_str(|name| match name {
                 "blanks" => Some(Self::Int(*blanks)),

@@ -1,9 +1,9 @@
 use super::{
     Arc, BTreeMap, BinaryOp, ControlFlow, Evaluator, FullExecution,
     FullStageTag, FullTag, LoweredProjectedReduceState, LoweredReduceProjection, LoweredValue,
-    MapKey, ParMapItemOutcome, ReduceByOp, RuntimeError, Span, StmtFlow, TraceKind, Traceback,
+    MapKey, Name, ParMapItemOutcome, ReduceByOp, RuntimeError, Span, StmtFlow, TraceKind, Traceback,
     ExprView, indexed_error, indexed_value,
-    lowered_error_message, lowered_inline_stats_field_value, lowered_record_vec_get,
+    lowered_error_message, lowered_inline_stats_field_value,
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
     lowered_stats_field_value, lowered_str_value, lowered_value_from_runtime_any,
 };
@@ -74,7 +74,7 @@ pub(super) fn par_map_item_failed(
 #[derive(Debug)]
 pub(super) enum IndexedItemPredicate {
     StringCompare {
-        field: Arc<str>,
+        field: Name,
         field_span: Span,
         op: BinaryOp,
         value: Arc<str>,
@@ -638,7 +638,7 @@ impl Evaluator {
         reduce_body: u32,
         reduce_value: u32,
         op: ReduceByOp,
-        projection: &mut Option<LoweredProjectedReduceState<'_>>,
+        projection: &mut Option<LoweredProjectedReduceState>,
         slots: &mut [LoweredValue],
         groups: &mut BTreeMap<String, LoweredValue>,
         span: Span,
@@ -1041,22 +1041,22 @@ impl Evaluator {
         }
     }
 
-    pub(super) fn indexed_field_projection<'execution>(
-        execution: &'execution FullExecution<'_>,
+    pub(super) fn indexed_field_projection(
+        execution: &FullExecution<'_>,
         instruction: u32,
         item_slot: usize,
         span: Span,
-    ) -> Result<Option<&'execution str>, RuntimeError> {
+    ) -> Result<Option<Name>, RuntimeError> {
         Ok(Self::indexed_field_projection_with_span(execution, instruction, item_slot, span)?
             .map(|(name, _)| name))
     }
 
-    pub(super) fn indexed_field_projection_with_span<'execution>(
-        execution: &'execution FullExecution<'_>,
+    pub(super) fn indexed_field_projection_with_span(
+        execution: &FullExecution<'_>,
         instruction: u32,
         item_slot: usize,
         span: Span,
-    ) -> Result<Option<(&'execution str, Span)>, RuntimeError> {
+    ) -> Result<Option<(Name, Span)>, RuntimeError> {
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         if tag != FullTag::ExprField {
             return Ok(None);
@@ -1122,7 +1122,7 @@ impl Evaluator {
         instruction: u32,
         item_slot: usize,
         span: Span,
-    ) -> Result<Option<(&'execution str, Span, BinaryOp, &'execution str)>, RuntimeError> {
+    ) -> Result<Option<(Name, Span, BinaryOp, &'execution str)>, RuntimeError> {
         let Some((op @ (BinaryOp::Eq | BinaryOp::Ne), left, right)) =
             Self::indexed_binary_parts(execution, instruction, span)?
         else {
@@ -1181,7 +1181,7 @@ impl Evaluator {
                     return Ok(None);
                 };
                 Ok(Some(IndexedItemPredicate::StringCompare {
-                    field: Arc::from(field),
+                    field,
                     field_span,
                     op,
                     value: Arc::from(value),
@@ -1204,9 +1204,9 @@ impl Evaluator {
                 value,
             } => {
                 let field_value = self
-                    .indexed_borrowed_field_value(item, field, *field_span)?
+                    .indexed_borrowed_field_value(item, *field, *field_span)?
                     .ok_or_else(|| {
-                        RuntimeError::new("missing-field", field.as_ref()).with_span(*field_span)
+                        RuntimeError::new("missing-field", field.to_string()).with_span(*field_span)
                     })?;
                 let equal = lowered_str_value(&field_value).is_some_and(|text| text == value.as_ref());
                 Ok(if *op == BinaryOp::Eq { equal } else { !equal })
@@ -1260,31 +1260,24 @@ impl Evaluator {
                     return Ok(None);
                 };
                 match base {
-                    LoweredValue::Record(record) | LoweredValue::Module(record) => {
-                        record.get(name).map(Some).ok_or_else(|| {
-                            RuntimeError::new("missing-field", name).with_span(field_span)
+                    LoweredValue::Record(_) | LoweredValue::Module(_) | LoweredValue::RecordVec(_) => {
+                        super::lowered_record_field(base, name).map(Some).ok_or_else(|| {
+                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         })
-                    }
-                    LoweredValue::RecordVec(record) => {
-                        lowered_record_vec_get(record.as_slice(), name)
-                            .map(Some)
-                            .ok_or_else(|| {
-                                RuntimeError::new("missing-field", name).with_span(field_span)
-                            })
                     }
                     LoweredValue::Stats {
                         blanks,
                         code,
                         comments,
-                    } => lowered_inline_stats_field_value(*blanks, *code, *comments, name)
+                    } => lowered_inline_stats_field_value(*blanks, *code, *comments, name.as_str().as_str())
                         .map(|_| None)
                         .ok_or_else(|| {
-                            RuntimeError::new("missing-field", name).with_span(field_span)
+                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         }),
-                    LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, name)
+                    LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, name.as_str().as_str())
                         .map(|_| None)
                         .ok_or_else(|| {
-                            RuntimeError::new("missing-field", name).with_span(field_span)
+                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         }),
                     _ => Ok(None),
                 }
@@ -1310,14 +1303,14 @@ impl Evaluator {
         Ok(Some(entries))
     }
 
-    pub(super) fn indexed_reduce_projection<'execution>(
-        execution: &'execution FullExecution<'_>,
+    pub(super) fn indexed_reduce_projection(
+        execution: &FullExecution<'_>,
         item_slot: usize,
         body: u32,
         value: u32,
         op: ReduceByOp,
         span: Span,
-    ) -> Result<Option<LoweredReduceProjection<'execution>>, RuntimeError> {
+    ) -> Result<Option<LoweredReduceProjection>, RuntimeError> {
         if op != ReduceByOp::Sum {
             return Ok(None);
         }

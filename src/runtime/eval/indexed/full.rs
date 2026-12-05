@@ -8787,14 +8787,11 @@ impl<'a> FullDecoder<'a> {
         let mut current = instruction;
         for _ in 0..self.store.tags.len() {
             if self.store.tags.get(current) == Some(&FullTag::ExprField) {
-                let words = self
-                    .store
-                    .payload(self.store.data[current].range())?;
-                let [base, name, ..] = words else {
-                    return Err(IrVerifyError::new("typed callee field payload is truncated"));
+                let schema::ExprView::Field { base, name, .. } = self.expression_view(current)? else {
+                    return Err(IrVerifyError::new("typed callee field has an invalid instruction"));
                 };
-                fields.push(Name::intern(self.store.string(*name)?));
-                current = *base as usize;
+                fields.push(name);
+                current = base.raw() as usize;
                 continue;
             }
             let leaf_tag = *self
@@ -11625,7 +11622,7 @@ impl<'a> FullDecoder<'a> {
                     .derive_checked_expression_type(base.raw() as usize)?
                     .map(Type::into_unvalidated);
                 let actual = match receiver {
-                    Some(Type::Module(module)) => match module.exports.get(&Name::intern(name)) {
+                    Some(Type::Module(module)) => match module.exports.get(&name) {
                         Some(ModuleExportType::Callable { kind, sig, optional: false }) => {
                             Some(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() })
                         }
@@ -12730,7 +12727,7 @@ impl<'a> FullDecoder<'a> {
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
             return Ok(*kind == callable.kind
-                && module.exports.get(&Name::intern(name)).and_then(ModuleExportType::static_callable_value_type).as_ref() == Some(checked));
+                && module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type).as_ref() == Some(checked));
         }
         let (Type::Function(kind), Type::SchemeCallable(id)) = (registered, checked) else { return Ok(false); };
         let Some(prefix) = &self.producer_prefix else { return Ok(false); };
@@ -14538,7 +14535,7 @@ impl<'a> FullDecoder<'a> {
             }
         };
         let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
-        let Some(ModuleExportType::GenericCallable { kind, optional: false }) = module.get(&Name::intern(name)) else { return Ok(false); };
+        let Some(ModuleExportType::GenericCallable { kind, optional: false }) = module.get(&name) else { return Ok(false); };
         if !module.exact { return Ok(false); }
         let relationship = self.store.semantic.scheme_callable_index(*id)?;
         let relationship = self.store.scheme_callable_values.get(relationship as usize).ok_or_else(|| IrVerifyError::new("callable projection writer relationship is invalid"))?;
@@ -14832,7 +14829,7 @@ impl<'a> FullDecoder<'a> {
                 }
                 schema::ExprView::Field { base, name, .. } if fields.len() < 128 => {
                     charge(1)?;
-                    fields.push(Name::intern(name));
+                    fields.push(name);
                     instruction = base.raw() as usize;
                 }
                 schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. } if check.schema.is_none() => {
@@ -16296,7 +16293,7 @@ impl<'a> FullDecoder<'a> {
             schema::StmtView::AssignField { field, .. }
             | schema::StmtView::AssignFieldInt { field, .. } => {
         charge(1)?;
-                Ok(target.1.first().is_none_or(|expected| *expected == Name::intern(field)))
+                Ok(target.1.first().is_none_or(|expected| *expected == field))
             }
             schema::StmtView::AssignPath { mut path, .. } => {
                 let mut depth = 0;
@@ -16729,12 +16726,10 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn derive_checked_field_type(&self, instruction: usize) -> Result<Type, IrVerifyError> {
-        let payload = self.store.payload(self.store.data[instruction].range())?;
-        let [base, name, ..] = payload else {
-            return Err(IrVerifyError::new("checked field payload is truncated"));
+        let schema::ExprView::Field { base, name: field, .. } = self.expression_view(instruction)? else {
+            return Err(IrVerifyError::new("checked field has an invalid instruction"));
         };
-        let base = *base as usize;
-        let field = Name::intern(self.store.string(*name)?);
+        let base = base.raw() as usize;
         let receiver = self
             .derive_checked_expression_type(base)?
             .ok_or_else(|| IrVerifyError::new("checked field receiver has no source type"))?;
@@ -17545,7 +17540,7 @@ impl<'a> FullDecoder<'a> {
                     value,
                     ..
                 } => {
-                    let path = [CallableAssignmentPathStep::Field(Name::intern(field))];
+                    let path = [CallableAssignmentPathStep::Field(field)];
                     self.verify_callable_assignment_value(
                         slot,
                         &path,
@@ -17553,7 +17548,7 @@ impl<'a> FullDecoder<'a> {
                     )?;
                 }
                 schema::StmtView::AssignFieldInt { slot, field, .. } => {
-                    let path = [CallableAssignmentPathStep::Field(Name::intern(field))];
+                    let path = [CallableAssignmentPathStep::Field(field)];
                     if self
                         .callable_assignment_target_type(slot, &path)?
                         .is_some_and(|ty| ty.contains_typed_callable())
@@ -25524,7 +25519,7 @@ assert read(Err("absent"), "replacement") == 0
             assert_eq!(name, "size");
             let payload = program.store.data[field].range().bounds(program.store.extra.len()).unwrap();
             let mut wrong_field = (*program).clone();
-            wrong_field.store.extra[payload.start + 1] = scheme_fixture_string(&program, "wrong");
+            wrong_field.store.extra[payload.start + 1] = program.symbol_owner().intern("wrong").symbol().raw();
             let error = FullVerifier::verify(&wrong_field).unwrap_err();
             assert_eq!(error.message, "generic call argument does not match its checked parameter slot");
             assert!(matches!(decoder.expression_view(base.raw() as usize).unwrap(), schema::ExprView::Param(slot) if slot >= 2));
@@ -25811,11 +25806,11 @@ assert checked_between("`x`", 1, "`x`".byte_len() - 1) == "x"
             let owner = scheme_fixture_root_function(&program, "inline");
             let decoder = function_view_decoder(&program.store, owner);
             let field = function_instruction_indices(&program, "inline", FullTag::ExprField).into_iter().find(|&instruction| {
-                matches!(decoder.expression_view(instruction).unwrap(), schema::ExprView::Field { name: "start", .. })
+                matches!(decoder.expression_view(instruction).unwrap(), schema::ExprView::Field { name, .. } if name == "start")
             }).unwrap();
             let words = program.store.data[field].range().bounds(program.store.extra.len()).unwrap();
             let mut wrong_field = (*program).clone();
-            wrong_field.store.extra[words.start + 1] = scheme_fixture_string(&program, "text");
+            wrong_field.store.extra[words.start + 1] = program.symbol_owner().intern("text").symbol().raw();
             let error = FullVerifier::verify(&wrong_field).unwrap_err();
             assert_eq!(error.message, "generic call argument does not match its checked parameter slot");
             let owner = scheme_fixture_root_function(&program, "trimmed");
@@ -28808,7 +28803,7 @@ assert whole_label == "whole"
             let writer = scheme_fixture_root_function(&program, "replace_operation");
             let decoder = function_view_decoder(&program.store, writer);
             let assignment = program.store.function_instruction_range(writer).unwrap().find(|&instruction| {
-                matches!(decoder.statement_view(instruction), Ok(schema::StmtView::AssignField { field: "operation", .. }))
+                matches!(decoder.statement_view(instruction), Ok(schema::StmtView::AssignField { field, .. }) if field == "operation")
             }).unwrap();
             let schema::StmtView::AssignField { value, .. } = decoder.statement_view(assignment).unwrap() else { unreachable!() };
             assert_eq!(program.store.tags[value.raw() as usize], FullTag::ExprFunctionRef);
@@ -31596,7 +31591,7 @@ assert genuine_tail_runs == 0
             .bounds(wrong_field.store.extra.len())
             .unwrap();
         wrong_field.store.extra[field_payload_range.start + 1] =
-            scheme_fixture_string(&program, "ignored");
+            program.symbol_owner().intern("ignored").symbol().raw();
         assert!(FullVerifier::verify(&wrong_field).is_err());
 
         let mut wrong_base = program.clone();
@@ -48082,7 +48077,7 @@ assert by_index(true) == true
             assert_eq!(failure.message, "checked try producer is missing its operand type");
             let field = (0..executable.store.driver_steps.len()).find_map(|step| {
                 let decoder = verify_schemes::decoder_for_driver_step(&executable.store, step).unwrap();
-                decoder.instruction_range.clone().find(|&instruction| matches!(decoder.expression_view(instruction).unwrap(), schema::ExprView::Field { name: "identity", .. })
+                decoder.instruction_range.clone().find(|&instruction| matches!(decoder.expression_view(instruction).unwrap(), schema::ExprView::Field { name, .. } if name == "identity")
                     && executable.store.checked_expr_types.iter().any(|fact| fact.instruction as usize == instruction && fact.is_contract()
                         && matches!(executable.store.semantic.to_type(fact.type_id).unwrap(), Type::SchemeCallable(_))))
             }).unwrap();
@@ -48090,8 +48085,8 @@ assert by_index(true) == true
             assert_eq!(executable.store.semantic.to_type(field_fact.type_id).unwrap(), *success);
             let mut wrong_field = (*executable).clone();
             let payload = wrong_field.store.data[field].range().bounds(wrong_field.store.extra.len()).unwrap();
-            let other = executable.store.functions[other.index()].name;
-            assert_eq!(wrong_field.store.string(wrong_field.store.extra[payload.start + 1]).unwrap(), "identity");
+            let other = executable.symbol_owner().intern(executable.store.string(executable.store.functions[other.index()].name).unwrap()).symbol().raw();
+            assert_eq!(Name::from_symbol(Symbol::from_raw(wrong_field.store.extra[payload.start + 1])), "identity");
             wrong_field.store.extra[payload.start + 1] = other;
             let failure = FullVerifier::verify(&wrong_field).unwrap_err();
             assert!(failure.message.contains("checked field fact disagrees"), "{failure:?}");
@@ -51793,17 +51788,11 @@ pure apply_field(holder: Holder, other: OtherHolder, holder_again: Holder, n: In
 
         let mut wrong_field = program.clone();
         let field = field_callee(&wrong_field);
-        assert_eq!(wrong_field.store.string(payload(&wrong_field, field)[1]).unwrap(), "scale");
-        let count_name = u32::try_from(wrong_field.store.strings.len() + 1).unwrap();
-        let start = u32::try_from(wrong_field.store.string_bytes.len()).unwrap();
-        wrong_field.store.string_bytes.extend_from_slice(b"count");
-        wrong_field
-            .store
-            .strings
-            .push(IrRange::new(start, 5));
+        assert_eq!(Name::from_symbol(Symbol::from_raw(payload(&wrong_field, field)[1])), "scale");
+        let count_name = program.symbol_owner().intern("count").symbol().raw();
         wrong_field.store.extra[wrong_field.store.data[field].range().start as usize + 1] =
             count_name;
-        assert_eq!(wrong_field.store.string(payload(&wrong_field, field)[1]).unwrap(), "count");
+        assert_eq!(Name::from_symbol(Symbol::from_raw(payload(&wrong_field, field)[1])), "count");
         reject(&wrong_field);
 
         let mut wrong_receiver = program.clone();
@@ -52017,7 +52006,7 @@ pure apply_nested_write(container: Outer, n: Int) -> Int {
         let callee = callee.raw() as usize;
         let schema::ExprView::Field { base: holder_read, .. } = decoder.expression_view(callee).unwrap() else { unreachable!() };
         let schema::ExprView::Field { base: inner_read, .. } = decoder.expression_view(holder_read.raw() as usize).unwrap() else { unreachable!() };
-        assert!(matches!(decoder.expression_view(inner_read.raw() as usize).unwrap(), schema::ExprView::Field { name: "inner", .. }),
+        assert!(matches!(decoder.expression_view(inner_read.raw() as usize).unwrap(), schema::ExprView::Field { name, .. } if name == "inner"),
             "the body retains the stored intermediate field read");
         let Some(Type::Optional(inner)) = decoder.derive_checked_expression_type(inner_read.raw() as usize).unwrap() else { unreachable!() };
         let Type::Record(inner_fields) = inner.as_ref() else { unreachable!() };
@@ -52194,7 +52183,7 @@ pure select(container: Container, fallback: Holder) -> Holder {
         let owner = scheme_fixture_root_function(&program, "select");
         let decoder = function_view_decoder(&program.store, owner);
         let schema::StmtView::Let { value, .. } = decoder.statement_view(transfer).unwrap() else { panic!("the first statement binds the narrowed record") };
-        assert!(matches!(decoder.expression_view(value.raw() as usize).unwrap(), schema::ExprView::Field { name: "holder", .. }));
+        assert!(matches!(decoder.expression_view(value.raw() as usize).unwrap(), schema::ExprView::Field { name, .. } if name == "holder"));
         assert_eq!(program.store.tags[write], FullTag::StmtAssignField);
         let mut reordered = program.clone();
         reordered.store.in_place.take();
@@ -53230,9 +53219,10 @@ pure apply_outer_guard_loop(holder: Holder?, n: Int, repeat: Bool) -> Int {
                 let owner = scheme_fixture_root_function(&program, "scan");
                 let file_field = function_instruction_indices(&program, "scan", FullTag::ExprField)
                     .into_iter()
-                    .map(|instruction| program.store.payload(program.store.data[instruction].range()).unwrap()[1])
-                    .find(|&name| program.store.string(name).unwrap() == "file")
+                    .map(|instruction| Name::from_symbol(Symbol::from_raw(program.store.payload(program.store.data[instruction].range()).unwrap()[1])))
+                    .find(|name| *name == "file")
                     .expect("the loop body reads the guarded field");
+                let file_field = file_field.symbol().raw();
                 let writes = function_instruction_indices(&program, "scan", FullTag::StmtAssignField);
                 assert_eq!(writes.len(), 2, "{name}: one write inside the loop and one after it");
                 for (position, write) in writes.into_iter().enumerate() {
@@ -53240,7 +53230,7 @@ pure apply_outer_guard_loop(holder: Holder?, n: Int, repeat: Bool) -> Int {
                     let words = forged.store.data[write].range().bounds(forged.store.extra.len()).unwrap();
                     forged.store.extra[words.start + 1] = file_field;
                     let decoder = function_view_decoder(&forged.store, owner);
-                    assert!(matches!(decoder.statement_view(write).unwrap(), schema::StmtView::AssignField { field: "file", .. }));
+                    assert!(matches!(decoder.statement_view(write).unwrap(), schema::StmtView::AssignField { field, .. } if field == "file"));
                     let verdict = FullVerifier::verify(&forged);
                     if position == 0 {
                         let error = verdict.expect_err("a write to the guarded field inside the loop ends the guard");
@@ -53257,7 +53247,7 @@ pure apply_outer_guard_loop(holder: Holder?, n: Int, repeat: Bool) -> Int {
         function_instruction_indices(program, function, FullTag::ExprField)
             .into_iter()
             .map(|instruction| program.store.payload(program.store.data[instruction].range()).unwrap()[1])
-            .find(|&name| program.store.string(name).unwrap() == field)
+            .find(|&name| Name::from_symbol(Symbol::from_raw(name)) == field)
             .unwrap_or_else(|| panic!("{function} reads field {field}"))
     }
 
@@ -53936,7 +53926,7 @@ pure apply_spread_result(n: Int) -> Int {
             })
             .expect("record-return field typed call exists");
         assert_eq!(
-            program.store.string(payload(&program, field_callee)[1]).unwrap(),
+            Name::from_symbol(Symbol::from_raw(payload(&program, field_callee)[1])),
             "callback"
         );
         let reject = |program: &FullProgram| {
@@ -53954,10 +53944,7 @@ pure apply_spread_result(n: Int) -> Int {
         };
 
         let mut wrong_field = program.clone();
-        let count_name = u32::try_from(wrong_field.store.strings.len() + 1).unwrap();
-        let start = u32::try_from(wrong_field.store.string_bytes.len()).unwrap();
-        wrong_field.store.string_bytes.extend_from_slice(b"count");
-        wrong_field.store.strings.push(IrRange::new(start, 5));
+        let count_name = program.symbol_owner().intern("count").symbol().raw();
         wrong_field.store.extra[wrong_field.store.data[field_callee].range().start as usize + 1] =
             count_name;
         reject(&wrong_field);
@@ -59860,7 +59847,8 @@ assert identity(produce_tasks(["one", "two"]).deps) == ["one", "two"]
             let decoder = super::function_view_decoder(&program.store, owner);
             let comprehension = range.clone().find(|&instruction| program.store.tags[instruction] == super::FullTag::ExprListComp).unwrap();
             let super::schema::ExprView::ListComp { value, mut qualifiers, .. } = decoder.expression_view(comprehension).unwrap() else { unreachable!() };
-            let super::schema::ExprView::Field { base, name: "name", .. } = decoder.expression_view(value.raw() as usize).unwrap() else { unreachable!() };
+            let super::schema::ExprView::Field { base, name, .. } = decoder.expression_view(value.raw() as usize).unwrap() else { unreachable!() };
+            assert_eq!(name, "name");
             let super::decode::CompQualifierView::For { target: super::decode::CompTargetView::Slot(bound), .. } = qualifiers.next().unwrap().unwrap() else { unreachable!() };
             let header = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(super::schema::ExprView::Param(0)))).unwrap();
             let appends = range.clone().filter_map(|instruction| match decoder.statement_view(instruction) {

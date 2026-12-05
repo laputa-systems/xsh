@@ -30,6 +30,12 @@ pub struct RecordShapeData {
     symbols: Option<SymbolOwner>,
 }
 
+impl RecordShapeData {
+    fn field_index(&self, key: Name) -> Option<usize> {
+        self.names.iter().position(|field| *field == key)
+    }
+}
+
 #[derive(Default)]
 struct RuntimeRecordShapes {
     preloaded: FxHashMap<Box<[Name]>, Arc<RecordShapeData>>,
@@ -134,6 +140,7 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
     }
     let symbols =
         SymbolOwner::current().expect("dynamic record shape requires an active symbol owner");
+    symbols.retain_names(&fields);
     let shape = make_record_shape(fields.clone(), Some(symbols));
     if shapes.dynamic.len() < MAX_DYNAMIC_RECORD_SHAPES {
         shapes.dynamic.insert(fields, Arc::downgrade(&shape));
@@ -183,10 +190,16 @@ impl RecordMap {
 
 impl PartialEq for RecordMap {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len()
-            && self
-                .iter()
-                .all(|(key, value)| other.get(key).is_some_and(|other| other == value))
+        if self.len() != other.len() {
+            return false;
+        }
+        if let (Self::Shaped { shape, values, .. }, Self::Shaped { .. }) = (self, other) {
+            return shape.names.iter().zip(values.iter()).all(|(&key, value)| {
+                other.get_name(key).is_some_and(|other| other == value)
+            });
+        }
+        self.iter()
+            .all(|(key, value)| other.get(key).is_some_and(|other| other == value))
     }
 }
 
@@ -378,10 +391,8 @@ impl RecordMap {
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
             Self::Dynamic(fields) => fields.get(key),
-            Self::Shaped { shape, values, .. } => shape
-                .texts
-                .iter()
-                .position(|field| field.as_str() == key)
+            Self::Shaped { shape, values, .. } => Name::with_lookup(key, |name| shape.field_index(name))
+                .flatten()
                 .map(|index| &values[index]),
         }
     }
@@ -392,10 +403,7 @@ impl RecordMap {
                 let key_text = key.as_str();
                 fields.get::<str>(key_text.as_str())
             }
-            Self::Shaped { shape, values, .. } => shape
-                .names
-                .iter()
-                .position(|field| *field == key)
+            Self::Shaped { shape, values, .. } => shape.field_index(key)
                 .map(|index| &values[index]),
         }
     }
@@ -403,20 +411,15 @@ impl RecordMap {
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         match self {
             Self::Dynamic(fields) => fields.get_mut(key),
-            Self::Shaped { shape, values, .. } => shape
-                .texts
-                .iter()
-                .position(|field| field.as_str() == key)
+            Self::Shaped { shape, values, .. } => Name::with_lookup(key, |name| shape.field_index(name))
+                .flatten()
                 .map(|index| &mut Arc::make_mut(values)[index]),
         }
     }
 
     pub fn insert(&mut self, key: Arc<str>, value: Value) -> Option<Value> {
         if let Self::Shaped { shape, values, .. } = self
-            && let Some(index) = shape
-                .texts
-                .iter()
-                .position(|field| field.as_str() == key.as_ref())
+            && let Some(index) = Name::with_lookup(&key, |name| shape.field_index(name)).flatten()
         {
             return Some(std::mem::replace(&mut Arc::make_mut(values)[index], value));
         }
@@ -2385,6 +2388,23 @@ mod tests {
         let record = RecordMap::shaped(&shape, (0..8).map(Value::Int).collect());
 
         assert_eq!(record.get_name(name), Some(&Value::Int(7)));
+    }
+
+    #[test]
+    fn shaped_records_retain_fields_owned_by_the_producer() {
+        let producer = SymbolOwner::new();
+        let field = producer.intern("record_field_owned_only_by_producer_63");
+        let consumer = SymbolOwner::new();
+        let record = consumer.with_current(|| {
+            RecordMap::from_name_values(vec![(field, Value::Int(63))])
+        });
+        drop(producer);
+
+        assert_eq!(field.as_str(), "record_field_owned_only_by_producer_63");
+        let reader = SymbolOwner::new();
+        let name = reader.intern("record_field_owned_only_by_producer_63");
+        assert_eq!(name, field);
+        assert_eq!(record.get_name(name), Some(&Value::Int(63)));
     }
 
     #[test]

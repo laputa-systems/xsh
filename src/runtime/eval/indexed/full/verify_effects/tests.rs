@@ -2403,7 +2403,7 @@ assert apply_trailing(plugin) == 7
         let error = FullVerifier::verify(&without_effect(&program, owner, Effect::Env)).unwrap_err();
         assert!(error.message.contains("requires effect env"), "{error:?}");
         let observe = program.store.function_instruction_range(owner).unwrap().find(|&instruction| {
-            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "observe", .. }))
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "observe")
         }).unwrap();
         let pure_owner = function(&program, "apply_pure");
         let pure_decoder = function_view_decoder(&program.store, pure_owner);
@@ -3432,10 +3432,10 @@ assert read({selected: "kept", wrong: true}, [1]) == "kept"
     let (gate, input, checked) = range.clone().find_map(|instruction| {
         let Ok(schema::ExprView::CheckedValue { check: ValueCheckView::Ground(check), value, .. }) = decoder.expression_view(instruction) else { return None };
         if check.schema.is_none() && program.store.semantic.to_type(check.ty.id).unwrap() == Type::Str
-            && matches!(decoder.expression_view(value.raw() as usize), Ok(schema::ExprView::Field { name: "selected", .. }))
+            && matches!(decoder.expression_view(value.raw() as usize), Ok(schema::ExprView::Field { name, .. }) if name == "selected")
         { Some((instruction, value.raw() as usize, check.ty.id)) } else { None }
     }).unwrap();
-    let wrong = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "wrong", .. }))).unwrap();
+    let wrong = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "wrong")).unwrap();
     let discard = range.clone().find(|&instruction| matches!(decoder.statement_view(instruction), Ok(schema::StmtView::LetRecord { source, target: super::super::decode::CompTargetView::Discard, .. }) if source.raw() as usize == wrong)).unwrap();
     let mut wrong_payload = program.clone();
     let gate_value = program.store.data[gate].range().start as usize;
@@ -3456,7 +3456,7 @@ assert read({selected: "kept", wrong: true}, [1]) == "kept"
     let error = FullVerifier::verify(&weakened).unwrap_err();
     assert!(error.message.contains("contract"), "{error:?}");
     let condition = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Binary { op: BinaryOp::Ne, left, right, .. })
-        if matches!(decoder.expression_view(left.raw() as usize), Ok(schema::ExprView::Field { name: "selected", .. }))
+        if matches!(decoder.expression_view(left.raw() as usize), Ok(schema::ExprView::Field { name, .. }) if name == "selected")
             && matches!(decoder.expression_view(right.raw() as usize), Ok(schema::ExprView::Null)))).unwrap();
     let mut null_input = program.clone();
     let operation = program.store.extra[program.store.data[condition].range().start as usize] as usize;
