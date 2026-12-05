@@ -1534,19 +1534,25 @@ complete previous list until that commit. With exclusive access to the
 binding map, the writer can release the frame's share and append directly to
 the stored list. An alias or snapshot keeps its original contents through
 copy-on-write. The prefix already belongs to the binding's scope. Only the
-suffix needs a resource transfer. If the binding or suffix holds a callback
-that requires a separate lease in the frame and the store, publication builds
-the two representations. Contexts, hooks, tracing and concurrent worker
-restrictions retain their ordinary assignment checks.
+suffix needs a resource transfer. When callbacks require an external lease in
+the frame and an internal namespace edge in the store, the two lists each
+receive their own suffix. Only incoming callbacks add namespace edges.
+Contexts, hooks, tracing and concurrent worker restrictions retain their
+ordinary assignment checks.
 
 Each binding carries a write revision so refresh detects a replacement even
 when the old and new values compare equal in XSH. The root frame caches the
 store index and write revision for each bound slot. A store key change
 invalidates cached indices. Writes through scope notify the root to check its
-bindings before resuming. Root assignments update the slot and store together.
+bindings before resuming. Refresh consumes the pending scope revision even
+when a binding cannot be loaded. Other slots still refresh and cleanup runs.
+A persistent failure for the same slot is reported once. A later successful
+refresh clears its failure state. Root assignments update slot and store together.
 
-Publication converts compact statistics records and slice views to ordinary
-records and owned scalars, including inside containers. A record crossing
+Publication converts compact statistics records in place, including those
+nested inside containers. Byte and string slices keep their backing storage
+and offsets when the range fits the lowered view. Larger offsets use the
+ordinary owned value. Converting one field preserves its siblings. A record crossing
 between executable programs owns its dynamic field spellings so releasing the
 source module cannot rename a field in a retained value.
 
