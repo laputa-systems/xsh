@@ -6021,6 +6021,15 @@ Contracts worth knowing without consulting the reference:
   the prior destination intact. `fs.root_install_file_sha256` takes the same
   arguments and returns the `Digest` of the bytes it copied, so the installed
   bytes can be checked against an expected digest without a second read.
+  `FsRoot.mkdir(path, mode:, parents:)` creates directories the way
+  `Path.mkdir` does. Without `mode` each new directory is created as `0o777`
+  narrowed by the process umask (`fs.umask()`), so under umask `022` it is
+  `0o755`, and no `chmod` follows. With `mode` each directory the call
+  creates is set to exactly that mode, as `chmod` would, whatever the umask;
+  this differs from `Path.mkdir`, which has no `mode` here and leaves
+  intermediate directories to the umask. Directories that already exist keep
+  their bits. The directories `parents: true` creates for `FsRoot.symlink` and
+  `fs.root_install_file` follow the no-`mode` rule.
   `FsRoot.tempdir(prefix: Str = default)` creates a private (mode 0700) uniquely
   named directory beneath the root and returns an owned `FsRoot` that removes it
   and its contents on close through the descriptor of the parent, so the parent

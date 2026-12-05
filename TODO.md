@@ -59,14 +59,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Make `Path.exists` follow symlinks like `test -e`, or keep entry semantics and rename or document it explicitly with a `follow_symlinks:` parameter. Either way, state the choice in the reference and add a dangling-symlink test.
 - **Effort:** S
 
-### XSH-230 · P1 · FsRoot.mkdir ignores the umask and creates world-writable directories by default
-
-- **Area:** Standard library, filesystem, security
-- **Where:** `FsRoot.mkdir` (`RuntimeOp::FsRootMkdir` in `src/runtime/eval/lowered_run.rs`, `rooted_mkdir` and `rooted_create_dir_all` in `src/modules/fs.rs`)
-- **Problem:** When no `mode:` is given, the call defaults to `0o777` and `rooted_mkdir` then calls `rooted_set_mode` with that exact mode, so the process umask never applies. Under umask 022, `fs.open_root(dir)?.mkdir(Path("x").require(RelPath)?)?` creates `drwxrwxrwx`, while `Path("x").mkdir()` creates `drwxr-xr-x`. Reproduced with the `e1b2e08b6` release build on macOS arm64. Found through usr sync's links task (2026-12-05), which created `~/.claude`, `~/.codex` and `~/.config` world-writable in a test home. usr now passes the umask-narrowed mode explicitly.
-- **Recommendation:** When `mode:` is omitted, create with `0o777` narrowed by the umask and skip the explicit chmod, matching `Path.mkdir` and `mkdir(2)`. Keep the exact chmod only when the caller passes a mode, and document that difference. Add tests for both forms, with and without `parents: true`, under a non-zero umask.
-- **Effort:** S
-
 ### XSH-228 · P2 · Every durable write on macOS is a full device flush
 
 - **Area:** Standard library, filesystem, performance

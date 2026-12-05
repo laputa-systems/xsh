@@ -5206,8 +5206,11 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::FsRootMkdir if (2..=4).contains(&values.len()) => {
-                let mode =
-                    lowered_int_arg_or(values.get(2).cloned(), 0o777, "fs.root_mkdir", span)?;
+                let mode = values
+                    .get(2)
+                    .cloned()
+                    .map(|mode| lowered_int_arg(Some(mode), "fs.root_mkdir", span))
+                    .transpose()?;
                 let parents =
                     lowered_bool_arg_or(values.get(3).cloned(), false, "fs.root_mkdir", span)?;
                 let path = lowered_path_arg(
