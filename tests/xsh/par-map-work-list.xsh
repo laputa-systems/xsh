@@ -40,6 +40,17 @@ work.push(2)
 """, status: 3, stdout: ["1"], stderr: ["stream-push", "already drained"])?
 }
 
+test test_leaving_a_work_list_early_cancels_its_queue { |ctx|
+  test.expect(ctx, """
+let work = [1, 2, 3].to_queue()
+for item in work |> par-map(jobs: 1) { |n| n } {
+  print $item
+  break
+}
+work.push(4)
+""", status: 3, stdout: ["1"], stderr: ["stream-canceled", "queue stream was canceled"])?
+}
+
 test test_only_a_queue_accepts_pushed_items { |ctx|
   test.expect(ctx, """
 stream numbers() -> Stream[Int] {
