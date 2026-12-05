@@ -1349,11 +1349,37 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
     }
 }
 
-pub(super) fn stored_binding_value(value: LoweredValue) -> LoweredValue {
+pub(super) fn contains_transient_binding_value(value: &LoweredValue) -> bool {
     match value {
-        LoweredValue::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
+        LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)
+        | LoweredValue::StrView(_) | LoweredValue::BytesView(_) => true,
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(contains_transient_binding_value),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| contains_transient_binding_value(value)),
+        LoweredValue::Map(fields) => fields.values().any(contains_transient_binding_value),
+        LoweredValue::List(items) => items.iter().any(contains_transient_binding_value),
+        LoweredValue::SharedList(items) => items.iter().any(contains_transient_binding_value),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(contains_transient_binding_value),
+        LoweredValue::ResultOk(item) => contains_transient_binding_value(item),
+        _ => false,
+    }
+}
+
+pub(super) fn canonical_binding_item(value: LoweredValue) -> LoweredValue {
+    match value {
+        LoweredValue::Stats { blanks, code, comments } => LoweredValue::RecordVec(Arc::new(
+            super::lowered_inline_stats_to_record_vec(blanks, code, comments),
+        )),
         LoweredValue::StrView(view) => LoweredValue::Str(view.into_arc()),
         LoweredValue::BytesView(view) => LoweredValue::Bytes(Arc::from(view.as_slice())),
+        value if contains_transient_binding_value(&value) => lowered_value_from_runtime_any(&value.into_value())
+            .expect("a published value has a lowered representation"),
+        value => value,
+    }
+}
+
+pub(super) fn stored_binding_value(value: LoweredValue) -> LoweredValue {
+    match canonical_binding_item(value) {
+        LoweredValue::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
         LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
         value => value,
     }

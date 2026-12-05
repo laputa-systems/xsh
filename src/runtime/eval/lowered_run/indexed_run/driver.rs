@@ -534,6 +534,11 @@ impl Evaluator {
         mut suffix: Vec<LoweredValue>,
         allow_take: bool,
     ) -> LoweredValue {
+        for item in &mut suffix {
+            if crate::runtime::eval::lowered_ops::contains_transient_binding_value(item) {
+                *item = crate::runtime::eval::lowered_ops::canonical_binding_item(std::mem::replace(item, LoweredValue::Unit));
+            }
+        }
         if allow_take
             && self.owned_scope_counts.is_empty()
             && self.binding_graph_edges.is_empty()
@@ -591,7 +596,7 @@ impl Evaluator {
             return Ok(());
         }
         let current = root.scope_revision == self.scope_write_revision;
-        let value = Self::share_indexed_root_value(std::mem::replace(&mut slots[slot], LoweredValue::Unit));
+        let value = crate::runtime::eval::lowered_ops::stored_binding_value(std::mem::replace(&mut slots[slot], LoweredValue::Unit));
         slots[slot] = value.clone();
         self.assign_binding_identity(&identity, value, span)?;
         let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
