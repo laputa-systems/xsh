@@ -98,7 +98,7 @@ test test_list_append_in_a_callback_does_not_change_the_captured_list {
 }
 
 test test_list_append_in_a_par_map_callback_leaves_the_input_list {
-  let base: List[Int] = [10]
+  let base = [10]
   let results = [1, 2, 3] |> par-map(jobs: 2) { |n|
     var local = base
     local = local + [n]
@@ -111,11 +111,11 @@ test test_list_append_in_a_par_map_callback_leaves_the_input_list {
 }
 
 test test_list_append_keeps_a_copy_taken_after_the_list_grew_past_the_sharing_threshold {
-  var by_push: List[Int] = []
-  var by_plus: List[Int] = []
-  var by_call: List[Int] = []
-  var by_extend: List[Int] = []
-  var by_compound: List[Int] = []
+  var by_push = []
+  var by_plus = []
+  var by_call = []
+  var by_extend = []
+  var by_compound = []
   var index = 0
   while index < 40 {
     by_push = by_push.push(index)
@@ -149,7 +149,7 @@ test test_list_append_keeps_a_copy_taken_after_the_list_grew_past_the_sharing_th
 }
 
 test test_list_append_reads_a_large_right_side_before_replacing_the_list {
-  var items: List[Int] = []
+  var items = []
   var index = 0
   while index < 20 {
     items = items + [index]
@@ -201,7 +201,7 @@ local()
 
 test test_list_append_inside_a_context_scope_keeps_appending_to_its_own_list {
   let counts = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
-    var inner: List[Int] = []
+    var inner = []
     var index = 0
     while index < 40 {
       inner = inner.push(index)

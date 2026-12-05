@@ -269,7 +269,7 @@ test test_text_case_concat_and_join_keep_unicode_and_empty_edges {
   assert ["a", "", "é"].join("-") == "a--é"
   assert ["a", "", "é"].join() == "aé"
   assert ["only"].join(",") == "only"
-  let none: List[Str] = []
+  let none = []
   assert none.join(",") == ""
   assert ["", ""].join("") == ""
 }
