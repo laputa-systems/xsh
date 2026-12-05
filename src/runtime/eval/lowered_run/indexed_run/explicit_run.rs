@@ -2303,6 +2303,15 @@ struct InstantiatedCall {
 }
 
 impl CallFrame<'_> {
+    fn holds_binding_namespace(&self, namespace: u64) -> bool {
+        self.namespace_guards.as_ref().is_some_and(|guards| {
+            guards
+                .binding_namespace
+                .as_ref()
+                .is_some_and(|lease| lease.namespace() == namespace)
+        })
+    }
+
     fn instantiate_call(&mut self, instruction: u32, target: usize, span: Span) -> Result<PreparedInvocationBindings, RuntimeError> {
         if let Some(last) = &self.last_instantiation
             && last.instruction == instruction && last.target == target
@@ -5188,9 +5197,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .evaluator
             .frame_scratch
             .take_slot_scopes(slots.len(), scope_id);
-        let binding_namespace_lease = self
-            .evaluator
-            .retain_call_binding_namespace(execution.program().binding_namespace());
+        let namespace = execution.program().binding_namespace();
+        let binding_namespace_lease = if self
+            .calls
+            .last()
+            .is_some_and(|caller| caller.holds_binding_namespace(namespace))
+        {
+            None
+        } else {
+            self.evaluator.retain_call_binding_namespace(namespace)
+        };
         self.calls.push(CallFrame {
             owner: FrameOwner::Function(function, kind),
             producer: false,
