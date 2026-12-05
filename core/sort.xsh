@@ -750,10 +750,6 @@ pure key_skip_blanks(opts: SortOptions) -> Bool {
   opts.blank or is_numeric_sort(opts) or is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)
 }
 
-pure key_start_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int {
-  key_bounds_fields(line, delimiter, key_fields_raw(line, delimiter), key, opts.blank, key_skip_blanks(opts)).start
-}
-
 pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, end_blank: Bool, blank: Bool, fields: List[Int]) -> Bytes {
   let bounds = key_bounds_fields(line, delimiter, fields, key, end_blank, blank)
   if let end = bounds.end {
@@ -1638,7 +1634,8 @@ pure debug_sort_records(records: List[SortRecord], opts: SortOptions, has_key: B
         if has_key {
           for spec in opts.key {
             let key_opts = key_effective_options(spec, opts)
-            let start = key_start_byte_raw(record.bytes, bytes.from_text(sort_delimiter(opts)), key_range_plan(spec), key_opts)
+            let delimiter = bytes.from_text(sort_delimiter(opts))
+            let start = key_bounds_fields(record.bytes, delimiter, key_fields_raw(record.bytes, delimiter), key_range_plan(spec), key_opts.blank, key_skip_blanks(key_opts)).start
             let selected = sort_record_key_bytes(record, spec, opts)
             let numeric_blanks = if is_month_sort(key_opts) or is_human_numeric_sort(key_opts) or is_numeric_sort(
               key_opts,
