@@ -38,10 +38,10 @@ const LOOP_BODIES: List[LoopBody] = [
   {name: "reader", body: r"""  nums = nums.push(count())"""},
 ]
 
-proc loop_allocation(ctx: TestContext, name: Str, body: Str, size: Int) [fs, process, error] -> Result[LoopCost] {
+proc loop_allocation(ctx: TestContext, name: Str, body: Str, size: Int, setup: Str = "", verify: Str = "") [fs, process, error] -> Result[LoopCost] {
   let root = test.temp_dir(ctx, name: f"{name}-{size}")?
   let script = fp"{root}/main.xsh"
-  script.write(LOOP_PRELUDE + f"while index < {size} " + "{\n" + body + "\n  index += 1\n}\n" + LOOP_REPORT)
+  script.write(LOOP_PRELUDE + setup + "\n" + f"while index < {size} " + "{\n" + body + "\n  index += 1\n}\n" + LOOP_REPORT + verify)
   let report = fp"{root}/report.json"
   let output = run.capture --text "xsht" "runtime-stats" "--json" $report $script
   assert output.status.exited_with(0), f"{name}: {output.stderr}"
@@ -49,11 +49,21 @@ proc loop_allocation(ctx: TestContext, name: Str, body: Str, size: Int) [fs, pro
   Ok({bytes: parsed.execution.alloc_bytes, output: output.stdout})
 }
 
+pure expected_loop_output(name: Str, size: Int) -> Str {
+  if name == "record" { return f"0 0 {size} 0 0\n" }
+  if name == "map" { return f"0 0 0 0 {size}\n" }
+  if name == "call" or name == "reader" or name == "branch" { return f"0 {size} 0 0 0\n" }
+  let counts = f"{size} 0 0 0 0\n"
+  if name == "print" { return [f"{i} {i}" for i in range(size)].join("\n") + "\n" + counts }
+  counts
+}
+
 test test_top_level_loops_that_publish_bindings_allocate_linearly { |ctx|
   for form in LOOP_BODIES {
     let small = loop_allocation(ctx, form.name, form.body, 4000)?
     let large = loop_allocation(ctx, form.name, form.body, 16000)?
-    assert small.output != large.output, f"{form.name}: {small.output}"
+    assert small.output == expected_loop_output(form.name, 4000), form.name
+    assert large.output == expected_loop_output(form.name, 16000), form.name
     assert large.bytes < small.bytes * 8, f"{form.name}: 4x the iterations allocated {large.bytes} bytes against {small.bytes}"
   }
 }
@@ -83,4 +93,65 @@ print f"{copies.len()} {copies[1].len()} {copies[1][4]} {copies[2].len()}"
 3 5 9 9
 12 12 12 12 12
 """, output.stdout
+}
+
+proc check_live_append(ctx: TestContext, setup: Str, verify: Str) [fs, process, error] {
+  let body = "  nums = nums.push(index)"
+  let small = loop_allocation(ctx, "small", body, 1000, setup, verify)?
+  let large = loop_allocation(ctx, "large", body, 4000, setup, verify)?
+  assert small.output == "0 1000 0 0 0\n", small.output
+  assert large.output == "0 4000 0 0 0\n", large.output
+  assert large.bytes < small.bytes * 8, f"4x the appends allocated {large.bytes} vs {small.bytes}"
+}
+
+test test_append_with_live_root { |ctx|
+  check_live_append(ctx, "let root = fs.tempdir()?", r"""root.write(p"done", f"{nums.len()}")?
+assert root.read_text(p"done")? == f"{nums.len()}"
+""")
+}
+
+test test_append_with_live_stream { |ctx|
+  check_live_append(ctx, r"""stream values() [] -> Stream[Int] { yield 17 }
+let s = values()""", "for n in s { assert n == 17 }\n")
+}
+
+test test_append_with_live_module_callback { |ctx|
+  let root = test.temp_dir(ctx, name: "factory")?
+  let plugin = fp"{root}/factory.xsh"
+  plugin.write(r"""##! Callback factory.
+let extra = 17
+pure value() -> Int { extra }
+## Return the callback.
+export pure make() -> Pure { return value }
+""")
+  let setup = "type Plugin = module { export pure make() -> Pure }\nlet callback = module.load(p\"" + plugin.display() + "\")?.require(Plugin)?.make()"
+  check_live_append(ctx, setup, r"""var callbacks: List[Pure] = []
+if true {
+  callbacks = callbacks.push(callback)
+  let snapshot = callbacks
+  callbacks += [callback]
+  assert snapshot.len() == 1
+  assert snapshot[0].call().require(Int)? == 17
+}
+assert callbacks[1].call().require(Int)? == 17
+""")
+}
+
+test test_append_transfers_capability_suffix_out_of_block { |ctx|
+  test.expect(ctx, r"""var roots: List[FsRoot] = []
+if true {
+  let root = fs.tempdir()?
+  roots = roots.push(root)
+}
+roots[0].write(p"done", "first")?
+let snapshot = roots
+if true {
+  let root = fs.tempdir()?
+  roots += [root]
+}
+roots[1].write(p"done", "second")?
+assert snapshot.len() == 1
+assert snapshot[0].read_text(p"done")? == "first"
+assert roots[1].read_text(p"done")? == "second"
+""", status: 0)?
 }

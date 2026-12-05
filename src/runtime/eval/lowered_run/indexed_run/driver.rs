@@ -539,15 +539,22 @@ impl Evaluator {
                 *item = crate::runtime::eval::lowered_ops::canonical_binding_item(std::mem::replace(item, LoweredValue::Unit));
             }
         }
-        if allow_take
-            && self.owned_scope_counts.is_empty()
-            && self.binding_graph_edges.is_empty()
-            && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
+        let has_edges = (!self.binding_graph_edges.is_empty()
+            || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)
+            && suffix.iter().any(|value| super::super::module_utils::lowered_reaches_callable(
+                value, &|callable| callable.has_binding_lease_state(),
+            ));
+        let mut resources = crate::runtime::eval::ResourceTransferWorklist::default();
+        if !self.owned_scope_counts.is_empty() {
+            for value in &suffix { self.collect_lowered_resources(value, &mut resources); }
+        }
+        if allow_take && !has_edges
             && let Some(root) = &mut self.indexed_root_slots
             && root.address == slots.as_ptr() as usize
             && root.scope_revision == self.scope_write_revision
             && let Some((binding, previous)) = root.bindings.iter_mut().find(|(binding, _)| binding.slot == slot)
             && let Some(identity) = &binding.runtime_identity
+            && !self.binding_graph_edges.contains_key(identity)
             && let Some(stored) = Arc::get_mut(&mut self.binding_values).and_then(|bindings| bindings.get_mut(identity))
             && stored.mutable
             && let LoweredValue::SharedList(items) = &mut stored.value
@@ -562,6 +569,9 @@ impl Evaluator {
             *previous = stored.revision;
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             root.scope_revision = self.scope_write_revision;
+            if !resources.resources.is_empty() || !resources.streams.is_empty() {
+                self.apply_resource_transfer_worklist(resources, self.scope_ids[0]);
+            }
             return value;
         }
         Arc::make_mut(&mut prefix).append(&mut suffix);

@@ -118,7 +118,7 @@ pub(in crate::runtime::eval) fn internalize_binding_value(value: &mut Value, edg
     }
 }
 
-fn lowered_reaches_callable(value: &LoweredValue, matches: &impl Fn(&crate::runtime::value::CallableValue) -> bool) -> bool {
+pub(super) fn lowered_reaches_callable(value: &LoweredValue, matches: &impl Fn(&crate::runtime::value::CallableValue) -> bool) -> bool {
     let runtime = |value: &Value| value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if matches(callable)));
     match value {
         LoweredValue::Callable(callable) => matches(callable),

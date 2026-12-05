@@ -9110,17 +9110,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } = state; match value {
                 FrameValue::Value(value) => {
                     self.check_context_assignment(index, slot, &value, span)?;
-                    let value = self.finish_list_append(index, slot, list_prefix, value);
                     let owner_scope = self.calls[index].slot_scope(slot);
-                    let source_scope = self.evaluator.current_scope_id();
-                    // The target's existing contents already belong to its
-                    // scope; only the right side can bring resources in, so a
-                    // compound assignment transfers that rather than the whole
-                    // accumulated value.
-                    let incoming = (transfers_resource
-                        && op != AssignOp::Set
-                        && owner_scope != source_scope)
+                    let incoming = (transfers_resource && (op != AssignOp::Set || list_prefix.is_some()))
                         .then(|| value.clone());
+                    let value = self.finish_list_append(index, slot, list_prefix, value);
                     let value = if let Some(check) = check.as_ref() {
                         checked_indexed_assignment(
                             &self.calls[index].slots[slot],
