@@ -296,7 +296,12 @@ impl BorrowCodec for Span {
 
     #[inline(always)]
     fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
-        context.store.span(input.raw()?)
+        let raw = input.raw()?;
+        if context.verified {
+            // SAFETY: verified stores authenticate every encoded location id.
+            return Ok(unsafe { context.store.verified_span(raw) });
+        }
+        context.store.span(raw)
     }
 }
 
@@ -423,9 +428,15 @@ macro_rules! text_field {
     ($($ty:ty),* $(,)?) => {$(
         impl BorrowCodec for $ty {
             type View<'a> = &'a str;
+            #[inline(always)]
             fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
             -> Result<Self::View<'a>, IrVerifyError> {
-                context.store.string(input.raw()?)
+                let raw = input.raw()?;
+                if context.verified {
+                    // SAFETY: verified stores authenticate every encoded string id against a UTF-8 pool.
+                    return Ok(unsafe { context.store.verified_string(raw) });
+                }
+                context.store.string(raw)
             }
         }
     )*};
@@ -504,7 +515,9 @@ macro_rules! type_field {
             -> Result<Self::View<'a>, IrVerifyError> {
                 let id = TypeId::from_raw(input.raw()?)
                     .ok_or_else(|| IrVerifyError::new("semantic type id is invalid"))?;
-                context.store.semantic.type_tag(id)?;
+                if !context.verified {
+                    context.store.semantic.type_tag(id)?;
+                }
                 Ok(TypeRef { id, store: context.store })
             }
         }
@@ -527,7 +540,9 @@ impl BorrowCodec for LoweredType {
         let raw = input.raw()?;
         if raw == super::IR_NONE { return Ok(LoweredTypeRef::SchemeCallable); }
         let id = TypeId::from_raw(raw).ok_or_else(|| IrVerifyError::new("lowered type id is invalid"))?;
-        context.store.semantic.type_tag(id)?;
+        if !context.verified {
+            context.store.semantic.type_tag(id)?;
+        }
         Ok(LoweredTypeRef::Semantic(TypeRef { id, store: context.store }))
     }
 }

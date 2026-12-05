@@ -1128,6 +1128,40 @@ impl FullStore {
         ))
     }
 
+    /// # Safety
+    ///
+    /// `raw` must be a string id read from a payload of this verified store.
+    #[inline(always)]
+    unsafe fn verified_string(&self, raw: u32) -> &str {
+        debug_assert!(self.string(raw).is_ok());
+        // SAFETY: verification proved every pooled string range in bounds and UTF-8, and every payload string id in bounds.
+        unsafe {
+            let range = *self.strings.get_unchecked(raw as usize - 1);
+            let start = range.start as usize;
+            std::str::from_utf8_unchecked(
+                self.string_bytes.get_unchecked(start..start + range.len as usize),
+            )
+        }
+    }
+
+    /// # Safety
+    ///
+    /// `raw` must be a location id read from a payload of this verified store.
+    #[inline(always)]
+    unsafe fn verified_span(&self, raw: u32) -> Span {
+        debug_assert!(self.span(raw).is_ok());
+        // SAFETY: verification proved every payload location id in bounds of both location columns.
+        let (location, source_id) = unsafe {
+            let index = raw as usize - 1;
+            (*self.locations.get_unchecked(index), *self.location_sources.get_unchecked(index))
+        };
+        Span::new(
+            source_id,
+            location.start as usize,
+            location.start as usize + location.len as usize,
+        )
+    }
+
     fn bytes(&self, raw: u32) -> Result<&[u8], IrVerifyError> {
         let id = super::IrBytesId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR bytes id is invalid"))?;
