@@ -4404,8 +4404,40 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
         match self.eval_inline_operand(index, instruction, span)? {
-            InlineOperand::Pending => self.eval_inline_tree(index, instruction, span, depth),
+            InlineOperand::Pending => match self.eval_inline_tree(index, instruction, span, depth)? {
+                InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
+                done => Ok(done),
+            },
             done => Ok(done),
+        }
+    }
+
+    fn eval_inline_required(
+        &mut self,
+        index: usize,
+        instruction: u32,
+        span: Span,
+        depth: u8,
+    ) -> Result<InlineOperand, RuntimeError> {
+        match self.eval_inline_expr(index, instruction, span, depth)? {
+            InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
+            done => Ok(done),
+        }
+    }
+
+    fn eval_inline_nested(
+        &mut self,
+        index: usize,
+        instruction: u32,
+        span: Span,
+    ) -> Result<InlineOperand, RuntimeError> {
+        let execution = self.calls[index].execution.thread_local();
+        match self.evaluator.eval_indexed_expr(&execution, instruction, &mut self.calls[index].slots, span)? {
+            ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
+            ControlFlow::Break(value) => {
+                self.complete_expression_escape(index, value)?;
+                Ok(InlineOperand::Escaped)
+            }
         }
     }
 
@@ -7391,12 +7423,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     && self.can_eval_inline_expr(index, left.raw(), value_span, 6)?
                     && self.can_eval_inline_expr(index, right.raw(), value_span, 6)?
                 {
-                    let left_val = match self.eval_inline_expr(index, left.raw(), value_span, 6)? {
+                    let left_val = match self.eval_inline_required(index, left.raw(), value_span, 6)? {
                         InlineOperand::Value(v) => v,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary left"),
                     };
-                    let right_val = match self.eval_inline_expr(index, right.raw(), value_span, 6)? {
+                    let right_val = match self.eval_inline_required(index, right.raw(), value_span, 6)? {
                         InlineOperand::Value(v) => v,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
@@ -7889,7 +7921,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         }
                     }
                     if all_args_inline {
-                        let receiver_val = match self.eval_inline_expr(index, receiver, value_span, 4)? {
+                        let receiver_val = match self.eval_inline_required(index, receiver, value_span, 4)? {
                             InlineOperand::Value(v) => v,
                             InlineOperand::Escaped => return Ok(()),
                             InlineOperand::Pending => unreachable!("checked inline receiver"),
@@ -7897,7 +7929,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         let mut values = Vec::with_capacity(args.len());
                         for arg in args {
                             let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                            match self.eval_inline_expr(index, arg.raw(), value_span, 4)? {
+                            match self.eval_inline_required(index, arg.raw(), value_span, 4)? {
                                 InlineOperand::Value(v) => values.push(v),
                                 InlineOperand::Escaped => return Ok(()),
                                 InlineOperand::Pending => unreachable!("checked inline method arg"),
