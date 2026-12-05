@@ -185,14 +185,15 @@ test test_typed_tail_results_match_local_and_imported { |ctx|
 }
 
 pure deep_chain(early: Int, late: Int) -> Str {
-  var terms = []
-  for position in range(70) {
-    if position == early {
-      terms += ["value * scale"]
-    } else if position == late {
-      terms += ["value / divisor"]
-    } else {
-      terms += ["value"]
+  let terms = collect {
+    for position in range(70) {
+      if position == early {
+        yield "value * scale"
+      } else if position == late {
+        yield "value / divisor"
+      } else {
+        yield "value"
+      }
     }
   }
   terms.join(" + ")
