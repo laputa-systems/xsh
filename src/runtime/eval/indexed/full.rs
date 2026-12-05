@@ -1182,14 +1182,15 @@ impl FullStore {
     #[inline(always)]
     unsafe fn verified_string(&self, raw: u32) -> &str {
         debug_assert!(self.string(raw).is_ok());
-        // SAFETY: verification proved every pooled string range in bounds and UTF-8, and every payload string id in bounds.
-        unsafe {
-            let range = *self.strings.get_unchecked(raw as usize - 1);
-            let start = range.start as usize;
-            std::str::from_utf8_unchecked(
-                self.string_bytes.get_unchecked(start..start + range.len as usize),
-            )
-        }
+        let index = raw as usize - 1;
+        // SAFETY: verification proved every payload string id in bounds of the string column.
+        let range = unsafe { *self.strings.get_unchecked(index) };
+        let start = range.start as usize;
+        let end = start + range.len as usize;
+        // SAFETY: verification proved every pooled string range in bounds of the string bytes.
+        let bytes = unsafe { self.string_bytes.get_unchecked(start..end) };
+        // SAFETY: verification proved every pooled string UTF-8.
+        unsafe { std::str::from_utf8_unchecked(bytes) }
     }
 
     /// # Safety
@@ -1198,11 +1199,11 @@ impl FullStore {
     #[inline(always)]
     unsafe fn verified_span(&self, raw: u32) -> Span {
         debug_assert!(self.span(raw).is_ok());
-        // SAFETY: verification proved every payload location id in bounds of both location columns.
-        let (location, source_id) = unsafe {
-            let index = raw as usize - 1;
-            (*self.locations.get_unchecked(index), *self.location_sources.get_unchecked(index))
-        };
+        let index = raw as usize - 1;
+        // SAFETY: verification proved every payload location id in bounds of the location column.
+        let location = unsafe { *self.locations.get_unchecked(index) };
+        // SAFETY: verification proved every payload location id in bounds of the location source column.
+        let source_id = unsafe { *self.location_sources.get_unchecked(index) };
         Span::new(
             source_id,
             location.start as usize,
