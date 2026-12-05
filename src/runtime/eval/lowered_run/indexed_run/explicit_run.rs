@@ -4246,7 +4246,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let header = self.calls[index].function_header(span)?;
                 let call = &mut self.calls[index];
                 self.evaluator
-                    .hydrate_lowered_captures(&header, &mut call.slots, span)
+                    .refresh_mutable_lowered_captures(&header, &mut call.slots, span)
             }
         }
     }
