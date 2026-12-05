@@ -145,8 +145,8 @@ proc check_failures(ctx, caller: Str) {
   let script = rx"[^ ]*typed-tail-[0-9]+"
   for imported in [false, true] {
     for failure in failures() {
-      let call = if imported { "typed_tails." + failure.call } else { failure.call }
-      let body = caller.replace("{call}", with: call)
+      let invocation = if imported { "typed_tails." + failure.call } else { failure.call }
+      let body = caller.replace("{call}", with: invocation)
       let source = if imported { "use typed_tails\n" + body } else { helper_source("") + body }
       let result = test.run_xsh(ctx, source, env: {XSH_MODULE_PATH: modules}, name: "typed-tail")?
       let stderr = if imported {
