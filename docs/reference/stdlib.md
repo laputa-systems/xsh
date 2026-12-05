@@ -832,6 +832,7 @@ YAML 1.2 decoding, encoding, and files.
 - `List[Str].join(separator: Str = default) -> Str` — Joins list values into text.
 - `List[T].len() -> Int` — Returns the number of list elements.
 - `List[T].push(item: T) -> List[T]` — Returns a list with one value appended.
+- `List[T].to_queue() -> Stream[T]` — Returns a queue stream that starts with the list's items.
 - `List[T].to_set() -> Set[T]` — Returns the set of a list's elements.
 
 ### Map
@@ -998,6 +999,7 @@ YAML 1.2 decoding, encoding, and files.
 ### Stream
 
 - `Stream[T].collect() -> List[T]` — Materializes a stream into a list.
+- `Stream[T].push(item: T) -> Unit` — Adds an item to the end of a queue.
 
 ## Records
 

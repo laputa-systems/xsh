@@ -5867,7 +5867,8 @@ is idempotent. `process.kill(pid)` names a pid, not an owned handle, and fails
 with `process-missing` once the child is reaped. These are process and transfer
 fan-out, not an async runtime: there are no futures, asynchronous callbacks,
 channels, or `await`. `process.wait_any` waits for one of the supplied process
-handles.
+handles, and a work list (13.5) hands a `for` loop each callback result as it
+finishes.
 
 ### 11.9 Command plans
 
@@ -6090,7 +6091,7 @@ whole pipeline, which must be grouped (`check.ambiguous-grouping`).
 
 Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
 `fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
-and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
+`List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
 Bare `range(n)` and `range(start, n)` return `Stream[Int]` values that produce
 each item when it is pulled, so a loop that leaves early holds no items it never
@@ -6110,7 +6111,8 @@ live item before the next is pulled. So do the folding terminals (`count`,
 `take`, `first`, `any`, and `all` stop pulling as soon as the answer is known
 and close the source, so a producer's defers run. `sort`, `sort-by`,
 `shuffle`, `batch`, `zip`, `par-map`, `table.print`, `collect()`, and binding a
-pipeline with `let` materialize their input.
+pipeline with `let` materialize their input. The one exception is a `for` loop
+over a queue piped straight into `par-map`, which runs as a work list (13.5).
 
 `for item in pipeline { ... }` consumes serial stages item by item without
 building a list. `break`, `continue`, errors, and `take` close the source.
@@ -6259,7 +6261,43 @@ decides the stage.
 
 When the stage is given up from outside, by cancellation, a `within` deadline
 (10.4), or the script shutting down, every item still running is stopped the
-same way and the stage then fails with the reason it was given up. `par-map`
+same way and the stage then fails with the reason it was given up.
+
+A queue is a `Stream` that `List.to_queue()` starts with the list's items and
+that `queue.push(item)` extends. Pulls take the oldest item. A pull that finds
+the queue empty ends it, and a `push` to an ended queue, or to any stream that
+is not a queue, fails with `stream-push`. A `for` loop whose iterable is a queue
+piped straight into one `par-map` stage runs as a work list:
+
+```xsh
+let work = ["lib", "net"].to_queue()
+var built: List[Str] = []
+for result in work |> par-map(jobs: 2) { |name| build(name) } {
+  let name = result?
+  built += [name]
+  # `app` needs both libraries, so it starts once the second one is built.
+  if built.len() == 2 {
+    work.push("app")
+  }
+}
+assert built[2] == "app"
+```
+
+The loop starts items from the queue while fewer than `jobs` run, and runs its
+body with each result as soon as that item finishes, so results arrive in
+completion order rather than input order. Items the body pushes start as
+workers free up, and the loop ends when the queue is empty and no item is
+running. An item starts with the bindings as they are when it starts. Its
+callback follows the rules above and also cannot push to the queue
+(`par-map-captured-write`), so only the body decides what runs next. An item
+that returns an `Err` value is a result like any other. An item that fails, or
+leaves its callback by a flow, ends the loop as it ends the eager stage, once
+the loop reaches it in completion order; results that finished before it have
+already run the body. A `break`, `return`, or failure in the body, a `within`
+deadline, cancellation, and shutdown stop every item still running the same
+way before the loop is left. Leaving the loop by any of these cancels the queue.
+Any other source, a pipeline with more stages, or a `par-map` that is not
+consumed by a `for` loop keeps the eager stage. `par-map`
 followed by `reduce-by`, with or without an identity `flat-map` between them,
 runs as one stage that reduces on the workers; it stops and reports as
 `par-map` does. Every other stage runs serially. `each`,
@@ -6289,6 +6327,10 @@ values, or resource handles.
 - Binding a pipeline with `let` materializes it. Laziness and early stopping
   apply only when the pipeline is consumed in place by `for` or a terminal.
 - Put `take` before `par-map` when a producer must stop early.
+- When finishing one item decides what starts next, as in a dependency graph,
+  push ready items to a queue and loop over `queue |> par-map`: a work list
+  refills a worker as soon as it is free, where repeated list `par-map`
+  batches wait for their slowest item.
 - Prefer builtin methods inside stage blocks to small helper functions; each
   user call has a cost per item.
 
@@ -7563,7 +7605,9 @@ These are deliberately absent:
   tilde and brace expansion;
 - truthiness and implicit conversions between strings, numbers, and Booleans;
 - exceptions and `try`/`catch` (failures are `Result` data);
-- futures, `await`, asynchronous callbacks, and event loops;
+- futures, `await`, asynchronous callbacks, and event loops. A work list
+  (13.5) runs callbacks on a bounded pool for one `for` loop and hands each
+  result to its body; nothing runs outside that loop;
 - higher-rank callable contracts and expression-level type arguments.
   Inferred rank-1 callables support direct calls and checked values with a
   finite family of actual targets (9.2, 9.4);
