@@ -4635,6 +4635,29 @@ impl Evaluator {
                 .is_some_and(|abandoned| abandoned.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    #[inline]
+    pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
+        !self.force_frames
+            && self.route_witness_sink.is_none()
+            && self.pending_value_block_flow.is_none()
+            && self.profile.is_none()
+            && self.coverage.is_none()
+            && !self.trace_enabled
+            && self.within_deadlines.is_empty()
+            && self.process_handles.is_empty()
+            && self.signal_hooks.is_empty()
+            && self.live_process_streams == 0
+            && self.net_jobs.is_empty()
+            && self.network_wait_depth == 0
+            && !self.signal_state.hook_running
+            && !self.signal_state.hook_started
+            && !self.signal_state.shutdown_complete
+            && !self.stage_abandonment_pending()
+            && !self.shutting_down()
+            && self.test_cancel_request() == TestCancelRequest::None
+            && signal_snapshot().primary.is_none()
+    }
+
     pub(super) fn service_pending_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
         if self.stage_abandonment_pending() {
             self.stage_abandon_delivered = true;

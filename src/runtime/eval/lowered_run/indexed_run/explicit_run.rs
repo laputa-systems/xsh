@@ -2017,6 +2017,7 @@ struct WorkForStreamState {
         stream: StreamValue,
         body: u32,
         span: Span,
+        fast_pattern_eligible: bool,
     }
 
 struct WorkListSetup {
@@ -4305,6 +4306,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 Ok(true)
             }
+            FullTag::ExprDirectPureCall => {
+                Ok(self.scalar_fast_path_ready()
+                    && execution.scalar_call(instruction).is_some())
+            }
+            FullTag::ExprStrByteLen => {
+                let ExprView::StrByteLen { receiver, span: value_span } =
+                    ExprView::decode(execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    return Ok(false);
+                };
+                self.can_eval_inline_expr(index, receiver.raw(), value_span, depth - 1)
+            }
             FullTag::ExprBinary => {
                 let ExprView::Binary { op, left, right, span: value_span } =
                     ExprView::decode(execution, tag, payload)
@@ -4386,6 +4400,30 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         Ok(InlineOperand::Escaped)
                     }
                 }
+            }
+            FullTag::ExprDirectPureCall => {
+                if self.scalar_fast_path_ready()
+                    && let Some(plan) = execution.scalar_call(instruction)
+                    && let Some(value) = self.try_eval_scalar_call_direct(index, &execution, plan)?
+                {
+                    return Ok(InlineOperand::Value(value));
+                }
+                Ok(InlineOperand::Pending)
+            }
+            FullTag::ExprStrByteLen => {
+                let ExprView::StrByteLen { receiver, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("str-byte-len tag has a str-byte-len view")
+                };
+                let receiver_val = match self.eval_inline_expr(index, receiver.raw(), value_span, depth - 1)? {
+                    InlineOperand::Value(v) => v,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => return Ok(InlineOperand::Pending),
+                };
+                let len = crate::runtime::eval::lowered_ops::lowered_str_byte_len_value(&receiver_val, value_span)?;
+                Ok(InlineOperand::Value(LoweredValue::Int(len)))
             }
             FullTag::ExprBinary => {
                 let ExprView::Binary { op, left, right, span: value_span } =
@@ -4648,6 +4686,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return Ok(());
                 }
             }
+        }
+        if self.scalar_fast_path_ready()
+            && !self.calls[index].execution.program().has_invocation(instruction)
+            && let LoweredValue::Callable(callable) = &callee
+            && let Some(value) = self.try_eval_callable_scalar_direct(index, callable, &values)?
+        {
+            self.evaluator.recycle_lowered_slots(values);
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(());
         }
         let mut resolved = self.resolve_callable_value(index, &callee, span)?;
         let caller = self.calls[index].execution.program();
@@ -5519,6 +5566,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::Let { slot, value, .. } => {
+                if self.scalar_fast_path_ready()
+                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
+                {
+                    self.calls[index].slots[slot] = evaluated;
+                    self.declare_slot(index, slot);
+                    return Ok(());
+                }
                 self.push_expr(index, value.raw(), span, FrameContinuation::Store(slot));
                 Ok(())
             }
@@ -5569,10 +5623,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
 
             StmtView::LetInt { slot, value } => {
+                if self.scalar_fast_path_ready()
+                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
+                {
+                    self.calls[index].slots[slot] = evaluated;
+                    self.declare_slot(index, slot);
+                    return Ok(());
+                }
                 self.push_expr(index, value.raw(), span, FrameContinuation::Store(slot));
                 Ok(())
             }
             StmtView::LetBool { slot, value } => {
+                if self.scalar_fast_path_ready()
+                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
+                {
+                    self.calls[index].slots[slot] = evaluated;
+                    self.declare_slot(index, slot);
+                    return Ok(());
+                }
                 self.push_expr(index, value.raw(), span, FrameContinuation::Store(slot));
                 Ok(())
             }
@@ -5583,6 +5651,47 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 check,
                 span: value_span,
             } => {
+                if !transfers_resource
+                    && check.is_none()
+                    && self.scalar_fast_path_ready()
+                {
+                    let value_raw = value.raw();
+                    let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+                    if vtag == FullTag::ExprDirectPureCall
+                        && !execution.program().has_scheme_callable_values()
+                        && let Some(plan) = execution.scalar_call(value_raw)
+                        && let Some(evaluated) = self.try_eval_scalar_call_direct(index, &execution, plan)?
+                    {
+                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                        return Ok(());
+                    }
+                    if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
+                        && !execution.program().has_scheme_callable_values()
+                        && let Some(site) = execution.fast_callable_site(value_raw)
+                    {
+                        let mut int_args = [0i64; 8];
+                        if let Some((plan, argc)) = site.resolve_target_and_args(
+                            execution.program(),
+                            &self.calls[index].slots,
+                            &mut int_args,
+                        ) && (plan.header.captures.is_empty()
+                            || self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_ok())
+                            && let Ok(Some(evaluated)) = plan.evaluate_int_args(&int_args[..argc])
+                        {
+                            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                            return Ok(());
+                        }
+                    }
+                    let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
+                        (value_raw, false)
+                    } else {
+                        indexed_assignment_operand(&execution, value_raw, op, value_span)?
+                    };
+                    if let Some(evaluated) = self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
+                        self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
+                        return Ok(());
+                    }
+                }
                 let check = check
                     .map(|check| {
                         Ok(LoweredTypeCheck {
@@ -5679,6 +5788,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
+                if !transfers_resource
+                    && self.scalar_fast_path_ready()
+                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), value_span, 6)?
+                {
+                    self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                    return Ok(());
+                }
                 self.push_expr(
                     index,
                     value.raw(),
@@ -5695,6 +5811,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::AssignBool { slot, value } => {
+                if !transfers_resource
+                    && self.scalar_fast_path_ready()
+                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
+                {
+                    self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
+                    return Ok(());
+                }
                 self.push_expr(
                     index,
                     value.raw(),
@@ -6076,32 +6199,55 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         execution: &FullExecution<'_>,
         index: usize,
         instruction: u32,
-        position: StatementIfPosition,
+        mut position: StatementIfPosition,
         else_body: Option<u32>,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        let (branch, position) =
-            statement_if_branch(execution, instruction, position, span)?;
-        if let Some((condition, body)) = branch {
+        let fast = self.scalar_fast_path_ready();
+        loop {
+            let (branch, next_position) =
+                statement_if_branch(execution, instruction, position, span)?;
+            let Some((condition, body)) = branch else {
+                if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, else_body, span)?; }
+                if let Some(body) = else_body {
+                    self.push_statement_block(index, body, span)?;
+                }
+                return Ok(());
+            };
+            if fast
+                && let Some(cond_val) = self.try_eval_fast_expr(index, condition, span, 6)?
+            {
+                let taken = match cond_val {
+                    LoweredValue::Bool(flag) => flag,
+                    other => {
+                        return Err(RuntimeError::new(
+                            "type-mismatch",
+                            format!("if condition expected Bool, got {}", other.type_name()),
+                        )
+                        .with_span(span));
+                    }
+                };
+                if taken {
+                    self.push_statement_block(index, body, span)?;
+                    return Ok(());
+                }
+                position = next_position;
+                continue;
+            }
             self.push_expr(
                 index,
                 condition,
                 span,
                 FrameContinuation::StatementIf(Box::new(StatementIfState {
                     instruction,
-                    position,
+                    position: next_position,
                     body,
                     else_body,
                     span,
                 })),
             );
-        } else {
-            if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, else_body, span)?; }
-            if let Some(body) = else_body {
-                self.push_statement_block(index, body, span)?;
-            }
+            return Ok(());
         }
-        Ok(())
     }
 
     fn cover_statement_if(&mut self, index: usize, instruction: u32, selected: Option<u32>, span: Span) -> Result<(), RuntimeError> {
@@ -6403,6 +6549,274 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.eval_expr_view(index, instruction, tag, view_kind, &execution, payload, span, next)
     }
 
+    #[inline]
+    fn scalar_fast_path_ready(&self) -> bool {
+        self.evaluator.scalar_fast_path_ready()
+            && !self.evaluator.indexed_root_publication_pending()
+            && self.evaluator.call_stack.len() < MAX_CALL_DEPTH
+    }
+
+    fn apply_fast_slot_assignment(
+        &mut self,
+        index: usize,
+        slot: usize,
+        op: AssignOp,
+        value: LoweredValue,
+        singleton: bool,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        self.check_context_assignment(index, slot, &value, span)?;
+        match (op, &mut self.calls[index].slots[slot], value) {
+            (AssignOp::Set, target, value) => {
+                *target = value;
+                Ok(())
+            }
+            (AssignOp::Add, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) => {
+                *lhs = crate::runtime::eval::lowered_ops::checked_int_binary(BinaryOp::Add, *lhs, rhs, span)?;
+                Ok(())
+            }
+            (AssignOp::Sub, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) => {
+                *lhs = crate::runtime::eval::lowered_ops::checked_int_binary(BinaryOp::Sub, *lhs, rhs, span)?;
+                Ok(())
+            }
+            (op, target, value) => {
+                let updated = apply_indexed_assignment(target, op, value, singleton, span)?;
+                *target = updated;
+                Ok(())
+            }
+        }
+    }
+
+    fn try_eval_scalar_call_direct(
+        &mut self,
+        index: usize,
+        caller: &FullExecution<'p>,
+        plan: &ScalarCall,
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        let span = plan.call_span;
+        if !plan.header.captures.is_empty()
+            && self.evaluator.validate_unused_scalar_captures(&plan.header, span).is_err()
+        {
+            return Ok(None);
+        }
+        match plan.evaluate_direct(caller.program(), &self.calls[index].slots) {
+            Ok(Some(value)) => Ok(Some(value)),
+            Ok(None) | Err(_) => Ok(None),
+        }
+    }
+
+    fn try_eval_callable_scalar_direct(
+        &mut self,
+        index: usize,
+        callable: &crate::runtime::value::CallableValue,
+        args: &[LoweredValue],
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        let program = self.calls[index].execution.program();
+        let Some(target_index) = crate::runtime::eval::indexed::full::scalar_calls::resolve_same_program_pure_callable(program, callable) else {
+            return Ok(None);
+        };
+        let Some(plan) = program.scalar_function_plan(target_index) else {
+            return Ok(None);
+        };
+        if !plan.header.captures.is_empty()
+            && self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_err()
+        {
+            return Ok(None);
+        }
+        match plan.evaluate_from_values(program, args) {
+            Ok(Some(value)) => Ok(Some(value)),
+            Ok(None) | Err(_) => Ok(None),
+        }
+    }
+
+    fn try_eval_fast_expr(
+        &mut self,
+        index: usize,
+        instruction: u32,
+        span: Span,
+        depth: u8,
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        if depth == 0 {
+            return Ok(None);
+        }
+        let execution = self.calls[index].execution.thread_local();
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        if tag == FullTag::ExprDirectPureCall
+            && !execution.program().has_scheme_callable_values()
+            && let Some(plan) = execution.scalar_call(instruction)
+        {
+            return self.try_eval_scalar_call_direct(index, &execution, plan);
+        }
+        if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
+            && !execution.program().has_scheme_callable_values()
+            && let Some(site) = execution.fast_callable_site(instruction)
+        {
+            let mut int_args = [0i64; 8];
+            if let Some((plan, argc)) = site.resolve_target_and_args(
+                execution.program(),
+                &self.calls[index].slots,
+                &mut int_args,
+            ) && (plan.header.captures.is_empty()
+                || self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_ok())
+                && let Ok(Some(value)) = plan.evaluate_int_args(&int_args[..argc])
+            {
+                return Ok(Some(value));
+            }
+        }
+        if !self.expr_wrappers(index, instruction, span)?.is_empty() {
+            return Ok(None);
+        }
+        if tag.is_eager_atom() {
+            let call = &mut self.calls[index];
+            let value = super::indexed_eager_atom_value(
+                &call.execution,
+                tag,
+                payload,
+                &mut call.slots,
+                span,
+            )?;
+            let value = if tag == FullTag::ExprParam {
+                super::materialize_indexed_callable(self.evaluator, &execution, &self.calls[index].applications, instruction, value, span)?
+            } else {
+                value
+            };
+            return Ok(Some(value));
+        }
+        if self.expr_in_place(index, instruction) {
+            let flow = {
+                let call = &mut self.calls[index];
+                self.evaluator.eval_indexed_expr(
+                    &call.execution,
+                    instruction,
+                    &mut call.slots,
+                    span,
+                )?
+            };
+            return match flow {
+                ControlFlow::Continue(value) => Ok(Some(value)),
+                ControlFlow::Break(value) => {
+                    self.complete_expression_escape(index, value)?;
+                    Ok(None)
+                }
+            };
+        }
+        match tag {
+            FullTag::ExprDirectPureCall => {
+                if let Some(plan) = execution.scalar_call(instruction) {
+                    return self.try_eval_scalar_call_direct(index, &execution, plan);
+                }
+                Ok(None)
+            }
+            FullTag::ExprTypedCall | FullTag::ExprDynamicCall => {
+                if execution.program().has_invocation(instruction) {
+                    return Ok(None);
+                }
+                let view = ExprView::decode(&execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?;
+                let (callee_expr, typed_kind, args, value_span) = match view {
+                    ExprView::DynamicCall { callee, args, span } => (callee.raw(), None, args, span),
+                    ExprView::TypedCall { callee, kind, args, span, .. } => (callee.raw(), Some(kind), args, span),
+                    _ => return Ok(None),
+                };
+                if typed_kind.is_some_and(|kind| kind != CallableKind::Pure) || args.len() > 8 {
+                    return Ok(None);
+                }
+                let Some(callee_val) = self.try_eval_fast_expr(index, callee_expr, value_span, depth - 1)? else {
+                    return Ok(None);
+                };
+                let LoweredValue::Callable(callable) = callee_val else {
+                    return Ok(None);
+                };
+                let mut arg_values = smallvec::SmallVec::<[LoweredValue; 4]>::with_capacity(args.len());
+                for arg in args {
+                    let arg = arg.map_err(|error| indexed_error(error, value_span))?;
+                    let CallArgView::Single(arg_expr) = arg else { return Ok(None); };
+                    let Some(val) = self.try_eval_fast_expr(index, arg_expr.raw(), value_span, depth - 1)? else {
+                        return Ok(None);
+                    };
+                    arg_values.push(val);
+                }
+                self.try_eval_callable_scalar_direct(index, &callable, &arg_values)
+            }
+            FullTag::ExprValueBlock => {
+                let ExprView::ValueBlock { mut body, span: block_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    return Ok(None);
+                };
+                if body.len() != 1 {
+                    return Ok(None);
+                }
+                let stmt = body
+                    .next()
+                    .transpose()
+                    .map_err(|error| indexed_error(error, block_span))?
+                    .map(|id| id.raw());
+                let Some(stmt) = stmt else { return Ok(None); };
+                if execution.transfers_resource(stmt) {
+                    return Ok(None);
+                }
+                let (stag, spayload) = indexed_value(execution.instruction_id(stmt), block_span)?;
+                let StmtView::Value { value } = StmtView::decode(&execution, stag, spayload)
+                    .map_err(|error| indexed_error(error, block_span))?
+                else {
+                    return Ok(None);
+                };
+                self.try_eval_fast_expr(index, value.raw(), block_span, depth - 1)
+            }
+            FullTag::ExprIf => {
+                let ExprView::IfExpr { branches, else_value, span: if_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    return Ok(None);
+                };
+                for branch in branches {
+                    let (cond, then_val) = branch.map_err(|error| indexed_error(error, if_span))?;
+                    let Some(cond_val) = self.try_eval_fast_expr(index, cond.raw(), if_span, depth - 1)? else {
+                        return Ok(None);
+                    };
+                    let taken = match cond_val {
+                        LoweredValue::Bool(flag) => flag,
+                        _ => return Ok(None),
+                    };
+                    if taken {
+                        return self.try_eval_fast_expr(index, then_val.raw(), if_span, depth - 1);
+                    }
+                }
+                self.try_eval_fast_expr(index, else_value.raw(), if_span, depth - 1)
+            }
+            FullTag::ExprRecord => {
+                let ExprView::Record(entries) =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    return Ok(None);
+                };
+                let mut fields = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let entry = entry.map_err(|error| indexed_error(error, span))?;
+                    let super::RecordEntryView::Field(name, value_expr) = entry else {
+                        return Ok(None);
+                    };
+                    let Some(val) = self.try_eval_fast_expr(index, value_expr.raw(), span, depth - 1)? else {
+                        return Ok(None);
+                    };
+                    fields.push((name, val));
+                }
+                Ok(Some(finish_record_entries(fields)))
+            }
+            FullTag::ExprBinary | FullTag::ExprMethod | FullTag::ExprStrByteLen => {
+                match self.eval_inline_expr(index, instruction, span, depth)? {
+                    InlineOperand::Value(v) => Ok(Some(v)),
+                    InlineOperand::Pending | InlineOperand::Escaped => Ok(None),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn try_scalar_call(
         &mut self,
         index: usize,
@@ -6411,10 +6825,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         next: FrameContinuation,
     ) -> Result<Option<FrameContinuation>, RuntimeError> {
         let span = plan.call_span;
+        if self.scalar_fast_path_ready()
+            && let Some(value) = self.try_eval_scalar_call_direct(index, caller, plan)?
+        {
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(None);
+        }
+        if plan.needs_frame_for_observation
+            && (self.evaluator.trace_enabled
+                || self.evaluator.coverage.is_some()
+                || self.evaluator.profile.is_some())
+        {
+            return Ok(Some(next));
+        }
         if plan.reads_slots() && self.evaluator.indexed_root_publication_pending() {
             self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span)?;
         }
-        let Some(arguments) = plan.arguments(&self.calls[index].slots) else {
+        let Some(input) = plan.prepare_input(caller.program(), &self.calls[index].slots)? else {
             return Ok(Some(next));
         };
         self.publish_caller_bindings(index, span)?;
@@ -6424,14 +6851,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
         let result = self.check_statement_interruptions(span).and_then(|()| {
-            if self.evaluator.coverage.is_some() && let Some(return_span) = plan.return_span {
-                self.evaluator.coverage_hit(caller.sources(), return_span, None);
+            if self.evaluator.coverage.is_some() {
+                for &stmt_span in plan.statement_spans.iter() {
+                    self.evaluator.coverage_hit(caller.sources(), stmt_span, None);
+                }
             }
             self.evaluator.pending_traceback = None;
-            plan.evaluate(&arguments)
+            plan.evaluate_input(caller.program(), input)
         });
         let value = match result {
-            Ok(value) => value,
+            Ok(Some(value)) => value,
+            Ok(None) => {
+                let _ = self.evaluator.exit_owned_host_scope(scope_id);
+                self.observe_call_return(plan.function, CallableKind::Pure, span);
+                drop(namespace);
+                self.evaluator.prune_binding_values();
+                return Ok(Some(next));
+            }
             Err(error) => {
                 // Hand the active logical call to the normal unwinder without
                 // repeating argument evaluation or the callee checkpoint.
@@ -6478,7 +6914,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             self.begin_error_unwind(error);
         } else {
-            self.push_value(index, FrameValue::Value(LoweredValue::Int(value)), next);
+            self.push_value(index, FrameValue::Value(value), next);
         }
         Ok(None)
     }
@@ -6551,12 +6987,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
             ExprViewKind::ValueBlock => {
-                let super::ExprView::ValueBlock { body, span } =
+                let super::ExprView::ValueBlock { mut body, span } =
                     super::ExprView::decode(execution, tag, payload)
                         .map_err(|error| indexed_error(error, span))?
                 else {
                     unreachable!("value-block tag has a value-block view")
                 };
+                if self.scalar_fast_path_ready()
+                    && body.len() == 1
+                    && let Some(Ok(stmt_id)) = body.next()
+                    && !execution.transfers_resource(stmt_id.raw())
+                    && let Ok((stag, spayload)) = execution.instruction_id(stmt_id.raw())
+                    && let Ok(StmtView::Value { value }) = StmtView::decode(execution, stag, spayload)
+                {
+                    self.push_expr(index, value.raw(), span, next);
+                    return Ok(());
+                }
                 self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
                     policy: ExpressionBoundaryPolicy::Value,
                     next,
@@ -6729,6 +7175,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("if-expression tag has an if-expression view")
                 };
+                if self.scalar_fast_path_ready()
+                    && let Some(value) = self.try_eval_fast_expr(index, instruction, value_span, 6)?
+                {
+                    self.push_value(index, FrameValue::Value(value), next);
+                    return Ok(());
+                }
                 self.start_if_expr(
                     index,
                     instruction,
@@ -6895,6 +7347,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
             ExprViewKind::Record => {
+                if self.scalar_fast_path_ready()
+                    && let Some(value) = self.try_eval_fast_expr(index, instruction, span, 6)?
+                {
+                    self.push_value(index, FrameValue::Value(value), next);
+                    return Ok(());
+                }
                 let mut entries = indexed_record_literal_view(
                     execution,
                     tag,
@@ -8897,6 +9355,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 stream: *stream,
                                 body,
                                 span,
+                                fast_pattern_eligible: true,
                             }));
                             return Ok(());
                         }
@@ -11978,7 +12437,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.pop_for_stream(index);
             return Err(error);
         }
-        if !publish
+        let fast_pattern_eligible = match self.calls[index].work.last() {
+            Some(FrameWork::ForStream(state)) => state.fast_pattern_eligible,
+            _ => false,
+        };
+        if fast_pattern_eligible
+            && !publish
             && !self.evaluator.force_frames
             && self.evaluator.route_witness_sink.is_none()
             && self.evaluator.coverage.is_none()
@@ -11987,6 +12451,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {
                 return Ok(done);
+            }
+            if let Some(FrameWork::ForStream(state)) = self.calls[index].work.last_mut() {
+                state.fast_pattern_eligible = false;
             }
         }
         let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;

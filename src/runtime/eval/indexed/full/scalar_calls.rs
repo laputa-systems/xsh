@@ -1,55 +1,176 @@
-//! A scalar execution plan derived from a verified same-program call.
+//! Scalar execution plans derived from verified same-program calls.
 //!
-//! The checked parameter and return contracts keep each intermediate in Int.
-//! Only single, fully supplied scalar arguments and one value/return statement
-//! are eligible. The explicit frame machine owns the call observations and
-//! statement checkpoint, and checked integer operations retain their spans.
+//! Straight-line and simple branching pure functions whose checked parameter,
+//! field, and return contracts stay in Int, Bool, Str, Int-field Record, or
+//! forwarding pure callables compile into compact stack bytecode without frame
+//! allocation. Checked integer operations retain their spans, and observations
+//! (trace, coverage, profile, forced frames) fall back whenever needed.
 
-use super::decode::CallArgView;
-use super::schema::{ExprView, FullPatternTag, PatternView, StmtView};
+use super::decode::{CallArgView, FunctionNameView, RecordEntryView, ValueCheckView};
+use super::schema::{BoolView, ExprView, FullPatternTag, IntView, PatternView, StmtView};
 use super::schemes::{FullCallableContract, FullSchemeId};
 use super::{
-    BinaryOp, ExecutableOwner, FullExecution, FullTag, FxHashMap, LoweredFunctionKey,
-    PreparedInvocationBindings, PreparedInvocationLayouts, Span, verify_schemes,
+    BinaryOp, ExecutableOwner, FullExecution, FullProgram, FullTag, FxHashMap, IrBlockId,
+    LoweredFunctionKey, PreparedInvocationBindings, PreparedInvocationLayouts, Span, verify_schemes,
 };
-use crate::runtime::eval::lowered_ops::checked_int_binary;
+use crate::runtime::eval::lowered_ops::{checked_int_binary, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
 };
 use crate::sema::types::{CallableKind, Type};
+use crate::symbol::Name;
 use smallvec::SmallVec;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 const MAX_STEPS: usize = 31;
 const MAX_PARAMETERS: usize = 16;
+const MAX_LOCALS: usize = 32;
+const MAX_INLINE_DEPTH: usize = 4;
+
+#[derive(Clone, Copy, Debug)]
+enum FastIntArg {
+    Slot(usize),
+    Const(i64),
+}
+
+#[derive(Debug)]
+pub(in crate::runtime::eval) struct FastCallableSite {
+    callee_slot: usize,
+    args: Box<[FastIntArg]>,
+    cache: AtomicU64,
+}
+
+impl FastCallableSite {
+    fn prepare(execution: &FullExecution<'_>, instruction: u32) -> Option<Self> {
+        if execution.program().has_invocation(instruction) {
+            return None;
+        }
+        let (tag, payload) = execution.instruction_id(instruction).ok()?;
+        let (callee_expr, typed_kind, args) = match ExprView::decode(execution, tag, payload).ok()? {
+            ExprView::DynamicCall { callee, args, .. } => (callee.raw(), None, args),
+            ExprView::TypedCall { callee, kind, args, .. } => (callee.raw(), Some(kind), args),
+            _ => return None,
+        };
+        if typed_kind.is_some_and(|kind| kind != CallableKind::Pure) || args.len() > 8 {
+            return None;
+        }
+        let (ctag, cpayload) = execution.instruction_id(callee_expr).ok()?;
+        if ctag != FullTag::ExprParam {
+            return None;
+        }
+        let ExprView::Param(callee_slot) = ExprView::decode(execution, ctag, cpayload).ok()? else {
+            return None;
+        };
+        let mut parsed = Vec::with_capacity(args.len());
+        for arg in args {
+            let CallArgView::Single(arg_expr) = arg.ok()? else { return None; };
+            let (atag, apayload) = execution.instruction_id(arg_expr.raw()).ok()?;
+            match atag {
+                FullTag::ExprParam => {
+                    let ExprView::Param(slot) = ExprView::decode(execution, atag, apayload).ok()? else { return None; };
+                    parsed.push(FastIntArg::Slot(slot));
+                }
+                FullTag::ExprInt => {
+                    let ExprView::Int(value) = ExprView::decode(execution, atag, apayload).ok()? else { return None; };
+                    parsed.push(FastIntArg::Const(value));
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            callee_slot,
+            args: parsed.into_boxed_slice(),
+            cache: AtomicU64::new(0),
+        })
+    }
+
+    #[inline]
+    pub(in crate::runtime::eval) fn resolve_target_and_args<'a>(
+        &self,
+        program: &'a FullProgram,
+        slots: &[LoweredValue],
+        out_args: &mut [i64; 8],
+    ) -> Option<(&'a ScalarBodyPlan, usize)> {
+        let Some(LoweredValue::Callable(callable)) = slots.get(self.callee_slot) else {
+            return None;
+        };
+        let target_index = if callable.instance().is_none()
+            && callable.module_generation().is_none()
+            && callable.kind() == CallableKind::Pure
+            && let Some(name) = callable.dispatch_identity().as_name()
+        {
+            let sym = name.symbol().raw() as u64;
+            let cached = self.cache.load(Ordering::Relaxed);
+            if cached != 0 && (cached >> 32) == sym {
+                ((cached & 0xffff_ffff) - 1) as usize
+            } else {
+                let idx = resolve_same_program_pure_callable(program, callable)?;
+                if let Ok(idx32) = u32::try_from(idx + 1) {
+                    self.cache.store((sym << 32) | (idx32 as u64), Ordering::Relaxed);
+                }
+                idx
+            }
+        } else {
+            resolve_same_program_pure_callable(program, callable)?
+        };
+        let plan = program.scalar_function_plan(target_index)?;
+        let argc = self.args.len();
+        for (i, &arg) in self.args.iter().enumerate() {
+            out_args[i] = match arg {
+                FastIntArg::Const(v) => v,
+                FastIntArg::Slot(slot) => match slots.get(slot) {
+                    Some(LoweredValue::Int(v)) => *v,
+                    _ => return None,
+                },
+            };
+        }
+        Some((plan, argc))
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct ScalarCallSites {
-    sites: FxHashMap<u32, OnceLock<Option<Box<ScalarCall>>>>,
+    sites: Box<[(u32, OnceLock<Option<Box<ScalarCall>>>)]>,
+    callable_sites: Box<[(u32, OnceLock<Option<Box<FastCallableSite>>>)]>,
+    functions: Box<[OnceLock<Option<Box<ScalarBodyPlan>>>]>,
 }
 
 impl Clone for ScalarCallSites {
     fn clone(&self) -> Self {
-        Self { sites: self.sites.keys().map(|&id| (id, OnceLock::new())).collect() }
+        Self {
+            sites: self.sites.iter().map(|&(id, _)| (id, OnceLock::new())).collect(),
+            callable_sites: self.callable_sites.iter().map(|&(id, _)| (id, OnceLock::new())).collect(),
+            functions: (0..self.functions.len()).map(|_| OnceLock::new()).collect(),
+        }
     }
 }
 
 impl ScalarCallSites {
-    fn from_tags(tags: &[FullTag]) -> Self {
+    fn from_tags(tags: &[FullTag], function_count: usize) -> Self {
         Self {
             sites: tags.iter().enumerate()
                 .filter(|(_, tag)| **tag == FullTag::ExprDirectPureCall)
                 .map(|(id, _)| (id as u32, OnceLock::new()))
                 .collect(),
+            callable_sites: tags.iter().enumerate()
+                .filter(|(_, tag)| matches!(**tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall))
+                .map(|(id, _)| (id as u32, OnceLock::new()))
+                .collect(),
+            functions: (0..function_count).map(|_| OnceLock::new()).collect(),
         }
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.sites.capacity() * size_of::<(u32, OnceLock<Option<Box<ScalarCall>>>)>()
-            + self.sites.values().filter_map(OnceLock::get).filter_map(Option::as_deref)
-                .map(|call| size_of::<ScalarCall>() + std::mem::size_of_val(call.steps.as_ref())
-                    + if call.arguments.spilled() { call.arguments.capacity() * size_of::<ScalarOperand>() } else { 0 }
+        self.sites.len() * size_of::<(u32, OnceLock<Option<Box<ScalarCall>>>)>()
+            + self.callable_sites.len() * size_of::<(u32, OnceLock<Option<Box<FastCallableSite>>>)>()
+            + self.functions.len() * size_of::<OnceLock<Option<Box<ScalarBodyPlan>>>>()
+            + self.sites.iter().filter_map(|(_, cell)| cell.get()).filter_map(Option::as_deref)
+                .map(|call| size_of::<ScalarCall>()
+                    + call.body.retained_bytes()
+                    + call.statement_spans.len() * size_of::<Span>()
+                    + call.arg_sources.len() * size_of::<ScalarArgSource>()
                     + call.applications.as_ref().map_or(0, |bindings| {
                         size_of::<PreparedInvocationBindings>()
                             + size_of::<verify_schemes::CallSubstitution>()
@@ -57,19 +178,273 @@ impl ScalarCallSites {
                             + bindings.substitution.types.capacity() * size_of::<Type>()
                     }))
                 .sum::<usize>()
+            + self.callable_sites.iter().filter_map(|(_, cell)| cell.get()).filter_map(Option::as_deref)
+                .map(|site| size_of::<FastCallableSite>() + site.args.len() * size_of::<FastIntArg>())
+                .sum::<usize>()
+            + self.functions.iter().filter_map(OnceLock::get).filter_map(Option::as_deref)
+                .map(|plan| size_of::<ScalarBodyPlan>() + plan.retained_bytes())
+                .sum::<usize>()
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ScalarOperand {
-    Slot(usize),
-    Constant(i64),
+enum BitOp {
+    Or,
+    And,
+    Xor,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ScalarStep {
-    Operand(ScalarOperand),
+enum IntBoolOp {
+    Const(i64),
+    LoadLocal(u8),
+    StoreLocal(u8),
     Binary { op: BinaryOp, span: Span },
+    Compare(BinaryOp),
+    BitOp(BitOp),
+    BoolNot,
+    JumpIfFalse(u16),
+    Jump(u16),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScalarParamLayout {
+    Int,
+    Bool,
+    Str,
+    Record,
+    PureCallable,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RecordFieldSlot {
+    param_index: u8,
+    field: Name,
+    local_slot: u8,
+}
+
+#[derive(Debug)]
+enum ScalarBodyKind {
+    IntBool {
+        ops: Box<[IntBoolOp]>,
+        local_count: u8,
+        return_bool: bool,
+    },
+    RecordReturn {
+        prefix_ops: Box<[IntBoolOp]>,
+        fields: Box<[(Name, Box<[IntBoolOp]>)]>,
+        sorted_order: Box<[u8]>,
+        local_count: u8,
+    },
+    StrTrim {
+        param_slot: u8,
+    },
+    ForwardPureCall {
+        callee_param: u8,
+        prefix_ops: Box<[IntBoolOp]>,
+        arg_ops: Box<[Box<[IntBoolOp]>]>,
+        local_count: u8,
+    },
+}
+
+impl ScalarBodyKind {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            ScalarBodyKind::IntBool { ops, .. } => ops.len() * size_of::<IntBoolOp>(),
+            ScalarBodyKind::RecordReturn { prefix_ops, fields, sorted_order, .. } => {
+                prefix_ops.len() * size_of::<IntBoolOp>()
+                    + fields.iter().map(|(_, ops)| size_of::<(Name, Box<[IntBoolOp]>)>() + ops.len() * size_of::<IntBoolOp>()).sum::<usize>()
+                    + sorted_order.len()
+            }
+            ScalarBodyKind::StrTrim { .. } => 0,
+            ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, .. } => {
+                prefix_ops.len() * size_of::<IntBoolOp>()
+                    + arg_ops.iter().map(|ops| size_of::<Box<[IntBoolOp]>>() + ops.len() * size_of::<IntBoolOp>()).sum::<usize>()
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::runtime::eval) struct ScalarBodyPlan {
+    pub(in crate::runtime::eval) definition_span: Span,
+    pub(in crate::runtime::eval) header: Arc<FunctionHeader>,
+    param_layouts: Box<[ScalarParamLayout]>,
+    record_fields: Box<[RecordFieldSlot]>,
+    kind: ScalarBodyKind,
+}
+
+impl ScalarBodyPlan {
+    fn retained_bytes(&self) -> usize {
+        self.param_layouts.len() * size_of::<ScalarParamLayout>()
+            + self.record_fields.len() * size_of::<RecordFieldSlot>()
+            + self.kind.retained_bytes()
+    }
+
+    fn prepare_ground(program: &FullProgram, index: usize) -> Option<Self> {
+        if !matches!(program.store.functions.get(index)?.contract, FullCallableContract::Ground(_)) {
+            return None;
+        }
+        let view = program.function_view_at(index)?;
+        if view.callable_kind().ok()? != CallableKind::Pure {
+            return None;
+        }
+        let header = view.header().ok()?;
+        if !header_eligible(&header, false) {
+            return None;
+        }
+        let param_layouts: Vec<ScalarParamLayout> = header.param_kinds.iter().map(|kind| match kind {
+            LoweredParamKind::Typed(LoweredType::Int) => Some(ScalarParamLayout::Int),
+            LoweredParamKind::Typed(LoweredType::Bool) => Some(ScalarParamLayout::Bool),
+            LoweredParamKind::Typed(LoweredType::Str) => Some(ScalarParamLayout::Str),
+            LoweredParamKind::Typed(LoweredType::Record) => Some(ScalarParamLayout::Record),
+            LoweredParamKind::Typed(LoweredType::Function(CallableKind::Pure)) => Some(ScalarParamLayout::PureCallable),
+            _ => None,
+        }).collect::<Option<Vec<_>>>()?;
+        let callee = view.execution().ok()?;
+        let (body, _) = view.body(&callee).ok()?;
+        let compiled = compile_body(
+            program,
+            &callee,
+            body,
+            &param_layouts,
+            None,
+            header.return_kind,
+            header.return_check.as_ref(),
+            None,
+            false,
+        )?;
+        Some(Self {
+            definition_span: view.definition_span().ok()?,
+            header,
+            param_layouts: param_layouts.into_boxed_slice(),
+            record_fields: compiled.record_fields.into_boxed_slice(),
+            kind: compiled.kind,
+        })
+    }
+
+    #[inline]
+    pub(in crate::runtime::eval) fn evaluate_int_args(
+        &self,
+        args: &[i64],
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        if args.len() != self.param_layouts.len()
+            || !self.param_layouts.iter().all(|l| *l == ScalarParamLayout::Int)
+        {
+            return Ok(None);
+        }
+        let ScalarBodyKind::IntBool { ops, local_count, return_bool } = &self.kind else {
+            return Ok(None);
+        };
+        let count = *local_count as usize;
+        let result = if count <= 8 {
+            let mut locals = [0i64; 8];
+            locals[..args.len()].copy_from_slice(args);
+            eval_int_bool_ops(ops, &mut locals[..count])?
+        } else {
+            let mut locals = [0i64; MAX_LOCALS];
+            locals[..args.len()].copy_from_slice(args);
+            eval_int_bool_ops(ops, &mut locals[..count])?
+        };
+        Ok(Some(if *return_bool {
+            LoweredValue::Bool(result != 0)
+        } else {
+            LoweredValue::Int(result)
+        }))
+    }
+
+    pub(in crate::runtime::eval) fn evaluate_from_values(
+        &self,
+        program: &FullProgram,
+        args: &[LoweredValue],
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        if args.len() != self.param_layouts.len() {
+            return Ok(None);
+        }
+        match &self.kind {
+            ScalarBodyKind::StrTrim { param_slot } => {
+                let Some(value) = args.get(*param_slot as usize) else { return Ok(None); };
+                let Some(text) = lowered_str_value(value) else { return Ok(None); };
+                let trimmed = text.trim();
+                if trimmed.len() == text.len()
+                    && let LoweredValue::Str(arc) = value
+                {
+                    return Ok(Some(LoweredValue::Str(Arc::clone(arc))));
+                }
+                Ok(Some(LoweredValue::Str(Arc::from(trimmed))))
+            }
+            ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
+                let mut locals = [0i64; MAX_LOCALS];
+                if !load_value_args(&self.param_layouts, &self.record_fields, args, &mut locals) {
+                    return Ok(None);
+                }
+                let result = eval_int_bool_ops(ops, &mut locals[..*local_count as usize])?;
+                Ok(Some(if *return_bool {
+                    LoweredValue::Bool(result != 0)
+                } else {
+                    LoweredValue::Int(result)
+                }))
+            }
+            ScalarBodyKind::RecordReturn { prefix_ops, fields, sorted_order, local_count } => {
+                let mut locals = [0i64; MAX_LOCALS];
+                if !load_value_args(&self.param_layouts, &self.record_fields, args, &mut locals) {
+                    return Ok(None);
+                }
+                eval_record_return(prefix_ops, fields, sorted_order, &mut locals[..*local_count as usize]).map(Some)
+            }
+            ScalarBodyKind::ForwardPureCall { callee_param, prefix_ops, arg_ops, local_count } => {
+                let Some(LoweredValue::Callable(callable)) = args.get(*callee_param as usize) else {
+                    return Ok(None);
+                };
+                let Some(target_index) = resolve_same_program_pure_callable(program, callable) else {
+                    return Ok(None);
+                };
+                let Some(target_plan) = program.scalar_function_plan(target_index) else {
+                    return Ok(None);
+                };
+                let mut locals = [0i64; MAX_LOCALS];
+                if !load_value_args(&self.param_layouts, &self.record_fields, args, &mut locals) {
+                    return Ok(None);
+                }
+                let local_slice = &mut locals[..*local_count as usize];
+                if !prefix_ops.is_empty() {
+                    let _ = eval_int_bool_ops(prefix_ops, local_slice)?;
+                }
+                let mut target_args = SmallVec::<[LoweredValue; 4]>::with_capacity(arg_ops.len());
+                for op_seq in arg_ops.iter() {
+                    let value = eval_int_bool_ops(op_seq, local_slice)?;
+                    target_args.push(LoweredValue::Int(value));
+                }
+                target_plan.evaluate_from_values(program, &target_args)
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ScalarArgSource {
+    IntSlot(usize),
+    BoolSlot(usize),
+    IntConst(i64),
+    BoolConst(bool),
+    IntExpr {
+        ops: Box<[IntBoolOp]>,
+        slots: Box<[usize]>,
+    },
+    RecordFieldSlot {
+        slot: usize,
+        field: Name,
+    },
+    StrConst(Arc<str>),
+    StrSlot(usize),
+    StaticPureFunction(usize),
+    CallableSlot(usize),
+}
+
+#[derive(Debug)]
+struct ArgBinding {
+    target_local: Option<u8>,
+    source: ScalarArgSource,
 }
 
 #[derive(Debug)]
@@ -78,14 +453,1098 @@ pub(in crate::runtime::eval) struct ScalarCall {
     pub(in crate::runtime::eval) index: usize,
     pub(in crate::runtime::eval) call_span: Span,
     pub(in crate::runtime::eval) definition_span: Span,
-    pub(in crate::runtime::eval) return_span: Option<Span>,
+    pub(in crate::runtime::eval) statement_spans: Box<[Span]>,
     pub(in crate::runtime::eval) header: Arc<FunctionHeader>,
     pub(in crate::runtime::eval) applications: Option<Box<PreparedInvocationBindings>>,
-    arguments: SmallVec<[ScalarOperand; 4]>,
-    steps: Box<[ScalarStep]>,
+    pub(in crate::runtime::eval) needs_frame_for_observation: bool,
+    arg_sources: Box<[ArgBinding]>,
+    reads_slots: bool,
+    body: ScalarBodyKind,
 }
 
-pub(in crate::runtime::eval) type ScalarArguments = SmallVec<[i64; MAX_PARAMETERS]>;
+pub(in crate::runtime::eval) enum ScalarCallInput {
+    IntLocals {
+        locals: [i64; MAX_LOCALS],
+        str_arg: Option<LoweredValue>,
+        callable_target: Option<usize>,
+    },
+}
+
+fn plain_int_record_check(
+    check: &crate::runtime::eval::LoweredTypeCheck,
+) -> Option<&std::collections::BTreeMap<Name, Type>> {
+    if check.schema.is_some() {
+        return None;
+    }
+    let Type::Record(fields) = &check.ty else {
+        return None;
+    };
+    fields.values().all(|t| *t == Type::Int).then_some(fields)
+}
+
+fn plain_pure_callable_check(check: &crate::runtime::eval::LoweredTypeCheck) -> bool {
+    check.schema.is_none()
+        && matches!(
+            &check.ty,
+            Type::Callable(callable)
+                if callable.kind == CallableKind::Pure
+                    && callable.sig.params.iter().all(|p| !p.rest && p.ty == Type::Int)
+                    && matches!(callable.sig.return_ty.as_ref(), Type::Int | Type::Bool)
+        )
+}
+
+fn header_eligible(header: &FunctionHeader, is_scheme: bool) -> bool {
+    if header.param_kinds.len() > MAX_PARAMETERS
+        || header.captures.iter().any(|capture| {
+            capture.mutable
+                || !capture.runtime_identity.as_ref().is_some_and(|identity| identity.is_script_args())
+        })
+        || header.param_rest.iter().any(|rest| *rest)
+    {
+        return false;
+    }
+    let return_ok = match (&header.return_kind, header.return_check.as_ref()) {
+        (LoweredReturnKind::Plain(LoweredType::Int | LoweredType::Bool | LoweredType::Str), None) => true,
+        (LoweredReturnKind::Plain(LoweredType::Record), None) => true,
+        (LoweredReturnKind::Plain(LoweredType::Record), Some(check)) => plain_int_record_check(check).is_some(),
+        (LoweredReturnKind::Erased, None) if is_scheme => true,
+        _ => false,
+    };
+    if !return_ok {
+        return false;
+    }
+    header.param_kinds.iter().zip(header.param_checks.iter()).all(|(kind, check)| match (kind, check) {
+        (LoweredParamKind::Typed(LoweredType::Int | LoweredType::Bool | LoweredType::Str), None) => true,
+        (LoweredParamKind::Typed(LoweredType::Record), None) => true,
+        (LoweredParamKind::Typed(LoweredType::Record), Some(check)) => plain_int_record_check(check).is_some(),
+        (LoweredParamKind::Typed(LoweredType::Function(CallableKind::Pure)), None) => true,
+        (LoweredParamKind::Typed(LoweredType::Function(CallableKind::Pure)), Some(check)) => plain_pure_callable_check(check),
+        (LoweredParamKind::Erased, None) if is_scheme => true,
+        _ => false,
+    })
+}
+
+pub(in crate::runtime::eval) fn resolve_same_program_pure_callable(
+    program: &FullProgram,
+    callable: &crate::runtime::value::CallableValue,
+) -> Option<usize> {
+    if callable.kind() != CallableKind::Pure || callable.module_generation().is_some() {
+        return None;
+    }
+    if let Some(prepared) = callable.instance() {
+        if !std::ptr::eq(prepared.program.as_ref(), program) {
+            return None;
+        }
+        let crate::runtime::eval::PreparedCallableState::Instance(bindings) = &prepared.state else {
+            return None;
+        };
+        if !bindings.substitution.types.is_empty()
+            || !bindings.substitution.rows.is_empty()
+            || !bindings.substitution.effects.is_empty()
+        {
+            return None;
+        }
+        let view = program.function_view(prepared.function, CallableKind::Pure).ok()??;
+        let index = view.index();
+        return matches!(program.store.functions.get(index)?.contract, FullCallableContract::Ground(_))
+            .then_some(index);
+    }
+    let identity = callable.dispatch_identity();
+    let key = identity.as_name().map(LoweredFunctionKey::Name)
+        .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))?;
+    let view = program.function_view(key, CallableKind::Pure).ok()??;
+    let index = view.index();
+    matches!(program.store.functions.get(index)?.contract, FullCallableContract::Ground(_))
+        .then_some(index)
+}
+
+fn read_int_field(value: &LoweredValue, field: Name) -> Option<i64> {
+    match value {
+        LoweredValue::RecordVec(fields) => {
+            fields.iter().find(|(name, _)| *name == field).and_then(|(_, v)| match v {
+                LoweredValue::Int(n) => Some(*n),
+                _ => None,
+            })
+        }
+        LoweredValue::Record(fields) => {
+            let text = field.as_str();
+            fields.get(text.as_str()).and_then(|v| match v {
+                LoweredValue::Int(n) => Some(*n),
+                _ => None,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn load_value_args(
+    param_layouts: &[ScalarParamLayout],
+    record_fields: &[RecordFieldSlot],
+    args: &[LoweredValue],
+    locals: &mut [i64; MAX_LOCALS],
+) -> bool {
+    for (idx, (&layout, arg)) in param_layouts.iter().zip(args.iter()).enumerate() {
+        match layout {
+            ScalarParamLayout::Int => {
+                let LoweredValue::Int(value) = arg else { return false; };
+                locals[idx] = *value;
+            }
+            ScalarParamLayout::Bool => {
+                let LoweredValue::Bool(value) = arg else { return false; };
+                locals[idx] = i64::from(*value);
+            }
+            ScalarParamLayout::Record | ScalarParamLayout::PureCallable | ScalarParamLayout::Str => {}
+        }
+    }
+    for rf in record_fields {
+        let Some(value) = args.get(rf.param_index as usize).and_then(|arg| read_int_field(arg, rf.field)) else {
+            return false;
+        };
+        locals[rf.local_slot as usize] = value;
+    }
+    true
+}
+
+#[inline]
+fn eval_int_bool_ops(ops: &[IntBoolOp], locals: &mut [i64]) -> Result<i64, RuntimeError> {
+    let mut stack = [0i64; 32];
+    let mut sp = 0usize;
+    let mut pc = 0usize;
+    let len = ops.len();
+    while pc < len {
+        match ops[pc] {
+            IntBoolOp::Const(value) => {
+                stack[sp] = value;
+                sp += 1;
+            }
+            IntBoolOp::LoadLocal(slot) => {
+                stack[sp] = locals[slot as usize];
+                sp += 1;
+            }
+            IntBoolOp::StoreLocal(slot) => {
+                sp -= 1;
+                locals[slot as usize] = stack[sp];
+            }
+            IntBoolOp::Binary { op, span } => {
+                sp -= 1;
+                let right = stack[sp];
+                let left = stack[sp - 1];
+                stack[sp - 1] = checked_int_binary(op, left, right, span)?;
+            }
+            IntBoolOp::Compare(op) => {
+                sp -= 1;
+                let right = stack[sp];
+                let left = stack[sp - 1];
+                let result = match op {
+                    BinaryOp::Eq => left == right,
+                    BinaryOp::Ne => left != right,
+                    BinaryOp::Lt => left < right,
+                    BinaryOp::Le => left <= right,
+                    BinaryOp::Gt => left > right,
+                    BinaryOp::Ge => left >= right,
+                    _ => unreachable!("verified scalar compare op"),
+                };
+                stack[sp - 1] = i64::from(result);
+            }
+            IntBoolOp::BitOp(op) => {
+                sp -= 1;
+                let right = stack[sp];
+                let left = stack[sp - 1];
+                stack[sp - 1] = match op {
+                    BitOp::Or => left | right,
+                    BitOp::And => left & right,
+                    BitOp::Xor => left ^ right,
+                };
+            }
+            IntBoolOp::BoolNot => {
+                stack[sp - 1] = i64::from(stack[sp - 1] == 0);
+            }
+            IntBoolOp::JumpIfFalse(target) => {
+                sp -= 1;
+                if stack[sp] == 0 {
+                    pc = target as usize;
+                    continue;
+                }
+            }
+            IntBoolOp::Jump(target) => {
+                pc = target as usize;
+                continue;
+            }
+        }
+        pc += 1;
+    }
+    Ok(if sp > 0 { stack[sp - 1] } else { 0 })
+}
+
+fn eval_record_return(
+    prefix_ops: &[IntBoolOp],
+    fields: &[(Name, Box<[IntBoolOp]>)],
+    sorted_order: &[u8],
+    locals: &mut [i64],
+) -> Result<LoweredValue, RuntimeError> {
+    if !prefix_ops.is_empty() {
+        let _ = eval_int_bool_ops(prefix_ops, locals)?;
+    }
+    let mut evaluated = SmallVec::<[i64; 8]>::with_capacity(fields.len());
+    for (_, ops) in fields {
+        evaluated.push(eval_int_bool_ops(ops, locals)?);
+    }
+    let mut record = Vec::with_capacity(fields.len());
+    for &idx in sorted_order {
+        let idx = idx as usize;
+        record.push((fields[idx].0, LoweredValue::Int(evaluated[idx])));
+    }
+    Ok(LoweredValue::RecordVec(Arc::new(record)))
+}
+
+struct CompiledBody {
+    record_fields: Vec<RecordFieldSlot>,
+    statement_spans: Vec<Span>,
+    needs_frame_for_observation: bool,
+    kind: ScalarBodyKind,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ExprKind {
+    Int,
+    Bool,
+}
+
+struct BodyCompiler<'a> {
+    program: &'a FullProgram,
+    param_layouts: &'a [ScalarParamLayout],
+    scheme_param_types: Option<&'a [Type]>,
+    record_fields: Vec<RecordFieldSlot>,
+    record_aliases: Vec<(usize, usize)>,
+    slot_map: Vec<(usize, u8, ExprKind)>,
+    next_local: u8,
+    needs_frame_for_observation: bool,
+    is_scheme: bool,
+    depth: usize,
+}
+
+impl<'a> BodyCompiler<'a> {
+    fn new(
+        program: &'a FullProgram,
+        param_layouts: &'a [ScalarParamLayout],
+        scheme_param_types: Option<&'a [Type]>,
+        is_scheme: bool,
+    ) -> Self {
+        let mut slot_map = Vec::with_capacity(param_layouts.len());
+        let mut record_aliases = Vec::new();
+        for (idx, &layout) in param_layouts.iter().enumerate() {
+            match layout {
+                ScalarParamLayout::Int => slot_map.push((idx, idx as u8, ExprKind::Int)),
+                ScalarParamLayout::Bool => slot_map.push((idx, idx as u8, ExprKind::Bool)),
+                ScalarParamLayout::Record => record_aliases.push((idx, idx)),
+                ScalarParamLayout::Str | ScalarParamLayout::PureCallable => {}
+            }
+        }
+        Self {
+            program,
+            param_layouts,
+            scheme_param_types,
+            record_fields: Vec::new(),
+            record_aliases,
+            slot_map,
+            next_local: param_layouts.len() as u8,
+            needs_frame_for_observation: false,
+            is_scheme,
+            depth: 0,
+        }
+    }
+
+    fn record_param_for_slot(&self, slot: usize) -> Option<usize> {
+        self.record_aliases.iter().rev().find(|(s, _)| *s == slot).map(|&(_, param)| param)
+    }
+
+    fn alloc_local(&mut self) -> Option<u8> {
+        let slot = self.next_local;
+        if slot as usize >= MAX_LOCALS {
+            return None;
+        }
+        self.next_local += 1;
+        Some(slot)
+    }
+
+    fn lookup_slot(&self, raw_slot: usize) -> Option<(u8, ExprKind)> {
+        self.slot_map.iter().rev().find(|(s, _, _)| *s == raw_slot).map(|&(_, local, kind)| (local, kind))
+    }
+
+    fn record_field_local(&mut self, slot: usize, field_name: &str) -> Option<u8> {
+        let param_index = self.record_param_for_slot(slot)?;
+        if self.param_layouts.get(param_index).copied() != Some(ScalarParamLayout::Record) {
+            return None;
+        }
+        let field = Name::intern(field_name);
+        if let Some(types) = self.scheme_param_types {
+            let Type::Record(fields) = types.get(param_index)? else { return None; };
+            if fields.get(&field) != Some(&Type::Int) {
+                return None;
+            }
+        }
+        if let Some(existing) = self.record_fields.iter().find(|rf| rf.param_index as usize == param_index && rf.field == field) {
+            return Some(existing.local_slot);
+        }
+        let local_slot = self.alloc_local()?;
+        self.record_fields.push(RecordFieldSlot {
+            param_index: param_index as u8,
+            field,
+            local_slot,
+        });
+        Some(local_slot)
+    }
+
+    fn compile_expr(
+        &mut self,
+        execution: &FullExecution<'_>,
+        instruction: u32,
+        ops: &mut Vec<IntBoolOp>,
+        remaining: &mut usize,
+    ) -> Option<ExprKind> {
+        *remaining = remaining.checked_sub(1)?;
+        let (tag, payload) = execution.instruction_id(instruction).ok()?;
+        match tag {
+            FullTag::IntInt | FullTag::IntSlot | FullTag::IntBinary | FullTag::IntFieldSlot => {
+                match IntView::decode(execution, tag, payload).ok()? {
+                    IntView::Int(value) => {
+                        ops.push(IntBoolOp::Const(value));
+                        return Some(ExprKind::Int);
+                    }
+                    IntView::Slot(slot) => {
+                        let (local, kind) = self.lookup_slot(slot)?;
+                        if kind != ExprKind::Int { return None; }
+                        ops.push(IntBoolOp::LoadLocal(local));
+                        return Some(ExprKind::Int);
+                    }
+                    IntView::Binary { op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem), left, right, span } => {
+                        if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Int { return None; }
+                        if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Int { return None; }
+                        ops.push(IntBoolOp::Binary { op, span });
+                        return Some(ExprKind::Int);
+                    }
+                    IntView::FieldSlot { slot, field, .. } => {
+                        let local = self.record_field_local(slot, field)?;
+                        ops.push(IntBoolOp::LoadLocal(local));
+                        return Some(ExprKind::Int);
+                    }
+                    _ => return None,
+                }
+            }
+            FullTag::BoolBool | FullTag::BoolSlot | FullTag::BoolNot | FullTag::BoolAnd | FullTag::BoolOr | FullTag::BoolIntCompare => {
+                match BoolView::decode(execution, tag, payload).ok()? {
+                    BoolView::Bool(value) => {
+                        ops.push(IntBoolOp::Const(i64::from(value)));
+                        return Some(ExprKind::Bool);
+                    }
+                    BoolView::Slot(slot) => {
+                        let (local, kind) = self.lookup_slot(slot)?;
+                        if kind != ExprKind::Bool { return None; }
+                        ops.push(IntBoolOp::LoadLocal(local));
+                        return Some(ExprKind::Bool);
+                    }
+                    BoolView::Not(value) => {
+                        if self.compile_expr(execution, value.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                        ops.push(IntBoolOp::BoolNot);
+                        return Some(ExprKind::Bool);
+                    }
+                    BoolView::IntCompare { op, left, right } => {
+                        if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Int { return None; }
+                        if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Int { return None; }
+                        ops.push(IntBoolOp::Compare(op));
+                        return Some(ExprKind::Bool);
+                    }
+                    BoolView::And(left, right) => {
+                        self.needs_frame_for_observation = true;
+                        if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                        let jf = ops.len();
+                        ops.push(IntBoolOp::JumpIfFalse(0));
+                        if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                        let j_end = ops.len();
+                        ops.push(IntBoolOp::Jump(0));
+                        let else_pc = u16::try_from(ops.len()).ok()?;
+                        ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
+                        ops.push(IntBoolOp::Const(0));
+                        let end_pc = u16::try_from(ops.len()).ok()?;
+                        ops[j_end] = IntBoolOp::Jump(end_pc);
+                        return Some(ExprKind::Bool);
+                    }
+                    BoolView::Or(left, right) => {
+                        self.needs_frame_for_observation = true;
+                        if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                        ops.push(IntBoolOp::BoolNot);
+                        let jf = ops.len();
+                        ops.push(IntBoolOp::JumpIfFalse(0));
+                        if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                        let j_end = ops.len();
+                        ops.push(IntBoolOp::Jump(0));
+                        let else_pc = u16::try_from(ops.len()).ok()?;
+                        ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
+                        ops.push(IntBoolOp::Const(1));
+                        let end_pc = u16::try_from(ops.len()).ok()?;
+                        ops[j_end] = IntBoolOp::Jump(end_pc);
+                        return Some(ExprKind::Bool);
+                    }
+                    _ => return None,
+                }
+            }
+            _ => {}
+        }
+        match ExprView::decode(execution, tag, payload).ok()? {
+            ExprView::Int(value) => {
+                ops.push(IntBoolOp::Const(value));
+                Some(ExprKind::Int)
+            }
+            ExprView::Bool(value) => {
+                ops.push(IntBoolOp::Const(i64::from(value)));
+                Some(ExprKind::Bool)
+            }
+            ExprView::Param(slot) => {
+                let (local, kind) = self.lookup_slot(slot)?;
+                ops.push(IntBoolOp::LoadLocal(local));
+                Some(kind)
+            }
+            ExprView::Binary { op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem), left, right, span } => {
+                if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Int { return None; }
+                if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Int { return None; }
+                ops.push(IntBoolOp::Binary { op, span });
+                Some(ExprKind::Int)
+            }
+            ExprView::Binary { op: op @ (BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge), left, right, .. } => {
+                let lk = self.compile_expr(execution, left.raw(), ops, remaining)?;
+                let rk = self.compile_expr(execution, right.raw(), ops, remaining)?;
+                if lk != rk || (lk == ExprKind::Bool && !matches!(op, BinaryOp::Eq | BinaryOp::Ne)) {
+                    return None;
+                }
+                ops.push(IntBoolOp::Compare(op));
+                Some(ExprKind::Bool)
+            }
+            ExprView::Binary { op: BinaryOp::And, left, right, .. } => {
+                self.needs_frame_for_observation = true;
+                if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                let jf = ops.len();
+                ops.push(IntBoolOp::JumpIfFalse(0));
+                if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                let j_end = ops.len();
+                ops.push(IntBoolOp::Jump(0));
+                let else_pc = u16::try_from(ops.len()).ok()?;
+                ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
+                ops.push(IntBoolOp::Const(0));
+                let end_pc = u16::try_from(ops.len()).ok()?;
+                ops[j_end] = IntBoolOp::Jump(end_pc);
+                Some(ExprKind::Bool)
+            }
+            ExprView::Binary { op: BinaryOp::Or, left, right, .. } => {
+                self.needs_frame_for_observation = true;
+                if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                ops.push(IntBoolOp::BoolNot);
+                let jf = ops.len();
+                ops.push(IntBoolOp::JumpIfFalse(0));
+                if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
+                let j_end = ops.len();
+                ops.push(IntBoolOp::Jump(0));
+                let else_pc = u16::try_from(ops.len()).ok()?;
+                ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
+                ops.push(IntBoolOp::Const(1));
+                let end_pc = u16::try_from(ops.len()).ok()?;
+                ops[j_end] = IntBoolOp::Jump(end_pc);
+                Some(ExprKind::Bool)
+            }
+            ExprView::Field { base, name, .. } => {
+                let (base_tag, base_payload) = execution.instruction_id(base.raw()).ok()?;
+                let ExprView::Param(slot) = ExprView::decode(execution, base_tag, base_payload).ok()? else {
+                    return None;
+                };
+                let local = self.record_field_local(slot, name)?;
+                ops.push(IntBoolOp::LoadLocal(local));
+                Some(ExprKind::Int)
+            }
+            ExprView::Method { receiver, name, mut args, .. } => {
+                let bit_op = match name {
+                    "bit_or" => BitOp::Or,
+                    "bit_and" => BitOp::And,
+                    "bit_xor" => BitOp::Xor,
+                    _ => return None,
+                };
+                if args.len() != 1 {
+                    return None;
+                }
+                let arg = args.next()?.ok()?.raw();
+                if self.compile_expr(execution, receiver.raw(), ops, remaining)? != ExprKind::Int {
+                    return None;
+                }
+                if self.compile_expr(execution, arg, ops, remaining)? != ExprKind::Int {
+                    return None;
+                }
+                ops.push(IntBoolOp::BitOp(bit_op));
+                Some(ExprKind::Int)
+            }
+            ExprView::ValueBlock { mut body, .. } => {
+                if body.len() != 1 {
+                    return None;
+                }
+                let stmt = body.next()?.ok()?.raw();
+                if !self.is_scheme && execution.transfers_resource(stmt) {
+                    return None;
+                }
+                let (stag, spayload) = execution.instruction_id(stmt).ok()?;
+                let StmtView::Value { value } = StmtView::decode(execution, stag, spayload).ok()? else {
+                    return None;
+                };
+                self.compile_expr(execution, value.raw(), ops, remaining)
+            }
+            ExprView::IfExpr { branches, else_value, .. } => {
+                self.needs_frame_for_observation = true;
+                let mut end_jumps = SmallVec::<[usize; 4]>::new();
+                let mut expected_kind = None;
+                for branch in branches {
+                    let (cond, then_val) = branch.ok()?;
+                    if self.compile_expr(execution, cond.raw(), ops, remaining)? != ExprKind::Bool {
+                        return None;
+                    }
+                    let jf = ops.len();
+                    ops.push(IntBoolOp::JumpIfFalse(0));
+                    let kind = self.compile_expr(execution, then_val.raw(), ops, remaining)?;
+                    if let Some(prev) = expected_kind && prev != kind {
+                        return None;
+                    }
+                    expected_kind = Some(kind);
+                    end_jumps.push(ops.len());
+                    ops.push(IntBoolOp::Jump(0));
+                    let next_pc = u16::try_from(ops.len()).ok()?;
+                    ops[jf] = IntBoolOp::JumpIfFalse(next_pc);
+                }
+                let else_kind = self.compile_expr(execution, else_value.raw(), ops, remaining)?;
+                if let Some(prev) = expected_kind && prev != else_kind {
+                    return None;
+                }
+                let end_pc = u16::try_from(ops.len()).ok()?;
+                for j in end_jumps {
+                    ops[j] = IntBoolOp::Jump(end_pc);
+                }
+                Some(else_kind)
+            }
+            ExprView::DirectPureCall { function, args, .. } if !self.is_scheme && self.depth < MAX_INLINE_DEPTH => {
+                let target_index = function.id.index();
+                if self.program.has_invocation(instruction)
+                    || !matches!(self.program.store.functions.get(target_index)?.contract, FullCallableContract::Ground(_))
+                {
+                    return None;
+                }
+                let (target_key, kind) = function.identity(execution).ok()?;
+                let target_view = self.program.function_view(target_key, kind).ok()??;
+                if kind != CallableKind::Pure || target_view.index() != target_index {
+                    return None;
+                }
+                let target_header = target_view.header().ok()?;
+                if args.len() != target_header.param_kinds.len()
+                    || !header_eligible(&target_header, false)
+                    || !target_header.param_kinds.iter().all(|k| matches!(k, LoweredParamKind::Typed(LoweredType::Int | LoweredType::Bool)))
+                    || !matches!(target_header.return_kind, LoweredReturnKind::Plain(LoweredType::Int | LoweredType::Bool))
+                {
+                    return None;
+                }
+                self.needs_frame_for_observation = true;
+                let mut callee_slots = SmallVec::<[(usize, u8, ExprKind); 4]>::new();
+                for (arg_idx, (arg, param_kind)) in args.zip(target_header.param_kinds.iter()).enumerate() {
+                    let CallArgView::Single(arg_expr) = arg.ok()? else { return None; };
+                    let expected = match param_kind {
+                        LoweredParamKind::Typed(LoweredType::Int) => ExprKind::Int,
+                        LoweredParamKind::Typed(LoweredType::Bool) => ExprKind::Bool,
+                        _ => return None,
+                    };
+                    if self.compile_expr(execution, arg_expr.raw(), ops, remaining)? != expected {
+                        return None;
+                    }
+                    let local = self.alloc_local()?;
+                    ops.push(IntBoolOp::StoreLocal(local));
+                    callee_slots.push((arg_idx, local, expected));
+                }
+                let callee_exec = target_view.execution().ok()?;
+                let (callee_body, _) = target_view.body(&callee_exec).ok()?;
+                let saved_map = std::mem::replace(&mut self.slot_map, callee_slots.into_vec());
+                self.depth += 1;
+                let result = self.compile_inline_block_expr(&callee_exec, callee_body, ops, remaining);
+                self.depth -= 1;
+                self.slot_map = saved_map;
+                let ret_kind = result?;
+                let expected_ret = match target_header.return_kind {
+                    LoweredReturnKind::Plain(LoweredType::Int) => ExprKind::Int,
+                    LoweredReturnKind::Plain(LoweredType::Bool) => ExprKind::Bool,
+                    _ => return None,
+                };
+                (ret_kind == expected_ret).then_some(ret_kind)
+            }
+            _ => None,
+        }
+    }
+
+    fn compile_inline_block_expr(
+        &mut self,
+        execution: &FullExecution<'_>,
+        body: IrBlockId,
+        ops: &mut Vec<IntBoolOp>,
+        remaining: &mut usize,
+    ) -> Option<ExprKind> {
+        let statements: Vec<u32> = execution
+            .statement_block_view_id(body)
+            .ok()?
+            .map(|stmt| Ok(stmt?.raw()))
+            .collect::<Result<Vec<_>, super::IrVerifyError>>()
+            .ok()?;
+        let (&last, prefix) = statements.split_last()?;
+        for &stmt in prefix {
+            if execution.transfers_resource(stmt) {
+                return None;
+            }
+            let (tag, payload) = execution.instruction_id(stmt).ok()?;
+            let (slot, value) = match StmtView::decode(execution, tag, payload).ok()? {
+                StmtView::Let { slot, value, annotation } => {
+                    if let Some(ty) = annotation {
+                        let ty = ty.materialize().ok()?;
+                        if !matches!(ty, Type::Int | Type::Bool) { return None; }
+                    }
+                    (slot, value.raw())
+                }
+                StmtView::LetInt { slot, value } => (slot, value.raw()),
+                StmtView::LetBool { slot, value } => (slot, value.raw()),
+                _ => return None,
+            };
+            let kind = self.compile_expr(execution, value, ops, remaining)?;
+            let local = self.alloc_local()?;
+            ops.push(IntBoolOp::StoreLocal(local));
+            self.slot_map.push((slot, local, kind));
+        }
+        if execution.transfers_resource(last) {
+            return None;
+        }
+        let (tag, payload) = execution.instruction_id(last).ok()?;
+        let value = match StmtView::decode(execution, tag, payload).ok()? {
+            StmtView::Return { value } | StmtView::Value { value } => value.raw(),
+            _ => return None,
+        };
+        self.compile_expr(execution, value, ops, remaining)
+    }
+}
+
+fn unwrap_record_literal_expr<'e>(
+    execution: &'e FullExecution<'_>,
+    instruction: u32,
+) -> Option<(u32, Option<Type>)> {
+    let (tag, payload) = execution.instruction_id(instruction).ok()?;
+    match ExprView::decode(execution, tag, payload).ok()? {
+        ExprView::Record(_) => Some((instruction, None)),
+        ExprView::CheckedValue { value, check, .. } => {
+            let ValueCheckView::Ground(check) = check else { return None; };
+            if check.schema.is_some() {
+                return None;
+            }
+            let ty = check.ty.materialize().ok()?;
+            let Type::Record(fields) = &ty else { return None; };
+            if !fields.values().all(|t| *t == Type::Int) {
+                return None;
+            }
+            let (inner_tag, _) = execution.instruction_id(value.raw()).ok()?;
+            (inner_tag == FullTag::ExprRecord).then_some((value.raw(), Some(ty)))
+        }
+        _ => None,
+    }
+}
+
+fn compile_body(
+    program: &FullProgram,
+    callee: &FullExecution<'_>,
+    body: IrBlockId,
+    param_layouts: &[ScalarParamLayout],
+    scheme_param_types: Option<&[Type]>,
+    return_kind: LoweredReturnKind,
+    return_check: Option<&crate::runtime::eval::LoweredTypeCheck>,
+    scheme_return_type: Option<&Type>,
+    is_scheme: bool,
+) -> Option<CompiledBody> {
+    let statements: Vec<u32> = callee
+        .statement_block_view_id(body)
+        .ok()?
+        .map(|stmt| Ok(stmt?.raw()))
+        .collect::<Result<Vec<_>, super::IrVerifyError>>()
+        .ok()?;
+    let (&last, prefix) = statements.split_last()?;
+    let mut statement_spans = Vec::with_capacity(statements.len());
+    let mut compiler = BodyCompiler::new(program, param_layouts, scheme_param_types, is_scheme);
+    let mut prefix_ops = Vec::new();
+    let mut remaining = MAX_STEPS;
+    for &stmt in prefix {
+        if !is_scheme && callee.transfers_resource(stmt) {
+            return None;
+        }
+        if let Some(span) = callee.statement_span(stmt) {
+            statement_spans.push(span);
+        }
+        let (tag, payload) = callee.instruction_id(stmt).ok()?;
+        let (slot, value) = match StmtView::decode(callee, tag, payload).ok()? {
+            StmtView::Let { slot, value, annotation } => {
+                if let Some(ty) = annotation {
+                    let ty = ty.materialize().ok()?;
+                    if !matches!(ty, Type::Int | Type::Bool) { return None; }
+                }
+                (slot, value.raw())
+            }
+            StmtView::LetInt { slot, value } => (slot, value.raw()),
+            StmtView::LetBool { slot, value } => (slot, value.raw()),
+            _ => return None,
+        };
+        let (vtag, vpayload) = callee.instruction_id(value).ok()?;
+        if vtag == FullTag::ExprParam
+            && let Ok(ExprView::Param(src_slot)) = ExprView::decode(callee, vtag, vpayload)
+            && let Some(param_idx) = compiler.record_param_for_slot(src_slot)
+        {
+            compiler.record_aliases.push((slot, param_idx));
+            continue;
+        }
+        let kind = compiler.compile_expr(callee, value, &mut prefix_ops, &mut remaining)?;
+        let local = compiler.alloc_local()?;
+        prefix_ops.push(IntBoolOp::StoreLocal(local));
+        compiler.slot_map.push((slot, local, kind));
+    }
+    let last_transfers = callee.transfers_resource(last);
+    if !is_scheme
+        && last_transfers
+        && !matches!(
+            return_kind,
+            LoweredReturnKind::Plain(LoweredType::Int | LoweredType::Bool | LoweredType::Str | LoweredType::Record)
+        )
+    {
+        return None;
+    }
+    if let Some(span) = callee.statement_span(last) {
+        statement_spans.push(span);
+    }
+    let (tag, payload) = callee.instruction_id(last).ok()?;
+    let decoded_last = StmtView::decode(callee, tag, payload).ok()?;
+    if matches!(decoded_last, StmtView::If { else_body: Some(_), .. } | StmtView::IfBool { else_body: Some(_), .. }) {
+        let expected_return_bool = match (return_kind, scheme_return_type) {
+            (LoweredReturnKind::Plain(LoweredType::Int), _) => false,
+            (LoweredReturnKind::Plain(LoweredType::Bool), _) => true,
+            (LoweredReturnKind::Erased, Some(Type::Int)) => false,
+            (LoweredReturnKind::Erased, Some(Type::Bool)) => true,
+            _ => return None,
+        };
+        compiler.needs_frame_for_observation = true;
+        let compile_block_value = |compiler: &mut BodyCompiler<'_>,
+                                   block: super::decode::ListView<'_, crate::runtime::eval::BuildStmtId>,
+                                   ops: &mut Vec<IntBoolOp>,
+                                   remaining: &mut usize|
+         -> Option<ExprKind> {
+            let mut stmts = block;
+            if stmts.len() != 1 {
+                return None;
+            }
+            let stmt = stmts.next()?.ok()?.raw();
+            if !is_scheme && callee.transfers_resource(stmt) {
+                return None;
+            }
+            let (stag, spayload) = callee.instruction_id(stmt).ok()?;
+            let inner_val = match StmtView::decode(callee, stag, spayload).ok()? {
+                StmtView::Return { value } | StmtView::Value { value } => value.raw(),
+                _ => return None,
+            };
+            compiler.compile_expr(callee, inner_val, ops, remaining)
+        };
+        let mut end_jumps = SmallVec::<[usize; 4]>::new();
+        let else_block = match decoded_last {
+            StmtView::If { branches, else_body: Some(else_body) } => {
+                for branch in branches {
+                    let (cond, body) = branch.ok()?;
+                    if compiler.compile_expr(callee, cond.raw(), &mut prefix_ops, &mut remaining)? != ExprKind::Bool {
+                        return None;
+                    }
+                    let jf = prefix_ops.len();
+                    prefix_ops.push(IntBoolOp::JumpIfFalse(0));
+                    let kind = compile_block_value(&mut compiler, body, &mut prefix_ops, &mut remaining)?;
+                    if (kind == ExprKind::Bool) != expected_return_bool {
+                        return None;
+                    }
+                    end_jumps.push(prefix_ops.len());
+                    prefix_ops.push(IntBoolOp::Jump(0));
+                    let next_pc = u16::try_from(prefix_ops.len()).ok()?;
+                    prefix_ops[jf] = IntBoolOp::JumpIfFalse(next_pc);
+                }
+                else_body
+            }
+            StmtView::IfBool { branches, else_body: Some(else_body) } => {
+                for branch in branches {
+                    let (cond, body) = branch.ok()?;
+                    if compiler.compile_expr(callee, cond.raw(), &mut prefix_ops, &mut remaining)? != ExprKind::Bool {
+                        return None;
+                    }
+                    let jf = prefix_ops.len();
+                    prefix_ops.push(IntBoolOp::JumpIfFalse(0));
+                    let kind = compile_block_value(&mut compiler, body, &mut prefix_ops, &mut remaining)?;
+                    if (kind == ExprKind::Bool) != expected_return_bool {
+                        return None;
+                    }
+                    end_jumps.push(prefix_ops.len());
+                    prefix_ops.push(IntBoolOp::Jump(0));
+                    let next_pc = u16::try_from(prefix_ops.len()).ok()?;
+                    prefix_ops[jf] = IntBoolOp::JumpIfFalse(next_pc);
+                }
+                else_body
+            }
+            _ => unreachable!(),
+        };
+        let else_kind = compile_block_value(&mut compiler, else_block, &mut prefix_ops, &mut remaining)?;
+        if (else_kind == ExprKind::Bool) != expected_return_bool {
+            return None;
+        }
+        let end_pc = u16::try_from(prefix_ops.len()).ok()?;
+        for j in end_jumps {
+            prefix_ops[j] = IntBoolOp::Jump(end_pc);
+        }
+        return Some(CompiledBody {
+            record_fields: compiler.record_fields,
+            statement_spans,
+            needs_frame_for_observation: true,
+            kind: ScalarBodyKind::IntBool {
+                ops: prefix_ops.into_boxed_slice(),
+                local_count: compiler.next_local,
+                return_bool: expected_return_bool,
+            },
+        });
+    }
+    let value = match decoded_last {
+        StmtView::Return { value } | StmtView::Value { value } => value.raw(),
+        _ => return None,
+    };
+
+    // Check StrTrim: `pure f(s: Str) -> Str { s.trim() }`
+    if !is_scheme
+        && prefix.is_empty()
+        && return_kind == LoweredReturnKind::Plain(LoweredType::Str)
+    {
+        let (vtag, vpayload) = callee.instruction_id(value).ok()?;
+        if let ExprView::Method { receiver, name: "trim", args, .. } = ExprView::decode(callee, vtag, vpayload).ok()?
+            && args.len() == 0
+        {
+            let (rtag, rpayload) = callee.instruction_id(receiver.raw()).ok()?;
+            if let ExprView::Param(slot) = ExprView::decode(callee, rtag, rpayload).ok()?
+                && param_layouts.get(slot).copied() == Some(ScalarParamLayout::Str)
+            {
+                return Some(CompiledBody {
+                    record_fields: Vec::new(),
+                    statement_spans,
+                    needs_frame_for_observation: false,
+                    kind: ScalarBodyKind::StrTrim { param_slot: slot as u8 },
+                });
+            }
+        }
+        return None;
+    }
+
+    // Check RecordReturn: `pure f(...) -> Pair { Pair(left: ..., right: ...) }`
+    if !is_scheme && return_kind == LoweredReturnKind::Plain(LoweredType::Record) {
+        let (record_inst, checked_ty) = unwrap_record_literal_expr(callee, value)?;
+        let (rtag, rpayload) = callee.instruction_id(record_inst).ok()?;
+        let ExprView::Record(entries) = ExprView::decode(callee, rtag, rpayload).ok()? else {
+            return None;
+        };
+        let mut fields = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let RecordEntryView::Field(field_name, field_expr) = entry.ok()? else { return None; };
+            let mut field_ops = Vec::new();
+            if compiler.compile_expr(callee, field_expr.raw(), &mut field_ops, &mut remaining)? != ExprKind::Int {
+                return None;
+            }
+            fields.push((field_name, field_ops.into_boxed_slice()));
+        }
+        if let Some(Type::Record(expected)) = checked_ty {
+            if expected.len() != fields.len()
+                || !fields.iter().all(|(name, _)| expected.get(name) == Some(&Type::Int))
+            {
+                return None;
+            }
+        }
+        if let Some(check) = return_check {
+            let expected = plain_int_record_check(check)?;
+            if expected.len() != fields.len()
+                || !fields.iter().all(|(name, _)| expected.get(name) == Some(&Type::Int))
+            {
+                return None;
+            }
+        }
+        let mut order: Vec<u8> = (0..u8::try_from(fields.len()).ok()?).collect();
+        order.sort_unstable_by_key(|&i| fields[i as usize].0);
+        // Reject duplicate field names.
+        if order.windows(2).any(|w| fields[w[0] as usize].0 == fields[w[1] as usize].0) {
+            return None;
+        }
+        return Some(CompiledBody {
+            record_fields: compiler.record_fields,
+            statement_spans,
+            needs_frame_for_observation: compiler.needs_frame_for_observation,
+            kind: ScalarBodyKind::RecordReturn {
+                prefix_ops: prefix_ops.into_boxed_slice(),
+                fields: fields.into_boxed_slice(),
+                sorted_order: order.into_boxed_slice(),
+                local_count: compiler.next_local,
+            },
+        });
+    }
+
+    // Check ForwardPureCall: `pure apply(f: pure(Int) -> Int, x: Int) -> Int { f(x) }`
+    if !is_scheme && matches!(return_kind, LoweredReturnKind::Plain(LoweredType::Int | LoweredType::Bool)) {
+        let (vtag, vpayload) = callee.instruction_id(value).ok()?;
+        if let ExprView::TypedCall { callee: target_expr, kind: CallableKind::Pure, args, .. }
+            | ExprView::DynamicCall { callee: target_expr, args, .. } = ExprView::decode(callee, vtag, vpayload).ok()?
+        {
+            let (ctag, cpayload) = callee.instruction_id(target_expr.raw()).ok()?;
+            if let ExprView::Param(callee_slot) = ExprView::decode(callee, ctag, cpayload).ok()?
+                && param_layouts.get(callee_slot).copied() == Some(ScalarParamLayout::PureCallable)
+                && args.len() <= MAX_PARAMETERS
+            {
+                let mut arg_ops = Vec::with_capacity(args.len());
+                let mut ok = true;
+                for arg in args {
+                    let Ok(CallArgView::Single(arg_expr)) = arg else { ok = false; break; };
+                    let mut ops = Vec::new();
+                    if compiler.compile_expr(callee, arg_expr.raw(), &mut ops, &mut remaining) != Some(ExprKind::Int) {
+                        ok = false;
+                        break;
+                    }
+                    arg_ops.push(ops.into_boxed_slice());
+                }
+                if ok {
+                    return Some(CompiledBody {
+                        record_fields: compiler.record_fields,
+                        statement_spans,
+                        needs_frame_for_observation: true,
+                        kind: ScalarBodyKind::ForwardPureCall {
+                            callee_param: callee_slot as u8,
+                            prefix_ops: prefix_ops.into_boxed_slice(),
+                            arg_ops: arg_ops.into_boxed_slice(),
+                            local_count: compiler.next_local,
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    // Standard Int / Bool body
+    let expected_return_bool = match (return_kind, scheme_return_type) {
+        (LoweredReturnKind::Plain(LoweredType::Int), _) => false,
+        (LoweredReturnKind::Plain(LoweredType::Bool), _) => true,
+        (LoweredReturnKind::Erased, Some(Type::Int)) => false,
+        (LoweredReturnKind::Erased, Some(Type::Bool)) => true,
+        _ => return None,
+    };
+    let result_kind = compiler.compile_expr(callee, value, &mut prefix_ops, &mut remaining)?;
+    if (result_kind == ExprKind::Bool) != expected_return_bool {
+        return None;
+    }
+    Some(CompiledBody {
+        record_fields: compiler.record_fields,
+        statement_spans,
+        needs_frame_for_observation: compiler.needs_frame_for_observation,
+        kind: ScalarBodyKind::IntBool {
+            ops: prefix_ops.into_boxed_slice(),
+            local_count: compiler.next_local,
+            return_bool: expected_return_bool,
+        },
+    })
+}
+
+fn compile_caller_int_expr(
+    execution: &FullExecution<'_>,
+    instruction: u32,
+) -> Option<ScalarArgSource> {
+    let (tag, payload) = execution.instruction_id(instruction).ok()?;
+    match tag {
+        FullTag::ExprInt => {
+            if let ExprView::Int(v) = ExprView::decode(execution, tag, payload).ok()? {
+                return Some(ScalarArgSource::IntConst(v));
+            }
+        }
+        FullTag::ExprParam => {
+            if let ExprView::Param(slot) = ExprView::decode(execution, tag, payload).ok()? {
+                return Some(ScalarArgSource::IntSlot(slot));
+            }
+        }
+        FullTag::IntInt => {
+            if let IntView::Int(v) = IntView::decode(execution, tag, payload).ok()? {
+                return Some(ScalarArgSource::IntConst(v));
+            }
+        }
+        FullTag::IntSlot => {
+            if let IntView::Slot(slot) = IntView::decode(execution, tag, payload).ok()? {
+                return Some(ScalarArgSource::IntSlot(slot));
+            }
+        }
+        _ => {}
+    }
+    if !execution.is_in_place(instruction) {
+        return None;
+    }
+    let mut ops = Vec::new();
+    let mut slots = Vec::new();
+    let mut remaining = 16usize;
+    compile_caller_int_ops(execution, instruction, &mut ops, &mut slots, &mut remaining)?;
+    Some(ScalarArgSource::IntExpr {
+        ops: ops.into_boxed_slice(),
+        slots: slots.into_boxed_slice(),
+    })
+}
+
+fn compile_caller_int_ops(
+    execution: &FullExecution<'_>,
+    instruction: u32,
+    ops: &mut Vec<IntBoolOp>,
+    slots: &mut Vec<usize>,
+    remaining: &mut usize,
+) -> Option<()> {
+    *remaining = remaining.checked_sub(1)?;
+    let (tag, payload) = execution.instruction_id(instruction).ok()?;
+    match tag {
+        FullTag::IntInt | FullTag::IntSlot | FullTag::IntBinary => {
+            match IntView::decode(execution, tag, payload).ok()? {
+                IntView::Int(v) => ops.push(IntBoolOp::Const(v)),
+                IntView::Slot(slot) => {
+                    let idx = slots.iter().position(|&s| s == slot).unwrap_or_else(|| {
+                        let i = slots.len();
+                        slots.push(slot);
+                        i
+                    });
+                    ops.push(IntBoolOp::LoadLocal(u8::try_from(idx).ok()?));
+                }
+                IntView::Binary { op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem), left, right, span } => {
+                    compile_caller_int_ops(execution, left.raw(), ops, slots, remaining)?;
+                    compile_caller_int_ops(execution, right.raw(), ops, slots, remaining)?;
+                    ops.push(IntBoolOp::Binary { op, span });
+                }
+                _ => return None,
+            }
+            return Some(());
+        }
+        _ => {}
+    }
+    match ExprView::decode(execution, tag, payload).ok()? {
+        ExprView::Int(v) => ops.push(IntBoolOp::Const(v)),
+        ExprView::Param(slot) => {
+            let idx = slots.iter().position(|&s| s == slot).unwrap_or_else(|| {
+                let i = slots.len();
+                slots.push(slot);
+                i
+            });
+            ops.push(IntBoolOp::LoadLocal(u8::try_from(idx).ok()?));
+        }
+        ExprView::Binary { op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem), left, right, span } => {
+            compile_caller_int_ops(execution, left.raw(), ops, slots, remaining)?;
+            compile_caller_int_ops(execution, right.raw(), ops, slots, remaining)?;
+            ops.push(IntBoolOp::Binary { op, span });
+        }
+        _ => return None,
+    }
+    Some(())
+}
 
 impl ScalarCall {
     fn prepare(execution: &FullExecution<'_>, instruction: u32) -> Option<Self> {
@@ -106,120 +1565,441 @@ impl ScalarCall {
             _ => return None,
         };
         let header = view.header().ok()?;
-        // Ground script functions can carry an implicit `args` capture even
-        // when the body uses only parameters. Its binding is checked at call
-        // entry. The reduced body never reads its slot or writes it back.
-        if args.len() != header.param_kinds.len()
-            || header.captures.iter().any(|capture| {
-                capture.mutable
-                    || !capture.runtime_identity.as_ref().is_some_and(|identity| identity.is_script_args())
-            })
-            || !(header.return_kind == LoweredReturnKind::Plain(LoweredType::Int)
-                || scheme.is_some() && header.return_kind == LoweredReturnKind::Erased)
-            || header.return_check.is_some()
-            || header.param_kinds.iter().any(|kind| {
-                *kind != LoweredParamKind::Typed(LoweredType::Int)
-                    && !(scheme.is_some() && *kind == LoweredParamKind::Erased)
-            })
-            || header.param_rest.iter().any(|rest| *rest)
-            || header.param_checks.iter().any(Option::is_some)
-        {
+        if args.len() != header.param_kinds.len() || !header_eligible(&header, scheme.is_some()) {
             return None;
         }
-        let mut arguments = SmallVec::new();
-        for argument in args {
-            let CallArgView::Single(argument) = argument.ok()? else { return None; };
-            if !execution.is_in_place(argument.raw()) {
-                return None;
-            }
-            let (tag, payload) = execution.instruction_id(argument.raw()).ok()?;
-            arguments.push(match ExprView::decode(execution, tag, payload).ok()? {
-                ExprView::Param(slot) => ScalarOperand::Slot(slot),
-                ExprView::Int(value) => ScalarOperand::Constant(value),
-                _ => return None,
-            });
-        }
+        let (applications, param_layouts, scheme_param_types, scheme_return_type) = if let Some(scheme) = scheme {
+            let (bindings, param_types, return_type) = prepare_scheme_scalar_invocation(execution, instruction, index, scheme)?;
+            let layouts: Vec<ScalarParamLayout> = param_types.iter().map(|ty| match ty {
+                Type::Int => Some(ScalarParamLayout::Int),
+                Type::Bool => Some(ScalarParamLayout::Bool),
+                Type::Record(fields) if fields.values().all(|t| *t == Type::Int) => Some(ScalarParamLayout::Record),
+                _ => None,
+            }).collect::<Option<Vec<_>>>()?;
+            (Some(Box::new(bindings)), layouts, Some(param_types), Some(return_type))
+        } else {
+            let layouts: Vec<ScalarParamLayout> = header.param_kinds.iter().map(|kind| match kind {
+                LoweredParamKind::Typed(LoweredType::Int) => Some(ScalarParamLayout::Int),
+                LoweredParamKind::Typed(LoweredType::Bool) => Some(ScalarParamLayout::Bool),
+                LoweredParamKind::Typed(LoweredType::Str) => Some(ScalarParamLayout::Str),
+                LoweredParamKind::Typed(LoweredType::Record) => Some(ScalarParamLayout::Record),
+                LoweredParamKind::Typed(LoweredType::Function(CallableKind::Pure)) => Some(ScalarParamLayout::PureCallable),
+                _ => None,
+            }).collect::<Option<Vec<_>>>()?;
+            (None, layouts, None, None)
+        };
+
         let callee = view.execution().ok()?;
         let (body, _) = view.body(&callee).ok()?;
-        let mut statements = callee.statement_block_view_id(body).ok()?;
-        if statements.len() != 1 {
-            return None;
-        }
-        let statement = statements.next()?.ok()?.raw();
-        // An uninstantiated projection may return an owned resource. Its
-        // verified transfer marking stays intact for general invocations.
-        // Below, a closed Int projection cannot carry any such resource.
-        if scheme.is_none() && callee.transfers_resource(statement) {
-            return None;
-        }
-        let (tag, payload) = callee.instruction_id(statement).ok()?;
-        let value = match StmtView::decode(&callee, tag, payload).ok()? {
-            StmtView::Return { value } | StmtView::Value { value } => value,
-            _ => return None,
-        };
-        let mut steps = Vec::new();
-        let mut remaining = MAX_STEPS;
-        compile_expression(&callee, value.raw(), arguments.len(), &mut steps, &mut remaining)?;
-        let applications = if let Some(scheme) = scheme {
-            // A closed projection has no operation whose implementation,
-            // validation, or wrapper can depend on a substituted requirement.
-            if !matches!(steps.as_slice(), [ScalarStep::Operand(_)]) {
-                return None;
+        let compiled = compile_body(
+            program,
+            &callee,
+            body,
+            &param_layouts,
+            scheme_param_types.as_deref(),
+            header.return_kind,
+            header.return_check.as_ref(),
+            scheme_return_type.as_ref(),
+            scheme.is_some(),
+        )?;
+
+        let mut arg_sources = Vec::new();
+        for (param_idx, (argument, &layout)) in args.zip(param_layouts.iter()).enumerate() {
+            let CallArgView::Single(argument) = argument.ok()? else { return None; };
+            let arg_raw = argument.raw();
+            match layout {
+                ScalarParamLayout::Int => {
+                    let source = compile_caller_int_expr(execution, arg_raw)?;
+                    arg_sources.push(ArgBinding { target_local: Some(param_idx as u8), source });
+                }
+                ScalarParamLayout::Bool => {
+                    if !execution.is_in_place(arg_raw) {
+                        return None;
+                    }
+                    let (atag, apayload) = execution.instruction_id(arg_raw).ok()?;
+                    let source = match ExprView::decode(execution, atag, apayload).ok()? {
+                        ExprView::Bool(value) => ScalarArgSource::BoolConst(value),
+                        ExprView::Param(slot) => ScalarArgSource::BoolSlot(slot),
+                        _ => return None,
+                    };
+                    arg_sources.push(ArgBinding { target_local: Some(param_idx as u8), source });
+                }
+                ScalarParamLayout::Str => {
+                    if !execution.is_in_place(arg_raw) {
+                        return None;
+                    }
+                    let (atag, apayload) = execution.instruction_id(arg_raw).ok()?;
+                    let source = match ExprView::decode(execution, atag, apayload).ok()? {
+                        ExprView::Str(text) => ScalarArgSource::StrConst(Arc::from(text)),
+                        ExprView::Param(slot) => ScalarArgSource::StrSlot(slot),
+                        _ => return None,
+                    };
+                    arg_sources.push(ArgBinding { target_local: None, source });
+                }
+                ScalarParamLayout::PureCallable => {
+                    let (atag, apayload) = execution.instruction_id(arg_raw).ok()?;
+                    let source = match ExprView::decode(execution, atag, apayload).ok()? {
+                        ExprView::FunctionRef { function: func_name, kind: CallableKind::Pure } => {
+                            let key = match func_name {
+                                FunctionNameView::Name(name) => LoweredFunctionKey::Name(name),
+                                FunctionNameView::Qualified(name) => LoweredFunctionKey::Qualified(name),
+                            };
+                            let target = program.function_view(key, CallableKind::Pure).ok()??;
+                            let target_idx = target.index();
+                            if !matches!(program.store.functions.get(target_idx)?.contract, FullCallableContract::Ground(_)) {
+                                return None;
+                            }
+                            ScalarArgSource::StaticPureFunction(target_idx)
+                        }
+                        ExprView::Param(slot) => ScalarArgSource::CallableSlot(slot),
+                        _ => return None,
+                    };
+                    arg_sources.push(ArgBinding { target_local: None, source });
+                }
+                ScalarParamLayout::Record => {
+                    let needed: Vec<&RecordFieldSlot> = compiled.record_fields.iter()
+                        .filter(|rf| rf.param_index as usize == param_idx)
+                        .collect();
+                    if let Some((rec_inst, checked_ty)) = unwrap_record_literal_expr(execution, arg_raw) {
+                        let (rtag, rpayload) = execution.instruction_id(rec_inst).ok()?;
+                        let ExprView::Record(entries) = ExprView::decode(execution, rtag, rpayload).ok()? else {
+                            return None;
+                        };
+                        let mut seen_fields = SmallVec::<[Name; 8]>::new();
+                        for entry in entries {
+                            let RecordEntryView::Field(field_name, field_expr) = entry.ok()? else { return None; };
+                            if seen_fields.contains(&field_name) {
+                                return None;
+                            }
+                            seen_fields.push(field_name);
+                            let source = compile_caller_int_expr(execution, field_expr.raw())?;
+                            let target_local = needed.iter().find(|rf| rf.field == field_name).map(|rf| rf.local_slot);
+                            arg_sources.push(ArgBinding { target_local, source });
+                        }
+                        if let Some(Type::Record(expected)) = checked_ty {
+                            if expected.len() != seen_fields.len()
+                                || !seen_fields.iter().all(|name| expected.get(name) == Some(&Type::Int))
+                            {
+                                return None;
+                            }
+                        }
+                        if let Some(check) = header.param_checks.get(param_idx).and_then(Option::as_ref) {
+                            let expected = plain_int_record_check(check)?;
+                            if expected.len() != seen_fields.len()
+                                || !seen_fields.iter().all(|name| expected.get(name) == Some(&Type::Int))
+                            {
+                                return None;
+                            }
+                        }
+                        if !needed.iter().all(|rf| seen_fields.contains(&rf.field)) {
+                            return None;
+                        }
+                    } else {
+                        if header.param_checks.get(param_idx).is_some_and(Option::is_some) {
+                            return None;
+                        }
+                        let (atag, apayload) = execution.instruction_id(arg_raw).ok()?;
+                        let ExprView::Param(slot) = ExprView::decode(execution, atag, apayload).ok()? else {
+                            return None;
+                        };
+                        for rf in needed {
+                            arg_sources.push(ArgBinding {
+                                target_local: Some(rf.local_slot),
+                                source: ScalarArgSource::RecordFieldSlot { slot, field: rf.field },
+                            });
+                        }
+                    }
+                }
             }
-            Some(Box::new(prepare_closed_projection(execution, instruction, index, scheme)?))
-        } else {
-            None
-        };
+        }
+
+        let reads_slots = arg_sources.iter().any(|binding| matches!(
+            binding.source,
+            ScalarArgSource::IntSlot(_)
+                | ScalarArgSource::BoolSlot(_)
+                | ScalarArgSource::IntExpr { .. }
+                | ScalarArgSource::RecordFieldSlot { .. }
+                | ScalarArgSource::StrSlot(_)
+                | ScalarArgSource::CallableSlot(_)
+        ));
         Some(Self {
             function,
             index,
             call_span,
             definition_span: view.definition_span().ok()?,
-            return_span: callee.statement_span(statement),
+            statement_spans: compiled.statement_spans.into_boxed_slice(),
             header,
             applications,
-            arguments,
-            steps: steps.into_boxed_slice(),
+            needs_frame_for_observation: compiled.needs_frame_for_observation,
+            arg_sources: arg_sources.into_boxed_slice(),
+            reads_slots,
+            body: compiled.kind,
         })
     }
 
     pub(in crate::runtime::eval) fn reads_slots(&self) -> bool {
-        self.arguments.iter().any(|operand| matches!(operand, ScalarOperand::Slot(_)))
+        self.reads_slots
     }
 
-    pub(in crate::runtime::eval) fn arguments(&self, slots: &[LoweredValue]) -> Option<ScalarArguments> {
-        self.arguments.iter().map(|operand| match operand {
-            ScalarOperand::Constant(value) => Some(*value),
-            ScalarOperand::Slot(slot) => match slots.get(*slot)? {
-                LoweredValue::Int(value) => Some(*value),
-                _ => None,
-            },
-        }).collect()
+    #[inline]
+    fn eval_int_bool_direct_with_locals(
+        arg_sources: &[ArgBinding],
+        ops: &[IntBoolOp],
+        return_bool: bool,
+        slots: &[LoweredValue],
+        locals: &mut [i64],
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        for binding in arg_sources.iter() {
+            let value = match &binding.source {
+                ScalarArgSource::IntConst(v) => *v,
+                ScalarArgSource::BoolConst(v) => i64::from(*v),
+                ScalarArgSource::IntSlot(slot) => match slots.get(*slot) {
+                    Some(LoweredValue::Int(v)) => *v,
+                    _ => return Ok(None),
+                },
+                ScalarArgSource::BoolSlot(slot) => match slots.get(*slot) {
+                    Some(LoweredValue::Bool(v)) => i64::from(*v),
+                    _ => return Ok(None),
+                },
+                ScalarArgSource::IntExpr { ops: eops, slots: eslots } => {
+                    let mut elocals = [0i64; 8];
+                    if eslots.len() > 8 {
+                        return Ok(None);
+                    }
+                    for (i, &slot) in eslots.iter().enumerate() {
+                        let Some(LoweredValue::Int(v)) = slots.get(slot) else { return Ok(None); };
+                        elocals[i] = *v;
+                    }
+                    eval_int_bool_ops(eops, &mut elocals[..eslots.len()])?
+                }
+                ScalarArgSource::RecordFieldSlot { slot, field } => {
+                    let Some(v) = slots.get(*slot).and_then(|v| read_int_field(v, *field)) else {
+                        return Ok(None);
+                    };
+                    v
+                }
+                _ => return Ok(None),
+            };
+            if let Some(dst) = binding.target_local {
+                locals[dst as usize] = value;
+            }
+        }
+        let result = eval_int_bool_ops(ops, locals)?;
+        Ok(Some(if return_bool {
+            LoweredValue::Bool(result != 0)
+        } else {
+            LoweredValue::Int(result)
+        }))
     }
 
-    pub(in crate::runtime::eval) fn evaluate(&self, arguments: &[i64]) -> Result<i64, RuntimeError> {
-        let mut values = SmallVec::<[i64; MAX_PARAMETERS]>::new();
-        for step in self.steps.iter().copied() {
-            match step {
-                ScalarStep::Operand(ScalarOperand::Slot(slot)) => values.push(arguments[slot]),
-                ScalarStep::Operand(ScalarOperand::Constant(value)) => values.push(value),
-                ScalarStep::Binary { op, span } => {
-                    let right = values.pop().expect("verified scalar expression has a right operand");
-                    let left = values.pop().expect("verified scalar expression has a left operand");
-                    values.push(checked_int_binary(op, left, right, span)?);
+    #[inline]
+    pub(in crate::runtime::eval) fn evaluate_direct(
+        &self,
+        program: &FullProgram,
+        slots: &[LoweredValue],
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        match &self.body {
+            ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
+                let count = *local_count as usize;
+                if count <= 8 {
+                    let mut locals = [0i64; 8];
+                    Self::eval_int_bool_direct_with_locals(
+                        &self.arg_sources, ops, *return_bool, slots, &mut locals[..count],
+                    )
+                } else {
+                    let mut locals = [0i64; MAX_LOCALS];
+                    Self::eval_int_bool_direct_with_locals(
+                        &self.arg_sources, ops, *return_bool, slots, &mut locals[..count],
+                    )
+                }
+            }
+            ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, local_count, .. }
+                if prefix_ops.is_empty() && *local_count <= 8 && self.arg_sources.len() <= 8 =>
+            {
+                let mut locals = [0i64; 8];
+                let locals = &mut locals[..*local_count as usize];
+                let mut callable_target = None;
+                for binding in self.arg_sources.iter() {
+                    match &binding.source {
+                        ScalarArgSource::IntConst(v) => {
+                            if let Some(dst) = binding.target_local { locals[dst as usize] = *v; }
+                        }
+                        ScalarArgSource::IntSlot(slot) => {
+                            let Some(LoweredValue::Int(v)) = slots.get(*slot) else { return Ok(None); };
+                            if let Some(dst) = binding.target_local { locals[dst as usize] = *v; }
+                        }
+                        ScalarArgSource::StaticPureFunction(target_idx) => {
+                            callable_target = Some(*target_idx);
+                        }
+                        ScalarArgSource::CallableSlot(slot) => {
+                            let Some(LoweredValue::Callable(callable)) = slots.get(*slot) else { return Ok(None); };
+                            callable_target = resolve_same_program_pure_callable(program, callable);
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+                let Some(target_idx) = callable_target else { return Ok(None); };
+                let Some(target_plan) = program.scalar_function_plan(target_idx) else { return Ok(None); };
+                let mut int_args = [0i64; 8];
+                for (i, op_seq) in arg_ops.iter().enumerate() {
+                    int_args[i] = eval_int_bool_ops(op_seq, locals)?;
+                }
+                target_plan.evaluate_int_args(&int_args[..arg_ops.len()])
+            }
+            _ => {
+                let Some(input) = self.prepare_input(program, slots)? else {
+                    return Ok(None);
+                };
+                self.evaluate_input(program, input)
+            }
+        }
+    }
+
+    pub(in crate::runtime::eval) fn prepare_input(
+        &self,
+        program: &FullProgram,
+        slots: &[LoweredValue],
+    ) -> Result<Option<ScalarCallInput>, RuntimeError> {
+        let mut locals = [0i64; MAX_LOCALS];
+        let mut str_arg = None;
+        let mut callable_target = None;
+        for binding in self.arg_sources.iter() {
+            match &binding.source {
+                ScalarArgSource::IntConst(value) => {
+                    if let Some(dst) = binding.target_local {
+                        locals[dst as usize] = *value;
+                    }
+                }
+                ScalarArgSource::BoolConst(value) => {
+                    if let Some(dst) = binding.target_local {
+                        locals[dst as usize] = i64::from(*value);
+                    }
+                }
+                ScalarArgSource::IntSlot(slot) => {
+                    let Some(LoweredValue::Int(value)) = slots.get(*slot) else { return Ok(None); };
+                    if let Some(dst) = binding.target_local {
+                        locals[dst as usize] = *value;
+                    }
+                }
+                ScalarArgSource::BoolSlot(slot) => {
+                    let Some(LoweredValue::Bool(value)) = slots.get(*slot) else { return Ok(None); };
+                    if let Some(dst) = binding.target_local {
+                        locals[dst as usize] = i64::from(*value);
+                    }
+                }
+                ScalarArgSource::IntExpr { ops, slots: expr_slots } => {
+                    let mut expr_locals = [0i64; 16];
+                    for (i, &slot) in expr_slots.iter().enumerate() {
+                        let Some(LoweredValue::Int(value)) = slots.get(slot) else { return Ok(None); };
+                        expr_locals[i] = *value;
+                    }
+                    let value = eval_int_bool_ops(ops, &mut expr_locals[..expr_slots.len()])?;
+                    if let Some(dst) = binding.target_local {
+                        locals[dst as usize] = value;
+                    }
+                }
+                ScalarArgSource::RecordFieldSlot { slot, field } => {
+                    let Some(value) = slots.get(*slot).and_then(|v| read_int_field(v, *field)) else {
+                        return Ok(None);
+                    };
+                    if let Some(dst) = binding.target_local {
+                        locals[dst as usize] = value;
+                    }
+                }
+                ScalarArgSource::StrConst(text) => {
+                    str_arg = Some(LoweredValue::Str(Arc::clone(text)));
+                }
+                ScalarArgSource::StrSlot(slot) => {
+                    let Some(value) = slots.get(*slot) else { return Ok(None); };
+                    if lowered_str_value(value).is_none() {
+                        return Ok(None);
+                    }
+                    str_arg = Some(value.clone());
+                }
+                ScalarArgSource::StaticPureFunction(target_index) => {
+                    callable_target = Some(*target_index);
+                }
+                ScalarArgSource::CallableSlot(slot) => {
+                    let Some(LoweredValue::Callable(callable)) = slots.get(*slot) else { return Ok(None); };
+                    let Some(target_index) = resolve_same_program_pure_callable(program, callable) else {
+                        return Ok(None);
+                    };
+                    callable_target = Some(target_index);
                 }
             }
         }
-        Ok(values.pop().expect("verified scalar expression produces a value"))
+        Ok(Some(ScalarCallInput::IntLocals { locals, str_arg, callable_target }))
+    }
+
+    pub(in crate::runtime::eval) fn evaluate_input(
+        &self,
+        program: &FullProgram,
+        input: ScalarCallInput,
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        let ScalarCallInput::IntLocals { mut locals, str_arg, callable_target } = input;
+        match &self.body {
+            ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
+                let result = eval_int_bool_ops(ops, &mut locals[..*local_count as usize])?;
+                Ok(Some(if *return_bool {
+                    LoweredValue::Bool(result != 0)
+                } else {
+                    LoweredValue::Int(result)
+                }))
+            }
+            ScalarBodyKind::RecordReturn { prefix_ops, fields, sorted_order, local_count } => {
+                eval_record_return(prefix_ops, fields, sorted_order, &mut locals[..*local_count as usize]).map(Some)
+            }
+            ScalarBodyKind::StrTrim { .. } => {
+                let Some(value) = str_arg else { return Ok(None); };
+                let Some(text) = lowered_str_value(&value) else { return Ok(None); };
+                let trimmed = text.trim();
+                if trimmed.len() == text.len()
+                    && let LoweredValue::Str(arc) = value
+                {
+                    return Ok(Some(LoweredValue::Str(arc)));
+                }
+                Ok(Some(LoweredValue::Str(Arc::from(trimmed))))
+            }
+            ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, local_count, .. } => {
+                let Some(target_index) = callable_target else { return Ok(None); };
+                let Some(target_plan) = program.scalar_function_plan(target_index) else {
+                    return Ok(None);
+                };
+                let local_slice = &mut locals[..*local_count as usize];
+                if !prefix_ops.is_empty() {
+                    let _ = eval_int_bool_ops(prefix_ops, local_slice)?;
+                }
+                let mut target_args = SmallVec::<[LoweredValue; 4]>::with_capacity(arg_ops.len());
+                for op_seq in arg_ops.iter() {
+                    let value = eval_int_bool_ops(op_seq, local_slice)?;
+                    target_args.push(LoweredValue::Int(value));
+                }
+                target_plan.evaluate_from_values(program, &target_args)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn evaluate(&self, arguments: &[i64]) -> Result<i64, RuntimeError> {
+        let mut locals = [0i64; MAX_LOCALS];
+        for (i, &v) in arguments.iter().enumerate() {
+            locals[i] = v;
+        }
+        match &self.body {
+            ScalarBodyKind::IntBool { ops, local_count, .. } => {
+                eval_int_bool_ops(ops, &mut locals[..*local_count as usize])
+            }
+            _ => unreachable!("test helper expects IntBool plan"),
+        }
     }
 }
 
-fn prepare_closed_projection(
+fn prepare_scheme_scalar_invocation(
     caller: &FullExecution<'_>,
     instruction: u32,
     target: usize,
     id: FullSchemeId,
-) -> Option<PreparedInvocationBindings> {
+) -> Option<(PreparedInvocationBindings, Vec<Type>, Type)> {
     let program = caller.program();
     let store = &program.store;
     // A plan is keyed by its verified instruction. A scheme-owned caller
@@ -234,12 +2014,9 @@ fn prepare_closed_projection(
     }
     let scheme = store.scheme(id).ok()?;
     if scheme.type_parameters.len as usize > MAX_PARAMETERS
-        || scheme.row_parameters.len != 0
         || scheme.effect_parameters.len != 0
         || scheme.effect_predicates.len != 0
         || scheme.applications.len != 0
-        || scheme.operations.len != 0
-        || scheme.methods.len != 0
         || scheme.wrappers.len != 0
         || scheme.guards.len != 0
         || scheme.guard_calls.len != 0
@@ -247,40 +2024,21 @@ fn prepare_closed_projection(
         return None;
     }
     let bindings = program.invocation_applications(instruction, target, &PreparedInvocationBindings::default()).ok()?;
-    if bindings.substitution.types.iter().any(|ty| *ty != Type::Int) {
-        return None;
-    }
     let signature = verify_schemes::invocation_callable_signature(store, target, &bindings.substitution).ok()?;
-    (signature.ty.sig.return_ty.as_ref() == &Type::Int
-        && signature.ty.sig.params.iter().all(|parameter| parameter.ty == Type::Int)
-        && signature.parameters.iter().all(Option::is_none)
-        && signature.result.is_none()).then_some(bindings)
-}
-
-fn compile_expression(
-    execution: &FullExecution<'_>,
-    instruction: u32,
-    parameters: usize,
-    steps: &mut Vec<ScalarStep>,
-    remaining: &mut usize,
-) -> Option<()> {
-    *remaining = remaining.checked_sub(1)?;
-    if !execution.is_in_place(instruction) {
+    if signature.parameters.iter().any(Option::is_some) || signature.result.is_some() {
         return None;
     }
-    let (tag, payload) = execution.instruction_id(instruction).ok()?;
-    let step = match ExprView::decode(execution, tag, payload).ok()? {
-        ExprView::Int(value) => ScalarStep::Operand(ScalarOperand::Constant(value)),
-        ExprView::Param(slot) if slot < parameters => ScalarStep::Operand(ScalarOperand::Slot(slot)),
-        ExprView::Binary { op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem), left, right, span } => {
-            compile_expression(execution, left.raw(), parameters, steps, remaining)?;
-            compile_expression(execution, right.raw(), parameters, steps, remaining)?;
-            ScalarStep::Binary { op, span }
-        }
-        _ => return None,
-    };
-    steps.push(step);
-    Some(())
+    let return_ty = signature.ty.sig.return_ty.as_ref().clone();
+    if !matches!(return_ty, Type::Int | Type::Bool) {
+        return None;
+    }
+    let param_types: Vec<Type> = signature.ty.sig.params.into_iter().map(|p| p.ty).collect();
+    let all_scalar = param_types.iter().all(|ty| match ty {
+        Type::Int | Type::Bool => true,
+        Type::Record(fields) => fields.values().all(|t| *t == Type::Int),
+        _ => false,
+    });
+    all_scalar.then_some((bindings, param_types, return_ty))
 }
 
 #[derive(Debug)]
@@ -428,11 +2186,36 @@ impl FastPatternIf {
     }
 }
 
+impl FullProgram {
+    pub(in crate::runtime::eval) fn scalar_function_plan(&self, function_index: usize) -> Option<&ScalarBodyPlan> {
+        let sites = self.store.scalar_calls.get_or_init(|| {
+            ScalarCallSites::from_tags(&self.store.tags, self.store.functions.len())
+        });
+        sites.functions.get(function_index)?
+            .get_or_init(|| ScalarBodyPlan::prepare_ground(self, function_index).map(Box::new))
+            .as_deref()
+    }
+}
+
 impl FullExecution<'_> {
+    #[inline]
     pub(in crate::runtime::eval) fn scalar_call(&self, instruction: u32) -> Option<&ScalarCall> {
         let store = self.store();
-        let sites = store.scalar_calls.get_or_init(|| ScalarCallSites::from_tags(&store.tags));
-        sites.sites.get(&instruction)?.get_or_init(|| ScalarCall::prepare(self, instruction).map(Box::new)).as_deref()
+        let sites = store.scalar_calls.get_or_init(|| {
+            ScalarCallSites::from_tags(&store.tags, store.functions.len())
+        });
+        let idx = sites.sites.binary_search_by_key(&instruction, |&(id, _)| id).ok()?;
+        sites.sites[idx].1.get_or_init(|| ScalarCall::prepare(self, instruction).map(Box::new)).as_deref()
+    }
+
+    #[inline]
+    pub(in crate::runtime::eval) fn fast_callable_site(&self, instruction: u32) -> Option<&FastCallableSite> {
+        let store = self.store();
+        let sites = store.scalar_calls.get_or_init(|| {
+            ScalarCallSites::from_tags(&store.tags, store.functions.len())
+        });
+        let idx = sites.callable_sites.binary_search_by_key(&instruction, |&(id, _)| id).ok()?;
+        sites.callable_sites[idx].1.get_or_init(|| FastCallableSite::prepare(self, instruction).map(Box::new)).as_deref()
     }
 
     pub(in crate::runtime::eval) fn fast_pattern_if(&self, instruction: u32) -> Option<&FastPatternIf> {
@@ -493,8 +2276,9 @@ pure nonint(value: Str) -> Str { generic(value) }
             assert_eq!(explicit.len(), 1);
             assert!(matches!(explicit[0], Ok(6)));
             let other = plans("other");
-            assert_eq!(other.len(), 1);
-            assert!(matches!(other[0], Ok(7)));
+            assert_eq!(other.len(), 2);
+            assert!(matches!(other[0], Ok(14)));
+            assert!(matches!(other[1], Ok(7)));
             assert!(plans("forward").is_empty());
             assert!(plans("nonint").is_empty());
         });
@@ -535,13 +2319,83 @@ pure nonint(value: Str) -> Str { generic(value) }
                                 let (body, _) = view.body(&callee).unwrap();
                                 let statement = callee.statement_block_view_id(body).unwrap().next().unwrap().unwrap().raw();
                                 assert!(callee.transfers_resource(statement), "erased identity has a conservative transfer fact");
-                                assert!(prepare_closed_projection(&execution, instruction, index, scheme).is_some(),
+                                assert!(prepare_scheme_scalar_invocation(&execution, instruction, index, scheme).is_some(),
                                     "the encoded generic invocation resolves to a closed Int projection");
                             }
                         }
                     }
                 }
                 assert_eq!(plans, 1, "the loop uses the scalar plan. Generic: {generic}. Calls: {calls:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn scalar_call_admits_extended_abstraction_helpers_and_respects_limit() {
+        run_with_large_stack(|| {
+            for (name, source, expected_plans) in [
+                ("local-return", include_str!("../../../../../dev/performance/abstraction/local-return-b.xsh"), 1),
+                ("boolean", include_str!("../../../../../dev/performance/abstraction/boolean-b.xsh"), 1),
+                ("branch", include_str!("../../../../../dev/performance/abstraction/branch-b.xsh"), 1),
+                ("nested", include_str!("../../../../../dev/performance/abstraction/nested-b.xsh"), 2),
+                ("record", include_str!("../../../../../dev/performance/abstraction/record-b.xsh"), 1),
+                ("record-return", include_str!("../../../../../dev/performance/abstraction/record-return-b.xsh"), 1),
+                ("higher-order", include_str!("../../../../../dev/performance/abstraction/higher-order-b.xsh"), 1),
+                ("constrained-a", include_str!("../../../../../dev/performance/abstraction/constrained-a.xsh"), 1),
+                ("constrained-b", include_str!("../../../../../dev/performance/abstraction/constrained-b.xsh"), 1),
+                ("at-limit", include_str!("../../../../../dev/performance/abstraction/at-limit-b.xsh"), 1),
+                ("above-limit", include_str!("../../../../../dev/performance/abstraction/above-limit-b.xsh"), 0),
+                ("stage", include_str!("../../../../../dev/performance/abstraction/stage-b.xsh"), 1),
+            ] {
+                let program = checked_program("scalar-call-extended.xsh", source);
+                let _symbols = program.symbol_owner().enter();
+                let mut plans = 0;
+                for step in 0..program.driver_step_count().unwrap() {
+                    let execution = program.driver_step_view(step).unwrap().execution().unwrap();
+                    for instruction in execution.instruction_range.clone() {
+                        if execution.scalar_call(instruction as u32).is_some() {
+                            plans += 1;
+                        }
+                    }
+                }
+                for fn_idx in 0..program.store.functions.len() {
+                    if let Some(view) = program.function_view_at(fn_idx)
+                        && let Ok(execution) = view.execution()
+                    {
+                        for instruction in execution.instruction_range.clone() {
+                            if execution.scalar_call(instruction as u32).is_some() {
+                                plans += 1;
+                            }
+                        }
+                    }
+                }
+                if plans != expected_plans {
+                    let mut diag = Vec::new();
+                    for step in 0..program.driver_step_count().unwrap() {
+                        let execution = program.driver_step_view(step).unwrap().execution().unwrap();
+                        for instruction in execution.instruction_range.clone() {
+                            let instruction = instruction as u32;
+                            let (tag, payload) = execution.instruction_id(instruction).unwrap();
+                            if matches!(tag, FullTag::ExprDirectPureCall | FullTag::ExprCall) {
+                                let (ExprView::DirectPureCall { function, .. } | ExprView::Call { function, .. }) =
+                                    ExprView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
+                                let idx = function.id.index();
+                                let view = program.function_view_at(idx).unwrap();
+                                let callee = view.execution().unwrap();
+                                let callee_tags: Vec<_> = callee.instruction_range.clone()
+                                    .map(|i| callee.instruction_id(i as u32).unwrap().0)
+                                    .collect();
+                                let scheme_info = match program.store.functions[idx].contract {
+                                    FullCallableContract::Scheme(id) => Some(program.store.scheme(id).unwrap().clone()),
+                                    _ => None,
+                                };
+                                diag.push(format!("tag={tag:?} has_inv={} header={:?} scheme={:?} callee_tags={:?}",
+                                    program.has_invocation(instruction), view.header().unwrap(), scheme_info, callee_tags));
+                            }
+                        }
+                    }
+                    assert_eq!(plans, expected_plans, "unexpected scalar plan count for {name}: {diag:?}");
+                }
             }
         });
     }
