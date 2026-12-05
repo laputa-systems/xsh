@@ -55,8 +55,8 @@ Wave 3, after lanes 41R, 49R and 58 land:
 
 Wave 4, consumers:
 
-21. **usr:** file the fingerprint migration to `hash.digest_stream` (XSH-241) and implement USR-172's launcher stamp (decided below); then the usr sync portfolio of item 6 (XSH-228).
-22. **Laputa:** file the `FsRoot.read_chunks` adoption ticket from a scratch clone; the checkout stays read-only.
+21. **usr:** USR-172's launcher stamp landed (usr `26674863`: a stamped launch costs 4.5M instructions against 5,263M for the full check of a 55 MB runtime; macOS unverified). The fingerprint migration to `hash.digest_stream` is filed as USR-173 and waits for a pinned runtime with the call. Then the usr sync portfolio of item 6 (XSH-228).
+22. **Laputa:** the `FsRoot.read_chunks` adoption is filed as LAP-117 and waits for the same pin; the checkout stays read-only.
 
 Wave 5, shipping window (item 7, supplement 5): stop every lane so the host is quiet; build shipping products for the campaign baseline `f7cfd9b05`, the predecessor and the current head; run the complete rows on Linux musl and native macOS arm64 with the oracles; record absolute wall, CPU, memory, preparation state and disposition per row; recheck `abs-record-return-b`; revert any slice that does not hold; then update the scoreboard and close the campaign items that are done.
 

@@ -107,14 +107,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Open the leaf with `O_NOFOLLOW`, require mode 0700 on it (no group or other access), and refuse an entry with any group or other write bit or more than one link. Restrict eviction and temporary-file cleanup to names this cache generates. Each refusal is a miss with no write. Add tests for a symlinked leaf, a 0755 directory, a 0660 entry and a foreign `*.tmp` file.
 - **Effort:** S
 
-### XSH-241 · P3 · usr and Laputa still spool or materialize payloads to hash them
-
-- **Area:** Consumers of the hashing API
-- **Where:** usr `tools/sync/sync_ownership.xsh`; Laputa `pm/local.xsh`, `pm/root.xsh`
-- **Problem:** The bounded interface landed (`hash.digest_stream` over a `Stream[Bytes]` and `FsRoot.read_chunks`, `487ddec75`). On rewritten copies of both consumers the spool's scratch write (equal to the logical input) disappears and peak RSS stays near 29 MiB at 150 MiB of payload, where the whole-file read reached 336 MiB. The consumers themselves are unchanged: usr still writes a spool, Laputa still reads whole files.
-- **Recommendation:** Once a released XSH carries the two calls, move usr's ownership fingerprint to a `stream` producer that yields each header and `yield @root.read_chunks(rel)?` into one `hash.digest_stream`, and Laputa's metadata and root verification to `hash.digest_stream(root.read_chunks(rel)?, "sha256")`. File the consumer tickets in their repositories and delete this one. Open in XSH: `confined-stream` costs 3.4% more instructions than `confined-read` on 2,400 small files, probably the zeroed 64 KiB buffer allocated for each file's end-of-file read; reuse one buffer per stream if a profile confirms it.
-- **Effort:** S
-
 ### XSH-240 · P2 · Live deadlines, signal hooks and child handles turn off the scalar fast paths
 
 - **Area:** Runtime, performance
