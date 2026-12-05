@@ -1,4 +1,5 @@
 use data.patch.tree
+use support.fixture_links
 
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
@@ -119,6 +120,7 @@ proc check_case(ctx: TestContext, root: Path) [fs, process, env, error] -> Resul
   } else {
     fp"{work}/w".mkdir()
   }
+  fixture_links.create_fixture_links(fp"{root}/in", fp"{work}/w")
   # Stored names are percent-encoded; restore them, deepest first.
   let encoded = collect {
     for entry in fs.walk(fp"{work}/w", hidden: true)? {

@@ -6,6 +6,8 @@
 # another, so timestamps in unified and context headers are reproducible. A few
 # names with a space or a non-ASCII letter are created at run time.
 
+use support.fixture_links
+
 type Ran = {status: Int, stdout: Bytes, stderr: Bytes}
 
 # One recorded case: the arguments, optional stdin fixture, the locale, whether header
@@ -33,7 +35,9 @@ proc invoke(ctx: TestContext, args: List[Str], input = b"", cwd: Path? = null, l
 # The fixture tree copied to a scratch directory with the pinned times.
 proc fixtures(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
   let root = test.temp_dir(ctx, name:)?
-  let _ = fs.copy_tree(fp"{ctx.core_dir}/tests/data/diff/fixtures", fp"{root}/fx")?
+  let source = fp"{ctx.core_dir}/tests/data/diff/fixtures"
+  let _ = fs.copy_tree(source, fp"{root}/fx")?
+  fixture_links.create_fixture_links(source, fp"{root}/fx")
   # Names with a space or a non-ASCII letter are created here instead of being
   # stored, because path lists handled by tooling split on spaces.
   fp"{root}/fx/d1/with space".write("a b\n")

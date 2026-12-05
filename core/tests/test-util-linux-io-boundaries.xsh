@@ -1,3 +1,4 @@
+use support.fixture_links
 use support.util_linux as ul
 use support.uu
 
@@ -143,12 +144,9 @@ test test_util_linux_stdout_and_stderr_write_failures_match_reference { |ctx|
   let s = uu.scene(ctx)?
   let memory_root = uu.at(s, "memory")
   memory_root.mkdir()
-  let _ = fs.copy_tree(
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/sparse",
-    memory_root,
-    overwrite: true,
-    follow_symlinks: false,
-  )?
+  let source = fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/sparse"
+  let _ = fs.copy_tree(source, memory_root, overwrite: true, follow_symlinks: false)?
+  fixture_links.create_fixture_links(source, memory_root)
   let commands: List[CommandCase] = [
     {util: "lslocks", args: [p"--list-columns"], error_args: [p"--output", p"NO_SUCH_COLUMN"]},
     {util: "lsipc", args: [p"--global"], error_args: [p"--time-format=invalid"]},
@@ -177,12 +175,9 @@ test test_util_linux_closed_reader_termination_matches_reference { |ctx|
   let s = uu.scene(ctx)?
   let memory_root = uu.at(s, "memory")
   memory_root.mkdir()
-  let _ = fs.copy_tree(
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/sparse",
-    memory_root,
-    overwrite: true,
-    follow_symlinks: false,
-  )?
+  let source = fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/sparse"
+  let _ = fs.copy_tree(source, memory_root, overwrite: true, follow_symlinks: false)?
+  fixture_links.create_fixture_links(source, memory_root)
   let commands: List[CommandCase] = [
     {util: "lslocks", args: [p"--list-columns"], error_args: []},
     {util: "lsipc", args: [p"--global"], error_args: []},
@@ -214,12 +209,9 @@ test test_util_linux_lsmem_preserves_raw_sysroot_argv { |ctx|
   let s = uu.scene(ctx)?
   let memory_root = uu.at_bytes(s, b"memory-\xff")?
   memory_root.mkdir()
-  let _ = fs.copy_tree(
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/sparse",
-    memory_root,
-    overwrite: true,
-    follow_symlinks: false,
-  )?
+  let source = fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/sparse"
+  let _ = fs.copy_tree(source, memory_root, overwrite: true, follow_symlinks: false)?
+  fixture_links.create_fixture_links(source, memory_root)
   let args = [p"--sysroot", memory_root]
   let reference = ul.reference_paths(s, "lsmem", args, timeout: 5s, vars: {LC_ALL: "C", TZ: "UTC"})?
   let candidate = uu.invoke_paths(s, "lsmem", args, timeout: 5s, vars: {LC_ALL: "C", TZ: "UTC"})?

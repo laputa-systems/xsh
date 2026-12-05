@@ -229,7 +229,7 @@ class RegressionSelectorTests(unittest.TestCase):
 
 
 class LsmemFixtureTests(unittest.TestCase):
-    def test_copy_preserves_relative_node_links_and_only_fixture_contents(self):
+    def test_copy_creates_listed_node_links_and_only_fixture_contents(self):
         source = ROOT / "core/tests/fixtures/util-linux/memory/sparse"
         self.temp = tempfile.TemporaryDirectory(dir=SCRATCH, prefix="resource-lsmem-")
         self.addCleanup(self.temp.cleanup)
@@ -255,11 +255,15 @@ class LsmemFixtureTests(unittest.TestCase):
         namespace["copy_lsmem_fixture"](source, root)
         source_tree = namespace["fixture_tree"](source)
         copied_tree = namespace["fixture_tree"](root)
-        source_links = tuple(row for row in source_tree if row[1] == "link")
-        copied_links = tuple(row for row in copied_tree if row[1] == "link")
-        self.assertTrue(source_links)
-        self.assertEqual(copied_tree, source_tree)
-        self.assertEqual(copied_links, source_links)
+        listed = Path(f"{source}.links.tsv").read_bytes().splitlines()
+        listed_links = tuple(sorted(
+            (path.decode(), "link", target.decode())
+            for path, target in (line.split(b"\t") for line in listed)
+        ))
+        copied_links = tuple(sorted(row for row in copied_tree if row[1] == "link"))
+        self.assertTrue(listed_links)
+        self.assertEqual(copied_links, listed_links)
+        self.assertEqual(tuple(row for row in copied_tree if row[1] != "link"), source_tree)
 
 
 class BuildScratchTests(unittest.TestCase):

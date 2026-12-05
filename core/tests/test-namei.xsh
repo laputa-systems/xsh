@@ -1,4 +1,5 @@
 use lib.gnu
+use support.fixture_links
 use support.util_linux as ul
 use support.uu
 
@@ -132,7 +133,10 @@ test test_namei_modes_and_owner_columns_cover_special_bits { |ctx|
 test test_namei_committed_path_fixture_links_and_components { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("requires Linux"); return }
   let s = uu.scene(ctx)?
-  let tree = fp"{ctx.core_dir}/tests/fixtures/util-linux/paths/tree"
+  let source = fp"{ctx.core_dir}/tests/fixtures/util-linux/paths/tree"
+  let tree = uu.at(s, "tree")
+  let _ = fs.copy_tree(source, tree)?
+  fixture_links.create_fixture_links(source, tree)
   for name in ["regular", "inner/entry", "relative", "dangling", "loop-a"] {
     parity(s, ["-l", "--", fp"{tree}/{name}".display()])
   }

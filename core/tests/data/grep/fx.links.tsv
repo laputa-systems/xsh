@@ -1,0 +1,6 @@
+d/broken	nonexistent
+d/dirlink	sub
+d/link	a.txt
+dl/alias	real
+dl/real/up	..
+lnk	text

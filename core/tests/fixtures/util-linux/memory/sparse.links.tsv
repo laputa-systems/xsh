@@ -1,0 +1,7 @@
+sys/devices/system/memory/memory0/node0	../../node/node0
+sys/devices/system/memory/memory1/node0	../../node/node0
+sys/devices/system/memory/memory10/node2	../../node/node2
+sys/devices/system/memory/memory10/state	../../../../test-attrs/going-offline
+sys/devices/system/memory/memory2/node1	../../node/node1
+sys/devices/system/memory/memory3/node2	../../node/node2
+sys/devices/system/memory/memory4/node2	../../node/node2
