@@ -9,10 +9,12 @@ test test_unix_cpu_features_are_named {
 }
 
 test test_unix_exec_preserves_the_command_name_from_path { |ctx|
-  let result = test.expect(ctx, r"""let command = process.command_argv("sh", ["sh", "-c", "printf %s \"$0\""])
+  let bin = test.temp_dir(ctx, name: "unix-exec-path-name")?
+  fp"{bin}/argv0-probe".symlink(to: p"/bin/sh")
+  let result = test.expect(ctx, r"""let command = process.command_argv("argv0-probe", ["argv0-probe", "-c", "printf %s \"$0\""])
 unix.exec(command)?
-""", status: 0)?
-  assert result.stdout == "sh"
+""", status: 0, env: {PATH: bin.display()})?
+  assert result.stdout == "argv0-probe"
 }
 
 test test_unix_exec_preserves_command_redirections_and_cwd { |ctx|
