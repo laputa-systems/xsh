@@ -297,6 +297,16 @@ and peak live managed bytes. With `--routes`, a third invocation runs
 scalar-plan entries at each callable site. This option requires an `xsht`
 that reports `scalar_plan_calls`.
 
+Repeat `--context NAME` to run each selected pair inside a block under a live
+operational context: `none` (an `if true` block, the control), `hook` (a
+registered `USR1` hook that never fires), `deadline` (a `within 1h` block) or
+`child` (an owned `sleep` child that has written a readiness file before the
+block and is cancelled after it). Every context keeps the pair's exact output
+oracle, and its setup and teardown stay inside the timed command.
+`--instructions` adds a separate `perf stat -e instructions:u` run of plain
+`xsh` to each sample. With both options the runner prints, for each pair and
+side, the median user instructions in each context and the gap against `none`.
+
 On 2026-11-24, a busy-host run ranked the execution ratios as follows. All
 rows remain unexplained; the ratios alone do not identify a cause.
 
