@@ -135,8 +135,9 @@ impl Evaluator {
                 Some(plan)
             }
         };
-        if (signature_cli.is_some() || state.skip_final_main) && !state.auto_main_required
-            || state.auto_main_required && !compact_main_functions_lowered(&program, signature_cli.as_ref())
+        let dispatch = program.verified_script_dispatch(signature_cli.is_some()).ok()?;
+        if dispatch.automatic != state.auto_main_required || dispatch.forward_arguments != state.skip_final_main
+            || dispatch.automatic && !compact_main_functions_lowered(&program, signature_cli.as_ref())
         {
             return None;
         }
@@ -149,20 +150,20 @@ impl Evaluator {
         let statements = (0..count).map(|index| {
             Some(CompactIndexedDriverStepPlan {
                 span: program.driver_step_view(index).ok()?.source_span().ok()?,
-                skip_auto_main: state.skip_final_main && index + 1 == count,
+                skip_auto_main: dispatch.forward_arguments && index + 1 == count,
             })
         }).collect::<Option<Vec<_>>>()?;
         let script_span = statements.first().map_or_else(zero_span, |step| step.span);
         self.indexed_program = Some(Arc::new(program));
         self.prune_binding_values();
         let invocation = PreparedInvocationBindings::default();
-        let compact_auto_main_args = if state.auto_main_required && signature_cli.is_none() {
+        let compact_auto_main_args = if dispatch.automatic && signature_cli.is_none() {
             self.compact_auto_main_args(Some(&invocation))?
         } else {
             Vec::new()
         };
         Some(CompactIndexedRunPlan {
-            statements, script_span, auto_main_required: state.auto_main_required,
+            statements, script_span, auto_main_required: dispatch.automatic,
             compact_auto_main_args, compact_auto_main_invocation: Ok(invocation), signature_cli,
         })
     }

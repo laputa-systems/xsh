@@ -185,6 +185,7 @@ raw_full_rows! {
 
 #[derive(Clone, Debug)]
 pub(super) struct RawFullProgram {
+    script_driver: ScriptDriver,
     pub(super) rows: RawFullRows,
     pub(super) sources: Arc<SourceMap>,
     pub(super) binding_namespace: u64,
@@ -198,6 +199,7 @@ impl RawFullProgram {
     pub(super) fn capture(program: &FullProgram) -> Self {
         Self {
             rows: RawFullRows::capture(program),
+            script_driver: program.script_driver,
             sources: Arc::clone(&program.sources),
             binding_namespace: program.binding_namespace,
             dynamic_module: program.dynamic_identities.is_some(),
@@ -212,6 +214,7 @@ impl RawFullProgram {
         let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         let statement_match_indexes = statement_matches::StatementMatchIndexes::from_tags(&store.tags);
         FullProgram {
+            script_driver: self.script_driver,
             store,
             statement_match_indexes,
             statement_spans: self.statement_spans,
@@ -818,6 +821,7 @@ image_unit_enums! {
         Each, TablePrint, TablePrintConfigured, Enumerate, Zip, Sort, SortBy, GroupBy, CountBy, Any, AnyBlock, All, AllBlock,
         UniqueBy, Count, Sum, Collect, First, Last, Min, Max, Take, Drop, Repeat, Range,
     }
+    ScriptTail { Ordinary, MainCall, ForwardScriptArgs }
     FullDriverTag { Skip, Use, Let, LetRecord, Assign, Discard, Stmt, Expr, Defer, SignalHook }
     TypeTag {
         Any, Null, Bool, Int, Float, Duration, Str, Bytes, Digest, Regex, Path, List, Map, Stream, Record, Module, Result, Status,
@@ -2016,7 +2020,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG05";
+pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG06";
 const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD02";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
@@ -2099,6 +2103,7 @@ image_enums! {
 }
 
 image_structs! {
+    ScriptDriver { main_declaration, tail }
     ImageSignatureCli { commands, functions, statements, preparation }
     ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
 }
@@ -2112,6 +2117,7 @@ pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDig
 pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &ImageRunState) -> ImageResult<EncodedImage> {
     encode_program(program, &source_digests(&program.sources), IMAGE_MAGIC, |output| {
         let start = output.position();
+        program.script_driver.put(output)?;
         state.put(output)?;
         Ok(vec![("runtime declarations", output.position() - start)])
     }).map(|(image, _)| image)
@@ -2189,7 +2195,11 @@ fn encode_program(
 }
 
 pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
-    decode_program(bytes, sources, digests, SymbolOwner::new(), IMAGE_MAGIC, ImageRunState::take).map(|(program, state, _)| (program, state))
+    let (mut program, (driver, state), _) = decode_program(bytes, sources, digests, SymbolOwner::new(), IMAGE_MAGIC, |input| {
+        Ok((ScriptDriver::take(input)?, ImageRunState::take(input)?))
+    })?;
+    program.script_driver = driver;
+    Ok((program, state))
 }
 
 fn decode_program<T>(
@@ -2232,6 +2242,7 @@ fn decode_program<T>(
         return malformed("statement spans do not match the instruction count");
     }
     let program = RawFullProgram {
+        script_driver: ScriptDriver::default(),
         rows,
         sources,
         binding_namespace: FullProgram::fresh_binding_namespace(),

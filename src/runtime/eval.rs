@@ -6095,7 +6095,7 @@ impl Evaluator {
         &mut self,
         program: &ArenaProgram,
         root: &[StmtId],
-        indexed: FullProgram,
+        mut indexed: FullProgram,
         main_scheme: Option<&TypeScheme>,
         allow_checker_only: bool,
         signature_cli: impl FnOnce(&Self) -> Result<Option<SignatureCliRunPlan>, Diagnostic>,
@@ -6119,8 +6119,11 @@ impl Evaluator {
             ));
         }
         let signature_cli = signature_cli(self)?;
-        let auto_main_required = signature_cli.is_some()
-            || compact_root_proc_main_requires_auto_call_indexed(program, root, &indexed)?;
+        indexed.lower_script_driver(program, root);
+        let dispatch = indexed.script_dispatch(signature_cli.is_some()).map_err(|error| {
+            compact_lowerability_diagnostic(zero_span(), &error.message, DiagnosticCode::CompactIndexedDriver)
+        })?;
+        let auto_main_required = dispatch.automatic;
         if auto_main_required && !compact_main_functions_lowered(&indexed, signature_cli.as_ref()) {
             let span = root
                 .iter()
@@ -6157,8 +6160,7 @@ impl Evaluator {
         };
         let mut statements = Vec::with_capacity(root.len());
         for (index, stmt) in root.iter().copied().enumerate() {
-            let skip_auto_main =
-                compact_should_skip_auto_main_stmt(program, root, index, auto_main_required);
+            let skip_auto_main = dispatch.forward_arguments && index + 1 == root.len();
             let encoded = !indexed.driver_step_is_skip(index).map_err(|error| {
                 compact_lowerability_diagnostic(
                     program.arena.stmt(stmt).span,
@@ -9944,38 +9946,6 @@ fn compact_reveal_type_call_span(
         let span = program.arena.expr(expr).span;
         (source_ids.contains(&span.source_id) && compact_expr_is_reveal_type_call(program, expr))
             .then_some(span)
-    })
-}
-
-fn compact_root_proc_main_requires_auto_call_indexed(
-    program: &ArenaProgram,
-    root: &[StmtId],
-    indexed: &FullProgram,
-) -> Result<bool, Diagnostic> {
-    if !root
-        .iter()
-        .copied()
-        .any(|stmt| compact_root_proc_main_exists(program, stmt))
-    {
-        return Ok(false);
-    }
-    let Some((last_index, last_stmt)) = root.iter().copied().enumerate().next_back() else {
-        return Ok(false);
-    };
-    if !compact_is_main_at_args_call(program, last_stmt) {
-        return Ok(true);
-    }
-    if compact_is_main_spliced_args_call(program, last_stmt)
-        && !compact_root_binds_name_before(program, root, last_index, Name::intern("args"))
-    {
-        return Ok(true);
-    }
-    indexed.driver_step_is_skip(last_index).map_err(|error| {
-        compact_lowerability_diagnostic(
-            program.arena.stmt(last_stmt).span,
-            &format!("indexed driver verification failed: {}", error.message),
-            DiagnosticCode::CompactIndexedDriver,
-        )
     })
 }
 

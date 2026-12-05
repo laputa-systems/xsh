@@ -918,3 +918,45 @@ fn prepared_cache_validates_the_selected_command_closure() {
     assert_same_run("rejected selected body", &rejected, &xsh(&entry, &["beta"], Some(&cache)));
     assert_eq!(stored_entries(&cache), before);
 }
+
+#[test]
+fn prepared_cache_rejects_inconsistent_main_driver_flags() {
+    let fixture = Fixture::new();
+    let script = fixture.script("entry.xsh", "proc main() [io] { print \"main\" }\nprint \"tail\"\n");
+    let cache = fixture.cache("main-driver");
+    let fresh = xsh(&script, &[], None);
+    assert_eq!(fresh.stdout, b"tail\nmain\n");
+    let stored = assert_cached_runs_match("ordinary main", &script, &[], &cache);
+    let (name, original) = stored.iter().find(|(name, _)| name.ends_with(".whole.xshprep")).unwrap();
+    let path = cache.join(name);
+    let end = envelope(&original.bytes).payload.end;
+    assert_eq!(&original.bytes[end - 2..end], &[1, 0]);
+    let mut rejected = Vec::new();
+    for flags in [[0, 0], [1, 1]] {
+        let mut bytes = original.bytes.clone();
+        bytes[end - 2..end].copy_from_slice(&flags);
+        std::fs::write(&path, reseal(bytes)).unwrap();
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        let output = xsh(&script, &[], Some(&cache));
+        let repaired = stored_entries(&cache).remove(name).unwrap();
+        rejected.push((flags, output.stdout.clone(), repaired.inode != inode && repaired.bytes == original.bytes
+            && output.status == fresh.status && output.stdout == fresh.stdout && output.stderr == fresh.stderr));
+    }
+    assert!(rejected.iter().all(|(_, _, ok)| *ok), "{rejected:?}");
+}
+
+#[test]
+fn prepared_cache_preserves_terminal_main_dispatch() {
+    let fixture = Fixture::new();
+    for (name, source, expected) in [
+        ("explicit", "proc main() [io] { print \"explicit\" }\nmain()\n", "explicit\n"),
+        ("literal", "proc main(s: Str = \"default\") [io] { print (s) }\nmain(\"explicit\")\n", "explicit\nword\n"),
+        ("forward", "proc main(...xs: List[Str]) [io] { print xs.join(\",\") }\nmain(@args)\n", "word\n"),
+        ("exported", "export proc main(...xs: List[Str]) [io] { print xs.join(\",\") }\nprint \"tail\"\n", "tail\nword\n"),
+        ("test", "test main { print \"inactive\" }\nprint \"tail\"\n", "tail\n"),
+    ] {
+        let script = fixture.script(&format!("{name}.xsh"), source);
+        assert_eq!(xsh(&script, &["word"], None).stdout, expected.as_bytes());
+        assert_cached_runs_match(name, &script, &["word"], &fixture.cache(name));
+    }
+}

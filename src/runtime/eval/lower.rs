@@ -2623,7 +2623,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             scratch: self.scratch.clone(),
         };
         let automatic_main = self.current_namespace.is_none()
-            && statements.iter().copied().any(|stmt| super::compact_root_proc_main_exists(self.program, stmt));
+            && statements.iter().copied().any(|stmt| super::compact_root_proc_main_exists(self.program, stmt)
+                || matches!(self.program.arena.stmt_kind(stmt), ArenaStmtKind::CliMain(_)));
         for (index, stmt) in statements.iter().enumerate() {
             self.output.top_level_statements += 1;
             let blockers_before = self.output.blocker_events;
