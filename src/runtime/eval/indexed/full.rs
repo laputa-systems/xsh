@@ -763,6 +763,54 @@ struct FullPatternVariantSchema {
     fields: Vec<FullPatternFieldType>,
 }
 
+#[derive(Debug)]
+struct InstructionMarks {
+    in_place: Vec<bool>,
+    plain_factories: Box<[std::sync::atomic::AtomicU64]>,
+}
+
+impl InstructionMarks {
+    fn new(in_place: Vec<bool>) -> Self {
+        let words = in_place.len().div_ceil(64);
+        let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+        Self { in_place, plain_factories }
+    }
+
+    #[inline]
+    fn is_plain_factory(&self, instruction: u32) -> bool {
+        let index = instruction as usize;
+        self.plain_factories.get(index / 64).is_some_and(|word| {
+            word.load(std::sync::atomic::Ordering::Relaxed) & (1 << (index % 64)) != 0
+        })
+    }
+
+    fn learn_plain_factory(&self, instruction: u32) {
+        let index = instruction as usize;
+        if let Some(word) = self.plain_factories.get(index / 64) {
+            word.fetch_or(1 << (index % 64), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.in_place.capacity() * size_of::<bool>()
+            + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
+    }
+}
+
+impl Clone for InstructionMarks {
+    fn clone(&self) -> Self {
+        Self::new(self.in_place.clone())
+    }
+}
+
+impl std::ops::Index<usize> for InstructionMarks {
+    type Output = bool;
+
+    fn index(&self, instruction: usize) -> &bool {
+        &self.in_place[instruction]
+    }
+}
+
 #[derive(Clone, Debug)]
 struct FullStore {
     source_id: SourceId,
@@ -892,7 +940,7 @@ struct FullStore {
     redirection_kinds: Vec<RedirectionKind>,
     semantic: SemanticPools,
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
-    in_place: std::sync::OnceLock<Vec<bool>>,
+    in_place: std::sync::OnceLock<InstructionMarks>,
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
     fast_pattern_ifs: std::sync::OnceLock<scalar_calls::FastPatternIfSites>,
 }
@@ -1393,10 +1441,7 @@ impl FullStore {
             + self.binary_ops.capacity() * size_of::<BinaryOp>()
             + self.run_kinds.capacity() * size_of::<RunKind>()
             + self.redirection_kinds.capacity() * size_of::<RedirectionKind>()
-            + self
-                .in_place
-                .get()
-                .map_or(0, |marks| marks.capacity() * size_of::<bool>())
+            + self.in_place.get().map_or(0, InstructionMarks::retained_bytes)
             + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
             + self.fast_pattern_ifs.get().map_or(0, scalar_calls::FastPatternIfSites::retained_bytes)
             + self
@@ -7262,18 +7307,44 @@ impl<'p> FullExecution<'p> {
         &self, instruction: u32, invocation: &PreparedInvocationBindings, root: Option<&Arc<FullProgram>>,
     ) -> Result<Option<Arc<crate::runtime::eval::PreparedStreamContract>>, IrVerifyError> {
         if !stream_factory_tag(self.store().tags.get(instruction as usize).copied()) { return Ok(None); }
-        let Some(mut ty) = self.program().expression_return_type(self.owner, instruction, invocation)? else { return Ok(None); };
+        let marks = self.plain_factory_marks(instruction);
+        if marks.is_some_and(|marks| marks.is_plain_factory(instruction)) { return Ok(None); }
+        let Some(mut ty) = self.program().expression_return_type(self.owner, instruction, invocation)? else {
+            self.learn_plain_factory(marks, instruction);
+            return Ok(None);
+        };
         loop {
             ty = match ty {
                 Type::Stream(_) => break,
                 Type::Result(ok, _) | Type::Optional(ok) => *ok,
-                _ => return Ok(None),
+                _ => {
+                    self.learn_plain_factory(marks, instruction);
+                    return Ok(None);
+                }
             };
         }
         let program = self.program.dispatch_arc(root).ok_or_else(|| IrVerifyError::new("stream factory cannot retain its actual program"))?;
         Ok(Some(Arc::new(crate::runtime::eval::PreparedStreamContract {
             program, origin: crate::runtime::eval::PreparedStreamOrigin::Expression { owner: self.owner, instruction }, invocation: invocation.clone(),
         })))
+    }
+
+    fn plain_factory_marks(&self, instruction: u32) -> Option<&InstructionMarks> {
+        if !self.verified || !self.instruction_range.contains(&(instruction as usize)) { return None; }
+        self.store().in_place.get()
+    }
+
+    fn learn_plain_factory(&self, marks: Option<&InstructionMarks>, instruction: u32) {
+        let Some(marks) = marks else { return };
+        let ground = match ExecutableOwner::from_raw(self.owner) {
+            Ok(ExecutableOwner::Driver(_)) => true,
+            Ok(ExecutableOwner::Function(function)) => matches!(
+                self.store().functions.get(function.index()).map(|declaration| declaration.contract),
+                Some(FullCallableContract::Ground(_))
+            ),
+            Err(_) => false,
+        };
+        if ground { marks.learn_plain_factory(instruction); }
     }
 
     pub(in crate::runtime::eval) fn registered_call_plan(&self, instruction: u32) -> Option<Arc<crate::sema::schemes::RegisteredCallPlan>> {
@@ -7529,6 +7600,7 @@ impl<'p> FullExecution<'p> {
             .in_place
             .get()
             .expect("verified full IR has an in-place mark table")
+            .in_place
             .get(instruction as usize)
             .expect("verified instruction ID is in bounds")
     }
@@ -21211,8 +21283,8 @@ impl FullVerifier {
         }
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
-        let marks = store.in_place.get_or_init(|| in_place_marks.clone());
-        if marks != &in_place_marks {
+        let marks = store.in_place.get_or_init(|| InstructionMarks::new(in_place_marks.clone()));
+        if marks.in_place != in_place_marks {
             return Err(IrVerifyError::new(
                 "full IR in-place mark cache does not match verifier proof",
             ));
@@ -38865,7 +38937,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
         );
         FullVerifier::verify(&program).unwrap();
         let marks = program.store.in_place.get_mut().unwrap();
-        let mark = marks.iter_mut().find(|mark| **mark).expect("fixture has a mark");
+        let mark = marks.in_place.iter_mut().find(|mark| **mark).expect("fixture has a mark");
         *mark = !*mark;
         let error = FullVerifier::verify(&program).unwrap_err();
         assert!(error.message.contains("in-place mark cache does not match"));
@@ -60106,4 +60178,45 @@ mod defaulted_ground_parameter_tests {
         }).unwrap().join().unwrap();
     }
 
+}
+
+#[cfg(test)]
+mod stream_factory_memo_tests {
+    use super::{ExecutableOwner, FullExecution, PreparedInvocationBindings, ProgramOwner};
+    use std::sync::Arc;
+
+    fn prepare(source: &str) -> super::FullProgram {
+        let file = "stream-factory-memo.xsh";
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(file, crate::loader::entry_source_from_text(file, source.to_owned()), Vec::new());
+        let renderer = crate::diagnostic::DiagnosticRenderer::new();
+        assert!(parsed.diagnostics.is_empty(), "{}", renderer.render(&parsed.diagnostics, &sources));
+        let source_id = parsed.arena.source_text_source_id().unwrap();
+        let declarations = crate::sema::check::Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{}", renderer.render(&declarations.diagnostics, &sources));
+        super::FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources), source_id).unwrap()
+    }
+
+    #[test]
+    fn ground_factory_sites_without_a_stream_contract_are_learned_once() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let program = Arc::new(prepare("pure plain(text: Str) -> Str { text.upper() }\nproc rows(file: Path) -> Result[Stream[Str]] { file.lines() }\nassert plain(\"a\") == \"A\"\nfor line in rows(p\"/dev/null\")? { print $line }\n"));
+            let invocation = PreparedInvocationBindings::default();
+            for (name, streams) in [("plain", false), ("rows", true)] {
+                let function = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == name).unwrap();
+                let execution = FullExecution::for_function(ProgramOwner::Shared(Arc::clone(&program)), function).unwrap();
+                assert!(matches!(ExecutableOwner::from_raw(execution.owner).unwrap(), ExecutableOwner::Function(_)));
+                let method = program.store.function_instruction_range(function).unwrap()
+                    .find(|&instruction| super::stream_factory_tag(Some(program.store.tags[instruction]))).unwrap() as u32;
+                let marks = program.store.in_place.get().expect("verification installs instruction marks");
+                assert!(!marks.is_plain_factory(method), "{name}");
+                for _ in 0..2 {
+                    let contract = execution.stream_factory_contract(method, &invocation, Some(&program)).unwrap();
+                    assert_eq!(contract.is_some(), streams, "{name}");
+                    assert_eq!(marks.is_plain_factory(method), !streams, "{name}");
+                }
+                let copy = program.as_ref().clone();
+                assert!(!copy.store.in_place.get().unwrap().is_plain_factory(method), "{name}");
+            }
+        }).unwrap().join().unwrap();
+    }
 }
