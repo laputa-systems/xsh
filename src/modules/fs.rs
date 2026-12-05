@@ -748,6 +748,55 @@ fn permission_bits(mode: i64, span: Span) -> Result<u32, RuntimeError> {
     Ok(mode as u32)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Durability {
+    Barrier,
+    Full,
+}
+
+impl Durability {
+    pub(crate) fn from_variant(name: &str) -> Option<Self> {
+        match name {
+            "Barrier" => Some(Self::Barrier),
+            "Full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sync(self, file: &std::fs::File) -> std::io::Result<()> {
+        loop {
+            match self.sync_once(file) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_once(self, file: &std::fs::File) -> std::io::Result<()> {
+        let command = match self {
+            Self::Barrier => libc::F_BARRIERFSYNC,
+            Self::Full => libc::F_FULLFSYNC,
+        };
+        let descriptor = file.as_raw_fd();
+        // SAFETY: F_BARRIERFSYNC and F_FULLFSYNC take no third argument and
+        // act only on the descriptor, which `file` keeps open for the call.
+        let result = unsafe { libc::fcntl(descriptor, command) };
+        if result == -1 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn sync_once(self, file: &std::fs::File) -> std::io::Result<()> {
+        match self {
+            Self::Barrier | Self::Full => rfs::fsync(file).map_err(std::io::Error::from),
+        }
+    }
+}
+
 /// What `rooted_write_atomic` may replace at its destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AtomicReplace {
@@ -821,6 +870,7 @@ pub(crate) fn rooted_write_atomic(
     data: &[u8],
     mode: Option<u32>,
     replace: AtomicReplace,
+    durability: Durability,
     span: Span,
 ) -> Result<(), RuntimeError> {
     let (parent, leaf) = rooted_parent_root_and_leaf(root, path, "fs-root-write", span)?;
@@ -849,7 +899,7 @@ pub(crate) fn rooted_write_atomic(
     if let Some(mode) = mode {
         rooted_set_mode_file(&temp, mode).map_err(host)?;
     }
-    temp.sync_all().map_err(host)?;
+    durability.sync(&temp).map_err(host)?;
     drop(temp);
     let destination = atomic_destination(&parent, &leaf, replace, span).map_err(discard)?;
     let renamed = match (destination, replace) {
@@ -863,7 +913,7 @@ pub(crate) fn rooted_write_atomic(
     renamed.map_err(host)?;
     parent
         .open_file(Path::new("."))
-        .and_then(|directory| directory.sync_all())
+        .and_then(|directory| durability.sync(&directory))
         .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))
 }
 
@@ -1057,14 +1107,19 @@ pub(crate) fn rooted_rename(
         .map_err(|error| RuntimeError::host("fs-root-rename", &error).with_span(span))
 }
 
-pub(crate) fn rooted_fsync(root: &Root, path: &Path, span: Span) -> Result<(), RuntimeError> {
+pub(crate) fn rooted_fsync(
+    root: &Root,
+    path: &Path,
+    durability: Durability,
+    span: Span,
+) -> Result<(), RuntimeError> {
     let host = |error: std::io::Error| RuntimeError::host("fs-root-fsync", &error).with_span(span);
     let path = if path.as_os_str() == "." { path } else { rooted_check_path(path, "fs-root-fsync", span).map(|()| path)? };
     match root.metadata(path).map_err(host)?.kind {
         xsh_root::FileKind::Directory => {
             root.open_directory_handle(path)
                 .and_then(|directory| directory.open_readable_dir("."))
-                .and_then(|directory| directory.sync_all())
+                .and_then(|directory| durability.sync(&directory))
                 .map_err(host)
         }
         xsh_root::FileKind::File => root
@@ -1072,7 +1127,7 @@ pub(crate) fn rooted_fsync(root: &Root, path: &Path, span: Span) -> Result<(), R
                 path,
                 RootOpenOptions::new().read(true).no_symlinks(true).non_blocking(true),
             )
-            .and_then(|file| file.sync_all())
+            .and_then(|file| durability.sync(&file))
             .map_err(host),
         _ => Err(RuntimeError::new("fs-root-fsync", "only a regular file or directory can be synchronized")
             .with_span(span)),
@@ -2807,10 +2862,15 @@ pub(crate) fn mkfifo_path(path: PathBuf, mode: i64, span: Span) -> Result<(), Ru
     }
 }
 
-pub(crate) fn fsync_path(path: PathBuf, span: Span) -> Result<(), RuntimeError> {
+pub(crate) fn fsync_path(
+    path: PathBuf,
+    durability: Durability,
+    span: Span,
+) -> Result<(), RuntimeError> {
     let file = std::fs::File::open(path)
         .map_err(|error| RuntimeError::host("fs-fsync", &error).with_span(span))?;
-    file.sync_all()
+    durability
+        .sync(&file)
         .map_err(|error| RuntimeError::host("fs-fsync", &error).with_span(span))
 }
 
@@ -2940,15 +3000,25 @@ pub(crate) fn temp_sibling_name(path: &Path, span: Span) -> Result<OsString, Run
         .to_os_string())
 }
 
-pub(crate) fn write_atomic(path: PathBuf, data: &[u8], span: Span) -> Result<(), RuntimeError> {
+pub(crate) fn write_atomic(
+    path: PathBuf,
+    data: &[u8],
+    durability: Durability,
+    span: Span,
+) -> Result<(), RuntimeError> {
     let shown = path.display().to_string();
-    name_error_path(&shown, write_atomic_unnamed(path, data, span))
+    name_error_path(&shown, write_atomic_unnamed(path, data, durability, span))
 }
 
 // The replacement gets the mode a plain write would leave: an existing
 // file's mode, else 0666 under the umask. tempfile alone creates 0600, which
 // would silently make every atomically written file private.
-fn write_atomic_unnamed(path: PathBuf, data: &[u8], span: Span) -> Result<(), RuntimeError> {
+fn write_atomic_unnamed(
+    path: PathBuf,
+    data: &[u8],
+    durability: Durability,
+    span: Span,
+) -> Result<(), RuntimeError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let existing_mode = match std::fs::metadata(&path) {
         Ok(metadata) => Some(metadata.permissions().mode() & 0o7777),
@@ -2966,8 +3036,8 @@ fn write_atomic_unnamed(path: PathBuf, data: &[u8], span: Span) -> Result<(), Ru
     }
     temp.write_all(data)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    temp.as_file()
-        .sync_all()
+    durability
+        .sync(temp.as_file())
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     std::fs::rename(temp.path(), path)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))
@@ -3401,8 +3471,8 @@ pub(crate) fn fs_entry_record(
 #[cfg(test)]
 mod tests {
     use super::{
-        AtomicReplace, df_capacity_percent, list_filesystem, mount_for, mount_listing_skips,
-        mounts, rooted_children, rooted_write_atomic,
+        AtomicReplace, Durability, df_capacity_percent, list_filesystem, mount_for,
+        mount_listing_skips, mounts, rooted_children, rooted_write_atomic,
     };
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
@@ -3506,7 +3576,7 @@ mod tests {
         mode: Option<u32>,
         replace: AtomicReplace,
     ) -> Result<(), crate::runtime::value::RuntimeError> {
-        rooted_write_atomic(root, Path::new(name), data, mode, replace, test_span())
+        rooted_write_atomic(root, Path::new(name), data, mode, replace, Durability::Full, test_span())
     }
 
     fn stray_temporaries(directory: &Path) -> usize {

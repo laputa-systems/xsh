@@ -2012,7 +2012,10 @@ fn fs_module() -> ModuleSig {
         (
             "fsync",
             sig(
-                vec![param("path", Type::Path)],
+                vec![
+                    param("path", Type::Path),
+                    default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
+                ],
                 result(Type::Unit),
                 false,
                 RuntimeOp::FsFsync,

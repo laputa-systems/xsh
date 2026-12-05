@@ -60,7 +60,7 @@ pub(crate) fn add(name: &str, gid: Option<i64>, span: Span) -> Result<Value, Run
     account_id(gid, "group-add", span)?;
     if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
     text.push_str(&format!("{}:x:{}:\n", name_field.0, gid));
-    super::fs::write_atomic(path, text.as_bytes(), span).map_err(|error| account_write_error(error, "group-add"))?;
+    super::fs::write_atomic(path, text.as_bytes(), super::fs::Durability::Full, span).map_err(|error| account_write_error(error, "group-add"))?;
     Ok(Value::Record(crate::runtime::value::RecordMap::from([
         (Arc::from("name"), Value::Str(name.into())),
         (Arc::from("gid"), Value::Int(gid)),
@@ -77,7 +77,7 @@ pub(crate) fn remove(name: &str, span: Span) -> Result<Value, RuntimeError> {
         return Err(RuntimeError::new("group-remove", "group was not found").with_span(span));
     }
     let filtered = text.split_inclusive('\n').filter(|line| line.split(':').next() != Some(name)).collect::<String>();
-    super::fs::write_atomic(path, filtered.as_bytes(), span).map_err(|error| account_write_error(error, "group-remove"))?;
+    super::fs::write_atomic(path, filtered.as_bytes(), super::fs::Durability::Full, span).map_err(|error| account_write_error(error, "group-remove"))?;
     Ok(Value::Unit)
 }
 

@@ -161,7 +161,7 @@ Filesystem reads, writes, metadata, links, permissions, locking, and installatio
 - `fs.executable(mode: Int) -> Bool` — Inspects one permission bit on a filesystem path.
 - `fs.files(path: Path, gitignore: Bool = true, stat: Bool = true, exts: List[Str] = [], hidden: Bool = false) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
 - `fs.filesystem_stats(path: Path) -> Result[{available_1k: Int, blocks_1k: Int, capacity_percent: Int, used_1k: Int}, Error]` — Reads filesystem capacity statistics for a path.
-- `fs.fsync(path: Path) -> Result[Unit, Error]` — Flushes file or filesystem state to the host.
+- `fs.fsync(path: Path, durability: fs.Durability = default) -> Result[Unit, Error]` — Flushes a file or directory to stable storage.
 - `fs.gitroot() -> Result[Path, Error]` — Finds the Git worktree root containing a path.
 - `fs.group_executable(mode: Int) -> Bool` — Inspects one permission bit on a filesystem path.
 - `fs.install(source: Path, dest: Path, mode: Int, parents: Bool = default, overwrite: Bool = default) -> Result[Unit, Error]` — Installs a file with explicit destination and mode policy.
@@ -796,7 +796,7 @@ YAML 1.2 decoding, encoding, and files.
 - `FsRoot.exists(path: RelPath) -> Result[Bool, Error]` — Inspects a path below a rooted filesystem capability.
 - `FsRoot.extract(source: Union[Path, Bytes, Stream[Bytes]], dest: RelPath, format: archive.Format, compression: archive.Compression = default, members: List[Path] = default, strip_components: UInt = default, collision: archive.Collision = default, links: archive.Links = default, special: archive.Special = default, modes: archive.Modes = default, ownership: archive.Ownership = default, max_output: UInt? = default, max_entry: UInt? = default, max_entries: UInt? = default) -> Result[Unit, ArchiveError]` — Extracts an archive into a destination below a retained filesystem root.
 - `FsRoot.filesystem_stats(path: RelPath) -> Result[{available_bytes: Int?, block_size_bytes: Int?, errno: Int?, error_kind: Str?, state: Str, total_bytes: Int?, used_bytes: Int?}, Error]` — Reads exact filesystem capacity counters below a rooted directory capability.
-- `FsRoot.fsync(path: RelPath) -> Result[Unit, Error]` — Flushes a file or directory below a rooted filesystem capability to stable storage.
+- `FsRoot.fsync(path: RelPath, durability: fs.Durability = default) -> Result[Unit, Error]` — Flushes a file or directory below a rooted filesystem capability to stable storage.
 - `FsRoot.host_path() -> Result[Path, Error]` — Returns the host path represented by a rooted filesystem capability.
 - `FsRoot.metadata(path: RelPath) -> Result[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}, Error]` — Inspects a path below a rooted filesystem capability.
 - `FsRoot.mkdir(path: RelPath, mode: Int = default, parents: Bool = default) -> Result[Unit, Error]` — Creates a directory below a rooted filesystem capability.
@@ -814,7 +814,7 @@ YAML 1.2 decoding, encoding, and files.
 - `FsRoot.syncfs() -> Result[Unit, Error]` — Flushes the whole filesystem that holds a rooted filesystem capability.
 - `FsRoot.tempdir(prefix: Str = default) -> Result[FsRoot, Error]` — Creates a private temporary directory below a rooted filesystem capability.
 - `FsRoot.write(path: RelPath, data: Bytes) -> Result[Unit, Error] (+1 overloads)` — Writes bytes or text below a rooted filesystem capability.
-- `FsRoot.write_atomic(path: RelPath, data: Bytes, mode: Int = default, replace: Str = default) -> Result[Unit, Error] (+1 overloads)` — Atomically replaces a file below a rooted filesystem capability.
+- `FsRoot.write_atomic(path: RelPath, data: Bytes, mode: Int = default, replace: Str = default, durability: fs.Durability = default) -> Result[Unit, Error] (+1 overloads)` — Atomically replaces a file below a rooted filesystem capability.
 
 ### Int
 
@@ -908,7 +908,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Path.unlink() -> Result[Unit, Error]` — Removes one directory entry.
 - `Path.with_ext(ext: Str) -> Path` — Replaces a path extension.
 - `Path.write(data: Bytes) -> Result[Unit, Error] (+3 overloads)` — Writes text or bytes to a path.
-- `Path.write_atomic(data: Bytes) -> Result[Unit, Error] (+1 overloads)` — Atomically replaces a path with text or bytes.
+- `Path.write_atomic(data: Bytes, durability: fs.Durability = default) -> Result[Unit, Error] (+1 overloads)` — Atomically replaces a path with text or bytes.
 - `Path.write_lines(lines: List[Str]) -> Result[Unit, Error]` — Writes a list of text lines to a path, each followed by a newline.
 
 ### ProcessHandle

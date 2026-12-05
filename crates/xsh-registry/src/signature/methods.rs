@@ -251,14 +251,20 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 ),
                 method(
                     "write_atomic",
-                    vec![param("data", Type::Bytes)],
+                    vec![
+                        param("data", Type::Bytes),
+                        default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
+                    ],
                     result(Type::Unit),
                     false,
                     RuntimeOp::FsWriteAtomic,
                 ),
                 method(
                     "write_atomic",
-                    vec![param("data", Type::Str)],
+                    vec![
+                        param("data", Type::Str),
+                        default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
+                    ],
                     result(Type::Unit),
                     false,
                     RuntimeOp::FsWriteAtomic,
@@ -1188,6 +1194,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                         param("data", Type::Bytes),
                         default_param("mode", Type::Int),
                         default_param("replace", Type::Str),
+                        default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
                     ],
                     result(Type::Unit),
                     false,
@@ -1200,6 +1207,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                         param("data", Type::Str),
                         default_param("mode", Type::Int),
                         default_param("replace", Type::Str),
+                        default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
                     ],
                     result(Type::Unit),
                     false,
@@ -1293,7 +1301,10 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 ),
                 method(
                     "fsync",
-                    vec![param("path", Type::RelPath)],
+                    vec![
+                        param("path", Type::RelPath),
+                        default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
+                    ],
                     result(Type::Unit),
                     false,
                     RuntimeOp::FsRootFsync,

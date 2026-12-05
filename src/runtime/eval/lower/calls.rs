@@ -1575,6 +1575,26 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         }
                     ));
                 }
+                if name == "write_atomic"
+                    && let Some((data, durability)) =
+                        self.path_write_atomic_durability_args(id, &args_vec)
+                {
+                    let args = vec![
+                        Some(self.lower_expr(base, slots, current_function, item_slot)?),
+                        Some(self.lower_call_argument(&data, slots, current_function, item_slot)?),
+                        Some(self.lower_call_argument(&durability, slots, current_function, item_slot)?),
+                    ];
+                    return Some(push_build_row!(
+                        self,
+                        expr,
+                        BuildExprRow::ModuleCall {
+                            call_plan: None,
+                            op: RuntimeOp::FsWriteAtomic,
+                            args,
+                            span,
+                        }
+                    ));
+                }
                 if name == "write"
                     && let Some((data, mode)) = self.path_write_mode_args(id, &args_vec)
                 {
@@ -2217,6 +2237,31 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         BuildExprRow::ModuleCall {
                             call_plan: None,
                             op: RuntimeOp::FsChmod,
+                            args,
+                            span,
+                        }
+                    ));
+                }
+                if name == "write_atomic"
+                    && let Some((data, durability)) =
+                        self.path_write_atomic_durability_args(id, &args_vec)
+                {
+                    let args = vec![
+                        Some(self.lower_postfix_receiver(
+                            base,
+                            slots,
+                            current_function,
+                            item_slot,
+                        )?),
+                        Some(self.lower_call_argument(&data, slots, current_function, item_slot)?),
+                        Some(self.lower_call_argument(&durability, slots, current_function, item_slot)?),
+                    ];
+                    return Some(push_build_row!(
+                        self,
+                        expr,
+                        BuildExprRow::ModuleCall {
+                            call_plan: None,
+                            op: RuntimeOp::FsWriteAtomic,
                             args,
                             span,
                         }

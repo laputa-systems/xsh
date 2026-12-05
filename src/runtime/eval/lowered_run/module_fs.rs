@@ -187,9 +187,10 @@ impl Evaluator {
                 }
                 None => fs_module::AtomicReplace::Any,
             };
-            Ok((mode, replace))
+            let durability = super::lowered_durability_arg(values.get(5), operation, span)?;
+            Ok((mode, replace, durability))
         });
-        let (mode, replace) = match options {
+        let (mode, replace, durability) = match options {
             Ok(options) => options,
             Err(error) if error.kind == "type-error" => return Err(error),
             Err(error) => return Ok(ControlFlow::Continue(lowered_result_err_value(error))),
@@ -208,7 +209,7 @@ impl Evaluator {
             let result = lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
                 .and_then(|dir| {
                     if atomic {
-                        fs_module::rooted_write_atomic(dir, &rel, &data, mode, replace, span)
+                        fs_module::rooted_write_atomic(dir, &rel, &data, mode, replace, durability, span)
                     } else {
                         fs_module::rooted_write(dir, &rel, &data, span)
                     }

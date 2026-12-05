@@ -6032,7 +6032,19 @@ Contracts worth knowing without consulting the reference:
   ENOTSUP elsewhere). Both fail
   when any parent component is a symlink. Publication by `rename`,
   `write_atomic` or `fs.root_install_file` is atomic for readers and never
-  durable on its own: fsync the file and its parent directory. `fs.root_install_file`
+  durable on its own: fsync the file and its parent directory.
+  `fs.fsync`, `FsRoot.fsync` and both `write_atomic` forms take
+  `durability: fs.Durability`, which defaults to `.Full`: the data is on
+  stable storage, with the drive's cache flushed, when the call returns
+  (`F_FULLFSYNC` on macOS). `.Barrier` only orders the data before every
+  write issued after the call, so a crash or power loss never keeps a later
+  write without it, and the drive may still hold it in its cache
+  (`F_BARRIERFSYNC` on macOS); that is enough for a journal that needs write
+  order. Linux issues `fsync` for both, which is as strong as `.Full`. A
+  filesystem that refuses the request fails with its errno; neither falls back
+  to a weaker call. `write_atomic` synchronizes the new file before its rename
+  and `FsRoot.write_atomic` the directory after it, both at the chosen
+  durability; `Path.write_atomic` leaves the directory to `fs.fsync`. `fs.root_install_file`
   stages the destination and publishes it by rename, so a failed copy leaves
   the prior destination intact. `fs.root_install_file_sha256` takes the same
   arguments and returns the `Digest` of the bytes it copied, so the installed

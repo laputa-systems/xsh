@@ -821,7 +821,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_write_atomic") => Some((
             "Atomically replaces a file below a rooted filesystem capability.",
-            "The relative path cannot escape the root. The data reaches the disk before a rename publishes it and the parent directory is synchronized after, so a crash leaves the old or the new content and at worst a stray temporary. mode sets the exact permission bits of the result and defaults to a plain write's. replace is \"any\" (default), which replaces whatever is at the destination including a symlink itself, or \"regular_or_absent\", which fails with the errno of what it found (ELOOP for a symlink, EISDIR for a directory, EEXIST for a special file) and creates an absent destination without replacing a file that appears meanwhile. The destination check and the rename are separate steps: serialize writers with fs.lock when a concurrent writer to the directory could swap the destination in between. Renaming onto a bind-mounted file fails with EBUSY.",
+            "The relative path cannot escape the root. The data reaches the disk before a rename publishes it and the parent directory is synchronized after, so a crash leaves the old or the new content and at worst a stray temporary. mode sets the exact permission bits of the result and defaults to a plain write's. replace is \"any\" (default), which replaces whatever is at the destination including a symlink itself, or \"regular_or_absent\", which fails with the errno of what it found (ELOOP for a symlink, EISDIR for a directory, EEXIST for a special file) and creates an absent destination without replacing a file that appears meanwhile. The destination check and the rename are separate steps: serialize writers with fs.lock when a concurrent writer to the directory could swap the destination in between. Renaming onto a bind-mounted file fails with EBUSY. durability applies to both synchronizations: durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["filesystem", "rooted", "write", "atomic"],
         )),
         ("fs", "root_metadata" | "root_exists") => Some((
@@ -879,7 +879,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_fsync") => Some((
             "Flushes a file or directory below a rooted filesystem capability to stable storage.",
-            "Rename and write publication are atomic in visibility only; fsync the published file and its parent directory to make them durable. A symlink or special file fails.",
+            "Rename and write publication are atomic in visibility only; fsync the published file and its parent directory to make them durable. A symlink or special file fails. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["filesystem", "rooted", "durability"],
         )),
         ("fs", "root_path") => Some((
@@ -1011,7 +1011,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null.",
             &["filesystem", "copy", "sparse"],
         )),
-        ("fs", "fsync" | "sync") => Some((
+        ("fs", "fsync") => Some((
+            "Flushes a file or directory to stable storage.",
+            "The operation is a durability boundary; success reports the host call, not a cross-device durability guarantee. A symlink at path is followed. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
+            &["filesystem", "durability"],
+        )),
+        ("fs", "sync") => Some((
             "Flushes file or filesystem state to the host.",
             "The operation is a durability boundary; success reports the host call, not a cross-device durability guarantee.",
             &["filesystem", "durability"],
@@ -2103,7 +2108,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "write_atomic") => Some((
             "Atomically replaces a path with text or bytes.",
-            "Use when readers must not observe a partial update.",
+            "Use when readers must not observe a partial update. An existing file keeps its mode, and a new one gets 0666 under the umask. A symlink at the path is replaced rather than followed: the link becomes a regular file with its target's mode, and the target is untouched; a directory there fails. The data is synchronized before the rename publishes it; the parent directory is not, so fs.fsync it when the rename itself must survive a crash. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["path", "filesystem", "atomic"],
         )),
         ("Path", "relative_to") => Some((

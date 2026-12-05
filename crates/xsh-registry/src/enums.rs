@@ -36,8 +36,17 @@ pub const ARCHIVE_ENTRY_KIND: &str = "archive.EntryKind";
 pub const SSH_CERTAINTY: &str = "ssh.Certainty";
 pub const SQLITE_OPEN_MODE: &str = "sqlite.OpenMode";
 pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
+pub const FS_DURABILITY: &str = "fs.Durability";
 
 static BUILTIN_ENUMS: &[BuiltinEnum] = &[
+    BuiltinEnum {
+        name: FS_DURABILITY,
+        summary: "How far a durable write reaches before the call returns.",
+        variants: &[
+            variant("Barrier", "The data reaches the drive and is ordered before every write issued after the call, so a crash or power loss never keeps a later write without it; the drive may still hold it in its cache when the call returns. F_BARRIERFSYNC on macOS; fsync elsewhere, which is as strong as Full there."),
+            variant("Full", "The data is on stable storage, with the drive's cache flushed, when the call returns. F_FULLFSYNC on macOS; fsync elsewhere."),
+        ],
+    },
     BuiltinEnum {
         name: SQLITE_OPEN_MODE,
         summary: "How a file database is opened.",
