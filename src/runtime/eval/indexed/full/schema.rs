@@ -698,60 +698,62 @@ macro_rules! instruction_schema {
             );
 
             impl<'a> $view<'a> {
+                #[inline]
                 pub(in crate::runtime::eval) fn decode<'e>(
                     execution: &'e FullExecution<'_>,
                     tag: FullTag,
-                    mut payload: FullPayload<'e>,
+                    payload: FullPayload<'e>,
                 ) -> Result<$view<'e>, IrVerifyError> {
-                    let context = DecodeContext::new(execution);
-                    let value = match tag {
-                        $(
-                            FullTag::$tag => {
-                                $($(
-                                    let $tuple_field = <$tuple_ty>::borrow(context, &mut payload.cursor)?;
-                                )*)?
-                                $($(
-                                    let $field = <$field_ty>::borrow(context, &mut payload.cursor)?;
-                                )*)?
-                                $view::$variant
-                                    $(($($tuple_field),*))?
-                                    $({$($field),*})?
-                            }
-                        )*
-                        _ => return Err(IrVerifyError::new("full IR instruction tag has the wrong category")),
-                    };
-                    payload.finish()?;
-                    Ok(value)
+                    Self::decode_row(DecodeContext::new(execution), tag, payload.cursor)
                 }
 
                 instruction_decoder_method!($view,
                     pub(in crate::runtime::eval) fn decode_from_decoder<'e>(
                         decoder: &FullDecoder<'e>,
                         tag: FullTag,
-                        mut payload: FullPayload<'e>,
+                        payload: FullPayload<'e>,
                     ) -> Result<$view<'e>, IrVerifyError> {
                         payload.check_store_decoder(decoder)?;
-                        let context = DecodeContext::from_decoder(decoder);
-                        let value = match tag {
-                            $(
-                                FullTag::$tag => {
-                                    $($(
-                                        let $tuple_field = <$tuple_ty>::borrow(context, &mut payload.cursor)?;
-                                    )*)?
-                                    $($(
-                                        let $field = <$field_ty>::borrow(context, &mut payload.cursor)?;
-                                    )*)?
-                                    $view::$variant
-                                        $(($($tuple_field),*))?
-                                        $({$($field),*})?
-                                }
-                            )*
-                            _ => return Err(IrVerifyError::new("full IR instruction tag has the wrong category")),
-                        };
-                        payload.finish()?;
-                        Ok(value)
+                        Self::decode_row(DecodeContext::from_decoder(decoder), tag, payload.cursor)
                     }
                 );
+
+                // Each tag decodes in a function of its own. With every arm in
+                // one function, the optimizer merges the arms' result writes into
+                // one block that copies the widest variant through stack slots
+                // on every decode.
+                #[inline]
+                fn decode_row<'e>(
+                    context: DecodeContext<'e>,
+                    tag: FullTag,
+                    cursor: FullCursor<'e>,
+                ) -> Result<$view<'e>, IrVerifyError> {
+                    match tag {
+                        $(
+                            FullTag::$tag => {
+                                #[inline(never)]
+                                #[allow(unused_mut)]
+                                fn decode_variant<'e>(
+                                    _context: DecodeContext<'e>,
+                                    mut cursor: FullCursor<'e>,
+                                ) -> Result<$view<'e>, IrVerifyError> {
+                                    $($(
+                                        let $tuple_field = <$tuple_ty>::borrow(_context, &mut cursor)?;
+                                    )*)?
+                                    $($(
+                                        let $field = <$field_ty>::borrow(_context, &mut cursor)?;
+                                    )*)?
+                                    cursor.finish()?;
+                                    Ok($view::$variant
+                                        $(($($tuple_field),*))?
+                                        $({$($field),*})?)
+                                }
+                                decode_variant(context, cursor)
+                            }
+                        )*
+                        _ => Err(IrVerifyError::new("full IR instruction tag has the wrong category")),
+                    }
+                }
             }
 
             impl FullCodec for $row {
