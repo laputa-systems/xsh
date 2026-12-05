@@ -122,3 +122,22 @@ match raw.require(M) {
   let output = test.expect(ctx, source, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "rebind 1\n", output.stdout
 }
+
+test test_pattern_conditions_bind_a_required_module { |ctx|
+  let root = test.temp_dir(ctx, name: "module-require-conditions")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(PLUGIN)
+  let source = CONTRACT + """let raw = module.load(Path(args[0]))?
+let label = if let Ok(m) = raw.require(M) { f"expr {m.v()}" } else { "none" }
+print $label
+var rounds = 0
+while let Ok(m) = raw.require(M) {
+  rounds = rounds + m.v()
+  if rounds >= 2 { break }
+}
+print f"while {rounds}"
+if let Ok(m) = raw.require(Missing) { print f"unexpected {m.absent()}" } else { print "missing" }
+"""
+  let output = test.expect(ctx, source, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "expr 1\nwhile 2\nmissing\n", output.stdout
+}

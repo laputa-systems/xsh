@@ -17572,10 +17572,18 @@ impl<'a> FullDecoder<'a> {
         let mut subject_type = self.checked_expression_type(value.raw() as usize)?;
         let mut pattern_captures = BTreeSet::new();
         for arm in &mut arms {
-            let (pattern, guard, _) = arm?;
+            let (pattern, guard, arm_value) = arm?;
             let pattern = pattern.raw();
             self.verify_pattern_writer_types(pattern, subject_type.as_ref())?;
-            pattern_captures.extend(self.pattern_capture_slots(pattern as usize)?);
+            let arm_captures = self.pattern_capture_slots(pattern as usize)?;
+            if !capture_slots.iter().all(|slot| arm_captures.contains(slot))
+                && !matches!(self.expression_view(arm_value.raw() as usize)?, schema::ExprView::Bool(false))
+            {
+                return Err(IrVerifyError::new(
+                    "pattern condition holds on an arm that does not capture its slots",
+                ));
+            }
+            pattern_captures.extend(arm_captures);
             subject_type = self.subject_after_arm(pattern, guard.is_some(), subject_type)?;
         }
         let declared_captures = capture_slots.iter().copied().collect::<BTreeSet<_>>();
@@ -56072,6 +56080,37 @@ match raw.require(M) {
         replace_payload_word(&mut forged, words, bound as u32, source as u32);
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert!(error.message.contains("temporary module pattern subjects form a cycle"), "{}", error.message);
+    }
+
+    #[test]
+    fn inverted_pattern_condition_cannot_enter_without_its_module_capture() {
+        let program = fixture(
+            "inverted-module-condition.xsh",
+            r#"type M = module { export pure v() -> Int }
+let raw = module.load(p"m.xsh")?
+if let Ok(m) = raw.require(M) { print f"{m.v()}" }
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let (holds, fails) = (0..program.store.driver_steps.len())
+            .find_map(|step| {
+                let decoder = driver_decoder(&program, step);
+                program.store.driver_instruction_range(step).unwrap().find_map(|instruction| {
+                    if program.store.tags[instruction] != FullTag::ExprMatch { return None; }
+                    let schema::ExprView::MatchExpr { value, arms, .. } = decoder.expression_view(instruction).ok()? else { return None };
+                    if program.store.tags[value.raw() as usize] != FullTag::ExprRequire { return None; }
+                    let values = arms.map(|arm| arm.map(|(_, _, value)| value.raw() as usize)).collect::<Result<Vec<_>, _>>().ok()?;
+                    let [holds, fails] = values[..] else { return None };
+                    (matches!(decoder.expression_view(holds), Ok(schema::ExprView::Bool(true)))
+                        && matches!(decoder.expression_view(fails), Ok(schema::ExprView::Bool(false))))
+                        .then_some((holds, fails))
+                })
+            })
+            .expect("the pattern condition tests the require result");
+        let mut forged = program.clone();
+        forged.store.data.swap(holds, fails);
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("pattern condition holds on an arm that does not capture its slots"), "{}", error.message);
     }
 
     #[test]

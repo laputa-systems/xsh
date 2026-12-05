@@ -2731,10 +2731,16 @@ fn install_condition_regions(decoder: &FullDecoder<'_>, owner: &mut ProducerOwne
         for arm in &mut arms {
             owner.work.borrow_mut().charge(1)?;
             let (_, _, value) = arm?;
-            if let Some(binding) = owner.region_bindings.get(&(value.raw() as usize, slot))
-                && found.replace(*binding).is_some()
-            {
-                return Err(IrVerifyError::new("pattern condition capture has multiple lexical producers"));
+            match owner.region_bindings.get(&(value.raw() as usize, slot)) {
+                Some(binding) => {
+                    if found.replace(*binding).is_some() {
+                        return Err(IrVerifyError::new("pattern condition capture has multiple lexical producers"));
+                    }
+                }
+                None if !matches!(decoder.expression_view(value.raw() as usize)?, schema::ExprView::Bool(false)) => {
+                    return Err(IrVerifyError::new("pattern condition holds on an arm that does not capture its slots"));
+                }
+                None => {}
             }
         }
         let binding = found.ok_or_else(|| IrVerifyError::new("pattern condition capture has no lexical producer"))?;
