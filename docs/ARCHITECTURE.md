@@ -1522,7 +1522,10 @@ Top-level statements read indexed frame slots. Name scopes resolve through
 binding identities to the published values. A root assignment publishes its
 result before the next instruction, including cleanup or unwind. When a
 capture writes through the store, the root frame refreshes its slots before
-resuming. Signal hooks and workers retain their own binding snapshots.
+resuming. Procedure captures, script stream pulls and cancellation read the
+same published bindings. A signal hook snapshots bindings at registration.
+Workers and dynamically loaded modules start with a shared binding map and
+copy it on a write.
 
 A root list assignment keeps the evaluated prefix alive while its arguments
 run. A self-append computes the suffix through ordinary list dispatch and
