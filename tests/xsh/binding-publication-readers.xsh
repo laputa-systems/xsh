@@ -177,3 +177,38 @@ assert seen == [2, 2]
 assert xs == [1, 2, 3]
 """, status: 0, args: [fp"{dir}/started", fp"{dir}/release"])?
 }
+
+test test_private_module_stream_preserves_suspended_root_namespace { |ctx|
+  let dir = test.temp_dir(ctx, name: "private-stream")?
+  let plugin = fp"{dir}/stream.xsh"
+  plugin.write(r"""##! Stream and checked failure in a second program.
+pure numbers(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for i in range(n) { xs += [i] }
+  xs
+}
+stream inner() -> Stream[Int] { yield numbers(3)[2] }
+stream outer() -> Stream[Int] { for i in inner() { yield i } }
+## Consume a private producer before a checked failure unwinds the caller.
+export proc trigger() [error] -> Int {
+  let rows = outer() |> collect()
+  assert rows == [2]
+  "bad".parse_int()?
+}
+""")
+  let result = test.expect(ctx, r"""type Plugin = module { export proc trigger() [error] -> Int }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+var a = 1
+var b = 2
+pure captured() -> List[Int] { [a, b] }
+if true {
+  let r = try { plugin.trigger() }
+  assert r is Err(_)
+  assert captured() == [1, 2]
+  a += 3
+  assert [a, b] == [4, 2]
+}
+assert captured() == [4, 2]
+""", args: [plugin], status: 0)?
+  assert result.stderr == ""
+}

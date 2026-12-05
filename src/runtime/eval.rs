@@ -7542,6 +7542,9 @@ impl Evaluator {
         if dead.is_empty() {
             return;
         }
+        debug_assert!(self.indexed_root_slots.as_ref().is_none_or(|root|
+            root.bindings.iter().flatten().all(|binding| !dead.contains(&binding.identity.namespace))
+        ), "pruning would invalidate an active root frame");
         let bindings = Arc::make_mut(&mut self.binding_values);
         let identities: Vec<_> = bindings.keys().filter(|identity| dead.contains(&identity.namespace)).cloned().collect();
         let mut removed = Vec::new();
