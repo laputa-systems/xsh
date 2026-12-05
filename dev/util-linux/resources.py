@@ -632,6 +632,9 @@ def ipc_fixture(root):
 
 def copy_lsmem_fixture(source, root):
     shutil.copytree(source, root, symlinks=True)
+    for line in Path(f"{source}.links.tsv").read_bytes().splitlines():
+        path, target = line.split(b"\t")
+        os.symlink(target, os.path.join(os.fsencode(root), path))
 
 
 @contextlib.contextmanager
