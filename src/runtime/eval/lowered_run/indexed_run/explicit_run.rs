@@ -10684,18 +10684,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         Self::check_par_map_assignment(self.evaluator, &self.calls[index].execution, slot, span)?;
-        if !Evaluator::context_scope_value_escapes(value) {
+        if matches!(
+            value,
+            LoweredValue::Int(_) | LoweredValue::Bool(_) | LoweredValue::Float(_) | LoweredValue::Str(_)
+        ) {
             return Ok(());
         }
         let call = &self.calls[index];
-        let owner = call.slot_scope(slot);
         let Some(boundary) = call.work.iter().rposition(FrameWork::is_context_scope) else {
             return Ok(());
         };
+        let owner = call.slot_scope(slot);
         if call.work[boundary + 1..].iter().any(|work| {
             matches!(work,
             FrameWork::Statements { scope_id: Some(scope), .. } if *scope == owner)
         }) {
+            return Ok(());
+        }
+        if !Evaluator::context_scope_value_escapes(value) {
             return Ok(());
         }
         Err(context_assignment_escape(span))
