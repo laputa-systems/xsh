@@ -1949,6 +1949,11 @@ pub(super) fn lowered_str_method_value(
         "replace" if args.len() == 2 => {
             let from = lowered_str_arg(&args[0], "replace", span)?;
             let to = lowered_str_arg(&args[1], "replace", span)?;
+            if let LoweredValue::Str(shared) = text
+                && (from == to || !crate::runtime::text_bytes::contains_bytes(text_value.as_bytes(), from.as_bytes()))
+            {
+                return Ok(LoweredValue::Str(Arc::clone(shared)));
+            }
             Ok(LoweredValue::Str(text_value.replace(from, to).into()))
         }
         "translate" if args.len() == 2 => {

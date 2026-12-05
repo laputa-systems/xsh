@@ -40,6 +40,18 @@ two
   assert squeezed == "no way"
 }
 
+test test_text_replace_preserves_noops_and_applies_unicode_matches {
+  let name = "café🌍"
+  assert name.replace("éz", with: "") == name
+  assert name.replace("é", with: "é") == name
+  assert name.replace("", with: "") == name
+  assert name.replace("", with: ":") == ":c:a:f:é:🌍:"
+  assert "".replace("", with: ":") == ":"
+  assert "aaaa".replace("aa", with: "b") == "bb"
+  assert "aa".replace("a", with: "aa") == "aaaa"
+  assert name.replace("éz", with: "").replace("🌍", with: "!") == "café!"
+}
+
 # Wrapping is per input line, greedy, and measured in Unicode scalar values.
 test test_text_wrap_fills_lines_and_cuts_overlong_words {
   # Empty text wraps to no lines at all, while a blank input line is a line
