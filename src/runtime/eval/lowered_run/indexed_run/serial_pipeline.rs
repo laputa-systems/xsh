@@ -195,6 +195,7 @@ pub(super) struct IndexedLiveSerialStage {
     map_projection: Option<(Arc<str>, Span)>,
     where_predicate: Option<Arc<IndexedItemPredicate>>,
     scalar: Option<Arc<IndexedScalarExpr>>,
+    callback: Option<(usize, u32)>,
 }
 
 const SCALAR_BURST: u32 = 256;
@@ -2309,6 +2310,58 @@ impl IndexedSerialPipeline {
                     }
                 }
             }
+            match &mut stage.state {
+                IndexedSerialState::Drop { count, seen } => {
+                    if *seen < *count {
+                        *seen += 1;
+                    } else {
+                        self.pending.push((stage_index + 1, value));
+                    }
+                    continue;
+                }
+                IndexedSerialState::Enumerate { index } => {
+                    let row = LoweredValue::Record(Arc::new(btree_map(vec![
+                        (Arc::from("index"), LoweredValue::Int(*index as i64)),
+                        (Arc::from("value"), value),
+                    ])));
+                    *index += 1;
+                    self.pending.push((stage_index + 1, row));
+                    continue;
+                }
+                IndexedSerialState::Take { .. } => {
+                    self.emitted += 1;
+                    self.stopped = self.emitted >= self.limit;
+                    return Ok(IndexedSerialStep::Item(Some(value)));
+                }
+                IndexedSerialState::First => {
+                    self.outcome = Some(lowered_result_ok(value));
+                    self.stopped = true;
+                    continue;
+                }
+                IndexedSerialState::Count => {
+                    self.emitted += 1;
+                    continue;
+                }
+                IndexedSerialState::Collect => {
+                    self.emitted += 1;
+                    return Ok(IndexedSerialStep::Item(Some(value)));
+                }
+                IndexedSerialState::Stateless | IndexedSerialState::Materialized => {}
+            }
+            if let Some((slot, expression)) = stage.callback {
+                slots[slot] = value.clone();
+                self.awaiting = Some(SerialAwait {
+                    stage_index,
+                    slot,
+                    item: value,
+                    phase: SerialAwaitPhase::Expr(if stage.tag == FullStageTag::Where {
+                        SerialExprKind::Where
+                    } else {
+                        SerialExprKind::Map { flat: false }
+                    }),
+                });
+                return Ok(IndexedSerialStep::Expr(expression));
+            }
             let view = execution
                 .stage_view(stage.instruction)
                 .map_err(|error| indexed_error(error, self.span))?;
@@ -2431,37 +2484,6 @@ impl IndexedSerialPipeline {
                     });
                     return Ok(IndexedSerialStep::Block(body.block_id()));
                 }
-                StageView::Drop(_) => {
-                    let IndexedSerialState::Drop { count, seen } = &mut stage.state else {
-                        unreachable!("Drop stage state follows its verified tag")
-                    };
-                    if item.is_some() && *seen < *count {
-                        *seen += 1;
-                        item = None;
-                    }
-                }
-                StageView::Enumerate => {
-                    let IndexedSerialState::Enumerate { index } = &mut stage.state else {
-                        unreachable!("Enumerate stage state follows its verified tag")
-                    };
-                    if let Some(value) = item.take() {
-                        item = Some(LoweredValue::Record(Arc::new(btree_map(vec![
-                            (Arc::from("index"), LoweredValue::Int(*index as i64)),
-                            (Arc::from("value"), value),
-                        ]))));
-                        *index += 1;
-                    }
-                }
-                StageView::Take(_) => {
-                    if !matches!(stage.state, IndexedSerialState::Take { .. }) {
-                        unreachable!("Take stage state follows its verified tag")
-                    }
-                    if let Some(value) = item.take() {
-                        self.emitted += 1;
-                        self.stopped = self.emitted >= self.limit;
-                        return Ok(IndexedSerialStep::Item(Some(value)));
-                    }
-                }
                 StageView::Any { slot, predicate } | StageView::All { slot, predicate } => {
                     let value = item.take().expect("any stage receives an item");
                     slots[slot] = value.clone();
@@ -2487,32 +2509,6 @@ impl IndexedSerialPipeline {
                         }),
                     });
                     return Ok(IndexedSerialStep::Block(body.block_id()));
-                }
-                StageView::First => {
-                    if !matches!(stage.state, IndexedSerialState::First) {
-                        unreachable!("First stage state follows its verified tag")
-                    }
-                    if let Some(value) = item.take() {
-                        self.outcome = Some(lowered_result_ok(value));
-                        self.stopped = true;
-                    }
-                }
-                StageView::Count => {
-                    if !matches!(stage.state, IndexedSerialState::Count) {
-                        unreachable!("Count stage state follows its verified tag")
-                    }
-                    if item.take().is_some() {
-                        self.emitted += 1;
-                    }
-                }
-                StageView::Collect => {
-                    if !matches!(stage.state, IndexedSerialState::Collect) {
-                        unreachable!("Collect stage state follows its verified tag")
-                    }
-                    if let Some(value) = item.take() {
-                        self.emitted += 1;
-                        return Ok(IndexedSerialStep::Item(Some(value)));
-                    }
                 }
                 _ => unreachable!("materialized stage reached the serial cursor"),
             }
@@ -2826,6 +2822,7 @@ fn decode_serial_stages(
         let mut map_projection = None;
         let mut where_predicate = None;
         let mut scalar = None;
+        let mut callback = None;
         let state = match view {
             StageView::Tee { .. }
             | StageView::Each { .. }
@@ -2850,6 +2847,9 @@ fn decode_serial_stages(
                     scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span)?
                         .map(Arc::new);
                 }
+                if where_predicate.is_none() {
+                    callback = Some((slot, predicate.raw()));
+                }
                 IndexedSerialState::Stateless
             }
             StageView::Map { slot, value } => {
@@ -2860,9 +2860,12 @@ fn decode_serial_stages(
                     span,
                 )?
                 .map(|(field, field_span)| (Arc::from(field), field_span));
-                if map_projection.is_none() && !coverage {
-                    scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span)?
-                        .map(Arc::new);
+                if map_projection.is_none() {
+                    if !coverage {
+                        scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span)?
+                            .map(Arc::new);
+                    }
+                    callback = Some((slot, value.raw()));
                 }
                 IndexedSerialState::Stateless
             }
@@ -2882,6 +2885,7 @@ fn decode_serial_stages(
             map_projection,
             where_predicate,
             scalar,
+            callback,
         };
         prefix.push(decoded);
         if stop_after_terminal
