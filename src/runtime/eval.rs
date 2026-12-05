@@ -4688,7 +4688,6 @@ impl Evaluator {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.profile.is_none()
             && self.coverage.is_none()
             && !self.trace_enabled
             && self.within_deadlines.is_empty()

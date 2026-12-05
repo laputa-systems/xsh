@@ -93,7 +93,7 @@ def execute(xsh, workload, directory, timeout):
     global _starting, _pending_signal
     _starting = True
     try:
-        process = subprocess.Popen(workload.argv(xsh), cwd=directory, stdout=subprocess.PIPE,
+        process = subprocess.Popen(workload.argv(xsh), cwd=directory, env=fresh_source.child_environment(), stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, start_new_session=True)
     except BaseException:
         _starting = False
@@ -288,7 +288,6 @@ def write_json(path: Path, value: object) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    os.environ.update(fresh_source.ENVIRONMENT)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=
         'Example: python3 -m dev.performance.core_bench --xsh target/xsh --comparators --case core-wc-small. ' + INTERRUPT_HELP)
     parser.add_argument('--xsh', required=True, type=Path)

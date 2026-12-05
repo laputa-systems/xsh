@@ -8,6 +8,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dev.performance import fresh_source
+
 PRODUCTS = ('xsh', 'xsht', 'xshi')
 CORPUS = ('core/lib/search.xsh', 'core/lib/dhcp_frame.xsh', 'core/lib/text_input.xsh',
           'core/tests/test-sha512sum.xsh', 'core/tests/test-touch.xsh', 'core/tests/test-host.xsh')
@@ -67,7 +70,7 @@ def identity(path):
 
 def measure(name, products):
     if name == 'tree-memory':
-        p = subprocess.run([str(products / 'xsh'), str(ROOT / 'dev/performance/fixtures/core-cases/pipeline.xsh'), '--', '16'], capture_output=True)
+        p = subprocess.run([str(products / 'xsh'), str(ROOT / 'dev/performance/fixtures/core-cases/pipeline.xsh'), '--', '16'], env=fresh_source.child_environment(), capture_output=True)
         if not tree_complete(p.returncode, p.stdout, p.stderr):
             raise ValueError(f'tree oracle failed: status={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}')
         peak = int(Path('/sys/fs/cgroup/memory.peak').read_text().strip())
@@ -80,7 +83,7 @@ def measure(name, products):
             started = time.monotonic()
             results = []
             for path in CORPUS:
-                p = subprocess.run([str(products / 'xsht'), mode, str(ROOT / path)], capture_output=True)
+                p = subprocess.run([str(products / 'xsht'), mode, str(ROOT / path)], env=fresh_source.child_environment(), capture_output=True)
                 results.append((p.returncode, p.stdout, p.stderr))
             if not tooling_complete(mode, len(CORPUS), results):
                 raise ValueError(f'{mode} oracle failed: {results!r}')

@@ -1,6 +1,11 @@
+import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from dev.performance.par_map import Sample, evaluate
+from dev.performance import core_bench, core_cases
+from dev.performance.par_map import Sample, command, evaluate
 
 
 def sample(output, workers, complete=True):
@@ -38,6 +43,22 @@ class EvaluationTest(unittest.TestCase):
     def test_capture_attribution_is_inconclusive(self):
         row = evaluate('capture', [sample('a', 4)], [sample('a', 4)])
         self.assertIn('inconclusive', row['verdict'])
+
+
+class FreshSourceLaunchTests(unittest.TestCase):
+    def test_children_get_fresh_source_whatever_the_caller_sets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            xsh = Path(directory) / 'xsh'
+            xsh.write_text("#!/bin/sh\nprintf '%s\\n' \"${XSH_PREPARED_CACHE-unset}\"\n")
+            xsh.chmod(0o755)
+            workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', Path(directory) / 'script.xsh', (), b'off\n', 0)
+            for caller in (None, '/var/tmp/caller-prepared-cache'):
+                with self.subTest(caller_cache=caller), patch.dict(os.environ):
+                    os.environ.pop('XSH_PREPARED_CACHE', None)
+                    if caller is not None:
+                        os.environ['XSH_PREPARED_CACHE'] = caller
+                    self.assertEqual(command([str(xsh)])[0], 'off\n')
+                    core_bench.measure(str(xsh), workload, Path(directory))
 
 
 if __name__ == '__main__':

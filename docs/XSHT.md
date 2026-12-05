@@ -397,6 +397,12 @@ Each site's `scalar_plan_calls` counts calls that entered the verified integer
 execution plan. These calls are included in `calls`. Counts include merged
 worker observations. Reports written before this counter was added omit it.
 
+Profiling keeps the ordinary execution routes. Scalar call plans, inlined and
+forwarded calls, callable plans, fast expressions and integer pipeline callbacks
+run as they do without a profile, and the report attributes each call made
+inside them to its own site. Trace and coverage still run such calls on the
+frame route.
+
 A dynamic module initializer retains its call stack beneath its `module-init` site,
 including work observed before a failed load. Cached reuse does not rerun it.
 Each evaluator retains up to 32,768 distinct call paths. After reaching this

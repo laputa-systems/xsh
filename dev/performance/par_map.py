@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from dev.performance import core_bench, workloads
+from dev.performance import core_bench, fresh_source, workloads
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,7 +79,7 @@ def evaluate(name, a, b):
 def command(argv):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic()
-    done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(argv, cwd=ROOT, env=fresh_source.child_environment(), capture_output=True, text=True)
     wall = time.monotonic() - start
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     if done.returncode:

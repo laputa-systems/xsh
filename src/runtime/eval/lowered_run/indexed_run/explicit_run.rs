@@ -4,7 +4,8 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
-use crate::runtime::eval::indexed::full::scalar_calls::{FastRegexSource, ScalarCall};
+use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
+use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
     IndexedLiveSerialStage, IndexedSerialPipeline, IndexedSerialStep, IndexedStageEngine,
     IndexedStageStep, IndexedWorkListInput, ParMapCallback,
@@ -4996,7 +4997,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && !self.calls[index].execution.program().has_invocation(instruction)
             && !self.calls[index].execution.program().has_application_call(instruction)
             && let LoweredValue::Callable(callable) = &callee
-            && let Some(value) = self.try_eval_callable_scalar_direct(index, callable, &values)?
+            && let Some(value) = self.try_eval_callable_scalar_direct(index, callable, &values, span)?
         {
             self.evaluator.recycle_lowered_slots(values);
             self.push_value(index, FrameValue::Value(value), next);
@@ -5281,14 +5282,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if matches!(kind, CallableKind::Proc | CallableKind::Pure) {
             let kind = match kind { CallableKind::Proc => crate::runtime::eval::SiteKind::Proc, _ => crate::runtime::eval::SiteKind::Pure };
             if let Some(profile) = &mut self.evaluator.profile {
-                let text = sources.span_text(definition_span).unwrap_or("");
-                let declared = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty()).take_while(|word| matches!(*word, "export" | "pure" | "proc" | "stream" | "optional")).any(|word| matches!(word, "pure" | "proc" | "stream"));
-                let function_name = declared.then_some(match function { LoweredFunctionKey::Name(name) => name, LoweredFunctionKey::Qualified(name) => name.member });
-                let key = crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name };
-                match entry {
-                    CallEntry::Frame(_) => profile.enter(key),
-                    CallEntry::ScalarPlan => profile.enter_scalar_plan(key),
-                }
+                let route = match entry {
+                    CallEntry::Frame(_) => CallRoute::Frame,
+                    CallEntry::ScalarPlan => CallRoute::ScalarPlan,
+                };
+                profile.enter_call(kind, function, definition_span, call_span, sources, route);
             }
         }
         if self.evaluator.trace_enabled {
@@ -5994,19 +5992,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
                         && !execution.program().has_scheme_callable_values()
                         && let Some(site) = execution.fast_callable_site(value_raw)
+                        && let Some(evaluated) = self.try_eval_fast_callable_site(index, &execution, site)
                     {
-                        let mut int_args = [0i64; 8];
-                        if let Some((plan, argc)) = site.resolve_target_and_args(
-                            execution.program(),
-                            &self.calls[index].slots,
-                            &mut int_args,
-                        ) && (plan.header.captures.is_empty()
-                            || self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_ok())
-                            && let Ok(Some(evaluated)) = plan.evaluate_int_args(&int_args[..argc])
-                        {
-                            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                            return Ok(());
-                        }
+                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                        return Ok(());
                     }
                     if op == AssignOp::Set
                         && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, &execution, value_raw, slot, value_span)?
@@ -7022,7 +7011,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(None);
         }
-        match plan.evaluate_direct(caller.program(), &self.calls[index].slots) {
+        let slots = &self.calls[index].slots;
+        let evaluated = match &mut self.evaluator.profile {
+            Some(profile) => {
+                let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
+                profile.observe_scalar_call(caller.sources(), call, |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
+            }
+            None => plan.evaluate_direct(caller.program(), slots),
+        };
+        match evaluated {
             Ok(Some(value)) => Ok(Some(value)),
             Ok(None) | Err(_) => Ok(None),
         }
@@ -7033,6 +7030,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         callable: &crate::runtime::value::CallableValue,
         args: &[LoweredValue],
+        call_span: Span,
     ) -> Result<Option<LoweredValue>, RuntimeError> {
         let program = self.calls[index].execution.program();
         let Some(target_index) = crate::runtime::eval::indexed::full::scalar_calls::resolve_same_program_pure_callable(program, callable) else {
@@ -7046,10 +7044,45 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(None);
         }
-        match plan.evaluate_from_values(program, args) {
+        let evaluated = match &mut self.evaluator.profile {
+            Some(profile) => {
+                let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
+                    .expect("callable identity is interned");
+                let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
+                profile.observe_scalar_call(self.calls[index].execution.sources(), call, |calls| plan.evaluate_from_values_observed(program, args, calls))
+            }
+            None => plan.evaluate_from_values(program, args),
+        };
+        match evaluated {
             Ok(Some(value)) => Ok(Some(value)),
             Ok(None) | Err(_) => Ok(None),
         }
+    }
+
+    #[inline(always)]
+    fn try_eval_fast_callable_site(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'_>,
+        site: &FastCallableSite,
+    ) -> Option<LoweredValue> {
+        let slots = &self.calls[index].slots;
+        let mut int_args = [0i64; 8];
+        let (plan, argc) = site.resolve_target_and_args(execution.program(), slots, &mut int_args)?;
+        if !plan.header.captures.is_empty()
+            && self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_err()
+        {
+            return None;
+        }
+        let args = &int_args[..argc];
+        let evaluated = match &mut self.evaluator.profile {
+            Some(profile) => {
+                let call = site.observed_call(slots, plan).expect("callable identity is interned");
+                profile.observe_scalar_call(execution.sources(), call, |calls| plan.evaluate_int_args_observed(args, calls))
+            }
+            None => plan.evaluate_int_args(args),
+        };
+        evaluated.ok().flatten()
     }
 
     fn try_eval_fast_value(
@@ -7109,6 +7142,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
+    #[inline(never)]
+    fn profile_speculation<T>(&mut self, attempt: impl FnOnce(&mut Self) -> T, kept: impl FnOnce(&T) -> bool) -> T {
+        if let Some(profile) = self.evaluator.profile.as_deref_mut() {
+            profile.speculate();
+        }
+        let result = attempt(self);
+        if let Some(profile) = self.evaluator.profile.as_deref_mut() {
+            profile.settle(kept(&result));
+        }
+        result
+    }
+
     fn try_eval_fast_expr(
         &mut self,
         index: usize,
@@ -7116,6 +7161,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         depth: u8,
     ) -> Result<Option<LoweredValue>, RuntimeError> {
+        if self.evaluator.profile.as_deref().is_some_and(|profile| !profile.speculating()) {
+            return self.profile_speculation(
+                |frames| frames.try_eval_fast_expr(index, instruction, span, depth),
+                |result| !matches!(result, Ok(None)),
+            );
+        }
         if depth == 0 {
             return Ok(None);
         }
@@ -7130,18 +7181,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
             && let Some(site) = execution.fast_callable_site(instruction)
+            && let Some(value) = self.try_eval_fast_callable_site(index, &execution, site)
         {
-            let mut int_args = [0i64; 8];
-            if let Some((plan, argc)) = site.resolve_target_and_args(
-                execution.program(),
-                &self.calls[index].slots,
-                &mut int_args,
-            ) && (plan.header.captures.is_empty()
-                || self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_ok())
-                && let Ok(Some(value)) = plan.evaluate_int_args(&int_args[..argc])
-            {
-                return Ok(Some(value));
-            }
+            return Ok(Some(value));
         }
         if !self.expr_wrappers(index, instruction, span)?.is_empty() {
             return Ok(None);
@@ -7216,7 +7258,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     };
                     arg_values.push(val);
                 }
-                self.try_eval_callable_scalar_direct(index, &callable, &arg_values)
+                self.try_eval_callable_scalar_direct(index, &callable, &arg_values, value_span)
             }
             FullTag::ExprValueBlock => {
                 let ExprView::ValueBlock { mut body, span: block_span } =
@@ -7316,9 +7358,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(None);
         }
         if plan.needs_frame_for_observation
-            && (self.evaluator.trace_enabled
-                || self.evaluator.coverage.is_some()
-                || self.evaluator.profile.is_some())
+            && (self.evaluator.trace_enabled || self.evaluator.coverage.is_some())
         {
             return Ok(Some(next));
         }
@@ -7341,7 +7381,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
             self.evaluator.pending_traceback = None;
-            plan.evaluate_input(caller.program(), input)
+            match &mut self.evaluator.profile {
+                Some(profile) => profile.observe_scalar_body(caller.sources(), |calls| {
+                    plan.evaluate_input_observed(caller.program(), input, calls)
+                }),
+                None => plan.evaluate_input(caller.program(), input),
+            }
         });
         let value = match result {
             Ok(Some(value)) => value,

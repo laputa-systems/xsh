@@ -457,6 +457,18 @@ class CoreBenchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'differs from the oracle'):
             core_bench.measure(self.fake_xsh('no\\n'), workload, self.root)
 
+    def test_a_run_gets_fresh_source_whatever_the_caller_sets(self):
+        workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', self.root / 'script.xsh', (), b'off\n', 0)
+        binary = self.root / 'xsh'
+        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"${XSH_PREPARED_CACHE-unset}\"\n")
+        binary.chmod(0o755)
+        for caller in (None, '/var/tmp/caller-prepared-cache'):
+            with self.subTest(caller_cache=caller), patch.dict(os.environ):
+                os.environ.pop('XSH_PREPARED_CACHE', None)
+                if caller is not None:
+                    os.environ['XSH_PREPARED_CACHE'] = caller
+                core_bench.measure(str(binary), workload, self.root)
+
     def test_each_matrix_family_checks_the_timed_workload_output(self):
         binary = self.root / 'xsh'
         expected = self.root / 'expected'

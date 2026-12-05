@@ -1,6 +1,10 @@
+import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from dev.performance.stats_shape import Sample, VARIANTS, evaluate
+from dev.performance.stats_shape import Sample, VARIANTS, command, evaluate
 
 
 class StatsShapeTests(unittest.TestCase):
@@ -33,6 +37,20 @@ class StatsShapeTests(unittest.TestCase):
         samples = self.samples()
         samples['exact-blob'] = [Sample('same\n', 5, 500)] * 3
         self.assertEqual(evaluate(samples)['verdict'], 'no cliff')
+
+
+class FreshSourceLaunchTests(unittest.TestCase):
+    def test_child_gets_fresh_source_whatever_the_caller_sets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            xsh = Path(directory) / 'xsh'
+            xsh.write_text("#!/bin/sh\nprintf '%s\\n' \"${XSH_PREPARED_CACHE-unset}\"\n")
+            xsh.chmod(0o755)
+            for caller in (None, '/var/tmp/caller-prepared-cache'):
+                with self.subTest(caller_cache=caller), patch.dict(os.environ):
+                    os.environ.pop('XSH_PREPARED_CACHE', None)
+                    if caller is not None:
+                        os.environ['XSH_PREPARED_CACHE'] = caller
+                    self.assertEqual(command([str(xsh)])[0], 'off\n')
 
 
 if __name__ == '__main__':

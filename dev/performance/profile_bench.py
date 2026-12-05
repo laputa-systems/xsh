@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from bench.consolidation import fixtures as fixture_data
-from dev.performance import check, core_bench, fresh_source, core_cases, m1, workloads
+from dev.performance import check, core_bench, core_cases, m1, workloads
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -111,7 +111,6 @@ def profile_case(case: workloads.Workload, xsh: Path, xsht: Path, directory: Pat
 
 
 def main(argv: list[str] | None = None) -> int:
-    os.environ.update(fresh_source.ENVIRONMENT)
     parser = argparse.ArgumentParser(description=__doc__, epilog='Example: python3 -m dev.performance.profile_bench --xsh target/xsh --xsht target/xsht --case core-wc-small. ' + core_bench.INTERRUPT_HELP)
     parser.add_argument('--xsh', type=Path, help='XSH executable')
     parser.add_argument('--xsht', type=Path, help='XSHT executable')
