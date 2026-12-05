@@ -7174,6 +7174,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        if matches!(tag, FullTag::ExprValueBlock | FullTag::ExprIf | FullTag::ExprRecord)
+            && execution.fast_expr_cannot_complete(instruction)
+        {
+            return Ok(None);
+        }
         if tag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
             && let Some(plan) = execution.scalar_call(instruction)

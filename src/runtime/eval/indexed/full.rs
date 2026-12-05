@@ -11,6 +11,7 @@ mod scheme_values;
 mod value_materialization;
 pub(in crate::runtime::eval) mod statement_matches;
 pub(in crate::runtime::eval) mod scalar_calls;
+mod fast_expr_sites;
 use schemes::{
     FullCallableContract, FullSchemeId, FullSchemeTypeNode, SchemeTypeId,
 };
@@ -769,13 +770,31 @@ struct FullPatternVariantSchema {
 struct InstructionMarks {
     in_place: Vec<bool>,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
+    fast_expr_outcomes: Box<[std::sync::atomic::AtomicU64]>,
 }
 
 impl InstructionMarks {
     fn new(in_place: Vec<bool>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        Self { in_place, plain_factories }
+        let fast_expr_outcomes = (0..in_place.len().div_ceil(32)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+        Self { in_place, plain_factories, fast_expr_outcomes }
+    }
+
+    #[inline]
+    fn fast_expr_cannot_complete(&self, instruction: u32) -> Option<bool> {
+        let index = instruction as usize;
+        let word = self.fast_expr_outcomes.get(index / 32)?.load(std::sync::atomic::Ordering::Relaxed);
+        let bits = word >> (index % 32 * 2);
+        (bits & 1 != 0).then_some(bits & 2 != 0)
+    }
+
+    fn learn_fast_expr_outcome(&self, instruction: u32, cannot_complete: bool) {
+        let index = instruction as usize;
+        if let Some(word) = self.fast_expr_outcomes.get(index / 32) {
+            let bits = 1 | u64::from(cannot_complete) << 1;
+            word.fetch_or(bits << (index % 32 * 2), std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     #[inline]
@@ -796,6 +815,7 @@ impl InstructionMarks {
     fn retained_bytes(&self) -> usize {
         self.in_place.capacity() * size_of::<bool>()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
+            + self.fast_expr_outcomes.len() * size_of::<std::sync::atomic::AtomicU64>()
     }
 }
 
