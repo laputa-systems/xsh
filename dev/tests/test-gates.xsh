@@ -2758,10 +2758,9 @@ test test_product_observer_can_run_after_cargo_relinks_the_driver { |ctx|
   let script = fp"{scratch}/observe.xsh"
   script.write("""
 use gates
-use targets
 
 Path(args[0]).remove()
-let executable = gates.product_observer_program(targets.Linux)?
+let executable = gates.product_observer_program()?
 run $executable (Path(args[1])) -- (Path(args[2]))
 """)
   let observed = env ({XSH_MODULE_PATH: fp"{repo}/dev".display()}) {
