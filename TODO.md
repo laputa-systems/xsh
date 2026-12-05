@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 259
+Next: 263
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,38 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-262 · P2 · Scalar and inline routes differ from frames in tracebacks, coverage, method observation and block scope
+
+- **Area:** Runtime, evaluator, observation
+- **Where:** `src/runtime/eval/indexed/full/scalar_calls.rs` (nested-call markers, `statement_spans`, `StrTrim`); `single_value_block_tail` in `src/runtime/eval/lowered_run/indexed_run/operands.rs` and the value-block shortcut in `explicit_run.rs`
+- **Problem:** From the review of the XSH-255 fix (`.work/evidence/review-lane64-astra.md`), each read against the code, none yet run except where noted. A failure inside a scalar callee inlined into its caller loses the callee's traceback frame. The prepared scalar route records a coverage hit for every statement before running the first, so statements after a failing one are reported as run. `StrTrim` on the scalar route emits no method trace events and no profiler site. A single-expression value block whose tail acquires a resource and discards the handle (`{ (fs.lock(path, nonblocking: true) is Ok(_)) }`) runs without its block scope, so the resource lives until the enclosing procedure exits; forced frames release it at the block. A method receiver taken out of a local slot is not put back when dispatch fails after the take.
+- **Recommendation:** Reproduce each with a default-against-forced-frames test first. Then: keep nested-call markers for error unwinding, record coverage as statements run, route observed runs to dispatch that emits the events, keep the block scope whenever the tail can acquire a scoped resource, and restore a taken receiver on dispatch failure.
+- **Effort:** M
+
+### XSH-261 · P2 · An `if` statement whose condition is a `Status` expression fails on the default route
+
+- **Area:** Runtime, evaluator, correctness
+- **Where:** the fast statement branch in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (accepts only `LoweredValue::Bool`); the frame continuation uses `lowered_condition_bool`
+- **Problem:** `let statuses = [run.status true]` then `if statuses[0] { print "ok" }` fails with "type-mismatch: if condition expected Bool, got Status". With `XSH_INTERNAL_TEST_FORCE_FRAMES=1` it prints `ok`, as SPEC requires for a `Status` condition. Reproduced 2026-12-05 on `bcd270924`; reproducer `.work/evidence/scalar-route/status-condition.xsh`.
+- **Recommendation:** Use the one condition conversion on every route. Audit the other inline condition sites (`while`, `when`, `and`/`or`, ternary forms) for the same split.
+- **Effort:** S
+
+### XSH-260 · P1 · A forwarded scalar call with nine or more arguments panics the interpreter
+
+- **Area:** Runtime, evaluator, correctness
+- **Where:** the direct forwarded-call evaluator in `src/runtime/eval/indexed/full/scalar_calls.rs` (about line 2096): target arguments are written into `[i64; 8]` while the compiler admits 16
+- **Problem:** A valid program that passes a nine-parameter `pure` function as a callable and calls it from another `pure` function panics with "index out of bounds: the len is 8 but the index is 8". Forced frames print the right value. Reproduced 2026-12-05 on `bcd270924`; reproducer `.work/evidence/scalar-route/nine-arguments-panic.xsh`.
+- **Recommendation:** One capacity constant shared by the compiler's admission and both evaluators' buffers, with a test at the limit and one past it.
+- **Effort:** S
+
+### XSH-259 · P1 · The scalar call route reads the wrong argument when a function has two string or two callable parameters
+
+- **Area:** Runtime, evaluator, correctness
+- **Where:** scalar input preparation in `src/runtime/eval/indexed/full/scalar_calls.rs`: one `str_arg` and one `callable_target` per call, overwritten by each argument of that kind
+- **Problem:** `pure label(first: Str, _other: Str) -> Str { first.trim() }` called as `label(" first ", " second ")` returns `second`. `pure apply_first(f: F, _g: F, n: Int) -> Int { f(n) }` called as `apply_first(inc, dec, 8)` returns 7. Forced frames return `first` and 9. A silent wrong value in checked, fully typed code. Reproduced 2026-12-05 on `bcd270924`; reproducer `.work/evidence/scalar-route/wrong-argument.xsh`. Found by the review of the XSH-255 fix.
+- **Recommendation:** Prepared inputs must be addressed by parameter slot, not by kind: the plan already records the slot. Add a generated differential test over scalar plan shapes (parameter kinds, counts, permutations, unused parameters, forwarded calls) that compares the default route with forced frames.
+- **Effort:** S
 
 ### XSH-258 · P3 · A generalized module export fails `require` against a concrete callable contract
 
