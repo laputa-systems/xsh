@@ -5,9 +5,10 @@ type BoundaryDocument = {name: Str, rows: List[BoundaryRow], tags: Map[Str, Int]
 type BoundaryScalars = {n: UInt, f: Float, b: Bool}
 
 pure boundary_outcome(label: Str, outcome: Result[Any]) -> Str {
-  match outcome {
-    Err(error) => f"{label}: {error.message}"
-    Ok(_) => f"{label}: ok"
+  if let Err(error) = outcome {
+    f"{label}: {error.message}"
+  } else {
+    f"{label}: ok"
   }
 }
 

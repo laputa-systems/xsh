@@ -1,9 +1,10 @@
 type DecodedRow = {index: Int, value: Int, label: Str}
 
 pure decode_message(text: Str) -> Str {
-  match json.decode(text) {
-    Err(error) => error.message
-    Ok(_) => "ok"
+  if let Err(error) = json.decode(text) {
+    error.message
+  } else {
+    "ok"
   }
 }
 
