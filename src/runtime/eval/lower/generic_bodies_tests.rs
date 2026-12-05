@@ -1849,7 +1849,7 @@ fn generic_iteration_result_streams_keep_pulls_lazy_and_preserve_source_errors()
                 let Value::Error(error) = *error else { panic!("the error preserves its nominal payload") };
                 assert_eq!((error.family.as_str(), error.variant.as_str(), error.message.as_str()), ("IterationFailure", "Missing", "source failed"));
                 for (name, expected) in [("created", 1), ("pulls", 0), ("closed", 0)] {
-                    let value = program.symbol_owner().with_current(|| evaluator.lookup(Name::intern(name)).map(|binding| binding.value.clone()));
+                    let value = program.symbol_owner().with_current(|| evaluator.lookup(Name::intern(name)).map(|binding| binding.value.clone().into_value()));
                     assert_eq!(value, Some(Value::Int(expected)));
                 }
             }
@@ -1972,7 +1972,7 @@ fn generic_comprehension_streams_preserve_source_projection_and_cleanup_boundari
                     (1, 1)
                 };
                 for (name, expected) in [("created", 1), ("pulls", pulls), ("closed", closed)] {
-                    let actual = program.symbol_owner().with_current(|| evaluator.lookup(Name::intern(name)).map(|binding| binding.value.clone()));
+                    let actual = program.symbol_owner().with_current(|| evaluator.lookup(Name::intern(name)).map(|binding| binding.value.clone().into_value()));
                     assert_eq!(actual, Some(Value::Int(expected)));
                 }
             }
@@ -4015,7 +4015,7 @@ let snapshot = env ({PATH:"/xsh/first:/xsh/second"}) { env.PATH }?
                 evaluator.eval_indexed_driver_step(step, Span::at(source_id, 0)).unwrap().unwrap_or_else(|error| panic!("frames={force_frames}: {error:?}"));
             }
             let (snapshot, target) = program.symbol_owner().with_current(|| {
-                (evaluator.lookup(Name::intern("snapshot")).unwrap().value.clone(), LoweredFunctionKey::Name(Name::intern("pair")))
+                (evaluator.lookup(Name::intern("snapshot")).unwrap().value.clone().into_value(), LoweredFunctionKey::Name(Name::intern("pair")))
             });
             assert!(matches!(&snapshot, Value::EnvPathList(_)), "actual native snapshot: {snapshot:?}");
             assert_eq!(evaluator.call_indexed_direct(target, CallableKind::Pure, &[snapshot], Span::at(source_id, 0)).unwrap().unwrap(), Value::Bool(true));
@@ -4051,7 +4051,7 @@ assert set_items(ordinary) == ordinary
                 evaluator.eval_indexed_driver_step(step, Span::at(source_id, 0)).unwrap().unwrap_or_else(|error| panic!("frames={force_frames}: {error:?}"));
             }
             let (snapshot, ordinary) = program.symbol_owner().with_current(|| {
-                (evaluator.lookup(Name::intern("snapshot")).unwrap().value.clone(), evaluator.lookup(Name::intern("ordinary")).unwrap().value.clone())
+                (evaluator.lookup(Name::intern("snapshot")).unwrap().value.clone().into_value(), evaluator.lookup(Name::intern("ordinary")).unwrap().value.clone().into_value())
             });
             assert!(matches!(&snapshot, Value::EnvPathList(_)), "actual native snapshot: {snapshot:?}");
             let mut failures = Vec::new();
@@ -4116,7 +4116,7 @@ let pair = env ({PATH:"/xsh/first:/xsh/second"}) { let view = env.PATH; {view, h
                 evaluator.eval_indexed_driver_step(step, Span::at(source_id, 0)).unwrap().unwrap();
             }
             let (view, handle) = program.symbol_owner().with_current(|| {
-                let Value::Record(pair) = &evaluator.lookup(Name::intern("pair")).unwrap().value else { panic!("actual native view and checked instance remain in their returned record") };
+                let Value::Record(pair) = &evaluator.lookup(Name::intern("pair")).unwrap().value.clone().into_value() else { panic!("actual native view and checked instance remain in their returned record") };
                 (pair.get("view").unwrap().clone(), pair.get("handle").unwrap().clone())
             });
             let Value::EnvPathList(paths) = &view else { panic!("native output retains sealed snapshot provenance") };

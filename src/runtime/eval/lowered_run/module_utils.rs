@@ -118,6 +118,55 @@ pub(in crate::runtime::eval) fn internalize_binding_value(value: &mut Value, edg
     }
 }
 
+fn lowered_reaches_callable(value: &LoweredValue, matches: &impl Fn(&crate::runtime::value::CallableValue) -> bool) -> bool {
+    let runtime = |value: &Value| value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if matches(callable)));
+    match value {
+        LoweredValue::Callable(callable) => matches(callable),
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| lowered_reaches_callable(value, matches)),
+        LoweredValue::StatsBlob(stats) => stats.blobs.values().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::List(values) => values.iter().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::SharedList(values) => values.iter().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::Map(values) => values.values().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::Stream(stream) => stream.items.iter().any(|item| runtime(&item.value)),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::ResultOk(value) => lowered_reaches_callable(value, matches),
+        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => runtime(value),
+        _ => false,
+    }
+}
+
+fn for_each_lowered_child_mut(value: &mut LoweredValue, visit: &mut impl FnMut(&mut LoweredValue), visit_runtime: &mut impl FnMut(&mut Value)) {
+    match value {
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { visit(value); },
+        LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { visit(value); },
+        LoweredValue::StatsBlob(stats) => for value in stats.blobs.values_mut() { visit(value); },
+        LoweredValue::List(values) => for value in values { visit(value); },
+        LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
+        LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
+        LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
+        LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+        LoweredValue::ResultOk(value) => visit(value),
+        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
+        _ => {}
+    }
+}
+
+pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut LoweredValue, edges: &mut Vec<u64>) {
+    if !lowered_reaches_callable(value, &|callable| callable.has_binding_lease_state()) { return; }
+    if let LoweredValue::Callable(callable) = value {
+        if let Some(namespace) = callable.internalize_binding_lease() { edges.push(namespace); }
+        return;
+    }
+    let mut runtime_edges = Vec::new();
+    for_each_lowered_child_mut(
+        value,
+        &mut |value| internalize_lowered_binding_value(value, edges),
+        &mut |value| internalize_binding_value(value, &mut runtime_edges),
+    );
+    edges.extend(runtime_edges);
+}
+
 struct ModuleCallableInstance {
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
@@ -141,6 +190,22 @@ impl Evaluator {
         }
         Ok(())
     }
+    pub(in crate::runtime::eval) fn promote_lowered_binding_value(&self, value: &mut LoweredValue) {
+        if !lowered_reaches_callable(value, &|callable| callable.internal_binding_namespace().is_some()) { return; }
+        if let LoweredValue::Callable(callable) = value {
+            if let Some(namespace) = callable.internal_binding_namespace() {
+                assert!(callable.instance().is_some_and(|instance| instance.program.binding_namespace() == namespace));
+                callable.retain_binding_lease(Arc::new(self.retain_callback_namespace(namespace)));
+            }
+            return;
+        }
+        for_each_lowered_child_mut(
+            value,
+            &mut |value| self.promote_lowered_binding_value(value),
+            &mut |value| self.promote_binding_value(value),
+        );
+    }
+
     pub(in crate::runtime::eval) fn promote_binding_value(&self, value: &mut Value) {
         if !value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.internal_binding_namespace().is_some())) { return; }
         match value {
@@ -823,7 +888,7 @@ impl Evaluator {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Evaluator, LoweredFunctionKey, NativeArgumentValues};
+    use super::super::{Evaluator, LoweredFunctionKey, LoweredValue, NativeArgumentValues, lowered_value_from_runtime_any};
     use crate::runtime::eval::FullBuilder;
     use crate::runtime::value::{ResultValue, Value};
     use crate::sema::check::Checker;
@@ -859,7 +924,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: Value::Int(1), mutable: false, identity: Some(identity),
+            value: LoweredValue::Int(1), mutable: false, identity: Some(identity),
         });
         evaluator.retain_runtime_error_callable_owners(&program, &mut error, Span::at(source_id, 0)).unwrap();
         assert!(error.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.has_binding_lease_state())));
@@ -904,7 +969,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: value.into_value(), mutable: false, identity: Some(identity),
+            value, mutable: false, identity: Some(identity),
         });
         drop(program);
         evaluator.prune_binding_values();
@@ -942,7 +1007,7 @@ mod tests {
                 namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
             };
             evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-                value: value.into_value(), mutable: false, identity: Some(identity),
+                value, mutable: false, identity: Some(identity),
             });
         }
         evaluator.prune_binding_values();
@@ -976,7 +1041,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: external.clone(), mutable: false, identity: Some(identity),
+            value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false, identity: Some(identity),
         });
         evaluator.prune_binding_values();
         assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the external shared record retains its callback");
@@ -1008,7 +1073,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: external.clone(), mutable: false, identity: Some(identity),
+            value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false, identity: Some(identity),
         });
         evaluator.prune_binding_values();
         assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the external stream retains its buffered callback");
@@ -1044,7 +1109,7 @@ mod tests {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
         evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: stream.clone(), mutable: false, identity: Some(identity),
+            value: lowered_value_from_runtime_any(&stream).unwrap(), mutable: false, identity: Some(identity),
         });
         drop(program);
         evaluator.prune_binding_values();

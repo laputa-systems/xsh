@@ -27054,7 +27054,7 @@ assert observed_words == [Ok("row")]
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
                 assert!(matches!(
-                    &evaluator.lookup(program_name(&program, "stored")).unwrap().value,
+                    &evaluator.lookup(program_name(&program, "stored")).unwrap().value.clone().into_value(),
                     Value::Callable(callable) if callable.kind() == CallableKind::Pure
                 ));
             }
@@ -27127,7 +27127,7 @@ assert observed_words == [Ok("row")]
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value, Value::Int(42));
+                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value.clone().into_value(), Value::Int(42));
             }
         });
     }
@@ -28241,11 +28241,11 @@ pure nested(value: Result[Int]?) -> Result[Int] { value ?? Ok(9) }
                         &[argument], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                     assert_eq!(result, expected);
                 }
-                assert_eq!(evaluator.lookup(Name::intern("hits")).unwrap().value, Value::Int(0));
+                assert_eq!(evaluator.lookup(Name::intern("hits")).unwrap().value.clone().into_value(), Value::Int(0));
                 let result = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("ordinary")), CallableKind::Proc,
                     &[Value::Null], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 assert_eq!(result, Value::Int(99));
-                assert_eq!(evaluator.lookup(Name::intern("hits")).unwrap().value, Value::Int(1));
+                assert_eq!(evaluator.lookup(Name::intern("hits")).unwrap().value.clone().into_value(), Value::Int(1));
                 for (argument, expected) in [
                     (Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(7)))), 7),
                     (Value::Null, 9),
@@ -30070,7 +30070,7 @@ assert observed.scoped == Ok(8)
                         assert!(matches!(completion, None | Some(crate::runtime::eval::Flow::Continue(Value::Unit))), "{name}: {completion:?}");
                     }
                     if matches!(name, "scalar" | "authored-any") {
-                        assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Null);
+                        assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Null);
                     }
                     assert!(evaluator.stdout.is_empty());
                 }
@@ -30754,8 +30754,8 @@ assert genuine_tail_runs == 0
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value, Value::Int(42));
-                assert_eq!(evaluator.lookup(Name::intern("nested")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(7)))));
+                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value.clone().into_value(), Value::Int(42));
+                assert_eq!(evaluator.lookup(Name::intern("nested")).unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(7)))));
             }
         });
     }
@@ -30799,7 +30799,7 @@ assert genuine_tail_runs == 0
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value, Value::Int(42));
+                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value.clone().into_value(), Value::Int(42));
             }
         });
     }
@@ -30882,7 +30882,7 @@ assert genuine_tail_runs == 0
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value, Value::Int(42));
+                assert_eq!(evaluator.lookup(Name::intern("number")).unwrap().value.clone().into_value(), Value::Int(42));
             }
         });
     }
@@ -30920,7 +30920,7 @@ assert genuine_tail_runs == 0
                             evaluator.eval_indexed_driver_step(step, span).unwrap().unwrap();
                         }
                         assert_eq!(
-                            evaluator.lookup(Name::intern("result")).unwrap().value,
+                            evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(),
                             Value::Bool(false),
                         );
                     }
@@ -30954,7 +30954,7 @@ assert genuine_tail_runs == 0
                     for step in 0..program.driver_step_count().unwrap() {
                         evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                     }
-                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Bool(false));
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Bool(false));
                 }
             }
         });
@@ -37412,7 +37412,7 @@ assert paths([])? == []
                     }
                     let map = Value::Map([(crate::map_key::MapKey::Str(Arc::from("k")), Value::Int(1))].into_iter().collect());
                     let expected = if source.contains("try {") { Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(map))) } else { map };
-                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, expected, "{source}");
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), expected, "{source}");
                 }
             }
         });
@@ -37428,7 +37428,7 @@ assert paths([])? == []
             for step in 0..program.driver_step_count().unwrap() {
                 evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
             }
-            for (name, expected) in values { assert_eq!(&evaluator.lookup(Name::intern(name)).unwrap().value, expected); }
+            for (name, expected) in values { assert_eq!(&evaluator.lookup(Name::intern(name)).unwrap().value.clone().into_value(), expected); }
         }
     }
 
@@ -40207,32 +40207,32 @@ proc read(token, file: Path, spare: Str) [fs] {
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("count_numbers")).unwrap().value, Value::Int(2));
-                assert_eq!(evaluator.lookup(Name::intern("count_words")).unwrap().value, Value::Int(3));
-                assert_eq!(evaluator.lookup(Name::intern("list_nonempty")).unwrap().value, Value::Bool(false));
-                assert_eq!(evaluator.lookup(Name::intern("list_empty")).unwrap().value, Value::Bool(true));
-                assert_eq!(evaluator.lookup(Name::intern("map_nonempty")).unwrap().value, Value::Bool(false));
-                assert_eq!(evaluator.lookup(Name::intern("set_nonempty")).unwrap().value, Value::Bool(false));
-                assert_eq!(evaluator.lookup(Name::intern("text_nonempty")).unwrap().value, Value::Bool(false));
-                assert_eq!(evaluator.lookup(Name::intern("bytes_nonempty")).unwrap().value, Value::Bool(false));
+                assert_eq!(evaluator.lookup(Name::intern("count_numbers")).unwrap().value.clone().into_value(), Value::Int(2));
+                assert_eq!(evaluator.lookup(Name::intern("count_words")).unwrap().value.clone().into_value(), Value::Int(3));
+                assert_eq!(evaluator.lookup(Name::intern("list_nonempty")).unwrap().value.clone().into_value(), Value::Bool(false));
+                assert_eq!(evaluator.lookup(Name::intern("list_empty")).unwrap().value.clone().into_value(), Value::Bool(true));
+                assert_eq!(evaluator.lookup(Name::intern("map_nonempty")).unwrap().value.clone().into_value(), Value::Bool(false));
+                assert_eq!(evaluator.lookup(Name::intern("set_nonempty")).unwrap().value.clone().into_value(), Value::Bool(false));
+                assert_eq!(evaluator.lookup(Name::intern("text_nonempty")).unwrap().value.clone().into_value(), Value::Bool(false));
+                assert_eq!(evaluator.lookup(Name::intern("bytes_nonempty")).unwrap().value.clone().into_value(), Value::Bool(false));
                 for (name, path, bytes) in [
                     ("text_write", root.join(format!("method-family-text-{stamp}")), b"text".as_slice()),
                     ("bytes_write", root.join(format!("method-family-bytes-{stamp}")), b"bytes".as_slice()),
                 ] {
-                    assert_eq!(evaluator.lookup(Name::intern(name)).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Unit))));
+                    assert_eq!(evaluator.lookup(Name::intern(name)).unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Unit))));
                     assert_eq!(fs::read(path).unwrap(), bytes);
                 }
                 for (name, path, bytes) in [
                     ("mode_text_write", root.join(format!("method-family-mode-text-{stamp}")), b"mode-text".as_slice()),
                     ("mode_bytes_write", root.join(format!("method-family-mode-bytes-{stamp}")), b"mode-bytes".as_slice()),
                 ] {
-                    assert_eq!(evaluator.lookup(Name::intern(name)).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Unit))));
+                    assert_eq!(evaluator.lookup(Name::intern(name)).unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Unit))));
                     assert_eq!(fs::read(&path).unwrap(), bytes);
                     use std::os::unix::fs::PermissionsExt;
                     assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o7777, 0o600);
                 }
                 assert!(matches!(
-                    evaluator.lookup(Name::intern("failed_write")).unwrap().value,
+                    evaluator.lookup(Name::intern("failed_write")).unwrap().value.clone().into_value(),
                     Value::Result(crate::runtime::value::ResultValue::Err(_))
                 ));
                 assert!(!root.join(format!("method-family-missing-{stamp}/file")).exists());
@@ -40267,7 +40267,7 @@ proc read(token, file: Path, spare: Str) [fs] {
                     for step in 0..program.driver_step_count().unwrap() {
                         evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                     }
-                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, expected, "{source}");
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), expected, "{source}");
                 }
             }
         });
@@ -40288,10 +40288,10 @@ proc read(token, file: Path, spare: Str) [fs] {
                     for step in 0..program.driver_step_count().unwrap() {
                         evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                     }
-                    assert_eq!(evaluator.lookup(Name::intern("flag")).unwrap().value, Value::Bool(false));
-                    assert_eq!(evaluator.lookup(Name::intern("ignored")).unwrap().value, Value::Unit);
-                    assert_eq!(evaluator.lookup(Name::intern("wrapped")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(1)))));
-                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(2)))));
+                    assert_eq!(evaluator.lookup(Name::intern("flag")).unwrap().value.clone().into_value(), Value::Bool(false));
+                    assert_eq!(evaluator.lookup(Name::intern("ignored")).unwrap().value.clone().into_value(), Value::Unit);
+                    assert_eq!(evaluator.lookup(Name::intern("wrapped")).unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(1)))));
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(2)))));
                 }
             }
         });
@@ -40536,7 +40536,7 @@ proc read(token, file: Path, spare: Str) [fs] {
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(17));
+                assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Int(17));
             }
         });
     }
@@ -41685,7 +41685,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                     for step in 0..program.driver_step_count().unwrap() {
                         evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                     }
-                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(7));
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Int(7));
                 }
             }
             let source = "type Scale = pure(value: Int) -> Int\ntype Item = {value: Int, callback: Scale}\npure identity(value: Int) -> Int { value }\nlet callback: Scale = identity\npure make() -> Item { {value: 1, ...{value: 2, callback: callback}} }\npure read(row) -> Int { let ignored = row.anchor; make().value.bit_or(0) }\nlet alternate = {value: false, callback: callback}\n";
@@ -41963,8 +41963,8 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                     for step in 0..program.driver_step_count().unwrap() {
                         evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                     }
-                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(7));
-                    if source.contains("var unrelated") { assert_eq!(evaluator.lookup(Name::intern("output")).unwrap().value, Value::Bool(false)); }
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Int(7));
+                    if source.contains("var unrelated") { assert_eq!(evaluator.lookup(Name::intern("output")).unwrap().value.clone().into_value(), Value::Bool(false)); }
                 }
             }
         });
@@ -41990,7 +41990,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                         for step in 0..program.driver_step_count().unwrap() {
                             evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                         }
-                        assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(7), "{source}");
+                        assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value(), Value::Int(7), "{source}");
                     }
                 }
             }
@@ -43080,7 +43080,7 @@ assert open_bool.extra == 9
                         let completion = evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
                         assert!(matches!(completion, None | Some(crate::runtime::eval::Flow::Continue(Value::Unit))), "{completion:?}");
                     }
-                    let Value::Result(crate::runtime::value::ResultValue::Err(value)) = evaluator.lookup(Name::intern("result")).unwrap().value.clone() else { panic!("error constructor must remain Result data") };
+                    let Value::Result(crate::runtime::value::ResultValue::Err(value)) = evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value() else { panic!("error constructor must remain Result data") };
                     let Value::Error(error) = value.as_ref() else { panic!("error variant must retain its nominal runtime identity") };
                     assert_eq!(error.family, "ObserverFailure");
                     assert_eq!(error.kind, "ObserverFailure.Rejected");
@@ -43111,12 +43111,12 @@ assert open_bool.extra == 9
                         }
                     }
                     assert_eq!(failed, count < 0);
-                    let Value::Result(crate::runtime::value::ResultValue::Err(value)) = evaluator.lookup(Name::intern("defaulted_result")).unwrap().value.clone() else { panic!("default constructor remains Result data") };
+                    let Value::Result(crate::runtime::value::ResultValue::Err(value)) = evaluator.lookup(Name::intern("defaulted_result")).unwrap().value.clone().into_value() else { panic!("default constructor remains Result data") };
                     let Value::Error(error) = value.as_ref() else { panic!("default error variant") };
                     assert_eq!(error.kind, "Failure.Default");
                     assert_eq!(error.message, "Failure.Default");
                     if count >= 0 {
-                        let Value::Result(crate::runtime::value::ResultValue::Err(value)) = evaluator.lookup(Name::intern("result")).unwrap().value.clone() else { panic!("unsigned constructor remains Result data") };
+                        let Value::Result(crate::runtime::value::ResultValue::Err(value)) = evaluator.lookup(Name::intern("result")).unwrap().value.clone().into_value() else { panic!("unsigned constructor remains Result data") };
                         let Value::Error(error) = value.as_ref() else { panic!("unsigned error variant") };
                         assert_eq!(error.kind, "Failure.Rejected");
                         assert_eq!(error.payload.get("code"), Some(&Value::Int(count)));
@@ -43276,8 +43276,8 @@ pure foreign(payload, count: Int) {
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
                 }
-                assert_eq!(evaluator.lookup(Name::intern("name")).unwrap().value, Value::Str(Arc::from("core")));
-                assert_eq!(evaluator.lookup(Name::intern("jobs")).unwrap().value, Value::Int(3));
+                assert_eq!(evaluator.lookup(Name::intern("name")).unwrap().value.clone().into_value(), Value::Str(Arc::from("core")));
+                assert_eq!(evaluator.lookup(Name::intern("jobs")).unwrap().value.clone().into_value(), Value::Int(3));
             }
             let mut bad = (*program).clone();
             let constant = bad.store.prepared_constants.iter_mut().find(|constant| matches!(&constant.0, LoweredValue::Record(fields) if fields.contains_key("build"))).unwrap();
@@ -48114,8 +48114,8 @@ assert by_index(true) == true
                 evaluator.force_frames = force_frames;
                 evaluator.indexed_program = Some(Arc::clone(&executable));
                 for step in 0..executable.driver_step_count().unwrap() { evaluator.eval_indexed_driver_step(step, Span::at(executable.store.source_id, 0)).unwrap().unwrap(); }
-                let Value::Callable(original) = &evaluator.lookup(Name::intern("by_get")).unwrap().value else { panic!("owned get success remains callable") };
-                let Value::Callable(same) = &evaluator.lookup(Name::intern("same")).unwrap().value else { panic!("immutable alias remains callable") };
+                let Value::Callable(original) = &evaluator.lookup(Name::intern("by_get")).unwrap().value.clone().into_value() else { panic!("owned get success remains callable") };
+                let Value::Callable(same) = &evaluator.lookup(Name::intern("same")).unwrap().value.clone().into_value() else { panic!("immutable alias remains callable") };
                 assert!(Arc::ptr_eq(original.instance().unwrap(), same.instance().unwrap()));
                 for (owner, prepared_function, state, expected) in [
                     (Arc::clone(&executable), function, crate::runtime::eval::PreparedCallableState::Instance(bindings.clone()), "instantiated callable cannot regain a quantified relationship"),
@@ -48127,12 +48127,12 @@ assert by_index(true) == true
                     evaluator.indexed_program = Some(Arc::clone(&executable));
                     for step in 0..=use_step { evaluator.eval_indexed_driver_step(step, Span::at(executable.store.source_id, 0)).unwrap().unwrap(); }
                     let mut binding = evaluator.lookup(library_name).unwrap().into_owned();
-                    let Value::Module(exports) = &mut binding.value else { panic!("actual imported module exists before host replacement") };
-                    assert!(matches!(exports.get("identity"), Some(Value::Callable(callable)) if callable.instance().is_none()));
+                    let crate::runtime::eval::LoweredValue::Module(exports) = &mut binding.value else { panic!("actual imported module exists before host replacement") };
+                    assert!(matches!(exports.get("identity"), Some(crate::runtime::eval::LoweredValue::Callable(callable)) if callable.instance().is_none()));
                     let callable = crate::runtime::value::CallableValue::prepared(function.into(), Arc::new(crate::runtime::eval::PreparedCallable {
                         program: owner, function: crate::runtime::eval::LoweredFunctionKey::Qualified(prepared_function), kind: CallableKind::Pure, state, binding_lease: None, declaration: None,
                     }));
-                    exports.insert(Arc::from("identity"), Value::Callable(callable));
+                    Arc::make_mut(exports).insert(Arc::from("identity"), crate::runtime::eval::LoweredValue::Callable(callable));
                     evaluator.define(library_name, binding);
                     let failure = (use_step + 1..executable.driver_step_count().unwrap()).find_map(|step| {
                         evaluator.eval_indexed_driver_step(step, Span::at(executable.store.source_id, 0)).unwrap().err()
@@ -48882,7 +48882,7 @@ assert model[key] == 17
                             let result = (0..program.driver_step_count().unwrap()).try_for_each(|step| evaluator.eval_indexed_driver_step(step, Span::at(source_id, 0)).unwrap().map(|_| ()));
                             outcomes.push(match result {
                                 Err(error) => Outcome::Failed(error.kind.clone()),
-                                Ok(()) => match evaluator.lookup("selected").unwrap().value.clone() {
+                                Ok(()) => match evaluator.lookup("selected").unwrap().value.clone().into_value() {
                                     Value::Result(crate::runtime::value::ResultValue::Err(error)) if matches!(error.as_ref(), Value::Error(_)) => {
                                         let Value::Error(error) = *error else { unreachable!() };
                                         Outcome::ErrorData(error.kind.clone(), error.message.clone())
@@ -49059,7 +49059,7 @@ let selected = read(values, -1)
                 for step in 0..compatible.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::at(compatible.store.source_id, 0)).unwrap().unwrap();
                 }
-                let Value::Result(crate::runtime::value::ResultValue::Err(error)) = evaluator.lookup("selected").unwrap().value.clone() else {
+                let Value::Result(crate::runtime::value::ResultValue::Err(error)) = evaluator.lookup("selected").unwrap().value.clone().into_value() else {
                     panic!("the UInt-key validation failure must use the accepted Error boundary");
                 };
                 let Value::Error(error) = *error else { panic!("the UInt-key validation failure must remain structured") };
@@ -49082,7 +49082,7 @@ let selected = read(values, -1)
                     evaluator.eval_indexed_driver_step(step, Span::at(signed.store.source_id, 0)).unwrap().unwrap();
                 }
                 assert_eq!(
-                    evaluator.lookup("selected").unwrap().value,
+                    evaluator.lookup("selected").unwrap().value.clone().into_value(),
                     Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))),
                 );
             }
@@ -49201,16 +49201,16 @@ assert match unsigned_data { Err(error) => error == "text result data"; Ok(_) =>
                 for step in 0..program.driver_step_count().unwrap() {
                     evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
                 }
-                let Value::Result(crate::runtime::value::ResultValue::Err(error)) = evaluator.lookup("selected").unwrap().value.clone() else {
+                let Value::Result(crate::runtime::value::ResultValue::Err(error)) = evaluator.lookup("selected").unwrap().value.clone().into_value() else {
                     panic!("the caller try boundary must capture the forwarded UInt-key failure");
                 };
                 let Value::Error(error) = *error else { panic!("the captured UInt-key failure must remain structured") };
                 assert_eq!(error.message, "schema check failed: expected UInt, found Int");
-                assert_eq!(evaluator.lookup("safe_selected").unwrap().value, Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))));
-                assert_eq!(evaluator.lookup("data_capture").unwrap().value, Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))));
-                assert_eq!(evaluator.lookup("invalid_data_capture").unwrap().value, Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))));
-                assert_eq!(evaluator.lookup("unsigned_data").unwrap().value, Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("text result data".into())))));
-                let values = evaluator.lookup("values").unwrap().value.clone();
+                assert_eq!(evaluator.lookup("safe_selected").unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))));
+                assert_eq!(evaluator.lookup("data_capture").unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))));
+                assert_eq!(evaluator.lookup("invalid_data_capture").unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("payload".into())))));
+                assert_eq!(evaluator.lookup("unsigned_data").unwrap().value.clone().into_value(), Value::Result(crate::runtime::value::ResultValue::Err(Box::new(Value::Str("text result data".into())))));
+                let values = evaluator.lookup("values").unwrap().value.clone().into_value();
                 let error = evaluator.call_indexed_direct(
                     LoweredFunctionKey::Name(program_name(&program, "captured_unsigned")),
                     CallableKind::Pure,
@@ -55568,7 +55568,7 @@ pure apply() -> Int {
                 }
                 let root = evaluator.indexed_root_slots.as_ref().unwrap();
                 assert_eq!((root.address, root.scope_revision), (123, 456));
-                assert_eq!(evaluator.lookup("label").unwrap().value, Value::Str("after".into()));
+                assert_eq!(evaluator.lookup("label").unwrap().value.clone().into_value(), Value::Str("after".into()));
                 assert_eq!(
                     evaluator.call_indexed_direct(
                         LoweredFunctionKey::Name(program_name(&program, "current")),
@@ -57447,11 +57447,11 @@ let forwarded_failure = try { relay(7, true) }
                     let Value::Result(crate::runtime::value::ResultValue::Ok(value)) = value else { return None };
                     result_error_payload(value)
                 }
-                let returned = evaluator.lookup(Name::intern("returned")).unwrap().value.clone();
-                let captured = evaluator.lookup(Name::intern("captured")).unwrap().value.clone();
-                let forwarded_raw = evaluator.lookup(Name::intern("forwarded_raw")).unwrap().value.clone();
-                let forwarded_failure = evaluator.lookup(Name::intern("forwarded_failure")).unwrap().value.clone();
-                let cleanups = evaluator.lookup(Name::intern("cleanups")).unwrap().value.clone();
+                let returned = evaluator.lookup(Name::intern("returned")).unwrap().value.clone().into_value();
+                let captured = evaluator.lookup(Name::intern("captured")).unwrap().value.clone().into_value();
+                let forwarded_raw = evaluator.lookup(Name::intern("forwarded_raw")).unwrap().value.clone().into_value();
+                let forwarded_failure = evaluator.lookup(Name::intern("forwarded_failure")).unwrap().value.clone().into_value();
+                let cleanups = evaluator.lookup(Name::intern("cleanups")).unwrap().value.clone().into_value();
                 let observed = (
                     result_error_payload(&returned),
                     result_error_payload(&captured),
@@ -57520,13 +57520,14 @@ let cleanup_failed = try { explicit(opaque, true) }
                     let Value::Result(crate::runtime::value::ResultValue::Ok(value)) = value else { return None };
                     result_error_payload(value)
                 }
-                let preserved = evaluator.lookup(Name::intern("preserved")).unwrap().value.clone();
+                let preserved = evaluator.lookup(Name::intern("preserved")).unwrap().value.clone().into_value();
                 let cleanup_failed = evaluator
                     .lookup(Name::intern("cleanup_failed"))
                     .unwrap()
                     .value
-                    .clone();
-                let errdefers = evaluator.lookup(Name::intern("errdefers")).unwrap().value.clone();
+                    .clone()
+                    .into_value();
+                let errdefers = evaluator.lookup(Name::intern("errdefers")).unwrap().value.clone().into_value();
                 assert_eq!(
                     (
                         successful_result_error_payload(&preserved),
@@ -58197,8 +58198,8 @@ assert generic_record_message == plain_record_message
                         .unwrap()
                         .unwrap();
                 }
-                let errors = evaluator.lookup(Name::intern("errors")).unwrap().value.clone();
-                let cleanups = evaluator.lookup(Name::intern("cleanups")).unwrap().value.clone();
+                let errors = evaluator.lookup(Name::intern("errors")).unwrap().value.clone().into_value();
+                let cleanups = evaluator.lookup(Name::intern("cleanups")).unwrap().value.clone().into_value();
                 assert_eq!((errors, cleanups), (Value::Int(1), Value::Int(2)));
             }
         });

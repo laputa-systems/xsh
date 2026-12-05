@@ -1349,6 +1349,73 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
     }
 }
 
+pub(super) fn stored_binding_value(value: LoweredValue) -> LoweredValue {
+    match value {
+        LoweredValue::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
+        LoweredValue::StrView(view) => LoweredValue::Str(view.into_arc()),
+        LoweredValue::BytesView(view) => LoweredValue::Bytes(Arc::from(view.as_slice())),
+        LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
+        value => value,
+    }
+}
+
+pub(super) fn lowered_is_empty_record(value: &LoweredValue) -> bool {
+    match value {
+        LoweredValue::Record(fields) => fields.is_empty(),
+        LoweredValue::RecordVec(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) -> Option<LoweredValue> {
+    match (kind, value) {
+        (LoweredType::Any, _) => Some(value.clone()),
+        (_, LoweredValue::ResultOk(value)) if kind != LoweredType::Result => lowered_binding_for_kind(value, kind),
+        (_, LoweredValue::Error(error)) => lowered_value_from_runtime(error, kind),
+        (_, LoweredValue::Null) => Some(LoweredValue::Null),
+        (LoweredType::Unit, LoweredValue::Unit)
+        | (LoweredType::Int, LoweredValue::Int(_))
+        | (LoweredType::Float, LoweredValue::Float(_))
+        | (LoweredType::Duration, LoweredValue::Duration(_))
+        | (LoweredType::Bool, LoweredValue::Bool(_))
+        | (LoweredType::Str, LoweredValue::Str(_) | LoweredValue::StrView(_))
+        | (LoweredType::Bytes, LoweredValue::Bytes(_) | LoweredValue::BytesView(_))
+        | (LoweredType::Digest, LoweredValue::Digest(_))
+        | (LoweredType::Regex, LoweredValue::Regex(_))
+        | (LoweredType::Status, LoweredValue::Status(_))
+        | (LoweredType::Path, LoweredValue::Path(_))
+        | (LoweredType::Command, LoweredValue::Command(_))
+        | (LoweredType::ProcessHandle, LoweredValue::ProcessHandle(_))
+        | (LoweredType::NetJob, LoweredValue::NetJob(_))
+        | (LoweredType::FsRoot, LoweredValue::FsRoot(_))
+        | (LoweredType::FsLock, LoweredValue::FsLock(_))
+        | (LoweredType::SshSession, LoweredValue::SshSession(_))
+        | (LoweredType::SqliteDb, LoweredValue::SqliteDb(_))
+        | (LoweredType::Stream, LoweredValue::Stream(_))
+        | (
+            LoweredType::Record,
+            LoweredValue::Record(_)
+            | LoweredValue::RecordVec(_)
+            | LoweredValue::Stats { .. }
+            | LoweredValue::StatsBlob(_)
+            | LoweredValue::FsEntry(_),
+        )
+        | (LoweredType::Module, LoweredValue::Module(_))
+        | (LoweredType::List, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::EnvPathList(_))
+        | (LoweredType::Map, LoweredValue::Map(_))
+        | (LoweredType::Set, LoweredValue::Set(_))
+        | (LoweredType::Tag, LoweredValue::Tag(_))
+        | (LoweredType::Result, LoweredValue::ResultOk(_) | LoweredValue::ResultErr(_)) => Some(value.clone()),
+        (LoweredType::Function(kind), LoweredValue::Callable(callable)) if kind == callable.kind() => Some(value.clone()),
+        (LoweredType::SchemeCallable, LoweredValue::Callable(callable))
+            if callable.instance().is_some_and(|instance| matches!(instance.state, super::PreparedCallableState::SchemeValue(_))) =>
+        {
+            Some(value.clone())
+        }
+        _ => None,
+    }
+}
+
 fn lowered_runtime_any(value: Value, span: Span) -> Result<LoweredValue, RuntimeError> {
     lowered_value_from_runtime_any(&value).ok_or_else(|| {
         RuntimeError::new(

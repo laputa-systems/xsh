@@ -99,7 +99,7 @@ use super::lowered_ops::{
     lowered_str_byte_len_value, lowered_str_count_lines_value, lowered_str_parts,
     lowered_str_arg, lowered_str_predicate_text, lowered_str_predicate_value, lowered_str_value,
     lowered_trim_is_empty_value, lowered_trim_str_predicate_value, lowered_type_name,
-    lowered_value_from_runtime, lowered_value_from_runtime_any, lowered_value_matches,
+    lowered_binding_for_kind, lowered_value_from_runtime, lowered_value_from_runtime_any, lowered_value_matches,
     push_lowered_display,
 };
 use super::modules::{
@@ -7349,23 +7349,22 @@ impl Evaluator {
                 .with_span(call_span));
             };
             let value = if capture.kind == LoweredType::List && identity.is_script_args() {
-                self.script_arguments.lowered()
+                Some(self.script_arguments.lowered())
             } else {
-                lowered_value_from_runtime(&binding.value, capture.kind)
+                lowered_binding_for_kind(&binding.value, capture.kind)
             };
             let Some(value) = value
             else {
+                let found = binding.value.clone().into_value().type_name();
                 let detail = if capture.kind == LoweredType::Module {
                     format!(
-                        " (found runtime value of type `{}`; the module namespace \
+                        " (found runtime value of type `{found}`; the module namespace \
                          may have been overwritten by a same-named export or \
                          top-level binding)",
-                        binding.value.type_name()
                     )
                 } else {
                     format!(
-                        " (found runtime value of type `{}`)",
-                        binding.value.type_name()
+                        " (found runtime value of type `{found}`)",
                     )
                 };
                 return Err(RuntimeError::new(
@@ -7399,7 +7398,7 @@ impl Evaluator {
     ) -> Result<(), RuntimeError> {
         for capture in &lowered.captures {
             if capture.mutable {
-                let value = slots[capture.slot].clone().into_value();
+                let value = slots[capture.slot].clone();
                 let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
                     RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
                         .with_span(call_span)
@@ -7910,7 +7909,7 @@ impl Evaluator {
         for (name, binding) in values.visible_bindings {
             if self
                 .lookup(name)
-                .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
+                .is_some_and(|binding| matches!(binding.value, LoweredValue::Module(_)))
             {
                 self.publish_binding_identity(&binding);
                 continue;
@@ -8192,7 +8191,7 @@ impl Evaluator {
         let mut record_fields = Vec::with_capacity(exported_let_names.len());
         for name in exported_let_names {
             if let Some(binding) = self.lookup(*name) {
-                record_fields.push((*name, binding.value.clone()));
+                record_fields.push((*name, binding.value.clone().into_value()));
             }
         }
         let visible_bindings = self

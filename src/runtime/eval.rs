@@ -71,7 +71,7 @@ use indexed::full::{
     FullProgram, LoweredPipelineStage, PreparedInvocationBindings,
 };
 mod lowered_ops;
-use lowered_ops::lowered_value_from_runtime;
+use lowered_ops::{lowered_binding_for_kind, lowered_value_from_runtime_any, stored_binding_value};
 pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 mod module_contract;
@@ -610,7 +610,7 @@ pub struct Propagation {
 
 #[derive(Clone, Debug)]
 struct Binding {
-    value: Value,
+    value: LoweredValue,
     mutable: bool,
     identity: Option<RuntimeBindingIdentity>,
 }
@@ -618,23 +618,29 @@ struct Binding {
 #[derive(Debug)]
 struct ScriptArguments {
     binding: Binding,
-    lowered: std::sync::OnceLock<Option<LoweredValue>>,
     all_text: std::sync::OnceLock<bool>,
     all_bytes: std::sync::OnceLock<bool>,
 }
 
 impl ScriptArguments {
     fn new(words: Vec<Value>) -> Self {
+        let words = words.iter()
+            .map(|word| lowered_value_from_runtime_any(word).expect("script argument words are lowerable"))
+            .collect::<Vec<_>>();
+        let value = if words.is_empty() {
+            LoweredValue::List(words)
+        } else {
+            LoweredValue::SharedList(Arc::new(words))
+        };
         Self {
-            binding: Binding { value: Value::List(words), mutable: false, identity: None },
-            lowered: std::sync::OnceLock::new(),
+            binding: Binding { value, mutable: false, identity: None },
             all_text: std::sync::OnceLock::new(),
             all_bytes: std::sync::OnceLock::new(),
         }
     }
 
     fn matches(&self, ty: &Type) -> bool {
-        let validate = || value_matches_static_type(ValueView::Runtime(&self.binding.value), ty);
+        let validate = || value_matches_static_type(ValueView::Lowered(&self.binding.value), ty);
         if let Type::List(item) = ty {
             match item.as_ref() {
                 Type::Str => return *self.all_text.get_or_init(validate),
@@ -645,13 +651,8 @@ impl ScriptArguments {
         validate()
     }
 
-    fn lowered(&self) -> Option<LoweredValue> {
-        self.lowered.get_or_init(|| {
-            lowered_value_from_runtime(&self.binding.value, LoweredType::List).map(|value| match value {
-                LoweredValue::List(ref words) if words.is_empty() => value,
-                value => Evaluator::share_indexed_root_value(value),
-            })
-        }).clone()
+    fn lowered(&self) -> LoweredValue {
+        self.binding.value.clone()
     }
 }
 
@@ -4940,7 +4941,7 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             }
-            let Some(value) = lowered_value_from_runtime(&binding.value, slot_info.kind) else {
+            let Some(value) = lowered_binding_for_kind(&binding.value, slot_info.kind) else {
                 return Err(RuntimeError::new(
                     "type-error",
                     format!("signal hook binding `{}` no longer matches its checked type", slot_info.name),
@@ -6568,10 +6569,9 @@ impl Evaluator {
 
     fn compact_auto_main_args(&self, invocation: Option<&PreparedInvocationBindings>) -> Option<Vec<Value>> {
         let binding = self.lookup(Name::intern("args"))?;
-        let Value::List(args) = &binding.value else {
+        let Value::List(mut args) = binding.value.clone().into_value() else {
             return None;
         };
-        let mut args = args.clone();
         let main_name = Name::intern("main");
         let default_invocation = PreparedInvocationBindings::default();
         let indexed_param_types = self.indexed_program.as_ref().and_then(|program| {
@@ -6952,7 +6952,7 @@ impl Evaluator {
     }
 
     fn signature_cli_argv(&self) -> Option<Vec<String>> {
-        self.lookup(Name::intern("args")).and_then(|binding| match &binding.value {
+        self.lookup(Name::intern("args")).and_then(|binding| match binding.value.clone().into_value() {
             Value::List(values) => values
                 .iter()
                 .map(|value| match value {
@@ -6976,7 +6976,7 @@ impl Evaluator {
             return Err(compact_lowerability_diagnostic(zero_span(),
                 "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
         };
-        let Value::List(words) = &binding.value else {
+        let Value::List(words) = binding.value.clone().into_value() else {
             return Err(compact_lowerability_diagnostic(zero_span(),
                 "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
         };
@@ -7322,14 +7322,14 @@ impl Evaluator {
                     return std::borrow::Cow::Borrowed(binding);
                 }
                 let mut binding = binding.clone();
-                self.promote_binding_value(&mut binding.value);
+                self.promote_lowered_binding_value(&mut binding.value);
                 std::borrow::Cow::Owned(binding)
             })
     }
 
     fn define<N: Into<Name>>(&mut self, name: N, mut binding: Binding) {
         self.publish_binding_identity(&binding);
-        if let Some(identity) = &binding.identity && self.binding_graph_edges.contains_key(identity)
+        if let Some(identity) = &binding.identity
             && let Some(stored) = self.binding_values.get(identity)
         { binding.value = stored.value.clone(); }
         self.scopes
@@ -7353,12 +7353,13 @@ impl Evaluator {
         }
     }
 
-    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, mut value: Value) -> Value {
+    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
+        let mut value = stored_binding_value(value);
         if self.binding_graph_edges.is_empty()
             && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
         { return value; }
         let mut edges = Vec::new();
-        lowered_run::module_utils::internalize_binding_value(&mut value, &mut edges);
+        lowered_run::module_utils::internalize_lowered_binding_value(&mut value, &mut edges);
         edges.sort_unstable();
         edges.dedup();
         if !edges.is_empty() || self.binding_graph_edges.contains_key(identity) {
@@ -7376,7 +7377,7 @@ impl Evaluator {
         let binding = self.binding_values.get(identity)?;
         if !self.binding_graph_edges.contains_key(identity) { return Some(std::borrow::Cow::Borrowed(binding)); }
         let mut binding = binding.clone();
-        self.promote_binding_value(&mut binding.value);
+        self.promote_lowered_binding_value(&mut binding.value);
         Some(std::borrow::Cow::Owned(binding))
     }
 
@@ -7501,15 +7502,15 @@ impl Evaluator {
         (!always_live).then(|| self.binding_namespace_leases.acquire(namespace))
     }
 
-    pub(super) fn assign_binding_identity(
+    fn assign_binding_identity(
         &mut self,
         identity: &RuntimeBindingIdentity,
-        value: Value,
+        value: LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
         // An Int carries no resources or binding edges. An exclusive map can
         // validate and replace its entry through the same lookup.
-        if matches!(value, Value::Int(_))
+        if matches!(value, LoweredValue::Int(_))
             && self.binding_graph_edges.is_empty()
             && let Some(binding) = Arc::get_mut(&mut self.binding_values)
                 .and_then(|bindings| bindings.get_mut(identity))
@@ -7535,8 +7536,8 @@ impl Evaluator {
             .with_span(span));
         }
         let target_scope = self.scope_ids.first().copied().unwrap_or(0);
-        self.transfer_owned_host_resources_in_value(&value, target_scope);
-        let stored = self.internalize_stored_binding(identity, value.clone());
+        self.transfer_owned_host_resources_in_lowered_value(&value, target_scope);
+        let stored = self.internalize_stored_binding(identity, value);
         let binding = Arc::make_mut(&mut self.binding_values)
             .get_mut(identity)
             .expect("binding existence checked");
@@ -7549,7 +7550,7 @@ impl Evaluator {
     fn mirror_binding_value(
         scopes: &mut [FxHashMap<Name, Binding>],
         identity: &RuntimeBindingIdentity,
-        value: &Value,
+        value: &LoweredValue,
     ) {
         for scope in scopes {
             for scoped in scope.values_mut() {
@@ -9963,7 +9964,7 @@ mod capture_transfer_tests {
         let value: Arc<str> = Arc::from("retained binding");
         let weak = Arc::downgrade(&value);
         let identity = RuntimeBindingIdentity { namespace, name: Arc::from("binding"), source: Arc::from(""), start: 0, len: 0, owner: None };
-        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: Value::Str(value), mutable: false, identity: None });
+        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: LoweredValue::Str(value), mutable: false, identity: None });
         evaluator.prune_binding_values();
         assert!(weak.upgrade().is_some());
         drop(lease);

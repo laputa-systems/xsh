@@ -38,7 +38,7 @@ use super::{
     lowered_str_predicate_text, lowered_str_predicate_value, lowered_str_value,
     lowered_str_view_value, lowered_table_print_value, lowered_tag_key,
     lowered_trim_is_empty_value, lowered_trim_str_predicate_value,
-    lowered_type_name, lowered_value_argv_len, lowered_value_from_runtime,
+    lowered_type_name, lowered_value_argv_len,
     lowered_value_from_runtime_any,
     path_bytes, push_lowered_display, push_lowered_fmt_value, push_lowered_native_fmt_value,
     run_pipeline_inherit_with_policy,

@@ -15164,7 +15164,7 @@ proc parent() {
                     Err(error) if error.abort.is_some_and(|signal| signal.force)
                 ));
                 assert!(frames.calls.is_empty());
-                assert_eq!(frames.evaluator.lookup(checks).unwrap().value, Value::Int(1));
+                assert_eq!(frames.evaluator.lookup(checks).unwrap().value.clone().into_value(), Value::Int(1));
             });
         });
     }

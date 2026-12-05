@@ -4,9 +4,10 @@ use super::{
     RecordMap, RuntimeError, Span, StmtFlow, Type, Value,
     bind_lowered_comp_target, compound_assignment_value, indexed_error, indexed_value,
     lowered_stmt_flow_to_flow, lowered_type_name,
-    lowered_value_from_runtime, runtime_error_from_value,
+    lowered_value_from_runtime_any, runtime_error_from_value,
     ValueView, value_matches_static_type,
 };
+use crate::runtime::eval::lowered_ops::{lowered_binding_for_kind, lowered_is_empty_record};
 use crate::symbol::QualifiedName;
 use crate::runtime::eval::indexed::full::schema::{DriverPayloadView, StmtView};
 
@@ -86,7 +87,7 @@ impl Evaluator {
                 )
                 .with_span(call_span)
             })?;
-            let value = lowered_value_from_runtime(&binding.value, slot.kind).ok_or_else(|| {
+            let value = lowered_binding_for_kind(&binding.value, slot.kind).ok_or_else(|| {
                 RuntimeError::new(
                     "type-error",
                     format!("driver binding `{}` no longer matches its checked type", slot.name),
@@ -147,8 +148,8 @@ impl Evaluator {
                         let mut modules_before = Vec::new();
                         if let Some(scope) = self.scopes.last() {
                             for (&name, binding) in scope {
-                                if let Value::Module(record) = &binding.value {
-                                modules_before.push((name, record.clone(), binding.identity.clone()));
+                                if matches!(binding.value, LoweredValue::Module(_)) {
+                                    modules_before.push((name, binding.value.clone(), binding.identity.clone()));
                                 }
                             }
                         }
@@ -168,14 +169,14 @@ impl Evaluator {
                                 .with_span(child_span));
                             }
                         }
-                        for (name, record, identity) in &modules_before {
+                        for (name, module, identity) in &modules_before {
                             if let Some(binding) = self.lookup(*name)
-                                && !matches!(&binding.value, Value::Module(_))
+                                && !matches!(&binding.value, LoweredValue::Module(_))
                             {
                                 self.define(
                                     *name,
                                     Binding {
-                                        value: Value::Module(record.clone()),
+                                        value: module.clone(),
                                         mutable: false,
                                         identity: identity.clone(),
                                     },
@@ -186,8 +187,8 @@ impl Evaluator {
                     let mut modules_protected = Vec::new();
                     if let Some(scope) = self.scopes.last() {
                         for (&name, binding) in scope {
-                            if let Value::Module(record) = &binding.value {
-                                modules_protected.push((name, record.clone(), binding.identity.clone()));
+                            if matches!(binding.value, LoweredValue::Module(_)) {
+                                modules_protected.push((name, binding.value.clone(), binding.identity.clone()));
                             }
                         }
                     }
@@ -203,7 +204,7 @@ impl Evaluator {
                                 let identity = program.runtime_binding_identity(raw)
                                     .map_err(|error| indexed_error(error, span))?;
                                 let value = self.binding_by_identity(&identity)
-                                    .map(|binding| binding.value.clone())
+                                    .map(|binding| binding.value.clone().into_value())
                                     .ok_or_else(|| {
                                         RuntimeError::new(
                                             "missing-field",
@@ -236,24 +237,26 @@ impl Evaluator {
                         };
                         record_fields.push((name, value));
                     }
-                    for (name, module_record, identity) in modules_protected {
+                    for (name, module, identity) in modules_protected {
                         if let Some(binding) = self.lookup(name)
-                            && !matches!(&binding.value, Value::Module(_))
+                            && !matches!(&binding.value, LoweredValue::Module(_))
                         {
                             self.define(
                                 name,
                                 Binding {
-                                    value: Value::Module(module_record),
+                                    value: module,
                                     mutable: false,
                                     identity,
                                 },
                             );
                         }
                     }
+                    let module = Value::Module(RecordMap::from_name_values(record_fields));
                     self.define(
                         import_name,
                         Binding {
-                            value: Value::Module(RecordMap::from_name_values(record_fields)),
+                            value: lowered_value_from_runtime_any(&module)
+                                .expect("module export values are lowerable"),
                             mutable: false,
                             identity: Some(view
                                 .writer_identity(import_name, None)
@@ -281,7 +284,7 @@ impl Evaluator {
                         .map_err(|error| indexed_error(error, call_span))?;
                     let mut value =
                         match self.eval_indexed_expr(&execution, value.raw(), &mut slots, call_span)? {
-                            ControlFlow::Continue(value) => value.into_value(),
+                            ControlFlow::Continue(value) => value,
                             ControlFlow::Break(value) => {
                                 return Ok(Some(
                                     self.indexed_driver_expression_escape(value, call_span),
@@ -289,21 +292,19 @@ impl Evaluator {
                             }
                         };
                     if let Some(check) = &validation {
-                        if matches!(&check.ty, Type::Map(_, _))
-                            && let Value::Record(record) = &value
-                            && record.is_empty()
-                        {
-                            value = Value::Map(Default::default());
+                        if matches!(&check.ty, Type::Map(_, _)) && lowered_is_empty_record(&value) {
+                            value = LoweredValue::Map(Arc::default());
                         }
-                        if !value_matches_static_type(ValueView::Runtime(&value), &check.ty) {
+                        let runtime = value.clone().into_value();
+                        if !value_matches_static_type(ValueView::Runtime(&runtime), &check.ty) {
                             return Err(RuntimeError::new(
                                 "type-error",
-                                format!("expected {}, found {}", check.name, value.type_name()),
+                                format!("expected {}, found {}", check.name, runtime.type_name()),
                             )
                             .with_span(value_span));
                         }
                     } else if let Some(ty) = ty
-                        && lowered_value_from_runtime(&value, ty).is_none()
+                        && lowered_binding_for_kind(&value, ty).is_none()
                     {
                         return Err(RuntimeError::new(
                             "type-error",
@@ -313,10 +314,9 @@ impl Evaluator {
                     }
                     if validation.is_none()
                         && ty == Some(LoweredType::Map)
-                        && let Value::Record(record) = &value
-                        && record.is_empty()
+                        && lowered_is_empty_record(&value)
                     {
-                        value = Value::Map(Default::default());
+                        value = LoweredValue::Map(Arc::default());
                     }
                     self.define(
                         target,
@@ -342,7 +342,7 @@ impl Evaluator {
                         .map_err(|error| indexed_error(error, call_span))?;
                     let value =
                         match self.eval_indexed_expr(&execution, value.raw(), &mut slots, call_span)? {
-                            ControlFlow::Continue(value) => value.into_value(),
+                            ControlFlow::Continue(value) => value,
                             ControlFlow::Break(value) => {
                                 return Ok(Some(
                                     self.indexed_driver_expression_escape(value, call_span),
@@ -354,11 +354,13 @@ impl Evaluator {
                     } else {
                         let current = self
                             .binding_by_identity(&identity)
-                            .map(|binding| binding.value.clone())
+                            .map(|binding| binding.value.clone().into_value())
                             .ok_or_else(|| {
                                 RuntimeError::new("unresolved-name", target).with_span(span)
                             })?;
-                        compound_assignment_value(op, current, value, span)?
+                        let value = compound_assignment_value(op, current, value.into_value(), span)?;
+                        lowered_value_from_runtime_any(&value)
+                            .expect("compound assignment results are lowerable")
                     };
                     self.assign_binding_identity(&identity, value, span)?;
                     Flow::Continue(Value::Unit)
@@ -384,7 +386,7 @@ impl Evaluator {
                         self.define(
                             name,
                             Binding {
-                                value: slots[slot].clone().into_value(),
+                                value: slots[slot].clone(),
                                 mutable,
                                 identity: Some(view
                                     .writer_identity(name, Some(slot))
@@ -640,7 +642,7 @@ impl Evaluator {
                 if !Self::indexed_root_value_unchanged(slot, previous) {
                     *slot =
                         Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
-                    let value = slot.clone().into_value();
+                    let value = slot.clone();
                     let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
                         RuntimeError::new(
                             "indexed-ir",
@@ -664,7 +666,7 @@ impl Evaluator {
                         )
                         .with_span(span)
                     })?;
-                    let value = lowered_value_from_runtime(&stored.value, binding.kind).ok_or_else(|| {
+                    let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
                         RuntimeError::new(
                             "type-error",
                             format!("driver binding `{}` no longer matches its checked type", binding.name),
