@@ -38,6 +38,7 @@ pub enum NameText {
 }
 
 impl NameText {
+    #[inline]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Preloaded(text) => text,
@@ -374,10 +375,16 @@ impl Name {
         self.0
     }
 
+    #[inline]
     pub fn as_str(self) -> NameText {
-        if let Some(text) = self.preloaded_text() {
-            return NameText::Preloaded(text);
+        match self.preloaded_text() {
+            Some(text) => NameText::Preloaded(text),
+            None => self.dynamic_text(),
         }
+    }
+
+    #[inline(never)]
+    fn dynamic_text(self) -> NameText {
         with_dynamic_spellings(&[self.0], |spellings| match spellings.shared(self.0) {
             Some(text) => NameText::Dynamic(text.clone()),
             None => NameText::Preloaded(INVALID_SYMBOL),
@@ -400,6 +407,7 @@ impl Name {
 
     /// Preloaded spellings are fixed for the process, so reading one never
     /// takes the interner lock that concurrent frontends share.
+    #[inline]
     fn preloaded_text(self) -> Option<&'static str> {
         preloaded_text(self.0)
     }
@@ -481,6 +489,7 @@ impl Hash for Name {
 }
 
 impl Ord for Name {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         if self == other {
             return Ordering::Equal;
@@ -668,10 +677,12 @@ impl Interner {
     }
 }
 
+#[inline]
 fn symbol_is_preloaded(symbol: Symbol) -> bool {
     symbol.raw() < PRELOADED_SYMBOL_COUNT
 }
 
+#[inline]
 fn dynamic_index(symbol: Symbol) -> Option<usize> {
     symbol
         .raw()
@@ -890,6 +901,7 @@ pub fn dynamic_symbol_stats() -> (usize, usize) {
     (count, bytes)
 }
 
+#[inline]
 fn preloaded_text(symbol: Symbol) -> Option<&'static str> {
     let (start, len) = *PRELOADED_SYMBOL_RANGES.get(symbol.raw() as usize)?;
     let start = start as usize;
