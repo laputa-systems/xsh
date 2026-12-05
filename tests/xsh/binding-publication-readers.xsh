@@ -14,7 +14,8 @@ if true {
   }
 }
 
-## Publication parity exception: ab6584cab observed length 2 in the producer and lost its append.
+## Two archive producers expose stale reads on ab6584cab. Deferred extraction observed length 2
+## and lost the producer append. The archive.list loop condition lost 44 and printed [1,0,1].
 test test_deferred_archive_pull_reads_and_writes_root { |ctx|
   let output = test.expect(ctx, r"""var items: List[Int] = [1, 2]
 let zeros = bytes.from_ints([0 for _ in range(512)])?

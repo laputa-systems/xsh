@@ -192,3 +192,82 @@ print $count
   }
   assert costs[1] < costs[0] * 8, f"4x the callback appends allocated {costs[1]} vs {costs[0]}"
 }
+
+proc check_publication_growth(ctx: TestContext, source: Str) [fs, process, error] {
+  let root = test.temp_dir(ctx, name: "publication-growth")?
+  var allocated: List[Int] = []
+  for size in [1000, 4000] {
+    let script = fp"{root}/loop.xsh"
+    script.write(source.replace("SIZE", with: f"{size}"))
+    let cost = measure_loop(script, fp"{root}/report.json")?
+    assert cost.output == f"{size}\n", cost.output
+    allocated += [cost.bytes]
+  }
+  assert allocated[1] < allocated[0] * 8, f"4x the appends allocated {allocated[1]} vs {allocated[0]} bytes"
+}
+
+test test_published_slices_share_large_backing { |ctx|
+  for expr in ["blob.slice(1, n - 1)", "blob[1..]"] {
+    check_publication_growth(ctx, r"""let n = SIZE
+let blob = bytes.zero(n)?
+var xs: List[Bytes] = []
+for i in range(n) { xs += [EXPR] }
+assert xs[0].len() == n - 1
+assert xs[n - 1] == blob[1..]
+print ${xs.len()}
+""".replace("EXPR", with: expr))
+  }
+}
+
+test test_published_view_preserves_sibling_buffer { |ctx|
+  for expr in ["blob.slice(1, 1)", "blob[1..2]"] {
+    check_publication_growth(ctx, r"""type Row = {blob: Bytes, marker: Bytes}
+let n = SIZE
+let blob = bytes.zero(n)?
+var rows: List[Row] = []
+for i in range(n) { rows += [{blob: blob, marker: EXPR}] }
+assert rows[0].blob == blob
+assert rows[n - 1].marker == b"\x00"
+print ${rows.len()}
+""".replace("EXPR", with: expr))
+  }
+}
+
+test test_appends_with_a_callback_in_the_published_prefix { |ctx|
+  let root = test.temp_dir(ctx, name: "leased-prefix")?
+  let plugin = fp"{root}/factory.xsh"
+  plugin.write(r"""##! Callback fixture.
+let answer = 17
+pure value() -> Int { answer }
+## Return the leased callable.
+export pure make() -> Pure { return value }
+""")
+  for suffix in ["[i]", "[i, callback]"] {
+    check_publication_growth(ctx, r"""type Plugin = module { export pure make() -> Pure }
+let callback = module.load(p"PLUGIN")?.require(Plugin)?.make()
+let n = SIZE
+var xs: List[Any] = [callback]
+let snapshot = xs
+for i in range(n) { xs += SUFFIX }
+assert xs[0].require(Pure)?.call().require(Int)? == 17
+assert snapshot.len() == 1
+assert snapshot[0].require(Pure)?.call().require(Int)? == 17
+if xs.len() == 2 * n + 1 {
+  assert xs[-1].require(Pure)?.call().require(Int)? == 17
+  print ${xs[-2].require(Int)? + 1}
+} else {
+  assert xs.len() == n + 1
+  print ${xs[-1].require(Int)? + 1}
+}
+""".replace("PLUGIN", with: plugin.display()).replace("SUFFIX", with: suffix))
+  }
+}
+
+test test_append_with_armed_signal_hook { |ctx|
+  test.skip("XSH-225: an armed signal hook copies the list prefix until hook publication moves to delivery")
+  check_publication_growth(ctx, r"""on USR1 [] {}
+var xs: List[Int] = []
+for i in range(SIZE) { xs += [i] }
+print ${xs.len()}
+""")
+}
