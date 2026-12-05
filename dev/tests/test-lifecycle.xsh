@@ -524,6 +524,46 @@ match dist.build_distribution(ctx, dist.parse_docker_policy("always")?, false) {
   assert docker_marker.read_text()?.starts_with("build|--provenance=false|"), docker_marker.read_text()?
 }
 
+test test_docker_dist_creates_host_scratch_before_pulling_the_image { |ctx|
+  let root = test.temp_dir(ctx, name: "docker-dist-scratch")?
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let repository = fs.cwd()?
+  fp"{root}/dev".mkdir()
+  for pinned in ["dev/images.lock", "Dockerfile.test"] {
+    fp"{root}/{pinned}".write(fp"{repository}/{pinned}".read_bytes()?)
+  }
+
+  let docker_marker = fp"{root}/docker-marker"
+  write_fake_tool(
+    fp"{tools}/docker",
+    ctx.xsh_bin,
+    f"""assert p"{root}/.work/tmp".exists()?
+p"{docker_marker}".write(args.join("|"))?
+exit 24""",
+  )
+  test.expect(
+    ctx,
+    f"""
+use context
+use dist
+use targets as target_policy
+
+let ctx: context.Context = {context_source(root)}
+match dist.build_distribution(ctx, dist.parse_docker_policy("always")?, false) {{
+  Ok(_) => exit 1
+  Err(error) => print ${{error.message}}
+}}
+""",
+    status: 0,
+    stdout: ["[docker-image-pull target=x86_64-unknown-linux-musl] docker pull"],
+    args: [],
+    env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev", XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: ""},
+  )?
+  assert docker_marker.exists()?, "Docker started before the host created .work/tmp"
+  assert docker_marker.read_text()?.starts_with("pull|"), docker_marker.read_text()?
+}
+
 test test_trace_keeps_process_status_for_a_failed_child { |ctx|
   let traced = test.run_xsht_trace(
     ctx,

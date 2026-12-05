@@ -109,11 +109,15 @@ export pure refused_native_test_module(stderr: Str) -> Bool {
 }
 
 ## Proves a shipped `xsh` cannot reach native-test seams or fixture account
-## files through the environment.
+## files through the environment. Each call writes its probes into its own
+## directory: a Docker dist runs this check as root in the mounted checkout
+## before the host runs it again.
 export proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   let product = fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsh"
-  let work = fp"{ctx.root}/.work/tmp/dist-seams"
-  stages.ensure_dir(work)
+  let scratch = fp"{ctx.root}/.work/tmp"
+  stages.ensure_dir(scratch)
+  let probes = fs.tempdir_in(scratch)?
+  let work = probes.host_path()?
 
   let test_script = fp"{work}/test-module.xsh"
   test_script.write("test.ok(true, \"native test host\")?\n")
