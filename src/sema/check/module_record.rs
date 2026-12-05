@@ -425,6 +425,7 @@ impl SharedModuleRecords {
     /// The loader resumes this exact arena when adding the next dynamic root.
     /// In-flight checks retain the index for the prefix they were parsed with.
     pub(crate) fn retain_arena_prefix(&mut self, program: &ArenaProgram) {
+        program.arena.source_rows();
         self.prefix = Some(Arc::new(super::fact_slots::SlotRows::for_program(program)));
     }
 

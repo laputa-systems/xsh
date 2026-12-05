@@ -200,15 +200,24 @@ mod layout_tests {
             (0, "let c = {y: 2}\nlet d = c.y + 1\n"),
             (3, "let e = 5\n"),
         ];
-        let mut root = None;
-        for (source_id, text) in sources {
+        for (source_id, text) in sources.into_iter().take(2) {
             let parsed =
                 Parser::parse_source_into_arena_builder(SourceId::new(source_id), text, &mut builder);
             assert!(parsed.diagnostics.is_empty());
-            root = Some(parsed.statements);
         }
-        let program = builder.finish_with_statements(root.unwrap());
+        let prefix = builder.finish_with_statements(super::ArenaRange::default());
+        let prefix_rows = prefix.arena.source_rows();
+        let mut builder = ArenaProgramBuilder::resume(prefix);
+        let (source_id, text) = sources[2];
+        let appended = Parser::parse_source_into_arena_builder(
+            SourceId::new(source_id), text, &mut builder,
+        );
+        assert!(appended.diagnostics.is_empty());
+        let program = builder.finish_with_statements(appended.statements);
         let arena = &program.arena;
+        assert_eq!(prefix_rows.record_expr_ids().count(), 2);
+        assert_eq!(prefix_rows.stmt_ids(SourceId::new(3)).count() + 1,
+            arena.source_rows().stmt_ids(SourceId::new(3)).count());
         let rows = arena.source_rows();
         for source_id in [SourceId::new(0), SourceId::new(3), SourceId::new(9)] {
             let exprs = (0..arena.expr_tags.len())
@@ -1496,6 +1505,7 @@ impl ArenaProgramBuilder<'static> {
     pub(crate) fn resume(program: ArenaProgram) -> Self {
         let mut builder = Self::with_token_capacity_and_symbols(0, program.symbols);
         builder.lowerer.arena = program.arena;
+        builder.lowerer.arena.source_rows.start_append();
         builder.modules = program.modules;
         builder.docs = program.docs;
         builder.paren_groups = program.paren_groups;
@@ -4638,60 +4648,66 @@ pub struct AstArena {
 /// running it per module is quadratic in the workspace. This index is built
 /// from one scan and answers "the rows of this source" in time proportional
 /// to the answer.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SourceRows {
     table_lens: [usize; 4],
-    exprs: FxHashMap<SourceId, Vec<u32>>,
-    stmts: FxHashMap<SourceId, Vec<u32>>,
-    blocks: FxHashMap<SourceId, Vec<u32>>,
-    /// Only the fields that carry a source span of their own: paths and names.
-    record_fields: FxHashMap<SourceId, Vec<u32>>,
-    /// Every record expression of every source.
+    exprs: SourceRowBuckets,
+    stmts: SourceRowBuckets,
+    blocks: SourceRowBuckets,
+    record_fields: SourceRowBuckets,
     record_exprs: Vec<u32>,
 }
 
+type SourceRowBuckets = FxHashMap<SourceId, Arc<Vec<u32>>>;
+
 impl SourceRows {
-    fn build(arena: &AstArena) -> Self {
-        fn bucket(
-            len: usize,
+    fn build(arena: &AstArena, prefix: Option<&Self>) -> Self {
+        fn extend(
+            rows: &mut SourceRowBuckets,
+            range: std::ops::Range<usize>,
             mut source_of: impl FnMut(usize) -> Option<SourceId>,
-        ) -> FxHashMap<SourceId, Vec<u32>> {
-            let mut rows = FxHashMap::<SourceId, Vec<u32>>::default();
-            for index in 0..len {
+        ) {
+            use std::collections::hash_map::Entry;
+
+            let mut appended = FxHashMap::<SourceId, Vec<u32>>::default();
+            for index in range {
                 if let Some(source_id) = source_of(index) {
-                    rows.entry(source_id).or_default().push(raw_index(index));
+                    appended.entry(source_id).or_default().push(raw_index(index));
                 }
             }
-            rows
-        }
-        Self {
-            table_lens: arena.source_row_table_lens(),
-            exprs: bucket(arena.expr_tags.len(), |index| {
-                Some(arena.expr(ExprId::from_index(index)).span.source_id)
-            }),
-            stmts: bucket(arena.stmt_tags.len(), |index| {
-                Some(arena.stmt(StmtId::from_index(index)).span.source_id)
-            }),
-            blocks: bucket(arena.blocks.len(), |index| {
-                Some(arena.span(arena.blocks[index].span).source_id)
-            }),
-            record_fields: bucket(arena.record_fields.len(), |index| {
-                match arena.record_fields[index].kind {
-                    ArenaRecordFieldKind::Path { span, .. }
-                    | ArenaRecordFieldKind::Named { span, .. } => {
-                        Some(arena.span(span).source_id)
-                    }
-                    _ => None,
+            for (source_id, indices) in appended {
+                match rows.entry(source_id) {
+                    Entry::Occupied(mut entry) => Arc::make_mut(entry.get_mut()).extend(indices),
+                    Entry::Vacant(entry) => { entry.insert(Arc::new(indices)); }
                 }
-            }),
-            record_exprs: arena
-                .expr_tags
-                .iter()
-                .enumerate()
-                .filter(|(_, tag)| **tag == ArenaExprTag::Record)
-                .map(|(index, _)| raw_index(index))
-                .collect(),
+            }
         }
+
+        let mut rows = prefix.cloned().unwrap_or_default();
+        let [exprs, stmts, blocks, fields] = rows.table_lens;
+        rows.table_lens = arena.source_row_table_lens();
+        extend(&mut rows.exprs, exprs..arena.expr_tags.len(), |index| {
+            Some(arena.expr_span(ExprId::from_index(index)).source_id)
+        });
+        extend(&mut rows.stmts, stmts..arena.stmt_tags.len(), |index| {
+            Some(arena.stmt_span(StmtId::from_index(index)).source_id)
+        });
+        extend(&mut rows.blocks, blocks..arena.blocks.len(), |index| {
+            Some(arena.span(arena.blocks[index].span).source_id)
+        });
+        extend(&mut rows.record_fields, fields..arena.record_fields.len(), |index| {
+            match arena.record_fields[index].kind {
+                ArenaRecordFieldKind::Path { span, .. }
+                | ArenaRecordFieldKind::Named { span, .. } => Some(arena.span(span).source_id),
+                _ => None,
+            }
+        });
+        rows.record_exprs.extend(
+            arena.expr_tags.iter().enumerate().skip(exprs)
+                .filter(|(_, tag)| **tag == ArenaExprTag::Record)
+                .map(|(index, _)| raw_index(index)),
+        );
+        rows
     }
 
     /// Every record expression of every source, in table order.
@@ -4716,21 +4732,22 @@ impl SourceRows {
         Self::ids(&self.record_fields, source_id).map(|raw| raw as usize)
     }
 
-    fn ids(
-        rows: &FxHashMap<SourceId, Vec<u32>>,
-        source_id: SourceId,
-    ) -> impl Iterator<Item = u32> + '_ {
-        rows.get(&source_id).into_iter().flatten().copied()
+    fn ids(rows: &SourceRowBuckets, source_id: SourceId) -> impl Iterator<Item = u32> + '_ {
+        rows.get(&source_id).into_iter().flat_map(|ids| ids.iter().copied())
     }
 }
 
-/// Lazily built [`SourceRows`], which never takes part in comparing arenas.
-#[derive(Default)]
-struct SourceRowsCache(OnceLock<Arc<SourceRows>>);
+#[derive(Clone, Default)]
+struct SourceRowsCache {
+    prefix: Option<Arc<SourceRows>>,
+    current: OnceLock<Arc<SourceRows>>,
+}
 
-impl Clone for SourceRowsCache {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
+impl SourceRowsCache {
+    fn start_append(&mut self) {
+        if let Some(current) = self.current.take() {
+            self.prefix = Some(current);
+        }
     }
 }
 
@@ -4758,18 +4775,15 @@ impl AstArena {
         ]
     }
 
-    /// The rows of every table grouped by source. The index is built on first
-    /// use and shared by clones of the arena; a table that has grown since
-    /// gets a fresh index instead of a stale one.
+    /// The rows of every table grouped by source.
     pub fn source_rows(&self) -> Arc<SourceRows> {
-        let cached = self
-            .source_rows
-            .0
-            .get_or_init(|| Arc::new(SourceRows::build(self)));
+        let cached = self.source_rows.current.get_or_init(|| {
+            Arc::new(SourceRows::build(self, self.source_rows.prefix.as_deref()))
+        });
         if cached.table_lens == self.source_row_table_lens() {
             Arc::clone(cached)
         } else {
-            Arc::new(SourceRows::build(self))
+            Arc::new(SourceRows::build(self, None))
         }
     }
 }
