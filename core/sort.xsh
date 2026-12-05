@@ -2057,6 +2057,7 @@ proc can_stream_sort_merge(inputs: List[SortInput], opts: SortOptions, check_ena
 ## Merge sorted file streams directly to stdout so a failed writer stops further reads.
 proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool) [fs, io, env, process, error] {
   let plan = sort_record_plan(opts, has_key)
+  let general_numeric = has_general_numeric_keys(opts)
   var readers: List[SortMergeReader] = []
   for input in inputs {
     match unix.open_fd(input.path) {
@@ -2070,7 +2071,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
 
   for index in range(readers.len()) {
     match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-      Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, opts, plan) }
+      Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, opts, plan) }
       Err(failure) => {
         gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
         exit 2
@@ -2084,7 +2085,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
   var previous: SortRecord? = null
   var prepared = opts
   loop {
-    if has_general_numeric_keys(opts) {
+    if general_numeric {
       let active: List[SortRecord] = collect {
         for reader in readers { if let line = reader.current { yield line } }
         if let line = previous { yield line }
@@ -2121,7 +2122,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
       }
       previous = line
       match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-        Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, prepared, plan) }
+        Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, prepared, plan) }
         Err(failure) => {
           gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
           exit 2
@@ -2408,6 +2409,7 @@ proc sort_merge_batch_limit(opts: SortOptions) [process, error] -> Int {
 
 proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool, output_fd: Int?, deduplicate: Bool) [fs, io, env, process, error] {
   let plan = sort_record_plan(opts, has_key)
+  let general_numeric = has_general_numeric_keys(opts)
   var readers: List[SortMergeReader] = []
   defer {
     for reader in readers {
@@ -2432,7 +2434,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
 
   for index in range(readers.len()) {
     match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-      Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, opts, plan) }
+      Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, opts, plan) }
       Err(failure) => {
         gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
         exit 2
@@ -2446,7 +2448,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
   var previous: SortRecord? = null
   var prepared = opts
   loop {
-    if has_general_numeric_keys(opts) {
+    if general_numeric {
       let active: List[SortRecord] = collect {
         for reader in readers { if let line = reader.current { yield line } }
         if let line = previous { yield line }
@@ -2484,7 +2486,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
       }
       previous = line
       match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-        Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, prepared, plan) }
+        Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, prepared, plan) }
         Err(failure) => {
           gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
           exit 2
