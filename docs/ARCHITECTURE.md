@@ -1518,6 +1518,17 @@ waits, cancellation, and detached reaping. `src/runtime/signal.rs` records
 signals in the handler; the evaluator interprets them at checkpoints. Process
 groups are the unit of cancellation.
 
+Top-level statements run on the root frame's slots. The binding store keeps
+each binding's published value in the same slot form, keyed by binding
+identity; name scopes map names to identities and hold no values. Publication
+shares a changed slot's container with the store and with the change-detection
+record, without converting or copying it. Every store reader, including calls,
+stream pulls, imports, signal hooks, and traces, runs after the root slots are
+published. An in-place list update of a root slot first drops both shares when
+they still hold the slot's container and marks the slot for republication, so
+the slot owns the container until the next reader and the update never copies
+it.
+
 Linux post-fork setup applies a plan prepared in the parent. Child setup uses
 async-signal-safe operations and performs no allocation or locking. Keep XSH
 code out of the signal handler and the post-fork child path.

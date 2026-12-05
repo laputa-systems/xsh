@@ -1812,7 +1812,7 @@ struct LoweredBindingIdentity {
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
-    bindings: Vec<(LoweredTopLevelSlot, LoweredValue)>,
+    bindings: Vec<(LoweredTopLevelSlot, Option<LoweredValue>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -4960,7 +4960,7 @@ impl Evaluator {
             bindings: hook.lowered_slots
                 .iter()
                 .filter(|slot| slot.mutable)
-                .map(|slot| (slot.clone(), slots[slot.slot].clone()))
+                .map(|slot| (slot.clone(), Some(slots[slot.slot].clone())))
                 .collect(),
         });
         let result = self.eval_indexed_body_as_signal_hook(

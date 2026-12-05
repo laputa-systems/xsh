@@ -33,7 +33,8 @@ use super::{
     decode_match_expr,
     decode_record_updates, match_expr_arm_at, record_update_at,
     MatchExprPosition, RecordUpdatePosition,
-    decode_fmt, finish_record_entries, indexed_assignment_operand, indexed_callable_identity,
+    decode_fmt, finish_record_entries, indexed_assignment_operand, indexed_assignment_takes_target,
+    indexed_callable_identity,
     indexed_error, indexed_value, lowered_binary_value, lowered_bytes_parts,
     lowered_comp_iterable, lowered_condition_bool, lowered_err_with_cause, lowered_fallback_value,
     lowered_map_literal_key, lowered_match_no_arm,
@@ -2767,6 +2768,7 @@ fn module_argument_at(
 /// statement stores, so the take only happens while the slot still holds the
 /// very value the receiver came from.
 fn take_consumed_receiver(
+    evaluator: &mut Evaluator,
     slots: &mut [LoweredValue],
     consume: Option<usize>,
     receiver: LoweredValue,
@@ -2774,14 +2776,14 @@ fn take_consumed_receiver(
     let Some(slot) = consume else {
         return receiver;
     };
-    let Some(current) = slots.get_mut(slot) else {
+    if !slots
+        .get(slot)
+        .is_some_and(|current| super::lowered_shares_backing(current, &receiver))
+    {
         return receiver;
-    };
-    if super::lowered_shares_backing(current, &receiver) {
-        std::mem::replace(current, LoweredValue::Unit)
-    } else {
-        receiver
     }
+    evaluator.reclaim_indexed_root_slot(slots, slot);
+    std::mem::replace(&mut slots[slot], LoweredValue::Unit)
 }
 
 /// Take the left operand of `x = x + rhs` out of `x` once the right operand is
@@ -2790,6 +2792,7 @@ fn take_consumed_receiver(
 /// Only a list sum with a list is infallible, so the slot is never left empty
 /// by a failing operation.
 fn take_consumed_list_operand(
+    evaluator: &mut Evaluator,
     slots: &mut [LoweredValue],
     consume: Option<usize>,
     left: LoweredValue,
@@ -2798,7 +2801,7 @@ fn take_consumed_list_operand(
     if matches!(left, LoweredValue::SharedList(_))
         && matches!(right, LoweredValue::List(_) | LoweredValue::SharedList(_))
     {
-        take_consumed_receiver(slots, consume, left)
+        take_consumed_receiver(evaluator, slots, consume, left)
     } else {
         left
     }
@@ -4349,7 +4352,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         }
         let receiver =
-            take_consumed_receiver(&mut self.calls[index].slots, consume, receiver);
+            take_consumed_receiver(self.evaluator, &mut self.calls[index].slots, consume, receiver);
         if let Some(plan) = self.calls[index].execution.registered_call_plan(instruction) {
             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver, values, span)?;
             let value = match result {
@@ -5998,7 +6001,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     {
                         let left = self.calls[index].slots[slot].clone();
                         if let Some(addend) = self.try_eval_fast_expr(index, right, sum_span, 6)? {
-                            let left = take_consumed_list_operand(&mut self.calls[index].slots, Some(slot), left, &addend);
+                            let left = take_consumed_list_operand(self.evaluator, &mut self.calls[index].slots, Some(slot), left, &addend);
                             let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
                             self.apply_fast_slot_assignment(index, slot, AssignOp::Set, sum, false, value_span)?;
                             return Ok(());
@@ -6977,7 +6980,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 *lhs = crate::runtime::eval::lowered_ops::checked_int_binary(BinaryOp::Sub, *lhs, rhs, span)?;
                 Ok(())
             }
-            (op, target, value) => {
+            (op, _, value) => {
+                if indexed_assignment_takes_target(&self.calls[index].slots[slot], op, &value, singleton) {
+                    self.evaluator.reclaim_indexed_root_slot(&self.calls[index].slots, slot);
+                }
+                let target = &mut self.calls[index].slots[slot];
                 let updated = apply_indexed_assignment(target, op, value, singleton, span)?;
                 *target = updated;
                 Ok(())
@@ -7677,7 +7684,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
                     };
-                    let left_val = take_consumed_list_operand(&mut self.calls[index].slots, consume, left_val, &right_val);
+                    let left_val = take_consumed_list_operand(self.evaluator, &mut self.calls[index].slots, consume, left_val, &right_val);
                     let value = lowered_binary_value(op, left_val, right_val, value_span)?;
                     self.push_value(index, FrameValue::Value(value), next);
                     return Ok(());
@@ -8188,7 +8195,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             }
                         }
                         let receiver_val =
-                            take_consumed_receiver(&mut self.calls[index].slots, consume, receiver_val);
+                            take_consumed_receiver(self.evaluator, &mut self.calls[index].slots, consume, receiver_val);
                         if let Some(plan) = execution.registered_call_plan(instruction) {
                             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver_val, values, value_span)?;
                             let value = match result {
@@ -9086,6 +9093,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             span,
                         )?
                     } else {
+                        if indexed_assignment_takes_target(&self.calls[index].slots[slot], op, &value, singleton) {
+                            self.evaluator.reclaim_indexed_root_slot(&self.calls[index].slots, slot);
+                        }
                         apply_indexed_assignment(
                             &mut self.calls[index].slots[slot],
                             op,
@@ -9318,7 +9328,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 next,
             } = state; match value {
                 FrameValue::Value(right) => {
-                    let left = take_consumed_list_operand(&mut self.calls[index].slots, consume, left, &right);
+                    let left = take_consumed_list_operand(self.evaluator, &mut self.calls[index].slots, consume, left, &right);
                     let value = lowered_binary_value(op, left, right, span)?;
                     let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
                     self.push_value(index, FrameValue::Value(value), next);

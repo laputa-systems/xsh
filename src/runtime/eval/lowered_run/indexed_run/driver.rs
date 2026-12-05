@@ -113,7 +113,7 @@ impl Evaluator {
                 bindings: top_level_slots
                     .iter()
                     .filter(|slot| slot.mutable)
-                    .map(|slot| (slot.clone(), slots[slot.slot].clone()))
+                    .map(|slot| (slot.clone(), Some(slots[slot.slot].clone())))
                     .collect(),
             });
         let result = (|| {
@@ -612,6 +612,33 @@ impl Evaluator {
         Ok(true)
     }
 
+    pub(super) fn reclaim_indexed_root_slot(&mut self, slots: &[LoweredValue], slot: usize) {
+        let Some(root) = self
+            .indexed_root_slots
+            .as_mut()
+            .filter(|root| root.address == slots.as_ptr() as usize)
+        else {
+            return;
+        };
+        let Some((binding, previous)) = root
+            .bindings
+            .iter_mut()
+            .find(|(binding, _)| binding.slot == slot)
+        else {
+            return;
+        };
+        if previous.take().is_none() {
+            return;
+        }
+        if let Some(identity) = &binding.runtime_identity
+            && let Some(bindings) = Arc::get_mut(&mut self.binding_values)
+            && let Some(stored) = bindings.get_mut(identity)
+            && super::lowered_shares_backing(&stored.value, &slots[slot])
+        {
+            stored.value = LoweredValue::Unit;
+        }
+    }
+
     /// Whether `slot` holds a script binding that is also visible through scopes.
     pub(super) fn indexed_root_binds(&self, slots: &[LoweredValue], slot: usize) -> bool {
         self.indexed_root_slots.as_ref().is_some_and(|root| {
@@ -639,7 +666,10 @@ impl Evaluator {
             let scope_changed = root.scope_revision != self.scope_write_revision;
             for (binding, previous) in &mut root.bindings {
                 let slot = &mut slots[binding.slot];
-                if !Self::indexed_root_value_unchanged(slot, previous) {
+                if !previous
+                    .as_ref()
+                    .is_some_and(|previous| Self::indexed_root_value_unchanged(slot, previous))
+                {
                     *slot =
                         Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
                     let value = slot.clone();
@@ -677,7 +707,7 @@ impl Evaluator {
                 } else if matches!(slot, LoweredValue::Path(_)) {
                     continue;
                 }
-                *previous = slot.clone();
+                *previous = Some(slot.clone());
             }
             root.scope_revision = self.scope_write_revision;
             Ok(())
