@@ -355,12 +355,13 @@ macro_rules! pattern_schema {
         ];
 
         impl $tag_enum {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
-                    $(Self::$variant => pattern_payload_shape!($mode
+                    $(Self::$variant => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>;
+                        pattern_payload_shape!($mode
                         $(, { $($field: $field_ty),* })?
                         $(, ($tuple_ty))?
-                    ),)*
+                    )),)*
                 }
             }
         }
@@ -648,12 +649,12 @@ macro_rules! instruction_schema {
         ];
 
         impl FullTag {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
-                    $($(Self::$tag => vec![
+                    $($(Self::$tag => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>; vec![
                         $($(<$tuple_ty as super::wire_shape::PayloadWords>::shape(),)*)?
                         $($(<$field_ty as super::wire_shape::PayloadWords>::shape(),)*)?
-                    ],)*)*
+                    ]),)*)*
                 }
             }
         }
@@ -2075,9 +2076,10 @@ macro_rules! driver_schema {
         }
 
         impl $tag_enum {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
-                    $(Self::$variant => vec![$(driver_payload_shape!($read_ty $(, $policy)?)),*],)*
+                    $(Self::$variant => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>;
+                        vec![$(driver_payload_shape!($read_ty $(, $policy)?)),*]),)*
                 }
             }
         }

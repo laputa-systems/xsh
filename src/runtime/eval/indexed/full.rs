@@ -187,10 +187,12 @@ macro_rules! lowered_value_schema {
         }
 
         impl FullValueTag {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [wire_shape::PayloadShape] {
                 match self {
-                    $(Self::$tag => vec![$(<$field_ty as wire_shape::PayloadWords>::shape()),*],)*
-                    $(Self::$custom_tag => <Self as wire_shape::CustomValueShape>::custom_payload_shape(self),)*
+                    $(Self::$tag => wire_shape::cached_payload!(Vec<wire_shape::PayloadShape>;
+                        vec![$(<$field_ty as wire_shape::PayloadWords>::shape()),*]),)*
+                    $(Self::$custom_tag => wire_shape::cached_payload!(Vec<wire_shape::PayloadShape>;
+                        <Self as wire_shape::CustomValueShape>::custom_payload_shape(self)),)*
                 }
             }
         }
@@ -23817,10 +23819,10 @@ where
 macro_rules! stage_payload_shape {
     ($tag:ident; $($variant:ident $(($($tuple_ty:ty),*))? $({ $($field:ident: $field_ty:ty),* })?,)*) => {
         match $tag {
-            $(FullStageTag::$variant => vec![
+            $(FullStageTag::$variant => wire_shape::cached_payload!(Vec<wire_shape::PayloadShape>; vec![
                 $($(<$tuple_ty as wire_shape::PayloadWords>::shape(),)*)?
                 $($(<$field_ty as wire_shape::PayloadWords>::shape(),)*)?
-            ],)*
+            ]),)*
         }
     };
 }
@@ -23881,7 +23883,7 @@ macro_rules! pipeline_stage_schema {
         }
 
         impl FullStageTag {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [wire_shape::PayloadShape] {
                 stage_payload_shape!(self; $($variants)*)
             }
         }
@@ -59531,6 +59533,15 @@ assert text_probe("") == {equal: false, missing: true, size: 0}
 }
 
 pub(in crate::runtime::eval) mod wire_shape {
+    macro_rules! cached_payload {
+        ($ty:ty; $definition:expr) => {{
+            static SHAPE: std::sync::OnceLock<$ty> = std::sync::OnceLock::new();
+            SHAPE.get_or_init(|| $definition)
+        }};
+    }
+
+    pub(super) use cached_payload;
+
     #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
     pub(in crate::runtime::eval) enum WordRole {
         Raw, Symbol, Slot, String, Bytes, Location, Type, LoweredType, Expr, Stmt, Int, Bool, Pattern, Stage, Value,
@@ -59545,7 +59556,7 @@ pub(in crate::runtime::eval) mod wire_shape {
         Choice(Vec<(u32, PayloadShape)>),
         Repeat(Box<PayloadShape>),
         Block(u8, Box<PayloadShape>),
-        Named(&'static str, fn() -> PayloadShape),
+        Named(&'static str, fn() -> &'static PayloadShape),
         TextPattern,
     }
 

@@ -258,6 +258,10 @@ impl<'a> PayloadScan<'a> {
     fn exact(&mut self, shape: &PayloadShape, start: usize, end: usize) -> Result<(), String> {
         let mut cursor = start;
         self.shape(shape, &mut cursor, end)?;
+        Self::finish(cursor, end)
+    }
+
+    fn finish(cursor: usize, end: usize) -> Result<(), String> {
         if cursor != end {
             return Err(format!("words {cursor}..{end} follow a complete payload"));
         }
@@ -298,7 +302,7 @@ impl<'a> PayloadScan<'a> {
                 let (start, block_end) = self.block(raw, *flags)?;
                 self.exact(element, start, block_end)?;
             }
-            PayloadShape::Named(name, definition) => self.shape(&definition(), cursor, end).map_err(|error| format!("{name}: {error}"))?,
+            PayloadShape::Named(name, definition) => self.shape(definition(), cursor, end).map_err(|error| format!("{name}: {error}"))?,
             PayloadShape::TextPattern => {
                 let holes = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(word(WordRole::Pattern)))));
                 let raw = self.extra.get(*cursor).copied().filter(|_| *cursor < end)
@@ -317,11 +321,15 @@ impl<'a> PayloadScan<'a> {
         Ok(())
     }
 
-    fn row(&mut self, fields: Vec<PayloadShape>, data: IrData, row: impl Fn() -> String) -> Result<(), String> {
+    fn row(&mut self, fields: &[PayloadShape], data: IrData, row: impl Fn() -> String) -> Result<(), String> {
         let start = data.lhs as usize;
         let end = start.checked_add(data.rhs as usize).filter(|end| *end <= self.extra.len())
             .ok_or_else(|| format!("{} payload leaves the word table", row()))?;
-        self.exact(&PayloadShape::Fields(fields), start, end).map_err(|error| format!("{}: {error}", row()))
+        let mut cursor = start;
+        for field in fields {
+            self.shape(field, &mut cursor, end).map_err(|error| format!("{}: {error}", row()))?;
+        }
+        Self::finish(cursor, end).map_err(|error| format!("{}: {error}", row()))
     }
 }
 
