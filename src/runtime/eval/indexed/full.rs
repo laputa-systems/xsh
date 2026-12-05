@@ -10616,6 +10616,7 @@ impl<'a> FullDecoder<'a> {
             return Ok(());
         }
         let writers = self.temporary_slot_writers(&temporaries)?;
+        let mut pattern_bound = BTreeMap::new();
         for slot in self.store.driver_slots[slots]
             .iter()
             .filter(|slot| slot.flags & DRIVER_SLOT_TEMPORARY != 0)
@@ -10659,9 +10660,7 @@ impl<'a> FullDecoder<'a> {
                             "temporary module slot is declared by a condition that does not capture it",
                         ));
                     }
-                    for instruction in matches {
-                        self.verify_module_pattern_captures(instruction, slot.slot as usize, &expected)?;
-                    }
+                    pattern_bound.insert(slot.slot as usize, (expected, matches));
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
@@ -10703,16 +10702,63 @@ impl<'a> FullDecoder<'a> {
                     )
                 })?;
         }
+        let mut proven = BTreeMap::new();
+        while !pattern_bound.is_empty() {
+            let mut ready = Vec::new();
+            for (&slot, (_, matches)) in &pattern_bound {
+                let mut waits = false;
+                for &instruction in matches {
+                    if let schema::ExprView::Param(source) = self.expression_view(self.module_pattern_subject(instruction)?)?
+                        && pattern_bound.contains_key(&source)
+                    {
+                        waits = true;
+                    }
+                }
+                if !waits {
+                    ready.push(slot);
+                }
+            }
+            if ready.is_empty() {
+                return Err(IrVerifyError::new("temporary module pattern subjects form a cycle"));
+            }
+            for slot in ready {
+                let (expected, matches) = pattern_bound.remove(&slot).expect("ready slot is pending");
+                for &instruction in &matches {
+                    self.verify_module_pattern_captures(instruction, slot, &expected, &proven)?;
+                }
+                proven.insert(slot, expected);
+            }
+        }
         Ok(())
+    }
+
+    fn module_pattern_subject(&self, instruction: usize) -> Result<usize, IrVerifyError> {
+        match self.store.tags[instruction] {
+            FullTag::ExprMatch => {
+                let schema::ExprView::MatchExpr { value, .. } = self.expression_view(instruction)? else {
+                    unreachable!("expression tag and generated view disagree")
+                };
+                Ok(value.raw() as usize)
+            }
+            FullTag::StmtMatch => {
+                let schema::StmtView::Match { value, .. } = self.statement_view(instruction)? else {
+                    unreachable!("statement tag and generated view disagree")
+                };
+                Ok(value.raw() as usize)
+            }
+            _ => Err(IrVerifyError::new("temporary module pattern writer is not a match")),
+        }
     }
 
     /// Prove that every arm of the match `instruction` that captures `slot`
     /// binds a value whose checked type is exactly the module `expected`.
     ///
-    /// The subject's type comes from its checked fact or its structural
-    /// producer, the same source the direct-bind rule compares, and each arm
-    /// pattern projects it the way the runtime match destructures the value.
-    fn verify_module_pattern_captures(&self, instruction: usize, slot: usize, expected: &Type) -> Result<(), IrVerifyError> {
+    /// A subject that reads a pattern-bound module slot takes the type this
+    /// rule proved for that slot; any other subject's type comes from its
+    /// checked fact or its structural producer, the same source the
+    /// direct-bind rule compares. Each arm pattern projects that type the way
+    /// the runtime match destructures the value.
+    fn verify_module_pattern_captures(&self, instruction: usize, slot: usize, expected: &Type, proven: &BTreeMap<usize, Type>) -> Result<(), IrVerifyError> {
         let (value, arms) = match self.store.tags[instruction] {
             FullTag::ExprMatch => {
                 let schema::ExprView::MatchExpr { value, arms, .. } = self.expression_view(instruction)? else {
@@ -10728,9 +10774,12 @@ impl<'a> FullDecoder<'a> {
             }
             _ => return Err(IrVerifyError::new("temporary module pattern writer is not a match")),
         };
-        let mut subject = match self.expression_checked_type_id(value)? {
-            Some(type_id) => Some(self.semantic_type(type_id)?),
-            None => self.derive_checked_expression_type(value)?,
+        let mut subject = match self.expression_view(value)? {
+            schema::ExprView::Param(source) if proven.contains_key(&source) => proven.get(&source).cloned(),
+            _ => match self.expression_checked_type_id(value)? {
+                Some(type_id) => Some(self.semantic_type(type_id)?),
+                None => self.derive_checked_expression_type(value)?,
+            },
         };
         let mut captured = false;
         for (pattern, guarded) in arms {
@@ -55989,6 +56038,40 @@ match any {
         replace_payload_word(&mut forged, words, tested.raw(), contract.raw());
         let decoder = driver_decoder(&forged, step);
         assert_eq!(decoder.checked_pattern_bound_type(pattern as u32, slot, Some(&Type::Any)).unwrap(), None);
+    }
+
+    #[test]
+    fn module_pattern_subject_cannot_prove_its_own_slot() {
+        let program = fixture(
+            "module-pattern-subject-cycle.xsh",
+            r#"type M = module { export pure v() -> Int }
+let raw = module.load(p"m.xsh")?
+match raw.require(M) {
+  Ok(m) => match m {
+    n => print f"{n.v()}"
+  }
+  Err(e) => print f"err {e.message}"
+}
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let (pattern, source, bound) = (0..program.store.driver_steps.len())
+            .find_map(|step| {
+                let decoder = driver_decoder(&program, step);
+                step_matches(&program, step).into_iter().find_map(|instruction| {
+                    let schema::StmtView::Match { value, mut arms, .. } = decoder.statement_view(instruction).ok()? else { return None };
+                    let Ok(schema::ExprView::Param(source)) = decoder.expression_view(value.raw() as usize) else { return None };
+                    let (pattern, _, _) = arms.next()?.ok()?;
+                    let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) else { return None };
+                    Some((pattern.raw() as usize, source, slot))
+                })
+            })
+            .expect("the inner match binds its module subject");
+        let mut forged = program.clone();
+        let words = program.store.pattern_data[pattern].range().bounds(program.store.extra.len()).unwrap();
+        replace_payload_word(&mut forged, words, bound as u32, source as u32);
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("temporary module pattern subjects form a cycle"), "{}", error.message);
     }
 
     #[test]

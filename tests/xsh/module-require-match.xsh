@@ -106,3 +106,19 @@ match any {
   let output = test.expect(ctx, value_only, status: 0)?
   assert output.stdout == "other\n", output.stdout
 }
+
+test test_match_rebinds_a_required_module { |ctx|
+  let root = test.temp_dir(ctx, name: "module-require-rebind")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(PLUGIN)
+  let source = CONTRACT + """let raw = module.load(Path(args[0]))?
+match raw.require(M) {
+  Ok(m) => match m {
+    n => print f"rebind {n.v()}"
+  }
+  Err(e) => print f"err {e.message}"
+}
+"""
+  let output = test.expect(ctx, source, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "rebind 1\n", output.stdout
+}
