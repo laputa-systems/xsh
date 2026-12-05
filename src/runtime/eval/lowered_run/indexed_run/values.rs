@@ -614,7 +614,6 @@ enum TypedScalarWork {
     ApplyBoolNot,
     CoverageBoolOperand(Span),
     ApplyBoolBranch { op: FullTag, right: u32 },
-    ApplyBoolIntCompare { op: BinaryOp },
     ApplyIntByteAt {
         slot: usize,
         default: Option<u32>,
@@ -634,12 +633,98 @@ fn eval_indexed_typed_scalar(
     integer: bool,
     coverage: Option<&crate::runtime::eval::CoverageCounts>,
 ) -> Result<TypedScalarValue, RuntimeError> {
+    if integer {
+        return eval_typed_int_tree(execution, instruction, slots, call_span, coverage, TYPED_INT_TREE_DEPTH)
+            .map(TypedScalarValue::Int);
+    }
+    eval_typed_scalar_work(execution, TypedScalarWork::Bool(instruction), slots, call_span, coverage)
+}
+
+const TYPED_INT_TREE_DEPTH: u8 = 48;
+
+fn eval_typed_int_tree(
+    execution: &FullExecution<'_>,
+    instruction: u32,
+    slots: &mut [LoweredValue],
+    call_span: Span,
+    coverage: Option<&crate::runtime::eval::CoverageCounts>,
+    depth: u8,
+) -> Result<i64, RuntimeError> {
+    if depth == 0 {
+        return match eval_typed_scalar_work(execution, TypedScalarWork::Int(instruction), slots, call_span, coverage)? {
+            TypedScalarValue::Int(value) => Ok(value),
+            TypedScalarValue::Bool(_) => Err(typed_scalar_stack_error("integer result", call_span)),
+        };
+    }
+    let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
+    match IntView::decode(execution, tag, payload).map_err(|error| indexed_error(error, call_span))? {
+        IntView::Int(value) => Ok(value),
+        IntView::Slot(slot) => typed_int_slot(slots, slot, call_span),
+        IntView::Binary { op, left, right, span } => {
+            let left = eval_typed_int_tree(execution, left.raw(), slots, call_span, coverage, depth - 1)?;
+            let right = eval_typed_int_tree(execution, right.raw(), slots, call_span, coverage, depth - 1)?;
+            checked_int_binary(op, left, right, span)
+        }
+        IntView::StrByteLenSlot { slot, span } => lowered_str_byte_len_value(&slots[slot], span),
+        IntView::StrCountLinesSlot { slot, span } => lowered_str_count_lines_value(&slots[slot], span),
+        IntView::FieldSlot { slot, field, span } => typed_int_field(slots, slot, field, span),
+        IntView::StrByteAtSlot { slot, index, default, span } => {
+            let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
+            match (lowered_str_byte_at_value(&slots[slot], index, -1, span)?, default) {
+                (-1, Some(default)) => eval_typed_int_tree(execution, default.raw(), slots, call_span, coverage, depth - 1),
+                (value, _) => Ok(value),
+            }
+        }
+        IntView::ListIndexSlot { slot, index, span } => {
+            let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
+            typed_int_list_index(slots, slot, index, span)
+        }
+    }
+}
+
+fn typed_int_slot(slots: &[LoweredValue], slot: usize, call_span: Span) -> Result<i64, RuntimeError> {
+    let LoweredValue::Int(value) = slots[slot] else {
+        return Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(call_span));
+    };
+    Ok(value)
+}
+
+fn typed_int_field(slots: &[LoweredValue], slot: usize, field: &str, span: Span) -> Result<i64, RuntimeError> {
+    match lowered_record_field_value(&slots[slot], field) {
+        Some(LoweredValue::Int(value)) => Ok(value),
+        Some(_) => Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(span)),
+        None => Err(RuntimeError::new("missing-field", field).with_span(span)),
+    }
+}
+
+fn typed_int_list_index(slots: &[LoweredValue], slot: usize, index: i64, span: Span) -> Result<i64, RuntimeError> {
+    let items = match &slots[slot] {
+        LoweredValue::List(items) => items.as_slice(),
+        LoweredValue::SharedList(items) => items.as_slice(),
+        other => {
+            return Err(RuntimeError::new(
+                "type-error",
+                format!("cannot index {} with Int", other.type_name()),
+            )
+            .with_span(span));
+        }
+    };
+    match items.get(index as usize) {
+        Some(LoweredValue::Int(value)) => Ok(*value),
+        Some(_) => Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(span)),
+        None => Err(RuntimeError::new("index-out-of-range", "list index").with_span(span)),
+    }
+}
+
+fn eval_typed_scalar_work(
+    execution: &FullExecution<'_>,
+    root: TypedScalarWork,
+    slots: &mut [LoweredValue],
+    call_span: Span,
+    coverage: Option<&crate::runtime::eval::CoverageCounts>,
+) -> Result<TypedScalarValue, RuntimeError> {
     let mut work = SmallVec::<[TypedScalarWork; 4]>::new();
-    work.push(if integer {
-        TypedScalarWork::Int(instruction)
-    } else {
-        TypedScalarWork::Bool(instruction)
-    });
+    work.push(root);
     let mut values = SmallVec::<[TypedScalarValue; 4]>::new();
     while let Some(task) = work.pop() {
         match task {
@@ -649,16 +734,7 @@ fn eval_indexed_typed_scalar(
                     .map_err(|error| indexed_error(error, call_span))?;
                 match view {
                     IntView::Int(value) => values.push(TypedScalarValue::Int(value)),
-                    IntView::Slot(slot) => {
-                        let LoweredValue::Int(value) = slots[slot] else {
-                            return Err(RuntimeError::new(
-                                "type-error",
-                                "lowered expression expected Int",
-                            )
-                            .with_span(call_span));
-                        };
-                        values.push(TypedScalarValue::Int(value));
-                    }
+                    IntView::Slot(slot) => values.push(TypedScalarValue::Int(typed_int_slot(slots, slot, call_span)?)),
                     IntView::Binary { op, left, right, span } => {
                         work.push(TypedScalarWork::ApplyIntBinary { op, span });
                         work.push(TypedScalarWork::Int(right.raw()));
@@ -675,20 +751,7 @@ fn eval_indexed_typed_scalar(
                         )?));
                     }
                     IntView::FieldSlot { slot, field, span } => {
-                        let value = match lowered_record_field_value(&slots[slot], field) {
-                            Some(LoweredValue::Int(value)) => value,
-                            Some(_) => {
-                                return Err(RuntimeError::new(
-                                    "type-error",
-                                    "lowered expression expected Int",
-                                )
-                                .with_span(span));
-                            }
-                            None => {
-                                return Err(RuntimeError::new("missing-field", field).with_span(span));
-                            }
-                        };
-                        values.push(TypedScalarValue::Int(value));
+                        values.push(TypedScalarValue::Int(typed_int_field(slots, slot, field, span)?));
                     }
                     IntView::StrByteAtSlot {
                         slot,
@@ -772,9 +835,18 @@ fn eval_indexed_typed_scalar(
                         work.push(TypedScalarWork::Bool(left.raw()));
                     }
                     BoolView::IntCompare { op, left, right } => {
-                        work.push(TypedScalarWork::ApplyBoolIntCompare { op });
-                        work.push(TypedScalarWork::Int(right.raw()));
-                        work.push(TypedScalarWork::Int(left.raw()));
+                        let left = eval_typed_int_tree(execution, left.raw(), slots, call_span, coverage, TYPED_INT_TREE_DEPTH)?;
+                        let right = eval_typed_int_tree(execution, right.raw(), slots, call_span, coverage, TYPED_INT_TREE_DEPTH)?;
+                        let result = match op {
+                            BinaryOp::Eq => left == right,
+                            BinaryOp::Ne => left != right,
+                            BinaryOp::Lt => left < right,
+                            BinaryOp::Le => left <= right,
+                            BinaryOp::Gt => left > right,
+                            BinaryOp::Ge => left >= right,
+                            _ => unreachable!("verified typed comparison"),
+                        };
+                        values.push(TypedScalarValue::Bool(result));
                     }
                     BoolView::StrPredicateSlot {
                         slot,
@@ -869,24 +941,6 @@ fn eval_indexed_typed_scalar(
                     work.push(TypedScalarWork::Bool(right));
                 }
             }
-            TypedScalarWork::ApplyBoolIntCompare { op } => {
-                let Some(TypedScalarValue::Int(right)) = values.pop() else {
-                    return Err(typed_scalar_stack_error("integer right comparison operand", call_span));
-                };
-                let Some(TypedScalarValue::Int(left)) = values.pop() else {
-                    return Err(typed_scalar_stack_error("integer left comparison operand", call_span));
-                };
-                let result = match op {
-                    BinaryOp::Eq => left == right,
-                    BinaryOp::Ne => left != right,
-                    BinaryOp::Lt => left < right,
-                    BinaryOp::Le => left <= right,
-                    BinaryOp::Gt => left > right,
-                    BinaryOp::Ge => left >= right,
-                    _ => unreachable!("verified typed comparison"),
-                };
-                values.push(TypedScalarValue::Bool(result));
-            }
             TypedScalarWork::ApplyIntByteAt {
                 slot,
                 default,
@@ -910,32 +964,7 @@ fn eval_indexed_typed_scalar(
                 let Some(TypedScalarValue::Int(index)) = values.pop() else {
                     return Err(typed_scalar_stack_error("list index", call_span));
                 };
-                let items = match &slots[slot] {
-                    LoweredValue::List(items) => items.as_slice(),
-                    LoweredValue::SharedList(items) => items.as_slice(),
-                    other => {
-                        return Err(RuntimeError::new(
-                            "type-error",
-                            format!("cannot index {} with Int", other.type_name()),
-                        )
-                        .with_span(span));
-                    }
-                };
-                match items.get(index as usize) {
-                    Some(LoweredValue::Int(value)) => values.push(TypedScalarValue::Int(*value)),
-                    Some(_) => {
-                        return Err(RuntimeError::new(
-                            "type-error",
-                            "lowered expression expected Int",
-                        )
-                        .with_span(span));
-                    }
-                    None => {
-                        return Err(
-                            RuntimeError::new("index-out-of-range", "list index").with_span(span)
-                        );
-                    }
-                }
+                values.push(TypedScalarValue::Int(typed_int_list_index(slots, slot, index, span)?));
             }
         }
     }
