@@ -1963,6 +1963,7 @@ pub struct Checker {
     provisional_function_calls: BTreeMap<Span, (EffectDeclarationId, FunctionDeclarationId)>,
     call_instantiations: BTreeMap<super::schemes::InstantiationSite<Span>, super::value_materialization::CheckedInstantiation>,
     prepared_function_call_contracts: BTreeMap<Span, FunctionCallContract>,
+    reused_call_instances: FxHashMap<usize, Arc<call::ReusedCallInstance>>,
     argument_projection_types: FxHashMap<crate::syntax::arena::ExprId, Type>,
     argument_projection_sources:
         FxHashMap<crate::syntax::arena::ExprId, crate::syntax::arena::ExprId>,
@@ -2398,6 +2399,7 @@ impl Checker {
             provisional_function_calls: BTreeMap::new(),
             call_instantiations: BTreeMap::new(),
             prepared_function_call_contracts: BTreeMap::new(),
+            reused_call_instances: FxHashMap::default(),
             scopes: vec![CheckerScope::default()],
             declaration_inference: DeclarationInference::default(),
             recursive_function_components: Vec::new(),

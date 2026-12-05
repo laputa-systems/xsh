@@ -12,6 +12,53 @@ use crate::syntax::arena::{
 };
 use std::sync::Arc;
 
+pub(super) struct ReusedCallInstance {
+    callable: Arc<crate::sema::schemes::CallableScheme>,
+    instantiated: crate::sema::constraints::InstantiatedScheme,
+    params: Vec<super::FunctionParamSig>,
+}
+
+enum CallInstance {
+    Fresh(crate::sema::constraints::InstantiatedScheme, Vec<super::FunctionParamSig>),
+    Reused(Arc<ReusedCallInstance>),
+}
+
+impl CallInstance {
+    fn instantiated(&self) -> &crate::sema::constraints::InstantiatedScheme {
+        match self {
+            Self::Fresh(instantiated, _) => instantiated,
+            Self::Reused(reused) => &reused.instantiated,
+        }
+    }
+
+    fn into_parts(self) -> (Vec<super::FunctionParamSig>, Type) {
+        match self {
+            Self::Fresh(instantiated, params) => (params, instantiated.return_type),
+            Self::Reused(reused) => (reused.params.clone(), reused.instantiated.return_type.clone()),
+        }
+    }
+}
+
+fn call_instance_is_reusable(callable: &crate::sema::schemes::CallableScheme) -> bool {
+    let requirements = callable.requirements();
+    !callable.is_quantified()
+        && requirements.map_key_parameters.is_empty()
+        && requirements.conversion_parameters.is_empty()
+        && requirements.iteration_parameters.is_empty()
+        && requirements.effect_predicates.is_empty()
+        && requirements.applications.is_empty()
+        && requirements.operations.is_empty()
+        && requirements.methods.is_empty()
+        && requirements.wrappers.is_empty()
+        && requirements.guard_calls.is_empty()
+}
+
+fn schema_contains_inference(schema: &crate::sema::constants::SchemaExpectation) -> bool {
+    let mut found = false;
+    schema.clone().map_arguments(&mut |ty: &mut Type| found |= ty.contains_inference());
+    found
+}
+
 enum FunctionSelectionRole {
     Invocation,
     ValueReference,
@@ -1542,29 +1589,11 @@ impl Checker {
             )
         } else {
             let callable = signature.generalized()?;
-            let instantiated = self
-                .type_constraints
-                .instantiate_callable(callable, signature.solver_level(), span, self.constraint_scope())
-                .expect("a checked pending callable scheme instantiates");
+            let instance = self.instantiate_call(callable, signature.solver_level(), span, "a checked pending callable scheme instantiates");
             let instantiation = callable.is_quantified()
-                .then(|| (Arc::clone(callable), instantiated.clone()));
-            let params = callable
-                .params()
-                .iter()
-                .zip(instantiated.params.iter().cloned())
-                .map(|(parameter, ty)| super::FunctionParamSig {
-                    name: parameter.name,
-                    ty,
-                    schema_expectation: parameter.schema_expectation.as_ref().map(|schema| self.type_constraints.instantiate_schema(schema, &instantiated, span).expect("a checked schema retains its callable instance")),
-                    defaulted: parameter.defaulted,
-                    rest: parameter.rest,
-                })
-                .collect();
-            (
-                params,
-                instantiated.return_type.clone(),
-                instantiation,
-            )
+                .then(|| (Arc::clone(callable), instance.instantiated().clone()));
+            let (params, return_ty) = instance.into_parts();
+            (params, return_ty, instantiation)
         };
         let effects = self.instantiate_invocation_effects(signature.kind(), signature.effect_declaration(),
             || self.invocation_declaration_effects(signature.effect_declaration()), instantiation.as_ref().map(|(_, instance)| instance))
@@ -1577,6 +1606,52 @@ impl Checker {
             definition_target: signature.definition_target(),
             instantiation,
         })
+    }
+
+    fn instantiate_call(
+        &mut self,
+        callable: &Arc<crate::sema::schemes::CallableScheme>,
+        level: u32,
+        span: Span,
+        instantiates: &'static str,
+    ) -> CallInstance {
+        let reusable = call_instance_is_reusable(callable);
+        let key = Arc::as_ptr(callable) as usize;
+        if reusable
+            && let Some(reused) = self.reused_call_instances.get(&key).filter(|reused| Arc::ptr_eq(&reused.callable, callable))
+        {
+            let reused = Arc::clone(reused);
+            self.type_constraints.note_scheme_instantiation();
+            return CallInstance::Reused(reused);
+        }
+        let instantiated = self
+            .type_constraints
+            .instantiate_callable(callable, level, span, self.constraint_scope())
+            .expect(instantiates);
+        let params = callable
+            .params()
+            .iter()
+            .zip(instantiated.params.iter().cloned())
+            .map(|(parameter, ty)| super::FunctionParamSig {
+                name: parameter.name,
+                ty,
+                schema_expectation: parameter.schema_expectation.as_ref().map(|schema| self.type_constraints.instantiate_schema(schema, &instantiated, span).expect("a checked schema retains its callable instance")),
+                defaulted: parameter.defaulted,
+                rest: parameter.rest,
+            })
+            .collect::<Vec<_>>();
+        if reusable
+            && !instantiated.return_type.contains_inference()
+            && params.iter().all(|parameter| !parameter.ty.contains_inference()
+                && parameter.schema_expectation.as_ref().is_none_or(|schema| !schema_contains_inference(schema)))
+        {
+            self.reused_call_instances.insert(key, Arc::new(ReusedCallInstance {
+                callable: Arc::clone(callable),
+                instantiated: instantiated.clone(),
+                params: params.clone(),
+            }));
+        }
+        CallInstance::Fresh(instantiated, params)
     }
 
     pub(super) fn function_call_contract(
@@ -1608,30 +1683,16 @@ impl Checker {
         span: Span,
     ) -> super::FunctionCallContract {
         let callable = Arc::clone(scheme.callable());
-        let instantiated = self
-            .type_constraints
-            .instantiate_callable(&callable, 1, span, self.constraint_scope())
-            .expect("a checked function scheme instantiates");
+        let instance = self.instantiate_call(&callable, 1, span, "a checked function scheme instantiates");
         let call_instantiation = callable.is_quantified()
-            .then(|| (callable, instantiated.clone()));
+            .then(|| (callable, instance.instantiated().clone()));
         let effects = self.instantiate_invocation_effects(scheme.kind(), effect_declaration,
-            || super::DeclarationEffects::Checked(scheme.effects().clone()), Some(&instantiated))
+            || super::DeclarationEffects::Checked(scheme.effects().clone()), Some(instance.instantiated()))
             .expect("a checked function scheme retains its invocation effect scope");
-        let params = scheme
-            .params()
-            .iter()
-            .zip(instantiated.params.iter().cloned())
-            .map(|(parameter, ty)| super::FunctionParamSig {
-                name: parameter.name,
-                ty,
-                schema_expectation: parameter.schema_expectation.as_ref().map(|schema| self.type_constraints.instantiate_schema(schema, &instantiated, span).expect("a checked schema retains its callable instance")),
-                defaulted: parameter.defaulted,
-                rest: parameter.rest,
-            })
-            .collect();
+        let (params, return_ty) = instance.into_parts();
         super::FunctionCallContract {
             params,
-            return_ty: instantiated.return_type,
+            return_ty,
             effects,
             effect_declaration,
             definition_target,
@@ -3636,5 +3697,58 @@ mod process_argv_inference_tests {
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = crate::sema::check::Checker::check_arena_with_options(&parsed.arena, source, crate::sema::check::CheckOptions::for_execution());
         assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error), "{:?}", checked.diagnostics);
+    }
+}
+
+#[cfg(test)]
+mod reused_call_instance_tests {
+    use crate::sema::check::{CheckOptions, Checker};
+    use crate::sema::types::Type;
+    use crate::source::{SourceId, Span};
+    use crate::syntax::parser::Parser;
+
+    #[test]
+    fn repeated_calls_keep_each_site_type_and_diagnostic() {
+        let source = "type Opts = {width: Int, label: Str}\n\
+            pure measure(opts: Opts, extra: Int) -> Int { opts.width + extra }\n\
+            pure label(opts: Opts) { opts.label }\n\
+            pure pick(value) { value }\n\
+            let options: Opts = {width: 3, label: \"a\"}\n\
+            let first = measure(options, 1)\n\
+            let second = measure(options, \"x\")\n\
+            let third = measure({width: 1, label: \"b\"}, 4)\n\
+            let fourth = measure(options, \"y\")\n\
+            let named = label(options)\n\
+            let again = label({width: 2, label: \"c\"})\n\
+            let whole = pick(1)\n\
+            let text = pick(\"s\")\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let output = parsed.arena.symbol_owner().with_current(|| {
+            Checker::check_arena_with_options(&parsed.arena, source, CheckOptions::default())
+        });
+        let span_of = |text: &str| {
+            let start = source.find(text).unwrap();
+            Span::new(SourceId::new(0), start, start + text.len())
+        };
+        for (call, ty) in [
+            ("measure(options, 1)", Type::Int),
+            ("measure({width: 1, label: \"b\"}, 4)", Type::Int),
+            ("label(options)", Type::Str),
+            ("label({width: 2, label: \"c\"})", Type::Str),
+            ("pick(1)", Type::Int),
+            ("pick(\"s\")", Type::Str),
+        ] {
+            assert_eq!(output.expr_types.get(&span_of(call)), Some(&ty), "{call}");
+        }
+        let errors = output.diagnostics.iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors[0].message, errors[1].message);
+        assert_eq!(errors[0].code, errors[1].code);
+        for (error, argument) in errors.iter().zip(["\"x\"", "\"y\""]) {
+            assert!(error.labels.iter().any(|label| label.span == span_of(argument)), "{error:?}");
+        }
     }
 }
