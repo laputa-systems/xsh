@@ -3102,10 +3102,12 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
   if check_enabled {
     if input_lines.len() > 1 {
+      var previous_order = sort_record_order(input_lines[0], opts, plan)
       for index in range(1, input_lines.len()) {
         let previous = input_lines[index - 1]
         let current = input_lines[index]
-        let unordered = sort_record_order(previous, opts, plan) > sort_record_order(current, opts, plan)
+        let current_order = sort_record_order(current, opts, plan)
+        let unordered = previous_order > current_order
         let duplicate = opts.unique and same_sort_record_key(previous, current, opts, plan)
 
         if unordered or duplicate {
@@ -3120,6 +3122,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
           }
           exit 1
         }
+        previous_order = current_order
       }
     }
     return
