@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 256
+Next: 257
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-256 · P2 · Breaking out of a `run.stream` loop intermittently hangs on Linux arm64
+
+- **Area:** Runtime, process streams, cancellation
+- **Where:** `impl Drop for ProcessStream` in `src/runtime/process.rs`, which runs when a `for` loop over `run.stream` leaves early
+- **Problem:** A `for` loop over `run.stream` that `break`s on its first row sometimes never exits on Linux arm64. The reproduction at the end of this entry exits in about 0.2 s when it works. In 40-run batches with each run under `timeout 20`, the release `xsh` (`--release`, features `xsh/net xsh/ssh xsh/tools`) hung at both revisions in the pinned test image (`--platform linux/arm64`) on a macOS host at load 65 to 77. `40151e2be` hung 16, 0, 0, 0 and 0 times out of 40 (16/200), and `4c98de932` hung 0, 6, 0 and 0 times (6/160). Hangs came in bursts, so the rate depends on host load. The same `40151e2be` build hung 0 times out of 40 on Linux x86-64 (Alpine, 8 CPUs, load about 25) and 0 out of 40 on macOS arm64. Separately, on macOS, `40151e2be` hung about 4 times in 14 under load, while its parent hung 0 times in 30. A loop that stopped at the first run still alive after 15 s and dumped `/proc` state ran 300 times on arm64 without a hang, so no stack, wait channel or fd state has been captured, and the cause is unproven. usr sync and buildlib's XSH library do not use `run.stream`, but any script that stops reading a producer early can hang. Reproduction: save `proc main() [process, error] -> Result[Unit, Error] { for row in run.stream --text sh -c "while :; do echo row; sleep 0.01; done" { break } }` as `repro.xsh` and run `i=0; hang=0; while [ $i -lt 40 ]; do i=$((i+1)); timeout 20 xsh repro.xsh >/dev/null 2>&1; [ $? -eq 124 ] && hang=$((hang+1)); done; echo "hang=$hang/40"`.
+- **Recommendation:** Capture a hung run before changing code: on the arm64 host, loop the reproduction under load and, when a run passes 15 s, record every thread's `/proc/<pid>/task/*/{wchan,syscall,stack}`, the child's state and both processes' open fds (on macOS, `sample <pid>`). Then make the early drop of a process stream bounded: close the read end, signal the producer and reap it without any wait that depends on the producer making progress, and add a native test that loops the early `break` against a producer that never stops.
+- **Fix with:** root-cause, lifecycle-concurrency
+- **Effort:** M
 
 ### XSH-255 · P2 · The signal storm's fixed 10 s exit bound fails ordinary runs on a busy host
 
