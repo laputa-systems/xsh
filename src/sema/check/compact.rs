@@ -195,24 +195,6 @@ impl BindingReadSites {
     }
 }
 
-fn row_sources(
-    len: usize,
-    overrides: &[crate::syntax::arena::ArenaSpanSource],
-    primary: Option<crate::source::SourceId>,
-) -> impl Iterator<Item = (usize, Option<crate::source::SourceId>)> + '_ {
-    let mut next = 0;
-    (0..len).map(move |index| {
-        let row = u32::try_from(index).expect("arena rows fit their u32 indexes");
-        while overrides.get(next).is_some_and(|source| source.span < row) {
-            next += 1;
-        }
-        match overrides.get(next) {
-            Some(source) if source.span == row => (index, Some(source.source_id)),
-            _ => (index, primary),
-        }
-    })
-}
-
 fn span_key_sources<V>(map: &BTreeMap<Span, V>, sources: &mut FxHashSet<crate::source::SourceId>) {
     let mut next = map.keys().next().copied();
     while let Some(span) = next {
@@ -299,12 +281,14 @@ impl CompactBodyFacts {
                 .find_map(|output| output.expr_types.get(span))
                 .or_else(|| checked.expr_types.get(span))
         };
-        let mut expressions = Vec::new();
-        for (index, source) in row_sources(arena.expr_tags.len(), &arena.expr_span_source_overrides, arena.span_source_id) {
-            if !source.is_some_and(|source| expression_sources.contains(&source)) {
-                continue;
-            }
-            let id = ExprId::from_index(index);
+        let rows = arena.source_rows();
+        let mut candidates = expression_sources
+            .iter()
+            .flat_map(|&source| rows.expr_ids(source))
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        let mut expressions = Vec::with_capacity(candidates.len());
+        for id in candidates {
             let span = arena.expr_span(id);
             expressions.push((span, id));
             if arena.expr_tag(id) != ArenaExprTag::Record { continue; }
@@ -371,8 +355,11 @@ impl CompactBodyFacts {
         let collects: FxHashMap<Span, ExprId> = if checked.collect_yields.is_empty() {
             FxHashMap::default()
         } else {
-            (0..arena.expr_tags.len())
-                .map(ExprId::from_index)
+            let mut sources = FxHashSet::default();
+            sources.extend(checked.collect_yields.values().map(|span| span.source_id));
+            sources
+                .into_iter()
+                .flat_map(|source| rows.expr_ids(source))
                 .filter(|id| matches!(arena.expr_kind(*id), ArenaExprKind::Collect { .. }))
                 .map(|id| (arena.expr_span(id), id))
                 .collect()
@@ -381,11 +368,7 @@ impl CompactBodyFacts {
         span_key_sources(&checked.statement_positions, &mut statement_sources);
         span_set_sources(&checked.optional_binding_spans, &mut statement_sources);
         span_key_sources(&checked.collect_yields, &mut statement_sources);
-        for (index, source) in row_sources(arena.stmt_tags.len(), &arena.stmt_span_source_overrides, arena.span_source_id) {
-            if !source.is_some_and(|source| statement_sources.contains(&source)) {
-                continue;
-            }
-            let id = StmtId::from_index(index);
+        for id in statement_sources.iter().flat_map(|&source| rows.stmt_ids(source)) {
             let statement = arena.stmt(id);
             if let Some(position) = checked.statement_positions.get(&statement.span) {
                 facts.statement_positions.insert(id, *position);
@@ -405,8 +388,9 @@ impl CompactBodyFacts {
             }
         }
         if !checked.handler_input_types.is_empty() {
-            for index in 0..arena.blocks.len() {
-                let id = BlockId::from_index(index);
+            let mut sources = FxHashSet::default();
+            span_key_sources(&checked.handler_input_types, &mut sources);
+            for id in sources.into_iter().flat_map(|source| rows.block_ids(source)) {
                 if let Some(ty) = checked
                     .handler_input_types
                     .get(&arena.span(arena.block(id).span))
@@ -669,6 +653,45 @@ mod tests {
         assert_eq!(actual.expr_types[&other], Type::Bool);
         assert_eq!(actual.selected_function_references, expected.selected_function_references);
         assert_eq!(actual.selected_function_references[&selected_span], (target, Some(Type::UInt)));
+    }
+
+    #[test]
+    fn source_scoped_row_selection_matches_whole_arena_scan() {
+        let entry = "let values = collect { yield 1\n yield 2 }\n";
+        let other = "let others = collect { yield 3 }\nlet pair = {values}\n";
+        let mut builder = ArenaProgramBuilder::with_token_capacity(256);
+        let parsed = Parser::parse_source_into_arena_builder(SourceId::new(0), entry, &mut builder);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let unrelated = Parser::parse_source_into_arena_builder(SourceId::new(1), other, &mut builder);
+        assert!(unrelated.diagnostics.is_empty(), "{:?}", unrelated.diagnostics);
+        let program = builder.finish_with_statements(parsed.statements);
+        let checked = Checker::check_arena_with_options(&program, entry,
+            CheckOptions { embedded_bodies: true, ..CheckOptions::default() });
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(checked.collect_yields.len(), 2);
+        let arena = &program.arena;
+        let facts = CompactBodyFacts::collect(&program, &checked, &[]);
+        let collects = (0..arena.expr_tags.len())
+            .map(ExprId::from_index)
+            .filter(|id| matches!(arena.expr_kind(*id), ArenaExprKind::Collect { .. }))
+            .map(|id| (arena.expr_span(id), id))
+            .collect::<FxHashMap<_, _>>();
+        let expected = (0..arena.stmt_tags.len())
+            .map(StmtId::from_index)
+            .filter_map(|id| {
+                let span = arena.stmt_span(id);
+                let collect = checked.collect_yields.get(&span)?;
+                Some((id, *collects.get(collect)?))
+            })
+            .collect::<FxHashMap<_, _>>();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(facts.collect_yields, expected);
+        let expected_positions = (0..arena.stmt_tags.len())
+            .map(StmtId::from_index)
+            .filter_map(|id| Some((id, *checked.statement_positions.get(&arena.stmt_span(id))?)))
+            .collect::<FxHashMap<_, _>>();
+        assert!(!expected_positions.is_empty());
+        assert_eq!(facts.statement_positions, expected_positions);
     }
 
     #[test]

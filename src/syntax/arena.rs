@@ -248,6 +248,49 @@ mod layout_tests {
     }
 
     #[test]
+    fn shorthand_record_rows_follow_the_source_of_each_field_across_appends() {
+        use super::{ArenaExprKind, ArenaProgramBuilder, ArenaRecordFieldKind};
+        use crate::syntax::parser::Parser;
+
+        let mut builder = ArenaProgramBuilder::with_token_capacity(256);
+        let first = Parser::parse_source_into_arena_builder(
+            SourceId::new(4), "let a = 1\nlet r = {a, b: 2}\n", &mut builder);
+        assert!(first.diagnostics.is_empty());
+        let prefix = builder.finish_with_statements(super::ArenaRange::default());
+        let prefix_rows = prefix.arena.source_rows();
+        let mut builder = ArenaProgramBuilder::resume(prefix);
+        for (source_id, text) in [(2, "let c = 2\nlet s = {c, c}\nlet t = {c: 1}\n"), (4, "let u = {a}\n")] {
+            let parsed = Parser::parse_source_into_arena_builder(SourceId::new(source_id), text, &mut builder);
+            assert!(parsed.diagnostics.is_empty());
+        }
+        let program = builder.finish_with_statements(super::ArenaRange::default());
+        let arena = &program.arena;
+        let rows = arena.source_rows();
+        let mut all = Vec::new();
+        for source_id in [2, 4, 7].map(SourceId::new) {
+            let expected = (0..arena.expr_tags.len())
+                .map(ExprId::from_index)
+                .filter(|&id| match arena.expr_kind(id) {
+                    ArenaExprKind::Record(fields) => arena.record_fields(fields).iter().any(|field| {
+                        matches!(field.kind, ArenaRecordFieldKind::Shorthand { span, .. }
+                            if arena.span(span).source_id == source_id)
+                    }),
+                    _ => false,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows.shorthand_record_ids(source_id).collect::<Vec<_>>(), expected);
+            all.extend(expected);
+        }
+        assert_eq!(all.len(), 3);
+        let mut listed = rows.all_shorthand_record_ids().collect::<Vec<_>>();
+        listed.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(listed, all);
+        assert_eq!(prefix_rows.shorthand_record_ids(SourceId::new(4)).count(), 1);
+        assert_eq!(rows.shorthand_record_ids(SourceId::new(4)).count(), 2);
+    }
+
+    #[test]
     fn source_text_lookup_requires_the_matching_source_identity() {
         let source_id = SourceId::new(1);
         let text = ArenaText::Source(ArenaTextSource {
@@ -4655,6 +4698,7 @@ pub struct SourceRows {
     stmts: SourceRowBuckets,
     blocks: SourceRowBuckets,
     record_fields: SourceRowBuckets,
+    shorthand_records: SourceRowBuckets,
     record_exprs: Vec<u32>,
 }
 
@@ -4662,25 +4706,29 @@ type SourceRowBuckets = FxHashMap<SourceId, Arc<Vec<u32>>>;
 
 impl SourceRows {
     fn build(arena: &AstArena, prefix: Option<&Self>) -> Self {
-        fn extend(
-            rows: &mut SourceRowBuckets,
-            range: std::ops::Range<usize>,
-            mut source_of: impl FnMut(usize) -> Option<SourceId>,
-        ) {
+        fn append(rows: &mut SourceRowBuckets, appended: FxHashMap<SourceId, Vec<u32>>) {
             use std::collections::hash_map::Entry;
 
-            let mut appended = FxHashMap::<SourceId, Vec<u32>>::default();
-            for index in range {
-                if let Some(source_id) = source_of(index) {
-                    appended.entry(source_id).or_default().push(raw_index(index));
-                }
-            }
             for (source_id, indices) in appended {
                 match rows.entry(source_id) {
                     Entry::Occupied(mut entry) => Arc::make_mut(entry.get_mut()).extend(indices),
                     Entry::Vacant(entry) => { entry.insert(Arc::new(indices)); }
                 }
             }
+        }
+
+        fn extend(
+            rows: &mut SourceRowBuckets,
+            range: std::ops::Range<usize>,
+            mut source_of: impl FnMut(usize) -> Option<SourceId>,
+        ) {
+            let mut appended = FxHashMap::<SourceId, Vec<u32>>::default();
+            for index in range {
+                if let Some(source_id) = source_of(index) {
+                    appended.entry(source_id).or_default().push(raw_index(index));
+                }
+            }
+            append(rows, appended);
         }
 
         let mut rows = prefix.cloned().unwrap_or_default();
@@ -4702,17 +4750,45 @@ impl SourceRows {
                 _ => None,
             }
         });
+        let first_record = rows.record_exprs.len();
         rows.record_exprs.extend(
             arena.expr_tags.iter().enumerate().skip(exprs)
                 .filter(|(_, tag)| **tag == ArenaExprTag::Record)
                 .map(|(index, _)| raw_index(index)),
         );
+        let mut shorthand = FxHashMap::<SourceId, Vec<u32>>::default();
+        for &raw in &rows.record_exprs[first_record..] {
+            let ArenaExprKind::Record(fields) = arena.expr_kind(ExprId::from_index(raw as usize)) else {
+                continue;
+            };
+            for field in arena.record_fields(fields) {
+                if let ArenaRecordFieldKind::Shorthand { span, .. } = &field.kind {
+                    let ids = shorthand.entry(arena.span(*span).source_id).or_default();
+                    if ids.last() != Some(&raw) {
+                        ids.push(raw);
+                    }
+                }
+            }
+        }
+        append(&mut rows.shorthand_records, shorthand);
         rows
     }
 
     /// Every record expression of every source, in table order.
     pub fn record_expr_ids(&self) -> impl Iterator<Item = ExprId> + '_ {
         self.record_exprs.iter().map(|&raw| ExprId::from_index(raw as usize))
+    }
+
+    /// Record expressions with a shorthand field written in `source_id`, in table order.
+    pub fn shorthand_record_ids(&self, source_id: SourceId) -> impl Iterator<Item = ExprId> + '_ {
+        Self::ids(&self.shorthand_records, source_id).map(|raw| ExprId::from_index(raw as usize))
+    }
+
+    /// Every source's shorthand records, in no particular order across sources.
+    pub fn all_shorthand_record_ids(&self) -> impl Iterator<Item = ExprId> + '_ {
+        self.shorthand_records
+            .values()
+            .flat_map(|ids| ids.iter().map(|&raw| ExprId::from_index(raw as usize)))
     }
 
     pub fn expr_ids(&self, source_id: SourceId) -> impl Iterator<Item = ExprId> + '_ {

@@ -39,39 +39,22 @@ impl ReturnDeclaration {
     fn kind(&self) -> Option<CallableKind> { self.function.map(|(_, kind)| kind) }
 }
 
-#[derive(Default)]
 pub(super) struct RecordShorthandIndex {
-    by_source: rustc_hash::FxHashMap<crate::source::SourceId, Vec<ExprId>>,
+    rows: std::sync::Arc<crate::syntax::arena::SourceRows>,
 }
 
 impl RecordShorthandIndex {
     pub(super) fn build(program: &ArenaProgram) -> Self {
-        let mut by_source = rustc_hash::FxHashMap::<crate::source::SourceId, Vec<ExprId>>::default();
-        for id in program.arena.source_rows().record_expr_ids() {
-            let ArenaExprKind::Record(fields) = program.arena.expr_kind(id) else {
-                continue;
-            };
-            for field in program.arena.record_fields(fields) {
-                if let ArenaRecordFieldKind::Shorthand { span, .. } = &field.kind {
-                    let ids = by_source.entry(program.arena.span(*span).source_id).or_default();
-                    if ids.last() != Some(&id) {
-                        ids.push(id);
-                    }
-                }
-            }
-        }
-        Self { by_source }
+        Self { rows: program.arena.source_rows() }
     }
 
     fn records_in(&self, view: &CheckBundleView<'_>) -> Vec<ExprId> {
         if view.all_sources {
-            return self.by_source.values().flatten().copied().collect();
+            return self.rows.all_shorthand_record_ids().collect();
         }
         view.source_ids
             .iter()
-            .filter_map(|source| self.by_source.get(source))
-            .flatten()
-            .copied()
+            .flat_map(|&source| self.rows.shorthand_record_ids(source))
             .collect()
     }
 }
