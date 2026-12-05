@@ -28,6 +28,11 @@ pub(in crate::runtime::eval) const MAX_STEPS: usize = 31;
 const MAX_PARAMETERS: usize = 16;
 const MAX_LOCALS: usize = 32;
 const MAX_INLINE_DEPTH: usize = 4;
+const SMALL_LOCALS: usize = 8;
+const CALLER_EXPR_STEPS: usize = 16;
+const CALLER_EXPR_LOCALS: usize = CALLER_EXPR_STEPS.div_ceil(2);
+const _: () = assert!(MAX_PARAMETERS <= MAX_LOCALS && MAX_LOCALS <= u8::MAX as usize);
+const _: () = assert!(CALLER_EXPR_STEPS <= MAX_STEPS);
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::runtime::eval) struct ScalarCallSite {
@@ -109,18 +114,24 @@ impl<'a> BodyView<'a> {
     }
 
     #[inline(always)]
-    fn forward<O: ScalarCallObserver, T>(
+    fn forward_int_args<O: ScalarCallObserver>(
         self,
         observer: &mut O,
         target: ScalarCallTarget,
         plan: &ScalarBodyPlan,
-        evaluate: impl FnOnce(&mut O) -> Result<Option<T>, RuntimeError>,
-    ) -> Result<Option<T>, RuntimeError> {
+        arg_ops: &[Box<[IntBoolOp]>],
+        locals: &mut [i64],
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        let mut args = [0; MAX_PARAMETERS];
+        let args = &mut args[..arg_ops.len()];
+        for (arg, ops) in args.iter_mut().zip(arg_ops) {
+            *arg = eval_observed_ops(ops, locals, self.sites, observer)?;
+        }
         let Some(call_span) = self.forward_call.filter(|_| O::OBSERVING) else {
-            return evaluate(observer);
+            return plan.evaluate_int_args_observed(args, observer);
         };
         observer.enter(ScalarCallSite { function: target.function, definition_span: plan.definition_span, call_span });
-        let value = evaluate(observer)?;
+        let value = plan.evaluate_int_args_observed(args, observer)?;
         observer.exit();
         Ok(value)
     }
@@ -141,6 +152,8 @@ pub(in crate::runtime::eval) struct FastCallableSite {
 }
 
 impl FastCallableSite {
+    const MAX_ARGS: usize = 8;
+
     fn prepare(execution: &FullExecution<'_>, instruction: u32) -> Option<Self> {
         if execution.program().has_invocation(instruction) || execution.program().has_application_call(instruction) {
             return None;
@@ -151,7 +164,7 @@ impl FastCallableSite {
             ExprView::TypedCall { callee, kind, args, span, .. } => (callee.raw(), Some(kind), args, span),
             _ => return None,
         };
-        if typed_kind.is_some_and(|kind| kind != CallableKind::Pure) || args.len() > 8 {
+        if typed_kind.is_some_and(|kind| kind != CallableKind::Pure) || args.len() > Self::MAX_ARGS {
             return None;
         }
         let (ctag, cpayload) = execution.instruction_id(callee_expr).ok()?;
@@ -197,7 +210,7 @@ impl FastCallableSite {
         &self,
         program: &'a FullProgram,
         slots: &[LoweredValue],
-        out_args: &mut [i64; 8],
+        out_args: &mut [i64; Self::MAX_ARGS],
     ) -> Option<(&'a ScalarBodyPlan, usize)> {
         let Some(LoweredValue::Callable(callable)) = slots.get(self.callee_slot) else {
             return None;
@@ -503,8 +516,8 @@ impl ScalarBodyPlan {
             return Ok(None);
         };
         let count = *local_count as usize;
-        let result = if count <= 8 {
-            let mut locals = [0i64; 8];
+        let result = if count <= SMALL_LOCALS {
+            let mut locals = [0i64; SMALL_LOCALS];
             locals[..args.len()].copy_from_slice(args);
             eval_observed_ops(ops, &mut locals[..count], view.sites, observer)?
         } else {
@@ -587,14 +600,7 @@ impl ScalarBodyPlan {
                 if !prefix_ops.is_empty() {
                     let _ = eval_observed_ops(prefix_ops, local_slice, view.sites, observer)?;
                 }
-                let mut target_args = SmallVec::<[LoweredValue; 4]>::with_capacity(arg_ops.len());
-                for op_seq in arg_ops.iter() {
-                    let value = eval_observed_ops(op_seq, local_slice, view.sites, observer)?;
-                    target_args.push(LoweredValue::Int(value));
-                }
-                view.forward(observer, target, target_plan, |observer| {
-                    target_plan.evaluate_from_values_observed(program, &target_args, observer)
-                })
+                view.forward_int_args(observer, target, target_plan, arg_ops, local_slice)
             }
         }
     }
@@ -813,7 +819,7 @@ fn eval_observed_ops<O: ScalarCallObserver>(
     sites: &[ScalarCallSite],
     observer: &mut O,
 ) -> Result<i64, RuntimeError> {
-    let mut stack = [0i64; 32];
+    let mut stack = [0i64; MAX_STEPS + 1];
     let mut sp = 0usize;
     let mut pc = 0usize;
     let len = ops.len();
@@ -1722,8 +1728,9 @@ fn compile_caller_int_expr(
     }
     let mut ops = Vec::new();
     let mut slots = Vec::new();
-    let mut remaining = 16usize;
+    let mut remaining = CALLER_EXPR_STEPS;
     compile_caller_int_ops(execution, instruction, &mut ops, &mut slots, &mut remaining)?;
+    debug_assert!(slots.len() <= CALLER_EXPR_LOCALS);
     Some(ScalarArgSource::IntExpr {
         ops: ops.into_boxed_slice(),
         slots: slots.into_boxed_slice(),
@@ -2009,8 +2016,8 @@ impl ScalarCall {
                     _ => return Ok(None),
                 },
                 ScalarArgSource::IntExpr { ops: eops, slots: eslots } => {
-                    let mut elocals = [0i64; 8];
-                    if eslots.len() > 8 {
+                    let mut elocals = [0i64; CALLER_EXPR_LOCALS];
+                    if eslots.len() > elocals.len() {
                         return Ok(None);
                     }
                     for (i, &slot) in eslots.iter().enumerate() {
@@ -2059,8 +2066,8 @@ impl ScalarCall {
         match view.kind {
             ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
                 let count = *local_count as usize;
-                if count <= 8 {
-                    let mut locals = [0i64; 8];
+                if count <= SMALL_LOCALS {
+                    let mut locals = [0i64; SMALL_LOCALS];
                     Self::eval_int_bool_direct_with_locals(
                         &self.arg_sources, ops, *return_bool, slots, &mut locals[..count], view.sites, observer,
                     )
@@ -2072,9 +2079,9 @@ impl ScalarCall {
                 }
             }
             ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, local_count, .. }
-                if prefix_ops.is_empty() && *local_count <= 8 && self.arg_sources.len() <= 8 =>
+                if prefix_ops.is_empty() && *local_count as usize <= SMALL_LOCALS && self.arg_sources.len() <= SMALL_LOCALS =>
             {
-                let mut locals = [0i64; 8];
+                let mut locals = [0i64; SMALL_LOCALS];
                 let locals = &mut locals[..*local_count as usize];
                 let mut forward_target = None;
                 for binding in self.arg_sources.iter() {
@@ -2103,13 +2110,7 @@ impl ScalarCall {
                 }
                 let Some(target) = forward_target else { return Ok(None); };
                 let Some(target_plan) = program.scalar_function_plan(target.index()) else { return Ok(None); };
-                let mut int_args = [0i64; 8];
-                for (i, op_seq) in arg_ops.iter().enumerate() {
-                    int_args[i] = eval_observed_ops(op_seq, locals, view.sites, observer)?;
-                }
-                view.forward(observer, target, target_plan, |observer| {
-                    target_plan.evaluate_int_args_observed(&int_args[..arg_ops.len()], observer)
-                })
+                view.forward_int_args(observer, target, target_plan, arg_ops, locals)
             }
             _ => {
                 let Some(input) = self.prepare_input(program, slots)? else {
@@ -2153,7 +2154,7 @@ impl ScalarCall {
                     }
                 }
                 ScalarArgSource::IntExpr { ops, slots: expr_slots } => {
-                    let mut expr_locals = [0i64; 16];
+                    let mut expr_locals = [0i64; CALLER_EXPR_LOCALS];
                     for (i, &slot) in expr_slots.iter().enumerate() {
                         let Some(LoweredValue::Int(value)) = slots.get(slot) else { return Ok(None); };
                         expr_locals[i] = *value;
@@ -2253,14 +2254,7 @@ impl ScalarCall {
                 if !prefix_ops.is_empty() {
                     let _ = eval_observed_ops(prefix_ops, local_slice, view.sites, observer)?;
                 }
-                let mut target_args = SmallVec::<[LoweredValue; 4]>::with_capacity(arg_ops.len());
-                for op_seq in arg_ops.iter() {
-                    let value = eval_observed_ops(op_seq, local_slice, view.sites, observer)?;
-                    target_args.push(LoweredValue::Int(value));
-                }
-                view.forward(observer, target, target_plan, |observer| {
-                    target_plan.evaluate_from_values_observed(program, &target_args, observer)
-                })
+                view.forward_int_args(observer, target, target_plan, arg_ops, local_slice)
             }
         }
     }
@@ -2538,6 +2532,37 @@ pure other(value: Int) -> Int { multi(value) + generic(value) }
 pure forward(value) { generic(value) }
 pure nonint(value: Str) -> Str { generic(value) }
 "#;
+
+    #[test]
+    fn forwarded_scalar_arguments_at_capacity_use_both_evaluators() {
+        run_with_large_stack(|| {
+            for count in [MAX_PARAMETERS, MAX_PARAMETERS + 1] {
+                let params = (0..count).map(|i| format!("p{i}: Int")).collect::<Vec<_>>().join(", ");
+                let args = (0..count).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+                let last = count - 1;
+                let source = format!(
+                    "type F = pure({params}) -> Int\n\
+                     pure target({params}) -> Int {{ p{last} }}\n\
+                     pure apply(f: F) -> Int {{ f({args}) }}\n\
+                     pure caller() -> Int {{ apply(target) }}\n"
+                );
+                let program = checked_program("forward-capacity.xsh", &source);
+                let _symbols = program.symbol_owner().enter();
+                let caller = program.function_view_at(function_index(&program, "caller")).unwrap();
+                let execution = caller.execution().unwrap();
+                let plan = execution.instruction_range.clone().find_map(|id| execution.scalar_call(id as u32));
+                if count > MAX_PARAMETERS {
+                    assert!(plan.is_none());
+                    continue;
+                }
+                let plan = plan.unwrap();
+                let input = plan.prepare_input(&program, &[]).unwrap().unwrap();
+                for value in [plan.evaluate_input(&program, input), plan.evaluate_direct(&program, &[])] {
+                    assert!(matches!(value.unwrap(), Some(LoweredValue::Int(n)) if n == last as i64));
+                }
+            }
+        });
+    }
 
     #[test]
     fn scalar_call_admits_ordinary_implicit_and_explicit_returns() {

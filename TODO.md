@@ -27,14 +27,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Use the one condition conversion on every route. Audit the other inline condition sites (`while`, `when`, `and`/`or`, ternary forms) for the same split.
 - **Effort:** S
 
-### XSH-260 · P1 · A forwarded scalar call with nine or more arguments panics the interpreter
-
-- **Area:** Runtime, evaluator, correctness
-- **Where:** the direct forwarded-call evaluator in `src/runtime/eval/indexed/full/scalar_calls.rs` (about line 2096): target arguments are written into `[i64; 8]` while the compiler admits 16
-- **Problem:** A valid program that passes a nine-parameter `pure` function as a callable and calls it from another `pure` function panics with "index out of bounds: the len is 8 but the index is 8". Forced frames print the right value. Reproduced 2026-12-05 on `bcd270924`; reproducer `.work/evidence/scalar-route/nine-arguments-panic.xsh`.
-- **Recommendation:** One capacity constant shared by the compiler's admission and both evaluators' buffers, with a test at the limit and one past it.
-- **Effort:** S
-
 ### XSH-258 · P3 · A generalized module export fails `require` against a concrete callable contract
 
 - **Area:** Checker, modules, callables

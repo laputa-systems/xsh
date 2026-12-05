@@ -106,3 +106,17 @@ test generated_scalar_argument_grid { |ctx|
     }
   }
 }
+
+test forwarded_argument_capacity { |ctx|
+  let root = test.temp_dir(ctx)?
+  for count in [1, 8, 9, 16, 17] {
+    let params = [f"p{i}: Int" for i in range(count)].join(", ")
+    let args_text = [f"{i}" for i in range(count)].join(", ")
+    let last = count - 1
+    let source = f"type F = pure({params}) -> Int\n" +
+      f"pure target({params}) -> Int {{ p{last} }}\n" +
+      f"pure forward(f: F) -> Int {{ f({args_text}) }}\n" +
+      f"assert forward(target) == {last}\nprint (forward(target))\n"
+    compare_routes(ctx.xsh_bin, fp"{root}/forward-{count}.xsh", source)
+  }
+}
