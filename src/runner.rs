@@ -6,7 +6,8 @@ use crate::loader::{
     EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::runtime::eval::{CliLowering, Evaluator};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry};
+use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection, source_digests};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -441,7 +442,7 @@ fn render_checked_diagnostics(
         byte_argument_main(&checked_program.parsed.arena, &check.parameter_types)
     });
     let evaluator = match evaluator_with_script_arguments(
-        &args, byte_arguments, checked_program.sources.clone(), script_command_name(script),
+        &args, byte_arguments, Arc::new(checked_program.sources.clone()), script_command_name(script),
     ) {
         Ok(evaluator) => evaluator,
         Err(output) => return output,
@@ -470,7 +471,7 @@ fn render_checked_diagnostics(
 fn evaluator_with_script_arguments(
     arguments: &[OsString],
     byte_arguments: bool,
-    sources: SourceMap,
+    sources: Arc<SourceMap>,
     command_name: String,
 ) -> Result<Evaluator, ScriptOutput> {
     if byte_arguments {
@@ -484,7 +485,7 @@ fn evaluator_with_script_arguments(
             stderr: text_bytes(format!("xsh: argument {} is not valid UTF-8\n", index + 2)),
         })
     }).collect::<Result<Vec<_>, _>>()?;
-    Ok(Evaluator::new_with_sources_and_command(words, sources, command_name))
+    Ok(Evaluator::new_with_shared_sources_and_command(words, sources, command_name))
 }
 
 fn try_run_program(options: &RunOptions) -> Result<RunAttempt, std::io::Error> {
@@ -677,12 +678,12 @@ fn prepare_entry_source(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
         || load_entry_for_run(&options.script, entry_source, module_roots.clone(), requested),
     );
-    let (sources, parsed) = match scope {
-        EntryScope::Complete | EntryScope::Cli(CliEntryProjection::Command(_)) => (sources, parsed),
+    let (sources, parsed, scope) = match scope {
+        EntryScope::Complete | EntryScope::Cli(CliEntryProjection::Command(_)) => (sources, parsed, scope),
         EntryScope::Cli(CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface) => {
             let mut selected = None;
             if let Ok(prepared) = prepare_parsed_entry(
-                options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering,
+                options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering, scope,
             ) {
                 if prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
                     parsed_entry();
@@ -695,20 +696,19 @@ fn prepare_entry_source(
             let requested = selected.map_or(EntryScope::Complete, |statement| {
                 EntryScope::Cli(CliEntryProjection::Command(statement))
             });
-            let (sources, parsed, _) = observe_phase_time(
+            observe_phase_time(
                 phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
                 || load_entry_for_run(&options.script, EntrySource {
                     sources, source_id, diagnostics: Vec::new(),
                 }, module_roots.clone(), requested),
-            );
-            (sources, parsed)
+            )
         }
     };
     if !parsed.diagnostics.is_empty() {
         return Err(diagnostic_attempt(sources, source_id, module_roots));
     }
     parsed_entry();
-    prepare_parsed_entry(options, sources, source_id, parsed, module_roots, phase_times, cli_lowering)
+    prepare_parsed_entry(options, sources, source_id, parsed, module_roots, phase_times, cli_lowering, scope)
 }
 
 fn prepare_parsed_entry(
@@ -719,6 +719,7 @@ fn prepare_parsed_entry(
     module_roots: Vec<PathBuf>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
+    scope: EntryScope,
 ) -> Result<PreparedRun, RunAttempt> {
     let crate::syntax::parser::ArenaParseOutput {
         arena,
@@ -727,6 +728,20 @@ fn prepare_parsed_entry(
     } = parsed;
     drop(cst);
     let arena = Arc::new(arena);
+    let coverage_trace_dir = options
+        .coverage_trace_dir
+        .clone()
+        .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
+    let sources = Arc::new(sources);
+    let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
+        .then(PreparedCache::from_env)
+        .flatten();
+    let cache_entry = cache.as_ref().map(|cache| cache.entry(source_digests(&sources), &arena, scope));
+    if let Some(entry) = &cache_entry
+        && let Some(prepared) = prepared_from_cache(options, &sources, &arena, entry, &module_roots, source_id)
+    {
+        return Ok(prepared);
+    }
 
     let check = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.check_solve_fact_build_exclusive)),
@@ -758,10 +773,6 @@ fn prepare_parsed_entry(
     .with_script_operand(&options.script)
     .with_module_roots(module_roots.clone())
     .without_harness_control_env();
-    let coverage_trace_dir = options
-        .coverage_trace_dir
-        .clone()
-        .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
     if let Some(dir) = &coverage_trace_dir {
         evaluator = evaluator.with_tracing();
         evaluator = evaluator.with_coverage();
@@ -796,6 +807,11 @@ fn prepare_parsed_entry(
         }
         Err(_) => return Err(diagnostic_attempt(evaluator.into_sources(), source_id, module_roots)),
     };
+    if let Some(entry) = &cache_entry
+        && let Some(prepared) = evaluator.prepared_image(&plan, byte_arguments)
+    {
+        entry.store(prepared);
+    }
     drop(arena);
     Ok(PreparedRun {
         evaluator,
@@ -803,6 +819,43 @@ fn prepare_parsed_entry(
         source_id,
         module_roots,
         coverage_trace_dir,
+        route_witness: None,
+    })
+}
+
+fn prepared_from_cache(
+    options: &RunOptions,
+    sources: &Arc<SourceMap>,
+    arena: &crate::syntax::arena::ArenaProgram,
+    entry: &PreparedCacheEntry<'_>,
+    module_roots: &[PathBuf],
+    source_id: crate::source::SourceId,
+) -> Option<PreparedRun> {
+    let cached_evaluator = |byte_arguments| {
+        evaluator_with_script_arguments(&options.args, byte_arguments, Arc::clone(sources), script_command_name(&options.script))
+            .ok()
+            .map(|evaluator| evaluator.with_script_operand(&options.script).with_module_roots(module_roots.to_vec()).without_harness_control_env())
+    };
+    let (image, mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
+        Some(bytes) => {
+            let image = PreparedImage::decode(&bytes, sources, entry.digests())?;
+            let evaluator = cached_evaluator(image.byte_arguments())?;
+            (image, evaluator)
+        }
+        None => {
+            let index = PreparedCliIndex::decode(&entry.read_cli_index()?)?;
+            let evaluator = cached_evaluator(index.byte_arguments())?;
+            let image = PreparedImage::decode(&entry.read_image(index.selection(&evaluator)?)?, sources, entry.digests())?;
+            (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator))?
+        }
+    };
+    let plan = arena.symbol_owner().with_current(|| evaluator.install_prepared_image(arena, image))?;
+    Some(PreparedRun {
+        evaluator,
+        plan,
+        source_id,
+        module_roots: module_roots.to_vec(),
+        coverage_trace_dir: None,
         route_witness: None,
     })
 }

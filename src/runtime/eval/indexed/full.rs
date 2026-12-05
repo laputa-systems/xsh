@@ -185,7 +185,6 @@ macro_rules! lowered_value_schema {
             $($custom_tag = $custom_ordinal,)*
         }
 
-        #[cfg(test)]
         impl FullValueTag {
             pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<wire_shape::PayloadShape> {
                 match self {
@@ -21831,7 +21830,6 @@ macro_rules! impl_vec_codec {
             const BLOCK_FLAGS: u8 = $flags;
         }
 
-        #[cfg(test)]
         impl wire_shape::PayloadWords for Vec<$ty> {
             fn shape() -> wire_shape::PayloadShape {
                 wire_shape::PayloadShape::Block($flags, Box::new(wire_shape::PayloadShape::Repeat(Box::new(
@@ -23540,7 +23538,6 @@ struct StageViewExpectations<'a> {
     statements: &'a [BuildStmtRow],
 }
 
-#[cfg(test)]
 fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
     FullDecoder {
         store,
@@ -23780,7 +23777,6 @@ where
     view.assert_matches(expected, expectations);
 }
 
-#[cfg(test)]
 macro_rules! stage_payload_shape {
     ($tag:ident; $($variant:ident $(($($tuple_ty:ty),*))? $({ $($field:ident: $field_ty:ty),* })?,)*) => {
         match $tag {
@@ -23847,7 +23843,6 @@ macro_rules! pipeline_stage_schema {
             }
         }
 
-        #[cfg(test)]
         impl FullStageTag {
             pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<wire_shape::PayloadShape> {
                 stage_payload_shape!(self; $($variants)*)
@@ -59498,7 +59493,6 @@ assert text_probe("") == {equal: false, missing: true, size: 0}
     }
 }
 
-#[cfg(test)]
 pub(in crate::runtime::eval) mod wire_shape {
     #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
     pub(in crate::runtime::eval) enum WordRole {
@@ -59529,6 +59523,8 @@ pub(in crate::runtime::eval) mod wire_shape {
 
 #[cfg(test)]
 mod formal_bridge;
+
+pub(in crate::runtime::eval) mod program_image;
 
 #[cfg(test)]
 mod noncompletion_tests;

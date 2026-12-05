@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from dev.performance import check, results
+from dev.performance import check, fresh_source, results
 
 
 CASE = 'laputa/pm.make/plan'
@@ -168,7 +168,7 @@ def command(image, laputa, metadata, xsh, xsht, scratch, platform="linux/amd64",
     for path in dict.fromkeys(paths):
         argv += ['--mount', mount(path, True)]
     argv += ['--mount', mount(scratch, False), '-w', str(laputa),
-             '-e', f'HOME={scratch}', '-e', f'TMPDIR={scratch}', '-e', f'PATH={xsh.parent}:/usr/bin:/bin',
+             '-e', f'HOME={scratch}', '-e', f'TMPDIR={scratch}', '-e', f'PATH={xsh.parent}:/usr/bin:/bin', *fresh_source.DOCKER_ARGUMENTS,
              '--entrypoint', '/bin/sh', image, '-c',
              'status_file=$1; shift; if "$@"; then status=0; else status=$?; fi; printf "%s\\n" "$status" > "$status_file"; exit "$status"',
              'laputa-plan', str(scratch / 'xsht-status'), str(xsht), 'test', '--jobs', '1',

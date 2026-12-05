@@ -560,7 +560,6 @@ impl Scan<'_> {
     }
 }
 
-#[cfg(test)]
 impl GnuConfig {
     pub(super) fn put_image(output: &mut super::image::Writer, config: &Self) {
         let Self { prog, status, permute, unsupported } = config;

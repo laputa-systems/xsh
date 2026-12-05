@@ -18,6 +18,12 @@ Core text comparisons depend on the native tool implementation as well as the
 input size. Keep the native and Python comparator results beside XSH results
 when comparing these workloads; no single comparator represents every host.
 
+The portfolio measures fresh-source preparation. Every harness under
+`dev/performance/` runs XSH with `XSH_PREPARED_CACHE=off`, from
+`dev/performance/fresh_source.py`, just as Python comparators run with
+`PYTHONDONTWRITEBYTECODE=1`. Measure prepared-program cache hits, misses, and
+edited dependencies as separate rows, never mixed into fresh-source medians.
+
 The profile portfolio compares ordinary and instrumented execution per case.
 Profile overhead varies with the workload, and contention can make individual
 pairs inconclusive. Use the same locale and product configuration for runs being

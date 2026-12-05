@@ -1,35 +1,257 @@
+#[cfg(test)]
 use crate::sema::types::Composite;
 use super::*;
 use crate::runtime::eval::indexed::semantic::{RawSemanticTables, TypeTag};
-use crate::runtime::eval::{CompactIndexedDriverStepPlan, CompactIndexedRunPlan, Evaluator, PreparedConstantOrigin, RuntimeErrorFamily};
+use crate::runtime::eval::PreparedConstantOrigin;
 use crate::symbol::SymbolOwner;
 use std::num::NonZeroU32;
+use crate::runtime::eval::indexed::semantic::{RawSemanticPools, SemanticPools};
+
+mod shapes;
+
+#[cfg(test)]
+pub(super) use shapes::codec_width;
+
+macro_rules! raw_full_rows {
+    ($($field:ident: $ty:ty),* $(,)?) => {
+        #[derive(Clone, Debug)]
+        pub(super) struct RawFullRows {
+            $(pub(super) $field: $ty,)*
+            pub(super) semantic: RawSemanticPools,
+        }
+
+        impl RawFullRows {
+            pub(super) fn capture(program: &FullProgram) -> Self {
+                Self {
+                    $($field: program.store.$field.clone(),)*
+                    semantic: program.store.semantic.export_raw(&program.symbols),
+                }
+            }
+
+            pub(super) fn into_store(self) -> (FullStore, crate::symbol::SymbolOwner) {
+                let Self { $($field,)* semantic } = self;
+                let (semantic, symbols) = SemanticPools::from_raw(semantic);
+                let store = FullStore {
+                    $($field,)*
+                    semantic,
+                    in_place: std::sync::OnceLock::new(),
+                    scalar_calls: std::sync::OnceLock::new(),
+                    fast_pattern_ifs: std::sync::OnceLock::new(),
+                };
+                (store, symbols)
+            }
+
+            pub(super) fn put_image(&self, output: &mut ImageWriter) -> ImageResult<Vec<(&'static str, usize)>> {
+                let mut sizes = Vec::new();
+                $(
+                    let start = output.position();
+                    ImageCodec::put(&self.$field, output)?;
+                    sizes.push((stringify!($field), output.position() - start));
+                )*
+                let start = output.position();
+                put_semantic(&self.semantic, output)?;
+                sizes.push(("semantic", output.position() - start));
+                Ok(sizes)
+            }
+
+            pub(super) fn take_image(
+                input: &mut ImageReader<'_>,
+                symbols: crate::symbol::SymbolOwner,
+            ) -> ImageResult<Self> {
+                Ok(Self {
+                    $($field: ImageCodec::take(input)?,)*
+                    semantic: take_semantic(input, symbols)?,
+                })
+            }
+        }
+    };
+}
+
+raw_full_rows! {
+    source_id: SourceId,
+    tags: Vec<FullTag>,
+    resource_transfers: Vec<bool>,
+    checked_call_target_required: Vec<bool>,
+    data: Vec<IrData>,
+    extra: Vec<u32>,
+    patterns: Vec<FullPatternTag>,
+    pattern_data: Vec<IrData>,
+    stages: Vec<FullStageTag>,
+    stage_data: Vec<IrData>,
+    values: Vec<FullValueTag>,
+    value_data: Vec<IrData>,
+    blocks: Vec<FullBlock>,
+    driver_steps: Vec<FullDriverStep>,
+    driver_slots: Vec<FullDriverSlot>,
+    driver_writers: Vec<FullDriverWriter>,
+    driver_sync: Vec<FullDriverSync>,
+    driver_regions: Vec<FullDriverRegion>,
+    driver_programs: Vec<FullDriverProgram>,
+    binding_identities: Vec<FullBindingIdentity>,
+    driver_root: u32,
+    functions: Vec<FullFunction>,
+    slot_type_facts: Vec<u32>,
+    checked_expr_types: Vec<FullCheckedExprType>,
+    checked_call_targets: Vec<FullCheckedCallTarget>,
+    checked_pattern_variants: BTreeMap<CheckedPatternVariantKey, FullPatternVariantSchema>,
+    declared_pattern_variants: BTreeMap<CheckedPatternVariantKey, FullPatternVariantSchema>,
+    function_instruction_starts: Vec<u32>,
+    function_metadata: Vec<FullFunctionMetadata>,
+    function_return_schemas: Vec<Option<schemes::FullSchemeSchemaExpectationId>>,
+    function_parameter_schemas: Vec<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>,
+    schemes: Vec<schemes::FullScheme>,
+    scheme_types: Vec<FullSchemeTypeNode>,
+    scheme_callable_monotypes: Vec<schemes::FullSchemeCallableMonotype>,
+    scheme_callable_values: Vec<scheme_values::FullSchemeCallableValue>,
+    scheme_callable_targets: Vec<scheme_values::FullSchemeCallableTarget>,
+    scheme_callable_binders: Vec<u32>,
+    scheme_callable_calls: Vec<scheme_values::FullSchemeCallableCall>,
+    value_materializations: Vec<value_materialization::FullValueMaterialization>,
+    materialization_nodes: Vec<value_materialization::FullMaterializationNode>,
+    materialization_edges: Vec<value_materialization::FullMaterializationEdge>,
+    materialization_leaves: Vec<value_materialization::FullMaterializationLeaf>,
+    scheme_callable_parameters: Vec<schemes::FullSchemeCallableParameter>,
+    scheme_fields: Vec<schemes::FullSchemeField>,
+    scheme_children: Vec<SchemeTypeId>,
+    scheme_type_parameters: Vec<schemes::FullSchemeTypeParameter>,
+    scheme_row_parameters: Vec<schemes::FullSchemeRowParameter>,
+    scheme_row_lacks: Vec<u32>,
+    scheme_params: Vec<schemes::FullSchemeParam>,
+    scheme_validations: Vec<schemes::FullSchemeValidation>,
+    scheme_effects: Vec<Effect>,
+    scheme_effect_parameters: Vec<schemes::FullEffectParameter>,
+    scheme_effect_terms: Vec<schemes::FullEffectTerm>,
+    scheme_effect_predicates: Vec<schemes::FullEffectPredicate>,
+    scheme_applications: Vec<schemes::FullSchemeApplication>,
+    scheme_operations: Vec<schemes::FullSealedOperation>,
+    scheme_methods: Vec<schemes::FullSchemeMethod>,
+    call_guard_bindings: Vec<guard_schemes::FullGuardBinding>,
+    scheme_guard_reads: Vec<guard_schemes::FullGuardRead>,
+    scheme_guards: Vec<guard_schemes::FullGuardScope>,
+    scheme_guard_calls: Vec<guard_schemes::FullGuardCall>,
+    scheme_method_slots: Vec<u32>,
+    scheme_method_arguments: Vec<SchemeTypeId>,
+    call_operation_bindings: Vec<schemes::FullOperationBinding>,
+    call_method_bindings: Vec<schemes::FullMethodBinding>,
+    call_wrapper_bindings: Vec<schemes::FullWrapperBinding>,
+    wrapper_contributions: Vec<schemes::FullWrapperContribution>,
+    wrapper_captures: Vec<schemes::FullWrapperCapture>,
+    wrapper_completions: Vec<schemes::FullWrapperCompletion>,
+    wrapper_handlers: Vec<schemes::FullWrapperHandler>,
+    wrapper_fields: Vec<schemes::FullWrapperField>,
+    wrapper_key_validations: Vec<schemes::FullWrapperKeyValidation>,
+    scheme_wrappers: Vec<schemes::FullWrapper>,
+    scheme_application_arguments: Vec<schemes::FullApplicationArgument>,
+    scheme_proc_returns: Vec<schemes::FullProcReturnEnvelope>,
+    call_application_bindings: Vec<schemes::FullApplicationBinding>,
+    call_application_slots: Vec<u32>,
+    scheme_application_calls: Vec<schemes::FullSchemeApplicationCall>,
+    scheme_application_returns: Vec<schemes::FullSchemeApplicationReturn>,
+    call_effect_arguments: Vec<schemes::FullEffectArgument>,
+    scheme_schema_expectations: Vec<schemes::FullSchemeSchemaExpectation>,
+    requirement_schema_roots: Vec<(u32, schemes::FullSchemeSchemaExpectationId)>,
+    schema_identities: BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>,
+    scheme_schema_instances: Vec<schemes::FullSchemeSchemaInstance>,
+    scheme_schema_definitions: Vec<schemes::FullSchemeSchemaDefinition>,
+    scheme_schema_arguments: Vec<SchemeTypeId>,
+    scheme_schema_children: Vec<schemes::FullSchemeSchemaChild>,
+    call_instantiations: Vec<schemes::FullCallInstantiation>,
+    call_type_arguments: Vec<schemes::FullTypeArgument>,
+    call_row_arguments: Vec<schemes::FullRowArgument>,
+    call_row_fields: Vec<schemes::FullRowEvidenceField>,
+    scheme_body_facts: Vec<schemes::FullSchemeBodyFact>,
+    params: Vec<FullParam>,
+    param_cold: Vec<FullParamCold>,
+    captures: Vec<FullCapture>,
+    validations: Vec<FullValidation>,
+    strings: Vec<IrRange>,
+    string_bytes: Vec<u8>,
+    bytes: Vec<IrRange>,
+    byte_data: Vec<u8>,
+    prepared_regexes: Vec<RegexValue>,
+    prepared_constants: Vec<PreparedConstantValue<TypeId>>,
+    wire_enums: Vec<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    prepared_schemas: Vec<Arc<crate::runtime::eval::require::PreparedSchema>>,
+    prepared_module_call_plans: Vec<Arc<crate::runtime::eval::ModuleCallPlan>>,
+    registered_calls: BTreeMap<u32, Arc<crate::sema::schemes::RegisteredCallPlan>>,
+    locations: Vec<IrLocation>,
+    location_sources: Vec<SourceId>,
+    runtime_ops: Vec<RuntimeOp>,
+    assign_ops: Vec<AssignOp>,
+    binary_ops: Vec<BinaryOp>,
+    run_kinds: Vec<RunKind>,
+    redirection_kinds: Vec<RedirectionKind>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RawFullProgram {
+    pub(super) rows: RawFullRows,
+    pub(super) sources: Arc<SourceMap>,
+    pub(super) binding_namespace: u64,
+    pub(super) dynamic_module: bool,
+    pub(super) function_definition_spans: Vec<Span>,
+    pub(super) statement_spans: Arc<[Option<Span>]>,
+}
+
+impl RawFullProgram {
+    #[cfg(test)]
+    pub(super) fn capture(program: &FullProgram) -> Self {
+        Self {
+            rows: RawFullRows::capture(program),
+            sources: Arc::clone(&program.sources),
+            binding_namespace: program.binding_namespace,
+            dynamic_module: program.dynamic_identities.is_some(),
+            function_definition_spans: program.function_definition_spans.clone(),
+            statement_spans: Arc::clone(&program.statement_spans),
+        }
+    }
+
+    pub(super) fn into_program(self) -> FullProgram {
+        let (store, symbols) = self.rows.into_store();
+        let headers = (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
+        let statement_match_indexes = statement_matches::StatementMatchIndexes::from_tags(&store.tags);
+        FullProgram {
+            store,
+            statement_match_indexes,
+            statement_spans: self.statement_spans,
+            sources: self.sources,
+            symbols,
+            binding_namespace: self.binding_namespace,
+            dynamic_identities,
+            external_scopes: ExternalScopes::default(),
+            function_definition_spans: self.function_definition_spans,
+            headers,
+            identities: std::sync::OnceLock::new(),
+        }
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) enum ImageError {
+pub(in crate::runtime::eval) enum ImageError {
     Malformed(String),
     Unsupported(String),
 }
 
-pub(super) type ImageResult<T> = Result<T, ImageError>;
+pub(in crate::runtime::eval) type ImageResult<T> = Result<T, ImageError>;
 
-fn malformed<T>(message: impl Into<String>) -> ImageResult<T> {
+pub(super) fn malformed<T>(message: impl Into<String>) -> ImageResult<T> {
     Err(ImageError::Malformed(message.into()))
 }
 
-fn unsupported<T>(message: impl Into<String>) -> ImageResult<T> {
+pub(super) fn unsupported<T>(message: impl Into<String>) -> ImageResult<T> {
     Err(ImageError::Unsupported(message.into()))
 }
 
 #[derive(Default)]
-enum SymbolCanon {
+pub(super) enum SymbolCanon {
     #[default]
     Raw,
     Collect(BTreeSet<Name>),
     Canonical(FxHashMap<u32, u32>),
 }
 
-fn first_dynamic_symbol() -> u32 {
+pub(super) fn first_dynamic_symbol() -> u32 {
     static FIRST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *FIRST.get_or_init(|| (0..u32::MAX).find(|raw| !Name::from_symbol(Symbol::from_raw(*raw)).is_preloaded())
         .expect("the symbol space has dynamic identities"))
@@ -37,7 +259,7 @@ fn first_dynamic_symbol() -> u32 {
 
 #[derive(Default)]
 pub(super) struct ImageWriter {
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
     type_ids: BTreeMap<u64, u64>,
     effect_ids: BTreeMap<u64, u64>,
     owners: BTreeMap<u64, u64>,
@@ -104,11 +326,16 @@ pub(super) struct ImageReader<'a> {
     effect_ids: BTreeMap<u64, crate::sema::constraints::EffectVariableId>,
     owners: BTreeMap<u64, crate::sema::scheme_callable::SchemeCallableOwner>,
     symbols: Option<Vec<Name>>,
+    sources: Option<&'a SourceMap>,
 }
 
 impl<'a> ImageReader<'a> {
-    fn new(input: &'a [u8]) -> Self {
-        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None }
+    pub(super) fn new(input: &'a [u8]) -> Self {
+        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None }
+    }
+
+    fn with_sources(input: &'a [u8], sources: &'a SourceMap) -> Self {
+        Self { sources: Some(sources), ..Self::new(input) }
     }
 
     fn symbol(&self, word: u32) -> ImageResult<Name> {
@@ -167,7 +394,7 @@ impl<'a> ImageReader<'a> {
         value
     }
 
-    fn finish(self) -> ImageResult<()> {
+    pub(super) fn finish(self) -> ImageResult<()> {
         if self.input.is_empty() { Ok(()) } else { malformed("image has trailing bytes") }
     }
 }
@@ -486,6 +713,17 @@ impl ImageCodec for Span {
         if end < start {
             return malformed("span ends before it starts");
         }
+        if u32::try_from(start).is_err() || u32::try_from(end - start).is_err() {
+            return malformed("span exceeds the source offset range");
+        }
+        if let Some(sources) = input.sources {
+            let Some(text) = sources.get(source).map(|file| file.text()) else {
+                return malformed("span names a source outside the loaded closure");
+            };
+            if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return malformed("span falls outside its source text");
+            }
+        }
         Ok(Span::new(source, start, end))
     }
 }
@@ -529,12 +767,14 @@ image_scheme_ids!(
     schemes::FullSchemeSchemaExpectationId => raw,
 );
 
+#[cfg(test)]
 pub(super) trait UnitVariants: Sized + 'static {
     const ALL: &'static [Self];
 }
 
 macro_rules! image_unit_enums {
     ($($ty:ty { $($variant:ident),* $(,)? })*) => {$(
+        #[cfg(test)]
         impl UnitVariants for $ty {
             const ALL: &'static [Self] = &[$(<$ty>::$variant),*];
         }
@@ -633,7 +873,7 @@ impl ImageCodec for FullPatternTag {
     }
 }
 
-fn registered_runtime_ops() -> &'static FxHashMap<u16, RuntimeOp> {
+pub(super) fn registered_runtime_ops() -> &'static FxHashMap<u16, RuntimeOp> {
     static OPS: std::sync::OnceLock<FxHashMap<u16, RuntimeOp>> = std::sync::OnceLock::new();
     OPS.get_or_init(|| {
         let spec = crate::modules::api_spec();
@@ -642,7 +882,8 @@ fn registered_runtime_ops() -> &'static FxHashMap<u16, RuntimeOp> {
         let methods = spec.method_entries().flat_map(|(_, methods)| methods.iter())
             .flat_map(|method| method.overloads.iter().map(|overload| overload.sig.op));
         let releases = xsh_registry::ManagedResource::ALL.into_iter().filter_map(|resource| resource.release_op());
-        functions.chain(methods).chain(releases).map(|op| (op as u16, op)).collect()
+        let bridges = crate::stdlib::CATALOG.iter().flat_map(|module| module.bridges.iter().map(|bridge| bridge.op));
+        functions.chain(methods).chain(releases).chain(bridges).map(|op| (op as u16, op)).collect()
     })
 }
 
@@ -1090,13 +1331,13 @@ impl ImageCodec for PreparedConstantValue<TypeId> {
     }
 }
 
-fn put_runtime_value(value: &crate::runtime::value::Value, output: &mut ImageWriter) -> ImageResult<()> {
+pub(super) fn put_runtime_value(value: &crate::runtime::value::Value, output: &mut ImageWriter) -> ImageResult<()> {
     crate::runtime::eval::lowered_ops::lowered_value_from_runtime_any(value)
         .map_or_else(|| unsupported(format!("runtime value {} has no lowered image", value.type_name())), Ok)?
         .put(output)
 }
 
-fn take_runtime_value(input: &mut ImageReader<'_>) -> ImageResult<crate::runtime::value::Value> {
+pub(super) fn take_runtime_value(input: &mut ImageReader<'_>) -> ImageResult<crate::runtime::value::Value> {
     Ok(LoweredValue::take(input)?.into_value())
 }
 
@@ -1197,7 +1438,7 @@ impl ImageCodec for crate::modules::cli::PreparedSignatureCli {
     }
 }
 
-fn registered_signatures() -> &'static [&'static crate::modules::ModuleFnSig] {
+pub(super) fn registered_signatures() -> &'static [&'static crate::modules::ModuleFnSig] {
     static SIGNATURES: std::sync::OnceLock<Vec<&'static crate::modules::ModuleFnSig>> = std::sync::OnceLock::new();
     SIGNATURES.get_or_init(|| {
         let spec = crate::modules::api_spec();
@@ -1294,13 +1535,13 @@ macro_rules! image_identity {
 image_identity!(crate::sema::constraints::TypeVariableId, type_ids);
 image_identity!(crate::sema::constraints::EffectVariableId, effect_ids);
 
-fn put_owner(owner: u64, output: &mut ImageWriter) -> ImageResult<()> {
+pub(super) fn put_owner(owner: u64, output: &mut ImageWriter) -> ImageResult<()> {
     let next = output.owners.len() as u64 + 1;
     let canonical = *output.owners.entry(owner).or_insert(next);
     canonical.put(output)
 }
 
-fn take_owner(input: &mut ImageReader<'_>) -> ImageResult<crate::sema::scheme_callable::SchemeCallableOwner> {
+pub(super) fn take_owner(input: &mut ImageReader<'_>) -> ImageResult<crate::sema::scheme_callable::SchemeCallableOwner> {
     let canonical = u64::take(input)?;
     if canonical == 0 || (!input.owners.contains_key(&canonical) && canonical != input.owners.len() as u64 + 1) {
         return malformed("scheme callable owner is not canonical");
@@ -1765,16 +2006,16 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG02";
-const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
+pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG03";
+pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
-fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
+pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
     let extra = shapes::extra_symbol_positions(rows).map_err(ImageError::Malformed)?;
     let semantic = shapes::semantic_symbol_positions(&rows.semantic.tables).map_err(ImageError::Malformed)?;
     Ok((extra, semantic))
 }
 
-fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32) -> ImageResult<u32>) -> ImageResult<()> {
+pub(super) fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32) -> ImageResult<u32>) -> ImageResult<()> {
     let (extra, semantic) = packed_symbol_positions(rows)?;
     for position in extra {
         rows.extra[position] = map(rows.extra[position])?;
@@ -1786,7 +2027,7 @@ fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32) -> ImageR
     Ok(())
 }
 
-fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) -> ImageResult<()>) -> ImageResult<Vec<Name>> {
+pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) -> ImageResult<()>) -> ImageResult<Vec<Name>> {
     let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };
     let mut packed = rows.clone();
     map_packed_symbols(&mut packed, |word| {
@@ -1798,7 +2039,7 @@ fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) 
     Ok(names.into_iter().collect())
 }
 
-fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows)> {
+pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows)> {
     let first = first_dynamic_symbol();
     let canonical = table.iter().enumerate().map(|(index, name)| {
         u32::try_from(index).ok().and_then(|index| first.checked_add(index)).map(|word| (name.symbol().raw(), word))
@@ -1812,61 +2053,66 @@ fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHa
     Ok((canonical, packed))
 }
 
-pub(super) fn canonical_document(program: &FullProgram) -> ImageResult<super::document::Document> {
-    let _symbols = program.symbols.enter();
-    let rows = RawFullRows::capture(program);
-    let table = canonical_symbol_table(&rows, |collector| rows.put_image(collector).map(drop))?;
-    let (_, packed) = canonical_packed_rows(rows, &table)?;
-    let symbols = table.iter().map(|name| name.as_str().as_str().to_owned()).collect();
-    super::document::project(&packed, program.sources.files().len(), first_dynamic_symbol(), symbols).map_err(ImageError::Unsupported)
-}
-
-pub(super) struct EncodedImage {
-    pub(super) bytes: Vec<u8>,
+pub(in crate::runtime::eval) struct EncodedImage {
+    pub(in crate::runtime::eval) bytes: Vec<u8>,
+    #[cfg(test)]
     pub(super) sizes: Vec<(&'static str, usize)>,
 }
 
-struct ImageRunState {
-    tag_variants: Vec<(Name, usize)>,
-    error_families: Vec<Name>,
-    signature_cli: Option<(crate::modules::cli::PreparedSignatureCommands, Vec<Name>)>,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) enum ImageCliPreparation {
+    Eager,
+    Selected(Option<usize>),
 }
 
-fn source_digests(sources: &SourceMap) -> Vec<(String, [u8; 32])> {
+#[derive(Clone, Debug)]
+pub(in crate::runtime::eval) struct ImageSignatureCli {
+    pub(in crate::runtime::eval) commands: crate::modules::cli::PreparedSignatureCommands,
+    pub(in crate::runtime::eval) functions: Vec<Name>,
+    pub(in crate::runtime::eval) statements: Vec<Span>,
+    pub(in crate::runtime::eval) preparation: ImageCliPreparation,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::runtime::eval) struct ImageRunState {
+    pub(in crate::runtime::eval) tag_variants: Vec<(Name, usize)>,
+    pub(in crate::runtime::eval) error_families: Vec<Name>,
+    pub(in crate::runtime::eval) signature_cli: Option<ImageSignatureCli>,
+    pub(in crate::runtime::eval) byte_arguments: bool,
+}
+
+image_enums! {
+    ImageCliPreparation { Eager = 0, Selected(selected) = 1 }
+}
+
+image_structs! {
+    ImageSignatureCli { commands, functions, statements, preparation }
+    ImageRunState { tag_variants, error_families, signature_cli, byte_arguments }
+}
+
+pub(crate) type SourceDigests = Vec<(String, [u8; 32])>;
+
+pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDigests {
     sources.files().iter().map(|file| (file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes())).collect()
 }
 
-fn encode_image(
-    program: &FullProgram,
-    evaluator: &Evaluator,
-    plan: &CompactIndexedRunPlan,
-    byte_arguments: bool,
-) -> ImageResult<EncodedImage> {
-    if byte_arguments {
-        return unsupported("byte script arguments");
-    }
+pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &ImageRunState) -> ImageResult<EncodedImage> {
     if program.dynamic_identities.is_some() {
         return unsupported("dynamic module callable identities");
     }
     let _symbols = program.symbols.enter();
     let rows = RawFullRows::capture(program);
-    let mut state = ImageRunState {
-        tag_variants: evaluator.tag_variants.iter().map(|(name, arity)| (*name, *arity)).collect(),
-        error_families: evaluator.error_families.keys().copied().collect(),
-        signature_cli: plan.signature_cli.as_ref().map(|cli| (cli.commands.clone(), cli.functions.clone())),
-    };
-    state.tag_variants.sort_unstable();
-    state.error_families.sort_unstable();
     let put_named = |output: &mut ImageWriter, rows: &RawFullRows| -> ImageResult<Vec<(&'static str, usize)>> {
         let mut sizes = Vec::new();
         let start = output.position();
         program.function_definition_spans.put(output)?;
         sizes.push(("function definition spans", output.position() - start));
+        let start = output.position();
+        program.statement_spans.put(output)?;
+        sizes.push(("statement spans", output.position() - start));
         sizes.extend(rows.put_image(output)?);
         let start = output.position();
-        state.tag_variants.put(output)?;
-        state.error_families.put(output)?;
-        state.signature_cli.put(output)?;
+        state.put(output)?;
         sizes.push(("runtime declarations", output.position() - start));
         Ok(sizes)
     };
@@ -1882,15 +2128,19 @@ fn encode_image(
     table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>().put(&mut output)?;
     sizes.push(("symbol table", output.position() - start));
     sizes.extend(put_named(&mut output, &packed)?);
-    Ok(EncodedImage { bytes: output.bytes, sizes })
+    Ok(EncodedImage {
+        bytes: output.bytes,
+        #[cfg(test)]
+        sizes,
+    })
 }
 
-fn decode_image(bytes: &[u8], sources: Arc<SourceMap>) -> ImageResult<(FullProgram, ImageRunState)> {
-    let mut input = ImageReader::new(bytes);
+pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
+    let mut input = ImageReader::with_sources(bytes, &sources);
     if &input.array::<8>()? != IMAGE_MAGIC {
         return malformed("image magic differs");
     }
-    if Vec::<(String, [u8; 32])>::take(&mut input)? != source_digests(&sources) {
+    if Vec::<(String, [u8; 32])>::take(&mut input)? != *digests {
         return malformed("image sources differ from the loaded closure");
     }
     let table = Vec::<String>::take(&mut input)?;
@@ -1905,570 +2155,69 @@ fn decode_image(bytes: &[u8], sources: Arc<SourceMap>) -> ImageResult<(FullProgr
     input.symbols = Some(names);
     let _current = symbols.enter();
     let function_definition_spans = ImageCodec::take(&mut input)?;
+    let statement_spans: Arc<[Option<Span>]> = ImageCodec::take(&mut input)?;
     let mut rows = RawFullRows::take_image(&mut input, symbols.clone())?;
-    let state = ImageRunState {
-        tag_variants: ImageCodec::take(&mut input)?,
-        error_families: ImageCodec::take(&mut input)?,
-        signature_cli: ImageCodec::take(&mut input)?,
-    };
+    let state = ImageRunState::take(&mut input)?;
     map_packed_symbols(&mut rows, |word| input.symbol(word).map(|name| name.symbol().raw()))?;
     input.finish()?;
+    if statement_spans.len() != rows.tags.len() {
+        return malformed("statement spans do not match the instruction count");
+    }
     let program = RawFullProgram {
         rows,
         sources,
         binding_namespace: FullProgram::fresh_binding_namespace(),
         dynamic_module: false,
         function_definition_spans,
+        statement_spans,
     }.into_program();
     Ok((program, state))
 }
 
-const AWK_SCRIPT: &str = "core/awk.xsh";
-const AWK_PROGRAM: &str = "BEGIN{print 1}";
-const IMAGE_PATH_ENV: &str = "XSH_PROGRAM_IMAGE";
-
-struct LoadedEntry {
-    sources: SourceMap,
-    arena: ArenaProgram,
-    source_id: SourceId,
-    module_roots: Vec<std::path::PathBuf>,
-}
-
-fn load_entry(path: &str) -> LoadedEntry {
-    let entry = crate::loader::entry_source_from_bytes(path, std::fs::read(path).unwrap());
-    assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
-    let source_id = entry.source_id;
-    let module_roots = crate::project::project_module_roots(std::path::Path::new(path)).unwrap();
-    let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(path, entry, module_roots.clone());
-    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    let crate::syntax::parser::ArenaParseOutput { arena, cst, diagnostics: _ } = parsed;
-    drop(cst);
-    LoadedEntry { sources, arena, source_id, module_roots }
-}
-
-fn script_evaluator(path: &str, args: &[&str], sources: Arc<SourceMap>, module_roots: Vec<std::path::PathBuf>) -> Evaluator {
-    let args = args.iter().map(|arg| (*arg).to_owned()).collect();
-    Evaluator::new_with_shared_sources_and_command(args, sources, crate::runner::script_command_name(path))
-        .with_script_operand(path)
-        .with_module_roots(module_roots)
-        .without_harness_control_env()
-}
-
-struct CheckedEntry {
-    evaluator: Evaluator,
-    plan: CompactIndexedRunPlan,
-    byte_arguments: bool,
-}
-
-fn prepare_checked(path: &str, args: &[&str]) -> CheckedEntry {
-    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(path);
-    let arena = Arc::new(arena);
-    let check = crate::sema::check::Checker::check_arena_with_sources_options_and_type_program(
-        &arena, &sources, source_id, crate::sema::check::CheckOptions::for_execution(), Arc::clone(&arena));
-    assert!(check.diagnostics.iter().all(|diagnostic| diagnostic.severity != crate::diagnostic::Severity::Error), "{:?}", check.diagnostics);
-    let byte_arguments = crate::sema::check::byte_argument_main(&arena, &check.parameter_types);
-    let mut evaluator = script_evaluator(path, args, Arc::new(sources), module_roots);
-    let plan = arena.symbol_owner().with_current(|| {
-        let declarations = crate::sema::check::Checker::compact_declarations(&arena, check);
-        evaluator.prepare_checked_compact_indexed_only(&arena, source_id, false, declarations)
-    }).unwrap_or_else(|diagnostic| panic!("{diagnostic:?}"));
-    drop(arena);
-    CheckedEntry { evaluator, plan, byte_arguments }
-}
-
-fn install_image_program(
-    evaluator: &mut Evaluator,
-    arena: &ArenaProgram,
-    program: FullProgram,
-    state: ImageRunState,
-) -> ImageResult<CompactIndexedRunPlan> {
-    use crate::runtime::eval as eval;
-    let scope = eval::lower::CompactRootScope::whole_program(arena);
-    if eval::compact_reveal_type_call_span(arena, &scope).is_some() {
-        return malformed("`reveal_type` is available only through `xsht check`");
-    }
-    evaluator.tag_variants.extend(state.tag_variants);
-    evaluator.error_families.extend(state.error_families.into_iter().map(|name| (name, RuntimeErrorFamily {})));
-    let root = arena.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
-    if program.driver_step_count().or_else(|error| malformed(error.message.clone()))? != root.len() {
-        return malformed("decoded driver statement count differs from the loaded source");
-    }
-    let signature_cli = state.signature_cli.map(|(commands, functions)| {
-        let argv = evaluator.lookup(Name::intern("args")).and_then(|binding| match &binding.value {
-            crate::runtime::value::Value::List(values) => values.iter().map(|value| match value {
-                crate::runtime::value::Value::Str(text) => Some(text.to_string()),
-                _ => None,
-            }).collect::<Option<Vec<_>>>(),
-            _ => None,
-        }).map_or_else(|| malformed("incoming script arguments must be a List[Str]"), Ok)?;
-        Ok(eval::SignatureCliRunPlan {
-            commands,
-            functions,
-            argv,
-            preparation: eval::CliPreparationScope::Eager,
-            selected_statement: None,
-        })
-    }).transpose()?;
-    let auto_main_required = signature_cli.is_some() || eval::compact_root_proc_main_requires_auto_call_indexed(arena, &root, &program)
-        .or_else(|diagnostic| malformed(diagnostic.message))?;
-    let entry_functions = signature_cli.as_ref().map_or_else(|| vec![Name::intern("main")], |cli| cli.functions.clone());
-    if auto_main_required && !entry_functions.iter().all(|name| program.contains_function(LoweredFunctionKey::Name(*name), CallableKind::Proc)) {
-        return malformed("an entry proc is missing from the decoded program");
-    }
-    let program = Arc::new(program);
-    evaluator.indexed_program = Some(Arc::clone(&program));
-    evaluator.prune_binding_values();
-    let compact_auto_main_args = if auto_main_required && signature_cli.is_none() {
-        evaluator.compact_auto_main_args(None).map_or_else(|| malformed("script arguments could not be converted for main"), Ok)?
-    } else {
-        Vec::new()
-    };
-    let mut statements = Vec::with_capacity(root.len());
-    for (index, statement) in root.iter().copied().enumerate() {
-        let skip_auto_main = eval::compact_should_skip_auto_main_stmt(arena, &root, index, auto_main_required);
-        let encoded = !program.driver_step_is_skip(index).or_else(|error| malformed(error.message.clone()))?;
-        if !encoded && !skip_auto_main && !eval::compact_top_level_stmt_is_skippable(arena, statement, false) {
-            return malformed("a top-level statement is missing from the decoded program");
-        }
-        statements.push(CompactIndexedDriverStepPlan { span: arena.arena.stmt(statement).span, skip_auto_main });
-    }
-    Ok(CompactIndexedRunPlan {
-        script_span: statements.first().map_or_else(eval::zero_span, |statement| statement.span),
-        statements,
-        auto_main_required,
-        compact_auto_main_args,
-        compact_auto_main_invocation: Ok(Default::default()),
-        signature_cli,
-    })
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ImageStage {
-    Load,
-    Decode,
-    Verify,
-    Install,
-}
-
-fn prepare_from_image(
-    path: &str,
-    args: &[&str],
-    image: &[u8],
-    through: ImageStage,
-) -> ImageResult<Option<(Evaluator, CompactIndexedRunPlan)>> {
-    let LoadedEntry { sources, arena, source_id: _, module_roots } = load_entry(path);
-    if through == ImageStage::Load {
-        return Ok(None);
-    }
-    let sources = Arc::new(sources);
-    let (program, state) = decode_image(image, Arc::clone(&sources))?;
-    if through == ImageStage::Decode {
-        return Ok(None);
-    }
+pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
+    let (program, state) = decode_image(bytes, sources, digests)?;
     FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
-    if through == ImageStage::Verify {
-        return Ok(None);
+    Ok((program, state))
+}
+
+const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN01";
+
+pub(in crate::runtime::eval) fn encode_run_state(state: &ImageRunState) -> ImageResult<Vec<u8>> {
+    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };
+    state.put(&mut collector)?;
+    let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
+    let first = first_dynamic_symbol();
+    let table = names.into_iter().collect::<Vec<_>>();
+    let canonical = table.iter().enumerate().map(|(index, name)| {
+        u32::try_from(index).ok().and_then(|index| first.checked_add(index)).map(|word| (name.symbol().raw(), word))
+            .map_or_else(|| unsupported("the symbol table exceeds the symbol word space"), Ok)
+    }).collect::<ImageResult<FxHashMap<u32, u32>>>()?;
+    let mut output = ImageWriter { symbols: SymbolCanon::Canonical(canonical), ..ImageWriter::default() };
+    output.bytes.extend_from_slice(RUN_STATE_MAGIC);
+    table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>().put(&mut output)?;
+    state.put(&mut output)?;
+    Ok(output.bytes)
+}
+
+pub(in crate::runtime::eval) fn decode_run_state(bytes: &[u8]) -> ImageResult<(ImageRunState, SymbolOwner)> {
+    let mut input = ImageReader::new(bytes);
+    if &input.array::<8>()? != RUN_STATE_MAGIC {
+        return malformed("run state magic differs");
     }
-    let mut evaluator = script_evaluator(path, args, sources, module_roots);
-    let plan = arena.symbol_owner().with_current(|| install_image_program(&mut evaluator, &arena, program, state))?;
-    drop(arena);
-    Ok(Some((evaluator, plan)))
-}
-
-fn installed_from_image(image: &[u8]) -> ImageResult<(Evaluator, CompactIndexedRunPlan)> {
-    Ok(prepare_from_image(AWK_SCRIPT, &[AWK_PROGRAM], image, ImageStage::Install)?.expect("installation returns the prepared run"))
-}
-
-fn encode_checked(entry: &CheckedEntry) -> EncodedImage {
-    let program = entry.evaluator.indexed_program.as_ref().unwrap();
-    FullVerifier::verify(program).unwrap();
-    encode_image(program, &entry.evaluator, &entry.plan, entry.byte_arguments).unwrap()
-}
-
-fn reencode_installed(evaluator: &Evaluator, plan: &CompactIndexedRunPlan) -> Vec<u8> {
-    encode_image(evaluator.indexed_program.as_ref().unwrap(), evaluator, plan, false).unwrap().bytes
-}
-
-fn packed_symbol_spellings(program: &FullProgram) -> Vec<(u32, String)> {
-    let _symbols = program.symbols.enter();
-    let rows = RawFullRows::capture(program);
-    let (extra, semantic) = packed_symbol_positions(&rows).unwrap();
-    let mut tables = rows.semantic.tables.clone();
-    extra.into_iter().map(|position| rows.extra[position])
-        .chain(semantic.into_iter().map(|position| *position.word(&mut tables)))
-        .map(|raw| (raw, Name::from_symbol(Symbol::from_raw(raw)).as_str().as_str().to_owned()))
-        .collect()
-}
-
-fn transfer_marks(evaluator: &Evaluator) -> usize {
-    evaluator.indexed_program.as_ref().unwrap().store.resource_transfers.iter().filter(|marked| **marked).count()
-}
-
-fn awk_options() -> crate::execution::script::RunOptions {
-    crate::execution::script::RunOptions {
-        script: AWK_SCRIPT.to_owned(),
-        args: vec![AWK_PROGRAM.into()],
-        coverage_trace_dir: None,
+    let table = Vec::<String>::take(&mut input)?;
+    if !table.is_sorted_by(|left, right| left < right) {
+        return malformed("run state symbol table is not strictly ordered by spelling");
     }
-}
-
-#[test]
-fn awk_program_image_round_trip_matches_the_checked_run() {
-    super::super::super::tests::run_with_large_stack(|| {
-        let (image, transfers) = {
-            let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
-            (encode_checked(&entry), transfer_marks(&entry.evaluator))
-        };
-        assert!(transfers > 0);
-        let (evaluator, plan) = installed_from_image(&image.bytes).unwrap();
-        assert_eq!(transfer_marks(&evaluator), transfers);
-        assert!(reencode_installed(&evaluator, &plan) == image.bytes, "the decoded program encodes differently");
-        let actual = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("decoded AWK program failed to execute"));
-        let expected = crate::runner::run_script(awk_options());
-        assert_eq!(actual.status, expected.status);
-        assert_eq!(actual.stdout, expected.stdout);
-        assert_eq!(actual.stderr, expected.stderr);
-        assert_eq!(actual.stdout, b"1\n");
-        let mut legacy = image.bytes.clone();
-        legacy[..8].copy_from_slice(b"XSHIMG01");
-        assert!(matches!(installed_from_image(&legacy), Err(ImageError::Malformed(_))));
-        let mut truncated = image.bytes.clone();
-        truncated.pop();
-        assert!(matches!(installed_from_image(&truncated), Err(ImageError::Malformed(_))));
-    });
-}
-
-#[test]
-fn module_requirement_schema_program_image_round_trip() {
-    const SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-requirement-schema.xsh";
-    super::super::super::tests::run_with_large_stack(|| {
-        let entry = prepare_checked(SCRIPT, &[]);
-        let original = entry.evaluator.indexed_program.as_ref().unwrap();
-        assert!(!original.store.requirement_schema_roots.is_empty());
-        assert!(!original.store.schema_identities.is_empty());
-        assert!(original.store.function_parameter_schemas.iter().any(|schemas| schemas.iter().any(Option::is_some)));
-        let image = encode_checked(&entry);
-        let (evaluator, plan) = prepare_from_image(SCRIPT, &[], &image.bytes, ImageStage::Install).unwrap().unwrap();
-        let decoded = evaluator.indexed_program.as_ref().unwrap();
-        assert_eq!(decoded.store.requirement_schema_roots, original.store.requirement_schema_roots);
-        assert_eq!(decoded.store.schema_identities, original.store.schema_identities);
-        assert_eq!(decoded.store.function_parameter_schemas, original.store.function_parameter_schemas);
-        assert_eq!(reencode_installed(&evaluator, &plan), image.bytes);
-    });
-}
-
-const COLLISION_SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-collision.xsh";
-const REKEY_WORKER: &str = "XSH_TEST_PROGRAM_IMAGE_REKEY_WORKER";
-
-#[test]
-fn program_image_rekeys_symbols_reallocated_to_other_spellings() {
-    if std::env::var_os(REKEY_WORKER).is_none() {
-        let thread = std::thread::current();
-        let test_name = thread.name().expect("named test thread");
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", test_name, "--nocapture"])
-            .env(REKEY_WORKER, "1")
-            .output()
-            .expect("run symbol rekey regression with a private interner");
-        assert!(
-            output.status.success(),
-            "symbol rekey regression exited with {}\n{}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        return;
-    }
-    super::super::super::tests::run_with_large_stack(|| {
-        let (image, spellings) = {
-            let entry = prepare_checked(COLLISION_SCRIPT, &[]);
-            let spellings = packed_symbol_spellings(entry.evaluator.indexed_program.as_ref().unwrap());
-            (encode_checked(&entry), spellings)
-        };
-        assert!(spellings.iter().any(|(_, text)| text.starts_with("formal_raw_ir_collision")));
-        let squatters = SymbolOwner::new();
-        for index in 0..spellings.len() * 4 + 4096 {
-            squatters.intern(&format!("program-image-squatter-{index}"));
-        }
-        let taken = spellings.iter().filter(|(raw, text)| {
-            let current = Name::from_symbol(Symbol::from_raw(*raw)).as_str();
-            current.as_str() != text.as_str() && current.as_str().starts_with("program-image-squatter-")
-        }).count();
-        assert!(taken > 0, "no recorded symbol identity was reallocated to another spelling");
-        let (evaluator, plan) = prepare_from_image(COLLISION_SCRIPT, &[], &image.bytes, ImageStage::Install).unwrap().expect("installation returns the prepared run");
-        let decoded = packed_symbol_spellings(evaluator.indexed_program.as_ref().unwrap());
-        assert_eq!(decoded.iter().map(|(_, text)| text).collect::<Vec<_>>(), spellings.iter().map(|(_, text)| text).collect::<Vec<_>>());
-        assert!(decoded.iter().zip(&spellings).any(|(decoded, original)| decoded.0 != original.0));
-        assert!(reencode_installed(&evaluator, &plan) == image.bytes, "the rekeyed program encodes differently");
-        let actual = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("the rekeyed program failed to execute"));
-        assert_eq!((actual.status, actual.stdout.as_slice(), actual.stderr.as_slice()), (0, b"42\n".as_slice(), b"".as_slice()));
-        drop(squatters);
-    });
-}
-
-const EXPORTED_SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-points.xsh";
-const FEATURES_SCRIPT: &str = "formal/tests/fixtures/raw-ir-features.xsh";
-const LEAN_RAW_SCHEMA: &str = "formal/Xsh/IR/Raw/Schema.lean";
-const LEAN_RAW_EXPORTS: [(&str, &str, &str); 2] = [
-    (EXPORTED_SCRIPT, "formal/Xsh/IR/Raw/Exported.lean", "exportedDocumentCodes"),
-    (FEATURES_SCRIPT, "formal/Xsh/IR/Raw/ExportedFeatures.lean", "featuresDocumentCodes"),
-];
-const CHECKOUT_LABEL: &str = "/xsh";
-
-fn relabel_checkout(document: &mut super::document::Document) {
-    use super::document::Field;
-    let root = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap().to_string_lossy().into_owned();
-    let mentions_root = document.iter().any(|(_, field)| match field {
-        Field::Texts(texts) => texts.iter().any(|text| text.contains(root.as_str())),
-        Field::Bytes(bytes) => String::from_utf8_lossy(bytes).contains(root.as_str()),
-        _ => false,
-    });
-    if !mentions_root {
-        return;
-    }
-    let relabel = |text: &str| text.replace(root.as_str(), CHECKOUT_LABEL);
-    let mut ranges = Vec::new();
-    let mut bytes = Vec::new();
-    for (name, field) in document.iter_mut() {
-        match (*name, field) {
-            ("symbols", Field::Texts(texts)) => texts.iter_mut().for_each(|text| *text = relabel(text)),
-            ("strings", Field::Rows(_, rows)) => ranges = std::mem::take(rows),
-            ("stringBytes", Field::Bytes(pool)) => bytes = std::mem::take(pool),
-            _ => {}
-        }
-    }
-    let mut pool = Vec::new();
-    let rows = ranges.iter().map(|range| {
-        let start = range[0] as usize;
-        let text = std::str::from_utf8(&bytes[start..start + range[1] as usize]).unwrap();
-        let relabeled = relabel(text);
-        let row = vec![u32::try_from(pool.len()).unwrap(), u32::try_from(relabeled.len()).unwrap()];
-        pool.extend_from_slice(relabeled.as_bytes());
-        row
-    }).collect::<Vec<_>>();
-    for (name, field) in document.iter_mut() {
-        match (*name, field) {
-            ("strings", Field::Rows(_, table)) => *table = rows.clone(),
-            ("stringBytes", Field::Bytes(table)) => *table = pool.clone(),
-            _ => {}
-        }
-    }
-}
-
-fn checked_document(path: &'static str) -> super::document::Document {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    super::super::super::tests::run_with_large_stack(move || {
-        let entry = prepare_checked(path, &[]);
-        sender.send(canonical_document(entry.evaluator.indexed_program.as_ref().unwrap()).unwrap()).unwrap();
-    });
-    receiver.recv().unwrap()
-}
-
-const LEAN_DOCUMENT_CHUNK: usize = 1000;
-
-fn lean_export_module(definition: &str, document: &str) -> String {
-    assert!(document.is_ascii(), "the exported raw-IR document is ASCII");
-    let chunks = document.as_bytes().chunks(LEAN_DOCUMENT_CHUNK)
-        .map(|chunk| std::str::from_utf8(chunk).expect("ASCII chunks are UTF-8")).collect::<Vec<_>>();
-    let mut output = String::from("namespace Xsh.IR.Raw\n\n");
-    for (index, chunk) in chunks.iter().enumerate() {
-        output.push_str(&lean_definition(&format!("{definition}{index}"), chunk));
-        output.push('\n');
-    }
-    let parts = (0..chunks.len()).map(|index| format!("{definition}{index}")).collect::<Vec<_>>().join(" ++ ");
-    output.push_str(&format!("def {definition} : List Nat :=\n  {parts}\n\nend Xsh.IR.Raw\n"));
-    output
-}
-
-fn lean_raw_ir_modules() -> Vec<(&'static str, String)> {
-    let mut modules = vec![(LEAN_RAW_SCHEMA, super::document::lean_schema_module())];
-    for (script, module, definition) in LEAN_RAW_EXPORTS {
-        let mut document = checked_document(script);
-        relabel_checkout(&mut document);
-        modules.push((module, lean_export_module(definition, &super::document::encode(&document).unwrap())));
-    }
-    modules
-}
-
-fn lean_module_path(path: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
-}
-
-#[test]
-fn raw_ir_document_round_trips_and_rejects_malformed_tables() {
-    use super::document::{decode, encode, Field};
-    for path in [EXPORTED_SCRIPT, FEATURES_SCRIPT, COLLISION_SCRIPT, "tests/fixtures/runtime/cli-simple.xsh", AWK_SCRIPT] {
-        let document = checked_document(path);
-        let text = encode(&document).unwrap();
-        let decoded = decode(&text, &document).unwrap();
-        assert_eq!(decoded, document, "{path}: the document decodes to other tables");
-        assert_eq!(encode(&decoded).unwrap(), text, "{path}: the decoded document encodes differently");
-        assert!(document.iter().any(|(name, field)| *name == "tags" && matches!(field, Field::Tags(tags) if !tags.is_empty())));
-    }
-    let document = checked_document(EXPORTED_SCRIPT);
-    let text = encode(&document).unwrap();
-    let missing = text.replacen("\"driverRoot\":", "\"driverRout\":", 1);
-    assert!(decode(&missing, &document).is_err());
-    let duplicate = text.replacen("\"driverRoot\":", "\"driverRoot\":\"00000000\",\"driverRoot\":", 1);
-    assert!(decode(&duplicate, &document).is_err());
-    let short_word = text.replacen("\"sourceId\":\"0000000", "\"sourceId\":\"000000", 1);
-    assert!(decode(&short_word, &document).is_err());
-    let upper = text.replacen("\"symbolBase\":\"", "\"symbolBase\":\"A", 1).replacen("\"symbolBase\":\"A0", "\"symbolBase\":\"A", 1);
-    assert!(decode(&upper, &document).is_err());
-    let schema = text.replacen(super::document::DOCUMENT_SCHEMA, "xsh-raw-ir-v2", 1);
-    assert!(decode(&schema, &document).is_err());
-    let short_row = text.replacen("\"data\":[[\"", "\"data\":[[\"00000000\"],[\"", 1);
-    assert!(decode(&short_row, &document).is_err());
-}
-
-#[test]
-fn lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export() {
-    let stale = lean_raw_ir_modules().into_iter()
-        .filter(|(path, text)| std::fs::read_to_string(lean_module_path(path)).ok().as_deref() != Some(text.as_str()))
-        .map(|(path, _)| path).collect::<Vec<_>>();
-    assert!(stale.is_empty(), "the generated Lean raw-IR modules {stale:?} are stale; run the ignored test write_lean_raw_ir_modules");
-}
-
-#[test]
-#[ignore = "writes the generated Lean raw-IR schema and exported document modules"]
-fn write_lean_raw_ir_modules() {
-    for (path, text) in lean_raw_ir_modules() {
-        std::fs::write(lean_module_path(path), text).unwrap();
-    }
-}
-
-const ARCH_SCRIPT: &str = "core/arch.xsh";
-const LARGEST_FILES_SCRIPT: &str = "docs/snippets/tour/02-largest-files.xsh";
-
-struct Reconstructed {
-    image: Vec<u8>,
-    module_call_plans: usize,
-    signature_cli: bool,
-    status: u8,
-    stdout: Vec<u8>,
-}
-
-fn reconstruct_and_compare(path: &'static str, args: Vec<String>) -> Reconstructed {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    super::super::super::tests::run_with_large_stack(move || {
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let (image, module_call_plans, signature_cli) = {
-            let entry = prepare_checked(path, &args);
-            let program = entry.evaluator.indexed_program.as_ref().unwrap();
-            (encode_checked(&entry), program.store.prepared_module_call_plans.len(), entry.plan.signature_cli.is_some())
-        };
-        let (evaluator, plan) = prepare_from_image(path, &args, &image.bytes, ImageStage::Install).unwrap().expect("installation returns the prepared run");
-        assert_eq!(evaluator.indexed_program.as_ref().unwrap().store.prepared_module_call_plans.len(), module_call_plans);
-        assert_eq!(plan.signature_cli.is_some(), signature_cli);
-        assert!(reencode_installed(&evaluator, &plan) == image.bytes, "{path}: the decoded program encodes differently");
-        let actual = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("{path}: the decoded program failed to execute"));
-        let expected = crate::runner::run_script(crate::execution::script::RunOptions {
-            script: path.to_owned(),
-            args: args.iter().map(|arg| (*arg).into()).collect(),
-            coverage_trace_dir: None,
-        });
-        assert_eq!(actual.status, expected.status, "{path}: status differs");
-        assert_eq!(actual.stdout, expected.stdout, "{path}: stdout differs");
-        assert_eq!(actual.stderr, expected.stderr, "{path}: stderr differs");
-        let mut truncated = image.bytes.clone();
-        truncated.pop();
-        assert!(matches!(prepare_from_image(path, &args, &truncated, ImageStage::Install), Err(ImageError::Malformed(_))));
-        sender.send(Reconstructed { image: image.bytes, module_call_plans, signature_cli, status: actual.status, stdout: actual.stdout }).unwrap();
-    });
-    receiver.recv().unwrap()
-}
-
-#[test]
-fn arch_program_image_reconstructs_its_prepared_cli_descriptor() {
-    let run = reconstruct_and_compare(ARCH_SCRIPT, Vec::new());
-    assert!(run.module_call_plans > 0);
-    assert_eq!(run.status, 0);
-    // `arch` prints the kernel's machine name, which is `arm64` on macOS
-    // where Rust's target architecture is `aarch64`.
-    let machine = rustix::system::uname().machine().to_string_lossy().into_owned();
-    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), machine);
-    let help = reconstruct_and_compare(ARCH_SCRIPT, vec!["--help".into()]);
-    assert_eq!(help.image, run.image);
-    assert!(help.stdout.starts_with(b"Usage: arch"));
-}
-
-#[test]
-fn signature_cli_program_image_reconstructs_its_entry_plan() {
-    let root = std::env::temp_dir().join(format!("xsh-program-image-largest-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    for (name, size) in [("small", 3), ("large", 40), ("middle", 17)] {
-        std::fs::write(root.join(name), vec![b'x'; size]).unwrap();
-    }
-    let root_arg = root.to_str().unwrap().to_owned();
-    let run = reconstruct_and_compare(LARGEST_FILES_SCRIPT, vec![root_arg.clone(), "--limit".into(), "2".into()]);
-    assert!(run.signature_cli);
-    assert_eq!(run.status, 0);
-    let stdout = String::from_utf8(run.stdout).unwrap();
-    let lines = stdout.lines().collect::<Vec<_>>();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].trim_start().starts_with("40 ") && lines[0].ends_with("large"));
-    assert!(lines[1].trim_start().starts_with("17 ") && lines[1].ends_with("middle"));
-    let usage = reconstruct_and_compare(LARGEST_FILES_SCRIPT, vec![root_arg, "--limit".into(), "many".into()]);
-    assert_ne!(usage.status, 0);
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
-#[test]
-#[ignore = "writes the AWK program image named by XSH_PROGRAM_IMAGE for the startup measurement"]
-fn awk_program_image_write() {
-    let path = std::env::var_os(IMAGE_PATH_ENV).expect("XSH_PROGRAM_IMAGE names the image to write");
-    super::super::super::tests::run_with_large_stack(move || {
-        let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
-        let image = encode_checked(&entry);
-        std::fs::write(&path, &image.bytes).unwrap();
-        for (pool, size) in image.sizes.iter().filter(|(_, size)| *size > 4) {
-            eprintln!("PROGRAM_IMAGE pool {pool} {size}");
-        }
-        eprintln!("PROGRAM_IMAGE bytes={} transfers={}", image.bytes.len(), transfer_marks(&entry.evaluator));
-    });
-}
-
-#[test]
-#[ignore = "runs the ordinary checked AWK start for the program image measurement"]
-fn awk_program_image_checked_start() {
-    super::super::super::tests::run_with_large_stack(|| {
-        let output = crate::runner::run_script(awk_options());
-        assert_eq!((output.status, output.stdout.as_slice(), output.stderr.as_slice()), (0, b"1\n".as_slice(), b"".as_slice()));
-        print!("{}", String::from_utf8_lossy(&output.stdout));
-    });
-}
-
-fn cached_start(through: ImageStage) {
-    let path = std::env::var_os(IMAGE_PATH_ENV).expect("XSH_PROGRAM_IMAGE names the image to read");
-    super::super::super::tests::run_with_large_stack(move || {
-        let image = std::fs::read(&path).unwrap();
-        let Some((evaluator, plan)) = prepare_from_image(AWK_SCRIPT, &[AWK_PROGRAM], &image, through).unwrap() else { return };
-        let output = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("decoded AWK program failed to execute"));
-        assert_eq!((output.status, output.stdout.as_slice(), output.stderr.as_slice()), (0, b"1\n".as_slice(), b"".as_slice()));
-        print!("{}", String::from_utf8_lossy(&output.stdout));
-    });
-}
-
-#[test]
-#[ignore = "runs the AWK start from the image named by XSH_PROGRAM_IMAGE for the program image measurement"]
-fn awk_program_image_cached_start() {
-    cached_start(ImageStage::Install);
-}
-
-#[test]
-#[ignore = "loads the AWK closure for the program image phase measurement"]
-fn awk_program_image_cached_load() {
-    cached_start(ImageStage::Load);
-}
-
-#[test]
-#[ignore = "loads and decodes the AWK image for the program image phase measurement"]
-fn awk_program_image_cached_decode() {
-    cached_start(ImageStage::Decode);
-}
-
-#[test]
-#[ignore = "loads, decodes and verifies the AWK image for the program image phase measurement"]
-fn awk_program_image_cached_verify() {
-    cached_start(ImageStage::Verify);
+    let symbols = SymbolOwner::new();
+    let names = table.iter().map(|text| {
+        let name = symbols.intern(text);
+        if name.is_preloaded() { malformed(format!("run state symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
+    }).collect::<ImageResult<Vec<_>>>()?;
+    input.symbols = Some(names);
+    let state = {
+        let _current = symbols.enter();
+        ImageRunState::take(&mut input)?
+    };
+    input.finish()?;
+    Ok((state, symbols))
 }

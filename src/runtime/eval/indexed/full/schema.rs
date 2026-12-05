@@ -313,7 +313,6 @@ macro_rules! pattern_borrow_row {
     };
 }
 
-#[cfg(test)]
 macro_rules! pattern_payload_shape {
     (Normal) => { Vec::new() };
     (Normal, { $($field:ident: $field_ty:ty),* }) => {
@@ -351,12 +350,10 @@ macro_rules! pattern_schema {
             $($variant = $ordinal,)*
         }
 
-        #[cfg(test)]
         pub(in crate::runtime::eval) const PATTERN_TAGS: &[FullPatternTag] = &[
             $(FullPatternTag::$variant,)*
         ];
 
-        #[cfg(test)]
         impl $tag_enum {
             pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
                 match self {
@@ -646,12 +643,10 @@ macro_rules! instruction_schema {
             }
         }
 
-        #[cfg(test)]
         pub(in crate::runtime::eval) const INSTRUCTION_TAGS: &[FullTag] = &[
             $($(FullTag::$tag,)*)*
         ];
 
-        #[cfg(test)]
         impl FullTag {
             pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
                 match self {
@@ -2052,7 +2047,6 @@ macro_rules! driver_verify_field {
     };
 }
 
-#[cfg(test)]
 macro_rules! driver_payload_shape {
     ($ty:ty) => { <$ty as super::wire_shape::PayloadWords>::shape() };
     ($ty:ty, eager) => { <$ty as super::wire_shape::PayloadWords>::shape() };
@@ -2080,7 +2074,6 @@ macro_rules! driver_schema {
             $($variant { $($field: &'a $write_ty),* },)*
         }
 
-        #[cfg(test)]
         impl $tag_enum {
             pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
                 match self {

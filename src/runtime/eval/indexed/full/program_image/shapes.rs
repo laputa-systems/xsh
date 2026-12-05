@@ -10,7 +10,7 @@ fn closed(count: u32) -> PayloadShape {
     PayloadShape::Choice((0..count).map(|tag| (tag, PayloadShape::Fields(Vec::new()))).collect())
 }
 
-pub(super) fn codec_width<T: FullCodec>(operands: &[u32]) -> u32 {
+pub(in crate::runtime::eval::indexed::full) fn codec_width<T: FullCodec>(operands: &[u32]) -> u32 {
     let store = FullStore::default();
     let decoder = stage_view_decoder(&store);
     let width = (0u32..).take_while(|tag| {
@@ -350,7 +350,7 @@ pub(super) fn extra_symbol_positions(rows: &RawFullRows) -> Result<BTreeSet<usiz
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum SemanticSymbol {
+pub(in crate::runtime::eval::indexed::full) enum SemanticSymbol {
     TypeLhs(usize),
     TypeRhs(usize),
     SignatureWord(usize),
@@ -386,7 +386,7 @@ pub(super) fn semantic_symbol_positions(tables: &RawSemanticTables) -> Result<Ve
 }
 
 impl SemanticSymbol {
-    pub(super) fn word(self, tables: &mut RawSemanticTables) -> &mut u32 {
+    pub(in crate::runtime::eval::indexed::full) fn word(self, tables: &mut RawSemanticTables) -> &mut u32 {
         match self {
             Self::TypeLhs(index) => &mut tables.type_data[index].lhs,
             Self::TypeRhs(index) => &mut tables.type_data[index].rhs,

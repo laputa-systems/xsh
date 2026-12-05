@@ -30,6 +30,8 @@ mod os;
 mod unix_connect_stream;
 #[path = "runtime/poll_fds.rs"]
 mod poll_fds;
+#[path = "runtime/prepared_cache.rs"]
+mod prepared_cache;
 #[path = "runtime/process.rs"]
 mod process;
 #[path = "runtime/root_install.rs"]

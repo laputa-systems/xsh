@@ -23,7 +23,7 @@ import time
 
 from bench.consolidation.fixtures import matches_expected, snapshot
 from dev.performance.core_cases import prepare_case
-from dev.performance import owned_containers as owned
+from dev.performance import fresh_source, owned_containers as owned
 from dev.performance.workloads import Workload
 
 
@@ -288,6 +288,7 @@ def write_json(path: Path, value: object) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.environ.update(fresh_source.ENVIRONMENT)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=
         'Example: python3 -m dev.performance.core_bench --xsh target/xsh --comparators --case core-wc-small. ' + INTERRUPT_HELP)
     parser.add_argument('--xsh', required=True, type=Path)

@@ -235,7 +235,6 @@ pub(super) struct SemanticPools {
     shape_fields: Vec<Name>,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RawSemanticTables {
     pub(super) scheme_callable_owner: crate::sema::scheme_callable::SchemeCallableOwner,
@@ -249,14 +248,12 @@ pub(super) struct RawSemanticTables {
     pub(super) shape_fields: Vec<Name>,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(super) struct RawSemanticPools {
     pub(super) symbols: crate::symbol::SymbolOwner,
     pub(super) tables: RawSemanticTables,
 }
 
-#[cfg(test)]
 impl SemanticPools {
     pub(super) fn export_raw(&self, symbols: &crate::symbol::SymbolOwner) -> RawSemanticPools {
         RawSemanticPools {

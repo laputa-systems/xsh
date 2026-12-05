@@ -1131,7 +1131,6 @@ macro_rules! struct_schema {
                 Ok($view { $($field: <$field_ty>::borrow(context, input)?,)* program: PhantomData })
             }
         }
-        #[cfg(test)]
         impl super::wire_shape::PayloadWords for $ty {
             fn shape() -> super::wire_shape::PayloadShape {
                 super::wire_shape::PayloadShape::Named(stringify!($ty), || super::wire_shape::PayloadShape::Fields(
@@ -1184,7 +1183,6 @@ macro_rules! decode_field {
     };
 }
 
-#[cfg(test)]
 macro_rules! enum_field_shape {
     ($ty:ty) => { <$ty as super::wire_shape::PayloadWords>::shape() };
     ($ty:ty as $wire:ty) => { <$wire as super::wire_shape::PayloadWords>::shape() };
@@ -1226,7 +1224,6 @@ macro_rules! enum_schema {
                 })
             }
         }
-        #[cfg(test)]
         impl super::wire_shape::PayloadWords for $ty {
             fn shape() -> super::wire_shape::PayloadShape {
                 super::wire_shape::PayloadShape::Named(stringify!($ty), || super::wire_shape::PayloadShape::Choice(vec![$(

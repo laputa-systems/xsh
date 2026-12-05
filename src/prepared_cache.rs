@@ -1,0 +1,513 @@
+use crate::loader::EntryScope;
+use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests};
+use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
+use rustix::fd::OwnedFd;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
+
+const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
+const KEY_DOMAIN: &[u8] = b"xsh prepared entry v2\0";
+const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
+const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
+const DIRECTORY_LIMIT_BYTES: u64 = 512 << 20;
+const ENTRY_SUFFIX: &str = ".xshprep";
+const EXECUTABLE_SUFFIX: &str = ".xshexe";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+const CHECKSUM_BYTES: usize = 32;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EntryKind {
+    Image(PreparedImageSelection),
+    CliIndex,
+}
+
+impl EntryKind {
+    fn file_tag(self) -> String {
+        match self {
+            Self::Image(PreparedImageSelection::WholeEntry) => "whole".to_owned(),
+            Self::Image(PreparedImageSelection::Command(None)) => "command-none".to_owned(),
+            Self::Image(PreparedImageSelection::Command(Some(index))) => format!("command-{index}"),
+            Self::CliIndex => "cli".to_owned(),
+        }
+    }
+}
+
+pub(crate) struct PreparedCache {
+    directory: PathBuf,
+    identity: Vec<u8>,
+}
+
+impl PreparedCache {
+    pub(crate) fn from_env() -> Option<Self> {
+        static IDENTITY: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+        let directory = cache_directory(std::env::var_os(PREPARED_CACHE_ENV).as_deref(), |name| std::env::var_os(name))?;
+        let identity = IDENTITY.get_or_init(|| runtime_identity(&directory)).clone()?;
+        Some(Self { directory, identity })
+    }
+
+    pub(crate) fn entry(&self, digests: SourceDigests, program: &ArenaProgram, scope: EntryScope) -> PreparedCacheEntry<'_> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(KEY_DOMAIN);
+        hash_bytes(&mut hasher, &self.identity);
+        hasher.update(&(digests.len() as u64).to_le_bytes());
+        for (name, digest) in &digests {
+            hash_bytes(&mut hasher, name.as_bytes());
+            hasher.update(digest);
+        }
+        hasher.update(&(program.modules.len() as u64).to_le_bytes());
+        for module in &program.modules {
+            hash_bytes(&mut hasher, module.key.as_bytes());
+            hasher.update(&(module.source_id.raw() as u64).to_le_bytes());
+            hasher.update(&[u8::from(module.internal)]);
+        }
+        hasher.update(&(program.arena.use_stmts.len() as u64).to_le_bytes());
+        for use_stmt in &program.arena.use_stmts {
+            match &use_stmt.resolved {
+                Some(key) => {
+                    hasher.update(&[1]);
+                    hash_bytes(&mut hasher, key.as_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+        }
+        let projection = match scope {
+            EntryScope::Complete => [0, 0, 0, 0],
+            EntryScope::Cli(CliEntryProjection::DeclaredHelp) => [1, 0, 0, 0],
+            EntryScope::Cli(CliEntryProjection::Interface) => [2, 0, 0, 0],
+            EntryScope::Cli(CliEntryProjection::Command(span)) => {
+                [3, span.source_id.raw() as u64, span.start() as u64, span.end() as u64]
+            }
+        };
+        for word in projection {
+            hasher.update(&word.to_le_bytes());
+        }
+        PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests }
+    }
+
+    fn open_directory(&self) -> Option<OwnedFd> {
+        open_private_directory(&self.directory)
+    }
+
+    fn create_directory(&self) -> Option<OwnedFd> {
+        create_private_directory(&self.directory)
+    }
+}
+
+fn open_private_directory(path: &Path) -> Option<OwnedFd> {
+    let directory = rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let stat = rustix::fs::fstat(&directory).ok()?;
+    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0).then_some(directory)
+}
+
+fn create_private_directory(path: &Path) -> Option<OwnedFd> {
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
+    open_private_directory(path)
+}
+
+fn read_private_file(directory: &OwnedFd, name: &str) -> Option<Vec<u8>> {
+    let file = rustix::fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ).ok()?;
+    let stat = rustix::fs::fstat(&file).ok()?;
+    let size = u64::try_from(stat.st_size).ok()?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || stat.st_uid != rustix::process::geteuid().as_raw()
+        || size > ENTRY_LIMIT_BYTES
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
+    File::from(file).take(ENTRY_LIMIT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn unseal(bytes: &[u8]) -> Option<&[u8]> {
+    let (body, checksum) = bytes.split_last_chunk::<CHECKSUM_BYTES>()?;
+    (blake3::hash(body).as_bytes() == checksum).then_some(body)
+}
+
+fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bool {
+    if (body.len() + CHECKSUM_BYTES) as u64 > ENTRY_LIMIT_BYTES {
+        return false;
+    }
+    let checksum = blake3::hash(&body);
+    body.extend_from_slice(checksum.as_bytes());
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
+    let temporary = format!(".{name}.{}.{nonce}{TEMPORARY_SUFFIX}", std::process::id());
+    let Ok(file) = rustix::fs::openat(
+        directory,
+        &temporary,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    ) else {
+        return false;
+    };
+    let stored = File::from(file).write_all(&body).is_ok()
+        && rustix::fs::renameat(directory, &temporary, directory, name).is_ok();
+    if !stored {
+        let _ = rustix::fs::unlinkat(directory, &temporary, AtFlags::empty());
+    }
+    stored
+}
+
+fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(setting) = setting {
+        let directory = Path::new(setting);
+        return directory.is_absolute().then(|| directory.to_path_buf());
+    }
+    let absolute = |name: &str| environment(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let base = if cfg!(target_os = "macos") {
+        absolute("HOME")?.join("Library/Caches")
+    } else {
+        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
+    };
+    Some(base.join(CACHE_SUBDIRECTORY))
+}
+
+fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+pub(crate) struct PreparedCacheEntry<'cache> {
+    cache: &'cache PreparedCache,
+    key: [u8; 32],
+    digests: SourceDigests,
+}
+
+impl PreparedCacheEntry<'_> {
+    pub(crate) fn digests(&self) -> &SourceDigests {
+        &self.digests
+    }
+
+    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Option<Vec<u8>> {
+        self.read(EntryKind::Image(selection))
+    }
+
+    pub(crate) fn read_cli_index(&self) -> Option<Vec<u8>> {
+        self.read(EntryKind::CliIndex)
+    }
+
+    pub(crate) fn store(&self, prepared: PreparedImageBytes) {
+        let Some(directory) = self.cache.create_directory() else { return };
+        if let Some(index) = &prepared.cli_index
+            && !self.write(&directory, EntryKind::CliIndex, index)
+        {
+            return;
+        }
+        if self.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) {
+            evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
+        }
+    }
+
+    fn file_name(&self, kind: EntryKind) -> String {
+        format!("{}.{}{ENTRY_SUFFIX}", hex(&self.key), kind.file_tag())
+    }
+
+    fn header(&self, kind: EntryKind, payload_len: u64) -> Vec<u8> {
+        let tag = kind.file_tag();
+        let mut header = Vec::with_capacity(64 + self.cache.identity.len() + tag.len());
+        header.extend_from_slice(ENTRY_MAGIC);
+        header.extend_from_slice(&(self.cache.identity.len() as u64).to_le_bytes());
+        header.extend_from_slice(&self.cache.identity);
+        header.extend_from_slice(&self.key);
+        header.extend_from_slice(&(tag.len() as u64).to_le_bytes());
+        header.extend_from_slice(tag.as_bytes());
+        header.extend_from_slice(&payload_len.to_le_bytes());
+        header
+    }
+
+    fn read(&self, kind: EntryKind) -> Option<Vec<u8>> {
+        let directory = self.cache.open_directory()?;
+        let bytes = read_private_file(&directory, &self.file_name(kind))?;
+        let body = unseal(&bytes)?;
+        let payload_len = body.len().checked_sub(self.header(kind, 0).len())?;
+        let payload = body.strip_prefix(self.header(kind, payload_len as u64).as_slice())?;
+        Some(payload.to_vec())
+    }
+
+    fn write(&self, directory: &OwnedFd, kind: EntryKind, payload: &[u8]) -> bool {
+        let mut body = self.header(kind, payload.len() as u64);
+        body.extend_from_slice(payload);
+        publish_sealed_file(directory, &self.file_name(kind), body)
+    }
+}
+
+fn evict_oldest(directory: &OwnedFd, limit: u64) {
+    let Ok(entries) = rustix::fs::Dir::read_from(directory) else { return };
+    let mut files = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else { return };
+        let name = entry.file_name();
+        let bytes = name.to_bytes();
+        if ![ENTRY_SUFFIX, EXECUTABLE_SUFFIX, TEMPORARY_SUFFIX].iter().any(|suffix| bytes.ends_with(suffix.as_bytes())) {
+            continue;
+        }
+        let Ok(stat) = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
+        if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
+            files.push((stat.st_mtime, stat.st_mtime_nsec, u64::try_from(stat.st_size).unwrap_or(0), name.to_owned()));
+        }
+    }
+    let mut total = files.iter().map(|(_, _, size, _)| *size).sum::<u64>();
+    if total <= limit {
+        return;
+    }
+    files.sort_unstable();
+    for (_, _, size, name) in files {
+        if total <= limit {
+            break;
+        }
+        if rustix::fs::unlinkat(directory, name.as_c_str(), AtFlags::empty()).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn runtime_identity(directory: &Path) -> Option<Vec<u8>> {
+    let mut file = File::open("/proc/self/exe").ok()?;
+    if let Some(build_id) = elf_build_id(&mut file) {
+        return Some([b"elf-build-id:".as_slice(), &build_id].concat());
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let digest = memoized_executable_digest(file, directory)?;
+    Some([b"executable-blake3:".as_slice(), &digest].concat())
+}
+
+#[cfg(target_os = "linux")]
+fn memoized_executable_digest(mut file: File, directory: &Path) -> Option<[u8; 32]> {
+    let stat = rustix::fs::fstat(&file).ok()?;
+    let mut stamp = blake3::Hasher::new();
+    stamp.update(b"xsh executable stamp v1\0");
+    for word in [
+        stat.st_dev as u64,
+        stat.st_ino as u64,
+        stat.st_size as u64,
+        stat.st_mtime as u64,
+        stat.st_mtime_nsec as u64,
+        stat.st_ctime as u64,
+        stat.st_ctime_nsec as u64,
+    ] {
+        stamp.update(&word.to_le_bytes());
+    }
+    let name = format!("{}{EXECUTABLE_SUFFIX}", hex(stamp.finalize().as_bytes()));
+    if let Some(directory) = open_private_directory(directory)
+        && let Some(bytes) = read_private_file(&directory, &name)
+        && let Some(digest) = unseal(&bytes).and_then(|body| <[u8; 32]>::try_from(body).ok())
+    {
+        return Some(digest);
+    }
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    let digest = *hasher.finalize().as_bytes();
+    if let Some(directory) = create_private_directory(directory) {
+        publish_sealed_file(&directory, &name, digest.to_vec());
+    }
+    Some(digest)
+}
+
+#[cfg(target_os = "linux")]
+fn elf_build_id(file: &mut File) -> Option<Vec<u8>> {
+    const PT_NOTE: u32 = 4;
+    const NT_GNU_BUILD_ID: u32 = 3;
+    const NOTE_LIMIT_BYTES: u64 = 1 << 16;
+    let mut header = [0u8; 64];
+    file.read_exact(&mut header).ok()?;
+    if header[..4] != *b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+        return None;
+    }
+    let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    let quad = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+    let program_headers = quad(&header, 0x20);
+    let entry_size = usize::from(u16::from_le_bytes([header[0x36], header[0x37]]));
+    let entry_count = usize::from(u16::from_le_bytes([header[0x38], header[0x39]]));
+    if entry_size < 56 {
+        return None;
+    }
+    let mut table = vec![0u8; entry_size.checked_mul(entry_count)?];
+    file.seek(SeekFrom::Start(program_headers)).ok()?;
+    file.read_exact(&mut table).ok()?;
+    for entry in table.chunks_exact(entry_size) {
+        if word(entry, 0) != PT_NOTE {
+            continue;
+        }
+        let (offset, size) = (quad(entry, 8), quad(entry, 32));
+        if size > NOTE_LIMIT_BYTES {
+            continue;
+        }
+        let mut notes = vec![0u8; usize::try_from(size).ok()?];
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(&mut notes).ok()?;
+        let mut cursor = 0usize;
+        while cursor + 12 <= notes.len() {
+            let name_size = word(&notes, cursor) as usize;
+            let description_size = word(&notes, cursor + 4) as usize;
+            let kind = word(&notes, cursor + 8);
+            let name_start = cursor + 12;
+            let description_start = name_start.checked_add(name_size.next_multiple_of(4))?;
+            let next = description_start.checked_add(description_size.next_multiple_of(4))?;
+            if description_start + description_size > notes.len() {
+                break;
+            }
+            if kind == NT_GNU_BUILD_ID && notes.get(name_start..name_start + name_size) == Some(b"GNU\0".as_slice()) && description_size > 0 {
+                return Some(notes[description_start..description_start + description_size].to_vec());
+            }
+            cursor = next;
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn runtime_identity(_directory: &Path) -> Option<Vec<u8>> {
+    unsafe extern "C" {
+        unsafe fn _dyld_get_image_header(image_index: u32) -> *const u8;
+    }
+    // SAFETY: dyld keeps image 0, the main executable, mapped for the life of the process.
+    let header = unsafe { _dyld_get_image_header(0) };
+    if header.is_null() {
+        return None;
+    }
+    // SAFETY: the fixed 64-bit Mach-O header at `header` is mapped.
+    let fixed = unsafe { std::slice::from_raw_parts(header, MACH_HEADER_64_BYTES) };
+    let commands = mach_o_commands_size(fixed)?;
+    // SAFETY: the header's `sizeofcmds` bytes of load commands are mapped directly after it.
+    let image = unsafe { std::slice::from_raw_parts(header, MACH_HEADER_64_BYTES + commands) };
+    mach_o_uuid(image).map(|uuid| [b"mach-o-uuid:".as_slice(), &uuid].concat())
+}
+
+#[cfg(any(test, target_os = "macos"))]
+const MACH_HEADER_64_BYTES: usize = 32;
+
+#[cfg(any(test, target_os = "macos"))]
+fn mach_o_commands_size(header: &[u8]) -> Option<usize> {
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const COMMANDS_LIMIT_BYTES: usize = 1 << 20;
+    let word = |at: usize| Some(u32::from_ne_bytes(header.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != MH_MAGIC_64 {
+        return None;
+    }
+    usize::try_from(word(20)?).ok().filter(|size| *size <= COMMANDS_LIMIT_BYTES)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn mach_o_uuid(image: &[u8]) -> Option<[u8; 16]> {
+    const LC_UUID: u32 = 0x1b;
+    let word = |at: usize| Some(u32::from_ne_bytes(image.get(at..at + 4)?.try_into().ok()?));
+    let end = MACH_HEADER_64_BYTES.checked_add(mach_o_commands_size(image)?)?;
+    if image.len() < end {
+        return None;
+    }
+    let mut offset = MACH_HEADER_64_BYTES;
+    for _ in 0..word(16)? {
+        let command = word(offset)?;
+        let size = usize::try_from(word(offset + 4)?).ok()?;
+        let next = offset.checked_add(size)?;
+        if size < 8 || next > end {
+            return None;
+        }
+        if command == LC_UUID && size >= 24 {
+            return image.get(offset + 8..offset + 24)?.try_into().ok();
+        }
+        offset = next;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CACHE_SUBDIRECTORY, MACH_HEADER_64_BYTES, cache_directory, mach_o_uuid};
+    use std::ffi::{OsStr, OsString};
+    use std::path::PathBuf;
+
+    fn mach_o(commands: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let body = commands.iter().map(|(command, payload)| {
+            let mut bytes = command.to_ne_bytes().to_vec();
+            bytes.extend_from_slice(&(8 + payload.len() as u32).to_ne_bytes());
+            bytes.extend_from_slice(payload);
+            bytes
+        }).collect::<Vec<_>>().concat();
+        let mut image = vec![0u8; MACH_HEADER_64_BYTES];
+        image[..4].copy_from_slice(&0xfeed_facf_u32.to_ne_bytes());
+        image[16..20].copy_from_slice(&(commands.len() as u32).to_ne_bytes());
+        image[20..24].copy_from_slice(&(body.len() as u32).to_ne_bytes());
+        image.extend_from_slice(&body);
+        image
+    }
+
+    #[test]
+    fn mach_o_uuid_is_read_after_other_load_commands_and_rejects_damaged_headers() {
+        let uuid = *b"0123456789abcdef";
+        let image = mach_o(&[(0x19, vec![0; 64]), (0x1b, uuid.to_vec()), (0x2, vec![0; 16])]);
+        assert_eq!(mach_o_uuid(&image), Some(uuid));
+        assert_eq!(mach_o_uuid(&mach_o(&[(0x19, vec![0; 64])])), None);
+        let mut wrong_magic = image.clone();
+        wrong_magic[0] ^= 1;
+        assert_eq!(mach_o_uuid(&wrong_magic), None);
+        assert_eq!(mach_o_uuid(&image[..image.len() - 20]), None);
+        let mut overlong = image.clone();
+        overlong[MACH_HEADER_64_BYTES + 4..MACH_HEADER_64_BYTES + 8].copy_from_slice(&u32::MAX.to_ne_bytes());
+        assert_eq!(mach_o_uuid(&overlong), None);
+        let mut zero_size = image;
+        zero_size[MACH_HEADER_64_BYTES + 4..MACH_HEADER_64_BYTES + 8].copy_from_slice(&0u32.to_ne_bytes());
+        assert_eq!(mach_o_uuid(&zero_size), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn executable_digest_is_memoized_by_the_executable_file_identity() {
+        let root = tempfile::tempdir().expect("create fixture directory");
+        let executable = root.path().join("program");
+        let cache = root.path().join("cache");
+        let open = || std::fs::File::open(&executable).expect("open executable");
+        let memos = || -> Vec<PathBuf> {
+            std::fs::read_dir(&cache).expect("list cache").map(|entry| entry.expect("cache entry").path())
+                .filter(|path| path.extension() == Some(OsStr::new("xshexe"))).collect()
+        };
+        std::fs::write(&executable, b"first build").expect("write executable");
+        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"first build").as_bytes()));
+        let [memo] = memos().try_into().expect("one memo for one executable");
+        let forged = *blake3::hash(b"forged").as_bytes();
+        std::fs::write(&memo, [forged.as_slice(), blake3::hash(&forged).as_bytes()].concat()).expect("forge memo");
+        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(forged), "the memo was not consulted");
+        std::fs::write(&executable, b"second build!").expect("rewrite executable");
+        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"second build!").as_bytes()));
+        let current = memos().into_iter().find(|path| *path != memo).expect("a memo for the rewritten executable");
+        std::fs::write(&current, b"damaged").expect("damage memo");
+        assert_eq!(super::memoized_executable_digest(open(), &cache), Some(*blake3::hash(b"second build!").as_bytes()));
+    }
+
+    #[test]
+    fn cache_directory_takes_an_absolute_setting_and_otherwise_the_user_cache() {
+        let environment = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
+        };
+        let full = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "/var/cache/user")]);
+        assert_eq!(cache_directory(Some(OsStr::new("/srv/prepared")), &full), Some(PathBuf::from("/srv/prepared")));
+        for disabled in ["off", "", "relative/dir"] {
+            assert_eq!(cache_directory(Some(OsStr::new(disabled)), &full), None, "{disabled:?}");
+        }
+        let expected = if cfg!(target_os = "macos") { "/home/user/Library/Caches" } else { "/var/cache/user" };
+        assert_eq!(cache_directory(None, &full), Some(PathBuf::from(expected).join(CACHE_SUBDIRECTORY)));
+        let relative_xdg = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "cache")]);
+        let expected = if cfg!(target_os = "macos") { "/home/user/Library/Caches" } else { "/home/user/.cache" };
+        assert_eq!(cache_directory(None, &relative_xdg), Some(PathBuf::from(expected).join(CACHE_SUBDIRECTORY)));
+        assert_eq!(cache_directory(None, environment(&[("HOME", "relative")])), None);
+        assert_eq!(cache_directory(None, environment(&[])), None);
+    }
+}

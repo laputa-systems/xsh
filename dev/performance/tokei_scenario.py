@@ -23,7 +23,7 @@ from pathlib import Path
 xsh, script, projection, tokei, xsh_report, tokei_report, work = sys.argv[1:]
 env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C", "TZ": "UTC",
        "HOME": work, "TMPDIR": work, "PYTHONDONTWRITEBYTECODE": "1",
-       "RAYON_NUM_THREADS": "2"}
+       "RAYON_NUM_THREADS": "2", "XSH_PREPARED_CACHE": "off"}
 report_limit = 16 * 1024 * 1024
 stderr_limit = 64 * 1024
 def stop(child):

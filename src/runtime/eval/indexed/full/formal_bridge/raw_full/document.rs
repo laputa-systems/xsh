@@ -304,7 +304,7 @@ fn lean_table<T: Copy>(shapes: &mut LeanShapes, definition: &str, tags: &[T], ro
 }
 
 pub(super) fn lean_schema_module() -> String {
-    use super::program_image::UnitVariants;
+    use crate::runtime::eval::indexed::full::program_image::UnitVariants;
     let mut shapes = LeanShapes::default();
     let mut output = String::from("import Xsh.IR.Raw.Shape\n\nnamespace Xsh.IR.Raw\n\n");
     output.push_str(&lean_table(&mut shapes, "instructionSchema", schema::INSTRUCTION_TAGS,
@@ -326,7 +326,7 @@ pub(super) fn lean_schema_module() -> String {
         ("redirectionKindCount", RedirectionKind::ALL.len()),
         ("deferKindCount", (0..).take_while(|raw| crate::runtime::eval::DeferKind::from_encoded(*raw).is_some()).count()),
         ("textHoleKindCount", crate::sema::check::TextHoleKind::ALL.len()),
-        ("callableKindCount", super::shapes::codec_width::<CallableKind>(&[]) as usize),
+        ("callableKindCount", crate::runtime::eval::indexed::full::program_image::codec_width::<CallableKind>(&[]) as usize),
     ];
     for (name, count) in counts {
         output.push_str(&format!("def {name} : Nat := {count}\n\n"));

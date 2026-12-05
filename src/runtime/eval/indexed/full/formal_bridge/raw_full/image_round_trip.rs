@@ -1,0 +1,519 @@
+use super::*;
+use crate::runtime::eval::indexed::full::program_image::*;
+use crate::runtime::eval::{CompactIndexedRunPlan, Evaluator, PreparedImage};
+use crate::symbol::SymbolOwner;
+
+pub(super) fn canonical_document(program: &FullProgram) -> ImageResult<super::document::Document> {
+    let _symbols = program.symbols.enter();
+    let rows = RawFullRows::capture(program);
+    let table = canonical_symbol_table(&rows, |collector| rows.put_image(collector).map(drop))?;
+    let (_, packed) = canonical_packed_rows(rows, &table)?;
+    let symbols = table.iter().map(|name| name.as_str().as_str().to_owned()).collect();
+    super::document::project(&packed, program.sources.files().len(), first_dynamic_symbol(), symbols).map_err(ImageError::Unsupported)
+}
+
+const AWK_SCRIPT: &str = "core/awk.xsh";
+const AWK_PROGRAM: &str = "BEGIN{print 1}";
+const IMAGE_PATH_ENV: &str = "XSH_PROGRAM_IMAGE";
+
+struct LoadedEntry {
+    sources: SourceMap,
+    arena: ArenaProgram,
+    source_id: SourceId,
+    module_roots: Vec<std::path::PathBuf>,
+}
+
+fn load_entry(path: &str) -> LoadedEntry {
+    let entry = crate::loader::entry_source_from_bytes(path, std::fs::read(path).unwrap());
+    assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+    let source_id = entry.source_id;
+    let module_roots = crate::project::project_module_roots(std::path::Path::new(path)).unwrap();
+    let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(path, entry, module_roots.clone());
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let crate::syntax::parser::ArenaParseOutput { arena, cst, diagnostics: _ } = parsed;
+    drop(cst);
+    LoadedEntry { sources, arena, source_id, module_roots }
+}
+
+fn script_evaluator(path: &str, args: &[&str], sources: Arc<SourceMap>, module_roots: Vec<std::path::PathBuf>) -> Evaluator {
+    let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+    Evaluator::new_with_shared_sources_and_command(args, sources, crate::runner::script_command_name(path))
+        .with_script_operand(path)
+        .with_module_roots(module_roots)
+        .without_harness_control_env()
+}
+
+struct CheckedEntry {
+    evaluator: Evaluator,
+    plan: CompactIndexedRunPlan,
+    byte_arguments: bool,
+}
+
+fn prepare_checked(path: &str, args: &[&str]) -> CheckedEntry {
+    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(path);
+    let arena = Arc::new(arena);
+    let check = crate::sema::check::Checker::check_arena_with_sources_options_and_type_program(
+        &arena, &sources, source_id, crate::sema::check::CheckOptions::for_execution(), Arc::clone(&arena));
+    assert!(check.diagnostics.iter().all(|diagnostic| diagnostic.severity != crate::diagnostic::Severity::Error), "{:?}", check.diagnostics);
+    let byte_arguments = crate::sema::check::byte_argument_main(&arena, &check.parameter_types);
+    let mut evaluator = script_evaluator(path, args, Arc::new(sources), module_roots);
+    let plan = arena.symbol_owner().with_current(|| {
+        let declarations = crate::sema::check::Checker::compact_declarations(&arena, check);
+        evaluator.prepare_checked_compact_indexed_only(&arena, source_id, false, declarations)
+    }).unwrap_or_else(|diagnostic| panic!("{diagnostic:?}"));
+    drop(arena);
+    CheckedEntry { evaluator, plan, byte_arguments }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ImageStage {
+    Load,
+    Decode,
+    Verify,
+    Install,
+}
+
+fn prepare_from_image(
+    path: &str,
+    args: &[&str],
+    image: &[u8],
+    through: ImageStage,
+) -> ImageResult<Option<(Evaluator, CompactIndexedRunPlan)>> {
+    let LoadedEntry { sources, arena, source_id: _, module_roots } = load_entry(path);
+    if through == ImageStage::Load {
+        return Ok(None);
+    }
+    let sources = Arc::new(sources);
+    let (program, state) = decode_image(image, Arc::clone(&sources), &source_digests(&sources))?;
+    if through == ImageStage::Decode {
+        return Ok(None);
+    }
+    FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
+    if through == ImageStage::Verify {
+        return Ok(None);
+    }
+    let mut evaluator = script_evaluator(path, args, sources, module_roots);
+    let plan = arena.symbol_owner().with_current(|| evaluator.install_prepared_image(&arena, PreparedImage { program, state }))
+        .map_or_else(|| malformed("the decoded program does not install over the loaded source"), Ok)?;
+    drop(arena);
+    Ok(Some((evaluator, plan)))
+}
+
+fn installed_from_image(image: &[u8]) -> ImageResult<(Evaluator, CompactIndexedRunPlan)> {
+    Ok(prepare_from_image(AWK_SCRIPT, &[AWK_PROGRAM], image, ImageStage::Install)?.expect("installation returns the prepared run"))
+}
+
+fn encode_checked(entry: &CheckedEntry) -> EncodedImage {
+    let program = entry.evaluator.indexed_program.as_ref().unwrap();
+    FullVerifier::verify(program).unwrap();
+    encode_image(program, &entry.evaluator.image_run_state(&entry.plan, entry.byte_arguments).unwrap()).unwrap()
+}
+
+fn reencode_installed(evaluator: &Evaluator, plan: &CompactIndexedRunPlan) -> Vec<u8> {
+    encode_image(evaluator.indexed_program.as_ref().unwrap(), &evaluator.image_run_state(plan, false).unwrap()).unwrap().bytes
+}
+
+fn packed_symbol_spellings(program: &FullProgram) -> Vec<(u32, String)> {
+    let _symbols = program.symbols.enter();
+    let rows = RawFullRows::capture(program);
+    let (extra, semantic) = packed_symbol_positions(&rows).unwrap();
+    let mut tables = rows.semantic.tables.clone();
+    extra.into_iter().map(|position| rows.extra[position])
+        .chain(semantic.into_iter().map(|position| *position.word(&mut tables)))
+        .map(|raw| (raw, Name::from_symbol(Symbol::from_raw(raw)).as_str().as_str().to_owned()))
+        .collect()
+}
+
+fn transfer_marks(evaluator: &Evaluator) -> usize {
+    evaluator.indexed_program.as_ref().unwrap().store.resource_transfers.iter().filter(|marked| **marked).count()
+}
+
+fn awk_options() -> crate::execution::script::RunOptions {
+    crate::execution::script::RunOptions {
+        script: AWK_SCRIPT.to_owned(),
+        args: vec![AWK_PROGRAM.into()],
+        coverage_trace_dir: None,
+    }
+}
+
+#[test]
+fn awk_program_image_round_trip_matches_the_checked_run() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let (image, transfers) = {
+            let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
+            (encode_checked(&entry), transfer_marks(&entry.evaluator))
+        };
+        assert!(transfers > 0);
+        let (evaluator, plan) = installed_from_image(&image.bytes).unwrap();
+        assert_eq!(transfer_marks(&evaluator), transfers);
+        assert!(reencode_installed(&evaluator, &plan) == image.bytes, "the decoded program encodes differently");
+        let actual = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("decoded AWK program failed to execute"));
+        let expected = crate::runner::run_script(awk_options());
+        assert_eq!(actual.status, expected.status);
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(actual.stderr, expected.stderr);
+        assert_eq!(actual.stdout, b"1\n");
+        let mut legacy = image.bytes.clone();
+        legacy[..8].copy_from_slice(b"XSHIMG01");
+        assert!(matches!(installed_from_image(&legacy), Err(ImageError::Malformed(_))));
+        let mut truncated = image.bytes.clone();
+        truncated.pop();
+        assert!(matches!(installed_from_image(&truncated), Err(ImageError::Malformed(_))));
+    });
+}
+
+const DAMAGED_IMAGE_SAMPLES: usize = 150;
+
+#[test]
+fn damaged_program_images_decode_without_panicking() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let image = encode_checked(&prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM])).bytes;
+        let sources = Arc::new(load_entry(AWK_SCRIPT).sources);
+        let digests = source_digests(&sources);
+        assert!(decode_verified_image(&image, Arc::clone(&sources), &digests).is_ok());
+        let stride = image.len().div_ceil(DAMAGED_IMAGE_SAMPLES);
+        for position in (0..image.len()).step_by(stride) {
+            for mask in [0x01, 0x80] {
+                let mut damaged = image.clone();
+                damaged[position] ^= mask;
+                let _ = decode_verified_image(&damaged, Arc::clone(&sources), &digests);
+            }
+            assert!(decode_verified_image(&image[..position], Arc::clone(&sources), &digests).is_err());
+        }
+    });
+}
+
+#[test]
+fn module_requirement_schema_program_image_round_trip() {
+    const SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-requirement-schema.xsh";
+    super::super::super::tests::run_with_large_stack(|| {
+        let entry = prepare_checked(SCRIPT, &[]);
+        let original = entry.evaluator.indexed_program.as_ref().unwrap();
+        assert!(!original.store.requirement_schema_roots.is_empty());
+        assert!(!original.store.schema_identities.is_empty());
+        assert!(original.store.function_parameter_schemas.iter().any(|schemas| schemas.iter().any(Option::is_some)));
+        let image = encode_checked(&entry);
+        let (evaluator, plan) = prepare_from_image(SCRIPT, &[], &image.bytes, ImageStage::Install).unwrap().unwrap();
+        let decoded = evaluator.indexed_program.as_ref().unwrap();
+        assert_eq!(decoded.store.requirement_schema_roots, original.store.requirement_schema_roots);
+        assert_eq!(decoded.store.schema_identities, original.store.schema_identities);
+        assert_eq!(decoded.store.function_parameter_schemas, original.store.function_parameter_schemas);
+        assert_eq!(reencode_installed(&evaluator, &plan), image.bytes);
+    });
+}
+
+const COLLISION_SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-collision.xsh";
+const REKEY_WORKER: &str = "XSH_TEST_PROGRAM_IMAGE_REKEY_WORKER";
+
+#[test]
+fn program_image_rekeys_symbols_reallocated_to_other_spellings() {
+    if std::env::var_os(REKEY_WORKER).is_none() {
+        let thread = std::thread::current();
+        let test_name = thread.name().expect("named test thread");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", test_name, "--nocapture"])
+            .env(REKEY_WORKER, "1")
+            .output()
+            .expect("run symbol rekey regression with a private interner");
+        assert!(
+            output.status.success(),
+            "symbol rekey regression exited with {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    super::super::super::tests::run_with_large_stack(|| {
+        let (image, spellings) = {
+            let entry = prepare_checked(COLLISION_SCRIPT, &[]);
+            let spellings = packed_symbol_spellings(entry.evaluator.indexed_program.as_ref().unwrap());
+            (encode_checked(&entry), spellings)
+        };
+        assert!(spellings.iter().any(|(_, text)| text.starts_with("formal_raw_ir_collision")));
+        let squatters = SymbolOwner::new();
+        for index in 0..spellings.len() * 4 + 4096 {
+            squatters.intern(&format!("program-image-squatter-{index}"));
+        }
+        let taken = spellings.iter().filter(|(raw, text)| {
+            let current = Name::from_symbol(Symbol::from_raw(*raw)).as_str();
+            current.as_str() != text.as_str() && current.as_str().starts_with("program-image-squatter-")
+        }).count();
+        assert!(taken > 0, "no recorded symbol identity was reallocated to another spelling");
+        let (evaluator, plan) = prepare_from_image(COLLISION_SCRIPT, &[], &image.bytes, ImageStage::Install).unwrap().expect("installation returns the prepared run");
+        let decoded = packed_symbol_spellings(evaluator.indexed_program.as_ref().unwrap());
+        assert_eq!(decoded.iter().map(|(_, text)| text).collect::<Vec<_>>(), spellings.iter().map(|(_, text)| text).collect::<Vec<_>>());
+        assert!(decoded.iter().zip(&spellings).any(|(decoded, original)| decoded.0 != original.0));
+        assert!(reencode_installed(&evaluator, &plan) == image.bytes, "the rekeyed program encodes differently");
+        let actual = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("the rekeyed program failed to execute"));
+        assert_eq!((actual.status, actual.stdout.as_slice(), actual.stderr.as_slice()), (0, b"42\n".as_slice(), b"".as_slice()));
+        drop(squatters);
+    });
+}
+
+const EXPORTED_SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-points.xsh";
+const FEATURES_SCRIPT: &str = "formal/tests/fixtures/raw-ir-features.xsh";
+const LEAN_RAW_SCHEMA: &str = "formal/Xsh/IR/Raw/Schema.lean";
+const LEAN_RAW_EXPORTS: [(&str, &str, &str); 2] = [
+    (EXPORTED_SCRIPT, "formal/Xsh/IR/Raw/Exported.lean", "exportedDocumentCodes"),
+    (FEATURES_SCRIPT, "formal/Xsh/IR/Raw/ExportedFeatures.lean", "featuresDocumentCodes"),
+];
+const CHECKOUT_LABEL: &str = "/xsh";
+
+fn relabel_checkout(document: &mut super::document::Document) {
+    use super::document::Field;
+    let root = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap().to_string_lossy().into_owned();
+    let mentions_root = document.iter().any(|(_, field)| match field {
+        Field::Texts(texts) => texts.iter().any(|text| text.contains(root.as_str())),
+        Field::Bytes(bytes) => String::from_utf8_lossy(bytes).contains(root.as_str()),
+        _ => false,
+    });
+    if !mentions_root {
+        return;
+    }
+    let relabel = |text: &str| text.replace(root.as_str(), CHECKOUT_LABEL);
+    let mut ranges = Vec::new();
+    let mut bytes = Vec::new();
+    for (name, field) in document.iter_mut() {
+        match (*name, field) {
+            ("symbols", Field::Texts(texts)) => texts.iter_mut().for_each(|text| *text = relabel(text)),
+            ("strings", Field::Rows(_, rows)) => ranges = std::mem::take(rows),
+            ("stringBytes", Field::Bytes(pool)) => bytes = std::mem::take(pool),
+            _ => {}
+        }
+    }
+    let mut pool = Vec::new();
+    let rows = ranges.iter().map(|range| {
+        let start = range[0] as usize;
+        let text = std::str::from_utf8(&bytes[start..start + range[1] as usize]).unwrap();
+        let relabeled = relabel(text);
+        let row = vec![u32::try_from(pool.len()).unwrap(), u32::try_from(relabeled.len()).unwrap()];
+        pool.extend_from_slice(relabeled.as_bytes());
+        row
+    }).collect::<Vec<_>>();
+    for (name, field) in document.iter_mut() {
+        match (*name, field) {
+            ("strings", Field::Rows(_, table)) => *table = rows.clone(),
+            ("stringBytes", Field::Bytes(table)) => *table = pool.clone(),
+            _ => {}
+        }
+    }
+}
+
+fn checked_document(path: &'static str) -> super::document::Document {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    super::super::super::tests::run_with_large_stack(move || {
+        let entry = prepare_checked(path, &[]);
+        sender.send(canonical_document(entry.evaluator.indexed_program.as_ref().unwrap()).unwrap()).unwrap();
+    });
+    receiver.recv().unwrap()
+}
+
+const LEAN_DOCUMENT_CHUNK: usize = 1000;
+
+fn lean_export_module(definition: &str, document: &str) -> String {
+    assert!(document.is_ascii(), "the exported raw-IR document is ASCII");
+    let chunks = document.as_bytes().chunks(LEAN_DOCUMENT_CHUNK)
+        .map(|chunk| std::str::from_utf8(chunk).expect("ASCII chunks are UTF-8")).collect::<Vec<_>>();
+    let mut output = String::from("namespace Xsh.IR.Raw\n\n");
+    for (index, chunk) in chunks.iter().enumerate() {
+        output.push_str(&lean_definition(&format!("{definition}{index}"), chunk));
+        output.push('\n');
+    }
+    let parts = (0..chunks.len()).map(|index| format!("{definition}{index}")).collect::<Vec<_>>().join(" ++ ");
+    output.push_str(&format!("def {definition} : List Nat :=\n  {parts}\n\nend Xsh.IR.Raw\n"));
+    output
+}
+
+fn lean_raw_ir_modules() -> Vec<(&'static str, String)> {
+    let mut modules = vec![(LEAN_RAW_SCHEMA, super::document::lean_schema_module())];
+    for (script, module, definition) in LEAN_RAW_EXPORTS {
+        let mut document = checked_document(script);
+        relabel_checkout(&mut document);
+        modules.push((module, lean_export_module(definition, &super::document::encode(&document).unwrap())));
+    }
+    modules
+}
+
+fn lean_module_path(path: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+#[test]
+fn raw_ir_document_round_trips_and_rejects_malformed_tables() {
+    use super::document::{decode, encode, Field};
+    for path in [EXPORTED_SCRIPT, FEATURES_SCRIPT, COLLISION_SCRIPT, "tests/fixtures/runtime/cli-simple.xsh", AWK_SCRIPT] {
+        let document = checked_document(path);
+        let text = encode(&document).unwrap();
+        let decoded = decode(&text, &document).unwrap();
+        assert_eq!(decoded, document, "{path}: the document decodes to other tables");
+        assert_eq!(encode(&decoded).unwrap(), text, "{path}: the decoded document encodes differently");
+        assert!(document.iter().any(|(name, field)| *name == "tags" && matches!(field, Field::Tags(tags) if !tags.is_empty())));
+    }
+    let document = checked_document(EXPORTED_SCRIPT);
+    let text = encode(&document).unwrap();
+    let missing = text.replacen("\"driverRoot\":", "\"driverRout\":", 1);
+    assert!(decode(&missing, &document).is_err());
+    let duplicate = text.replacen("\"driverRoot\":", "\"driverRoot\":\"00000000\",\"driverRoot\":", 1);
+    assert!(decode(&duplicate, &document).is_err());
+    let short_word = text.replacen("\"sourceId\":\"0000000", "\"sourceId\":\"000000", 1);
+    assert!(decode(&short_word, &document).is_err());
+    let upper = text.replacen("\"symbolBase\":\"", "\"symbolBase\":\"A", 1).replacen("\"symbolBase\":\"A0", "\"symbolBase\":\"A", 1);
+    assert!(decode(&upper, &document).is_err());
+    let schema = text.replacen(super::document::DOCUMENT_SCHEMA, "xsh-raw-ir-v2", 1);
+    assert!(decode(&schema, &document).is_err());
+    let short_row = text.replacen("\"data\":[[\"", "\"data\":[[\"00000000\"],[\"", 1);
+    assert!(decode(&short_row, &document).is_err());
+}
+
+#[test]
+fn lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export() {
+    let stale = lean_raw_ir_modules().into_iter()
+        .filter(|(path, text)| std::fs::read_to_string(lean_module_path(path)).ok().as_deref() != Some(text.as_str()))
+        .map(|(path, _)| path).collect::<Vec<_>>();
+    assert!(stale.is_empty(), "the generated Lean raw-IR modules {stale:?} are stale; run the ignored test write_lean_raw_ir_modules");
+}
+
+#[test]
+#[ignore = "writes the generated Lean raw-IR schema and exported document modules"]
+fn write_lean_raw_ir_modules() {
+    for (path, text) in lean_raw_ir_modules() {
+        std::fs::write(lean_module_path(path), text).unwrap();
+    }
+}
+
+const ARCH_SCRIPT: &str = "core/arch.xsh";
+const LARGEST_FILES_SCRIPT: &str = "docs/snippets/tour/02-largest-files.xsh";
+
+struct Reconstructed {
+    image: Vec<u8>,
+    module_call_plans: usize,
+    signature_cli: bool,
+    status: u8,
+    stdout: Vec<u8>,
+}
+
+fn reconstruct_and_compare(path: &'static str, args: Vec<String>) -> Reconstructed {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    super::super::super::tests::run_with_large_stack(move || {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let (image, module_call_plans, signature_cli) = {
+            let entry = prepare_checked(path, &args);
+            let program = entry.evaluator.indexed_program.as_ref().unwrap();
+            (encode_checked(&entry), program.store.prepared_module_call_plans.len(), entry.plan.signature_cli.is_some())
+        };
+        let (evaluator, plan) = prepare_from_image(path, &args, &image.bytes, ImageStage::Install).unwrap().expect("installation returns the prepared run");
+        assert_eq!(evaluator.indexed_program.as_ref().unwrap().store.prepared_module_call_plans.len(), module_call_plans);
+        assert_eq!(plan.signature_cli.is_some(), signature_cli);
+        assert!(reencode_installed(&evaluator, &plan) == image.bytes, "{path}: the decoded program encodes differently");
+        let actual = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("{path}: the decoded program failed to execute"));
+        let expected = crate::runner::run_script(crate::execution::script::RunOptions {
+            script: path.to_owned(),
+            args: args.iter().map(|arg| (*arg).into()).collect(),
+            coverage_trace_dir: None,
+        });
+        assert_eq!(actual.status, expected.status, "{path}: status differs");
+        assert_eq!(actual.stdout, expected.stdout, "{path}: stdout differs");
+        assert_eq!(actual.stderr, expected.stderr, "{path}: stderr differs");
+        let mut truncated = image.bytes.clone();
+        truncated.pop();
+        assert!(matches!(prepare_from_image(path, &args, &truncated, ImageStage::Install), Err(ImageError::Malformed(_))));
+        sender.send(Reconstructed { image: image.bytes, module_call_plans, signature_cli, status: actual.status, stdout: actual.stdout }).unwrap();
+    });
+    receiver.recv().unwrap()
+}
+
+#[test]
+fn arch_program_image_reconstructs_its_prepared_cli_descriptor() {
+    let run = reconstruct_and_compare(ARCH_SCRIPT, Vec::new());
+    assert!(run.module_call_plans > 0);
+    assert_eq!(run.status, 0);
+    // `arch` prints the kernel's machine name, which is `arm64` on macOS
+    // where Rust's target architecture is `aarch64`.
+    let machine = rustix::system::uname().machine().to_string_lossy().into_owned();
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), machine);
+    let help = reconstruct_and_compare(ARCH_SCRIPT, vec!["--help".into()]);
+    assert_eq!(help.image, run.image);
+    assert!(help.stdout.starts_with(b"Usage: arch"));
+}
+
+#[test]
+fn signature_cli_program_image_reconstructs_its_entry_plan() {
+    let root = std::env::temp_dir().join(format!("xsh-program-image-largest-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, size) in [("small", 3), ("large", 40), ("middle", 17)] {
+        std::fs::write(root.join(name), vec![b'x'; size]).unwrap();
+    }
+    let root_arg = root.to_str().unwrap().to_owned();
+    let run = reconstruct_and_compare(LARGEST_FILES_SCRIPT, vec![root_arg.clone(), "--limit".into(), "2".into()]);
+    assert!(run.signature_cli);
+    assert_eq!(run.status, 0);
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    let lines = stdout.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].trim_start().starts_with("40 ") && lines[0].ends_with("large"));
+    assert!(lines[1].trim_start().starts_with("17 ") && lines[1].ends_with("middle"));
+    let usage = reconstruct_and_compare(LARGEST_FILES_SCRIPT, vec![root_arg, "--limit".into(), "many".into()]);
+    assert_ne!(usage.status, 0);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[ignore = "writes the AWK program image named by XSH_PROGRAM_IMAGE for the startup measurement"]
+fn awk_program_image_write() {
+    let path = std::env::var_os(IMAGE_PATH_ENV).expect("XSH_PROGRAM_IMAGE names the image to write");
+    super::super::super::tests::run_with_large_stack(move || {
+        let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
+        let image = encode_checked(&entry);
+        std::fs::write(&path, &image.bytes).unwrap();
+        for (pool, size) in image.sizes.iter().filter(|(_, size)| *size > 4) {
+            eprintln!("PROGRAM_IMAGE pool {pool} {size}");
+        }
+        eprintln!("PROGRAM_IMAGE bytes={} transfers={}", image.bytes.len(), transfer_marks(&entry.evaluator));
+    });
+}
+
+#[test]
+#[ignore = "runs the ordinary checked AWK start for the program image measurement"]
+fn awk_program_image_checked_start() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let output = crate::runner::run_script(awk_options());
+        assert_eq!((output.status, output.stdout.as_slice(), output.stderr.as_slice()), (0, b"1\n".as_slice(), b"".as_slice()));
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    });
+}
+
+fn cached_start(through: ImageStage) {
+    let path = std::env::var_os(IMAGE_PATH_ENV).expect("XSH_PROGRAM_IMAGE names the image to read");
+    super::super::super::tests::run_with_large_stack(move || {
+        let image = std::fs::read(&path).unwrap();
+        let Some((evaluator, plan)) = prepare_from_image(AWK_SCRIPT, &[AWK_PROGRAM], &image, through).unwrap() else { return };
+        let output = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("decoded AWK program failed to execute"));
+        assert_eq!((output.status, output.stdout.as_slice(), output.stderr.as_slice()), (0, b"1\n".as_slice(), b"".as_slice()));
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    });
+}
+
+#[test]
+#[ignore = "runs the AWK start from the image named by XSH_PROGRAM_IMAGE for the program image measurement"]
+fn awk_program_image_cached_start() {
+    cached_start(ImageStage::Install);
+}
+
+#[test]
+#[ignore = "loads the AWK closure for the program image phase measurement"]
+fn awk_program_image_cached_load() {
+    cached_start(ImageStage::Load);
+}
+
+#[test]
+#[ignore = "loads and decodes the AWK image for the program image phase measurement"]
+fn awk_program_image_cached_decode() {
+    cached_start(ImageStage::Decode);
+}
+
+#[test]
+#[ignore = "loads, decodes and verifies the AWK image for the program image phase measurement"]
+fn awk_program_image_cached_verify() {
+    cached_start(ImageStage::Verify);
+}

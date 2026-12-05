@@ -28,9 +28,9 @@ from dataclasses import asdict
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/"bench/consolidation"))
 import run
-from dev.performance import resources
+from dev.performance import fresh_source, resources
 work=Path(sys.argv[1])
-env={"PATH":"/usr/bin:/bin","LC_ALL":"C","LANG":"C","TZ":"UTC","HOME":str(work),"TMPDIR":str(work),"PYTHONDONTWRITEBYTECODE":"1"}
+env={"PATH":"/usr/bin:/bin","LC_ALL":"C","LANG":"C","TZ":"UTC","HOME":str(work),"TMPDIR":str(work),"PYTHONDONTWRITEBYTECODE":"1",**fresh_source.ENVIRONMENT}
 before=resources.capture_current_cgroup()
 row=run.invoke(sys.argv[2:],work,env,60)
 after=resources.capture_current_cgroup()

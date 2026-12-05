@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+from dev.performance import fresh_source
+
 
 METRIC_FIELDS = (
     'fresh_variables', 'generated_constraints', 'representative_hops', 'compression_writes',
@@ -222,4 +224,5 @@ def environment_for(directory):
         'XDG_DATA_HOME': str(paths['data']),
         'NO_COLOR': '1',
         'PYTHONDONTWRITEBYTECODE': '1',
+        **fresh_source.ENVIRONMENT,
     }

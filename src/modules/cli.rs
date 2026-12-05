@@ -2914,14 +2914,12 @@ fn cli_commands_error(message: impl Into<String>, span: Span) -> RuntimeError {
     RuntimeError::new("cli-commands", message.into()).with_span(span)
 }
 
-#[cfg(test)]
 impl PreparedSignatureCli {
     pub(crate) fn image_inputs(&self) -> (&[SignatureParameter], &str) {
         (&self.parameters, &self.description)
     }
 }
 
-#[cfg(test)]
 pub(crate) mod image {
     use super::{ArgValueType, BTreeMap, CliDescriptorPlan, CommandSpec, GnuConfig, LongNames, OnceLock, OptionSpec, ParsePolicy, Value};
 

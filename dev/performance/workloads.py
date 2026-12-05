@@ -7,7 +7,7 @@ from pathlib import Path
 import statistics
 
 from bench.consolidation.fixtures import DEMANDING_PACKAGE_ROW_SHAPES, PACKAGE_ROW_SHAPES
-from dev.performance import results
+from dev.performance import fresh_source, results
 
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
@@ -301,7 +301,7 @@ def run_cohort(fixtures, xsh, xsht, scratch, output, sampler, resources, *, diag
             environment = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C', 'LANG': 'C', 'TZ': 'UTC',
                            'HOME': str(directory / 'home'), 'TMPDIR': str(directory / 'tmp'),
                            'XDG_CONFIG_HOME': str(directory / 'config'), 'XDG_CACHE_HOME': str(directory / 'cache'),
-                           'XDG_DATA_HOME': str(directory / 'data'), 'NO_COLOR': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+                           'XDG_DATA_HOME': str(directory / 'data'), 'NO_COLOR': '1', 'PYTHONDONTWRITEBYTECODE': '1', **fresh_source.ENVIRONMENT}
             if diagnostic:
                 phase = scratch / f'{case.name}.runtime-stats.json'
                 trace = scratch / f'{case.name}.trace.jsonl'

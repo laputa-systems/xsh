@@ -14,7 +14,6 @@ impl Default for SchemeCallableOwner {
     fn default() -> Self { Self::fresh() }
 }
 
-#[cfg(test)]
 impl SchemeCallableOwner {
     pub(crate) fn image_raw(self) -> u64 { self.0.get() }
 }
@@ -35,9 +34,9 @@ pub struct SchemeCallableId {
     index: u32,
 }
 
-#[cfg(test)]
 impl SchemeCallableId {
     pub(crate) fn image_raw(self) -> (u64, u32) { (self.owner.0.get(), self.index) }
+    #[cfg(test)]
     pub(crate) fn from_image_raw(owner: u64, index: u32) -> Option<Self> {
         Some(Self { owner: SchemeCallableOwner(NonZeroU64::new(owner)?), index })
     }

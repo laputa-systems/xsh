@@ -383,6 +383,24 @@ A script's exit status is chosen as follows:
   and exits `3`.
 - Otherwise the script exits `0`.
 
+Before a script runs, `xsh` prepares it: it loads the script and its modules,
+then checks, lowers, and verifies the program. A prepared program is kept in a
+per-user cache and reused only when the runtime build, the path and contents
+of every source file, each `use` resolution, and the selected entry are all
+unchanged. A reused program is verified again before it runs and behaves
+exactly like a freshly prepared one, with the same output, diagnostics,
+tracebacks, and exit status. A program with errors is never cached. An entry
+that is damaged, unreadable, or owned by another user is ignored and the
+script is prepared again. Modules loaded at run time with `module.load` are
+prepared on each load.
+
+The cache directory is `XSH_PREPARED_CACHE` when it holds an absolute path,
+otherwise `xsh/prepared` under `XDG_CACHE_HOME` (when absolute) or under
+`~/.cache`, and `~/Library/Caches/xsh/prepared` on macOS. Any other value of
+`XSH_PREPARED_CACHE`, such as `off`, turns the cache off. `xsh` creates the
+directory private to the user and never reads or writes a cache directory
+that is owned by another user or writable by group or others.
+
 ### 3.2 Script arguments, `main`, and `cli main`
 
 Ordinary script arguments are available as the immutable `args: List[Str]`.

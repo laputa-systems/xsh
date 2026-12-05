@@ -98,9 +98,15 @@ The `sqlite` standard module provides database transactions through a small
 host adapter. Filesystem publication, external effects, recovery, and early
 boot still need their own coordination.
 
-A cross-process checked-program cache was declined: the prototype fell short of
-the startup target because verification dominated the cached start. Reconsider
-it only with a cheaper verifier that independently checks transfer marks.
+A per-user cache of verified prepared programs lets an unchanged script skip
+checking and lowering on later runs, which matters most for short commands
+over large module closures. It does not change failure semantics: every
+module build error is still reported where and when it was before. A cached
+program is untrusted input. It is sealed with a checksum, keyed by the runtime
+build, the exact source closure and its import resolution, and verified in
+full before it runs. Fresh-source preparation still has to get faster; the
+cache does not replace that work, and performance baselines measure it with
+the cache off.
 
 ## Earn trust at the host boundary
 

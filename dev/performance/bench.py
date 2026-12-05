@@ -22,6 +22,7 @@ PINNED_IMAGE = (ROOT / 'dev/images.lock').read_text().splitlines()[0]
 PRODUCTS = BINARY.parent
 QUALIFIED = ('tree-memory', 'tooling-check', 'tooling-lint', 'artifact-size')
 ANCHORS = ROOT / 'dev/performance/anchors.json'
+from dev.performance import fresh_source
 from dev.performance.qualified_bench import TREE_ROUNDS, anchor_tolerance, combine_tree_rounds
 REGISTRY = (
     ('harness-tests', 'edit', 'harness', 'benchmark accounting and parity contracts', 'estimated 30s'),
@@ -79,7 +80,7 @@ def command(name, out):
     if name == 'harness-tests':
         return python + ['dev/performance/harness_tests.py']
     if name in QUALIFIED:
-        return ['docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{ROOT}:{ROOT}', '-w', str(ROOT), PINNED_IMAGE, *python, 'dev/performance/qualified_bench.py', name, str(PRODUCTS), str(out / 'result.json')]
+        return ['docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{ROOT}:{ROOT}', '-w', str(ROOT), *fresh_source.DOCKER_ARGUMENTS, PINNED_IMAGE, *python, 'dev/performance/qualified_bench.py', name, str(PRODUCTS), str(out / 'result.json')]
     if name.startswith('consolidation-'):
         argv = python + ['bench/consolidation/run.py', '--image', IMAGE, '--xsh', str(BINARY), '--fixtures', str(FIXTURES), '--output', str(out / 'result.json'), '--scratch', str(out / 'scratch'), '--source-commit', subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(), '--source-dirty', 'dirty' if subprocess.check_output(['git', 'status', '--porcelain'], text=True).strip() else 'clean', '--measure']
         if name != 'consolidation-full':
@@ -87,7 +88,7 @@ def command(name, out):
             if name == 'consolidation-startup': argv += ['--rounds', '1', '--samples', '3']
         return argv
     if name in ('stdlib-cold', 'stdlib-full'):
-        argv = ['docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{ROOT}:{ROOT}', '-w', str(ROOT), '-e', f'TMPDIR={out}', TEST_IMAGE, *python, 'bench/stdlib-port/run.py', '--reference', str(BINARY), '--candidate', str(BINARY), '--observe', '--out', str(out / 'result.json')]
+        argv = ['docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{ROOT}:{ROOT}', '-w', str(ROOT), '-e', f'TMPDIR={out}', *fresh_source.DOCKER_ARGUMENTS, TEST_IMAGE, *python, 'bench/stdlib-port/run.py', '--reference', str(BINARY), '--candidate', str(BINARY), '--observe', '--out', str(out / 'result.json')]
         if name == 'stdlib-cold': argv += ['--workload', 'cold_trivial', '--samples', '3']
         else: argv += ['--rounds', '3']
         return argv

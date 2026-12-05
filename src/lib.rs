@@ -43,6 +43,7 @@ pub(crate) mod loader;
 /// Tooling-only allocation counters used by the `xsht` statistics commands.
 pub mod mem_track;
 pub(crate) mod modules;
+pub(crate) mod prepared_cache;
 pub mod process;
 pub(crate) mod project;
 pub(crate) mod runner;

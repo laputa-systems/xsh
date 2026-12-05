@@ -75,6 +75,8 @@ use lowered_ops::lowered_value_from_runtime;
 pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 mod module_contract;
+mod prepared_image;
+pub(crate) use prepared_image::{PreparedCliIndex, PreparedImage, PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
 mod modules;
 mod require;
 mod set;
@@ -319,6 +321,7 @@ struct SignatureCliRunPlan {
     argv: Vec<String>,
     preparation: CliPreparationScope,
     selected_statement: Option<Span>,
+    entry_statements: Vec<Span>,
 }
 
 /// Whether preparation lowers every signature CLI entry or only the one argv selects.
@@ -4125,12 +4128,12 @@ impl Evaluator {
     /// Construct a byte entry's argument binding without decoding OS words.
     pub(crate) fn new_with_byte_sources_and_command(
         arguments: Vec<Vec<u8>>,
-        sources: SourceMap,
+        sources: Arc<SourceMap>,
         command_name: String,
     ) -> Self {
         Self::new_with_sources_and_command_inner(
             arguments.into_iter().map(Value::Bytes).collect(),
-            Arc::new(sources), command_name, None,
+            sources, command_name, None,
         )
     }
 
@@ -5552,22 +5555,7 @@ impl Evaluator {
                 &declarations.parameter_types,
             )
         {
-            let Some(binding) = self.lookup(Name::intern("args")) else {
-                return Err(compact_lowerability_diagnostic(zero_span(),
-                    "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
-            };
-            let Value::List(words) = &binding.value else {
-                return Err(compact_lowerability_diagnostic(zero_span(),
-                    "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
-            };
-            let words = words.iter().map(|word| match word {
-                Value::Str(text) => Some(Value::Bytes(text.as_bytes().to_vec())),
-                Value::Bytes(bytes) => Some(Value::Bytes(bytes.clone())),
-                _ => None,
-            }).collect::<Option<Vec<_>>>().ok_or_else(|| compact_lowerability_diagnostic(
-                zero_span(), "byte script arguments must be bytes or UTF-8 words",
-                DiagnosticCode::CompactMainArgs))?;
-            self.script_arguments = Arc::new(ScriptArguments::new(words));
+            self.expose_byte_script_arguments()?;
         }
         self.install_compact_runtime_declarations(&declarations);
         let entry_source_id = source_id;
@@ -5585,9 +5573,7 @@ impl Evaluator {
         };
         let mut selected_scope = None;
         if let Some(cli) = signature_cli.as_mut() {
-            let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
-            cli.preparation = CliPreparationScope::Selected(selected);
-            cli.selected_statement = selected.map(|index| program.arena.stmt_span(declarations.cli_entries[index].statement));
+            let selected = self.select_signature_cli_command(cli);
             let definition = selected.map(|index| declarations.cli_entries[index].definition);
             selected_scope = Some(scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition));
         }
@@ -5604,6 +5590,28 @@ impl Evaluator {
         )
         .map_err(|error| compact_build_diagnostic(error, entry_source_id))?;
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
+        let main_scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
+            .and_then(|definition| {
+                let body = program.arena.block(program.arena.function_def(definition).body);
+                declarations.scheme_bodies.get(&program.arena.span(body.span))
+            })
+            .map(|facts| facts.scheme().as_ref());
+        self.finish_compact_preparation(program, &root, indexed, main_scheme, allow_checker_only, |evaluator| match signature_cli {
+            Some(cli) => Ok(Some(cli)),
+            None if cli_lowering == CliLowering::EveryEntry => evaluator.prepare_signature_cli(program, &declarations),
+            None => Ok(None),
+        })
+    }
+
+    fn finish_compact_preparation(
+        &mut self,
+        program: &ArenaProgram,
+        root: &[StmtId],
+        indexed: FullProgram,
+        main_scheme: Option<&TypeScheme>,
+        allow_checker_only: bool,
+        signature_cli: impl FnOnce(&Self) -> Result<Option<SignatureCliRunPlan>, Diagnostic>,
+    ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         let driver_steps = indexed.driver_step_count().map_err(|error| {
             compact_lowerability_diagnostic(
                 root.first()
@@ -5622,13 +5630,9 @@ impl Evaluator {
                 DiagnosticCode::CompactStatementCount,
             ));
         }
-        let signature_cli = match signature_cli {
-            Some(cli) => Some(cli),
-            None if cli_lowering == CliLowering::EveryEntry => self.prepare_signature_cli(program, &declarations)?,
-            None => None,
-        };
+        let signature_cli = signature_cli(self)?;
         let auto_main_required = signature_cli.is_some()
-            || compact_root_proc_main_requires_auto_call_indexed(program, &root, &indexed)?;
+            || compact_root_proc_main_requires_auto_call_indexed(program, root, &indexed)?;
         let entry_functions = signature_cli
             .as_ref()
             .map_or_else(|| vec![Name::intern("main")], |cli| match cli.preparation {
@@ -5656,13 +5660,8 @@ impl Evaluator {
         self.indexed_program = Some(Arc::clone(&indexed));
         self.prune_binding_values();
         let compact_auto_main_invocation = if auto_main_required && signature_cli.is_none() {
-            let scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
-                .and_then(|definition| {
-                    let body = program.arena.block(program.arena.function_def(definition).body);
-                    declarations.scheme_bodies.get(&program.arena.span(body.span))
-                });
-            match scheme {
-                Some(facts) => prepare_compact_main_invocation(&indexed, facts.scheme(), zero_span()),
+            match main_scheme {
+                Some(scheme) => prepare_compact_main_invocation(&indexed, scheme, zero_span()),
                 None => Ok(PreparedInvocationBindings::default()),
             }
         } else {
@@ -5682,7 +5681,7 @@ impl Evaluator {
         let mut statements = Vec::with_capacity(root.len());
         for (index, stmt) in root.iter().copied().enumerate() {
             let skip_auto_main =
-                compact_should_skip_auto_main_stmt(program, &root, index, auto_main_required);
+                compact_should_skip_auto_main_stmt(program, root, index, auto_main_required);
             let encoded = !indexed.driver_step_is_skip(index).map_err(|error| {
                 compact_lowerability_diagnostic(
                     program.arena.stmt(stmt).span,
@@ -5820,17 +5819,7 @@ impl Evaluator {
                 .stmt(declarations.cli_entries[0].statement)
                 .span;
             let argv = self
-                .lookup(Name::intern("args"))
-                .and_then(|binding| match &binding.value {
-                    Value::List(values) => values
-                        .iter()
-                        .map(|value| match value {
-                            Value::Str(text) => Some(text.to_string()),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<_>>>(),
-                    _ => None,
-                })
+                .signature_cli_argv()
                 .ok_or_else(|| {
                     compact_lowerability_diagnostic(
                         span,
@@ -5848,6 +5837,7 @@ impl Evaluator {
                 argv,
                 preparation: CliPreparationScope::Eager,
                 selected_statement: None,
+                entry_statements: declarations.cli_entries.iter().map(|entry| program.arena.stmt_span(entry.statement)).collect(),
             })
         }
         )
@@ -6933,6 +6923,46 @@ impl Evaluator {
             },
             result,
         }
+    }
+
+    fn signature_cli_argv(&self) -> Option<Vec<String>> {
+        self.lookup(Name::intern("args")).and_then(|binding| match &binding.value {
+            Value::List(values) => values
+                .iter()
+                .map(|value| match value {
+                    Value::Str(text) => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        })
+    }
+
+    fn select_signature_cli_command(&self, cli: &mut SignatureCliRunPlan) -> Option<usize> {
+        let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
+        cli.preparation = CliPreparationScope::Selected(selected);
+        cli.selected_statement = selected.map(|index| cli.entry_statements[index]);
+        selected
+    }
+
+    fn expose_byte_script_arguments(&mut self) -> Result<(), Diagnostic> {
+        let Some(binding) = self.lookup(Name::intern("args")) else {
+            return Err(compact_lowerability_diagnostic(zero_span(),
+                "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
+        };
+        let Value::List(words) = &binding.value else {
+            return Err(compact_lowerability_diagnostic(zero_span(),
+                "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
+        };
+        let words = words.iter().map(|word| match word {
+            Value::Str(text) => Some(Value::Bytes(text.as_bytes().to_vec())),
+            Value::Bytes(bytes) => Some(Value::Bytes(bytes.clone())),
+            _ => None,
+        }).collect::<Option<Vec<_>>>().ok_or_else(|| compact_lowerability_diagnostic(
+            zero_span(), "byte script arguments must be bytes or UTF-8 words",
+            DiagnosticCode::CompactMainArgs))?;
+        self.script_arguments = Arc::new(ScriptArguments::new(words));
+        Ok(())
     }
 
     fn install_compact_runtime_declarations(&mut self, declarations: &CompactDeclOutput) {
