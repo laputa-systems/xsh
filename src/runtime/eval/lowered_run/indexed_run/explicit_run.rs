@@ -4689,6 +4689,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         if self.scalar_fast_path_ready()
             && !self.calls[index].execution.program().has_invocation(instruction)
+            && !self.calls[index].execution.program().has_application_call(instruction)
             && let LoweredValue::Callable(callable) = &callee
             && let Some(value) = self.try_eval_callable_scalar_direct(index, callable, &values)?
         {
@@ -6710,7 +6711,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(None)
             }
             FullTag::ExprTypedCall | FullTag::ExprDynamicCall => {
-                if execution.program().has_invocation(instruction) {
+                if execution.program().has_invocation(instruction) || execution.program().has_application_call(instruction) {
                     return Ok(None);
                 }
                 let view = ExprView::decode(&execution, tag, payload)

@@ -2615,6 +2615,10 @@ impl FullProgram {
         }))
     }
 
+    pub(in crate::runtime::eval) fn has_application_call(&self, instruction: u32) -> bool {
+        self.store.scheme_application_calls.binary_search_by_key(&instruction, |site| site.instruction).is_ok()
+    }
+
     pub(in crate::runtime::eval) fn application_layout(
         &self, instruction: u32, invocation: &PreparedInvocationBindings,
     ) -> Result<Option<Arc<crate::sema::arguments::StaticArgumentBinding>>, IrVerifyError> {

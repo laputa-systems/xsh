@@ -44,7 +44,7 @@ pub(in crate::runtime::eval) struct FastCallableSite {
 
 impl FastCallableSite {
     fn prepare(execution: &FullExecution<'_>, instruction: u32) -> Option<Self> {
-        if execution.program().has_invocation(instruction) {
+        if execution.program().has_invocation(instruction) || execution.program().has_application_call(instruction) {
             return None;
         }
         let (tag, payload) = execution.instruction_id(instruction).ok()?;
