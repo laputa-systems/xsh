@@ -705,40 +705,43 @@ pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool
   at == offset
 }
 
-pure key_bounds_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions, blank: Bool) -> SortKeyBounds {
-  var at = 0
-  var field = 0
-  var start = line.len()
-  var end: Int? = if key.end == null { line.len() } else { null }
-  loop {
-    let field_start = at
-    if delimiter.is_empty() {
-      while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
+pure key_fields_raw(line: Bytes, delimiter: Bytes) -> List[Int] {
+  collect {
+    var at = 0
+    loop {
+      let start = at
+      if delimiter.is_empty() {
+        while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
+        break when at == line.len()
+        while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
+      } else {
+        while at + delimiter.len() <= line.len() and line[at..at + delimiter.len()] != delimiter { at += 1 }
+        if at + delimiter.len() > line.len() { at = line.len() }
+      }
+      yield start
+      yield at
       break when at == line.len()
-      while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-    } else {
-      while at + delimiter.len() <= line.len() and line[at..at + delimiter.len()] != delimiter { at += 1 }
-      if at + delimiter.len() > line.len() { at = line.len() }
+      if ! delimiter.is_empty() { at += delimiter.len() }
     }
-    if field == key.start {
-      start = field_start
-      if delimiter.is_empty() and (blank or key.start_blank) {
-        while start < line.len() and (line.byte_at(start) ?? 0) in [32, 9] { start += 1 }
+  }
+}
+
+pure key_bounds_fields(line: Bytes, delimiter: Bytes, fields: List[Int], key: SortKeyRange, end_blank: Bool, blank: Bool) -> SortKeyBounds {
+  var start = if key.start < fields.len() / 2 { fields[key.start * 2] } else { line.len() }
+  if delimiter.is_empty() and (blank or key.start_blank) {
+    while start < line.len() and (line.byte_at(start) ?? 0) in [32, 9] { start += 1 }
+  }
+  start = if key.offset > line.len() - start { line.len() } else { start + key.offset }
+  var end: Int? = if key.end == null { line.len() } else { null }
+  if let last = key.end {
+    if last >= key.start and last < fields.len() / 2 {
+      var end_start = fields[last * 2]
+      let field_end = fields[last * 2 + 1]
+      if delimiter.is_empty() and (end_blank or key.end_blank) {
+        while end_start < line.len() and (line.byte_at(end_start) ?? 0) in [32, 9] { end_start += 1 }
       }
-      start = if key.offset > line.len() - start { line.len() } else { start + key.offset }
+      end = if key.count > 0 and key.count < field_end - end_start { end_start + key.count } else { field_end }
     }
-    if let last = key.end {
-      if field == last and last >= key.start {
-        var end_start = field_start
-        if delimiter.is_empty() and (opts.blank or key.end_blank) {
-          while end_start < line.len() and (line.byte_at(end_start) ?? 0) in [32, 9] { end_start += 1 }
-        }
-        end = if key.count > 0 and key.count < at - end_start { end_start + key.count } else { at }
-      }
-    }
-    break when at == line.len()
-    if ! delimiter.is_empty() { at += delimiter.len() }
-    field += 1
   }
   {start: start, end: end}
 }
@@ -748,11 +751,11 @@ pure key_skip_blanks(opts: SortOptions) -> Bool {
 }
 
 pure key_start_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int {
-  key_bounds_raw(line, delimiter, key, opts, key_skip_blanks(opts)).start
+  key_bounds_fields(line, delimiter, key_fields_raw(line, delimiter), key, opts.blank, key_skip_blanks(opts)).start
 }
 
-pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions, blank: Bool) -> Bytes {
-  let bounds = key_bounds_raw(line, delimiter, key, opts, blank)
+pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, end_blank: Bool, blank: Bool, fields: List[Int]) -> Bytes {
+  let bounds = key_bounds_fields(line, delimiter, fields, key, end_blank, blank)
   if let end = bounds.end {
     if end > bounds.start { line[bounds.start..end] } else { b"" }
   } else {
@@ -762,7 +765,7 @@ pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, o
 
 pure key_field_value_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
   let key = key_range_plan(spec)
-  let bounds = key_bounds_raw(line, delimiter, key, opts, key_skip_blanks(opts))
+  let bounds = key_bounds_fields(line, delimiter, key_fields_raw(line, delimiter), key, opts.blank, key_skip_blanks(opts))
   let start = bounds.start
   return b"" unless key_text_byte_boundary(line, start, opts)
   if let end = bounds.end {
@@ -1076,9 +1079,9 @@ pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> 
   key_field_value_raw(record.bytes, bytes.from_text(sort_delimiter(opts)), spec, key_effective_options(spec, opts))
 }
 
-pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions) -> Str {
+pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions, delimiter: Bytes, fields: List[Int]) -> Str {
   let {reverse, mode, ..} = key
-  let selected = key_range_bytes_planned(record.bytes, bytes.from_text(sort_delimiter(opts)), key.range, opts, key.blank)
+  let selected = key_range_bytes_planned(record.bytes, delimiter, key.range, opts.blank, key.blank, fields)
   if ! mode.month and ! mode.human_numeric and ! mode.general_numeric and ! mode.version and ! mode.numeric {
     return character_order_sort_key(selected, key.dictionary, key.ignore_nonprinting, key.fold_case, reverse)
   }
@@ -1098,8 +1101,10 @@ pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptio
 
 pure sort_record_primary_keys(record: SortRecord, opts: SortOptions, plan: SortRecordPlan) -> List[Str] {
   if plan.has_key {
+    let delimiter = bytes.from_text(sort_delimiter(opts))
+    let fields = key_fields_raw(record.bytes, delimiter)
     let keys = collect {
-      for key in plan.key_modes { yield sort_record_key_value(record, key, opts) }
+      for key in plan.key_modes { yield sort_record_key_value(record, key, opts, delimiter, fields) }
     }
     return keys
   }
@@ -1222,6 +1227,7 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     }
   }
   let delimiter = sort_delimiter(opts)
+  let delimiter_bytes = bytes.from_text(delimiter)
   let grouping = if opts.thousands_separator.len() == 1 { opts.thousands_separator.utf8() ?? "\0" } else { "" }
   let point = if opts.decimal_point == "." { "\\." } else { "," }
   let number = regex.compile(f"^[ \\t]*(-?)([0-9{grouping}]*)(?:{point}([0-9]*))?") ?? { |_| return null }
@@ -1233,25 +1239,36 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
   }
   let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, reverse: opts.reverse, range: key_range_plan(""), blank: key_skip_blanks(opts),
     dictionary: opts.dictionary, ignore_nonprinting: opts.ignore_nonprinting, fold_case: opts.fold_case}] }
+  let field_rows: List[List[Int]] = if plan.key_modes.len() > 1 {
+    [key_fields_raw(record.bytes, delimiter_bytes) for record in records]
+  } else { [] }
   var keys = []
   for column in columns {
     let {spec, mode} = column
-    let start = column.range.start
-    let end = column.range.end
+    let {range: {start, end, ..}, ..} = column
     let skip_blanks = if plan.has_key {
       delimiter.is_empty() and (column.blank or column.range.start_blank)
     } else {
       opts.blank and ! (mode.month or mode.human_numeric or mode.general_numeric or mode.version or mode.numeric)
     }
     let simple = ! ("." in spec) and start >= 0 and (end ?? 0) >= 0 and delimiter.byte_len() <= 1
-    var valid = true
     let selected: List[Str] = if ! plan.has_key and skip_blanks {
       [line.byte_slice(leading_blank_count(line)) for line in lines]
     } else if ! plan.has_key {
       lines
-    } else if simple and (end ?? start) < start {
+    } else if ! simple or ! field_rows.is_empty() {
+      collect {
+        for index in range(records.len()) {
+          let record = records[index]
+          let fields = if field_rows.is_empty() { key_fields_raw(record.bytes, delimiter_bytes) } else { field_rows[index] }
+          if let Ok(text) = key_range_bytes_planned(record.bytes, delimiter_bytes, column.range, opts.blank, column.blank, fields).utf8() {
+            yield text
+          } else { return null }
+        }
+      }
+    } else if (end ?? start) < start {
       ["" for _ in lines]
-    } else if simple {
+    } else {
       let span = (end ?? 0) - start
       let pattern = if delimiter.is_empty() {
         let field = "[^ \\t]+"
@@ -1274,19 +1291,7 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
       }
       let compiled = regex.compile(pattern) ?? { |_| return null }
       [compiled.captures(line)[1] for line in lines]
-    } else {
-      collect {
-        for record in records {
-          if let Ok(text) = key_range_bytes_planned(record.bytes, bytes.from_text(delimiter), column.range, opts, column.blank).utf8() {
-            yield text
-          } else {
-            valid = false
-            break
-          }
-        }
-      }
     }
-    return null unless valid
     let texts: List[Str] = if mode.month {
       [padded_decimal(month_order(text, opts), 2) for text in selected]
     } else if mode.human_numeric {
