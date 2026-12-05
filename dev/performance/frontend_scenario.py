@@ -1,10 +1,9 @@
 import argparse
-import os
 import base64
 from pathlib import Path
 import tempfile
 
-from dev.performance import fresh_source, frontend_cases, inference_measurement, owned_case
+from dev.performance import frontend_cases, inference_measurement, owned_case
 
 
 class Sampler:
@@ -65,7 +64,6 @@ def check_frontend(xsh, xsht, scratch, leases):
 
 
 def main():
-    os.environ.update(fresh_source.ENVIRONMENT)
     parser = argparse.ArgumentParser()
     parser.add_argument('--xsh', type=Path, required=True)
     parser.add_argument('--xsht', type=Path, required=True)

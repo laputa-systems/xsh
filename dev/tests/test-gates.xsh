@@ -826,7 +826,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "src/syntax/token.rs", stage: "test-syntax-unit", words: ["-p", "xsh", "--lib", "syntax::"], debug: true},
     {path: "src/modules/json.rs", stage: "test-modules-unit", words: ["-p", "xsh", "--lib", "modules::", "--skip", "modules::linux::real::netlink::tests::live_raw_reply_capture_or_replay_uses_the_network_decoder"], debug: true},
     {path: "src/runner.rs", stage: "test-runner-unit", words: ["-p", "xsh", "--lib", "runner::"], debug: true},
-    {path: "src/runtime/value.rs", stage: "test-runtime-unit", words: ["-p", "xsh", "--lib", "runtime::", "formal_bridge::raw_full::program_image::awk_program_image_", "formal_bridge::raw_full::program_image::write_lean_raw_ir_modules"], debug: true},
+    {path: "src/runtime/value.rs", stage: "test-runtime-unit", words: ["-p", "xsh", "--lib", "runtime::", "formal_bridge::raw_full::image_round_trip::awk_program_image_write", "formal_bridge::raw_full::image_round_trip::awk_program_image_checked_start", "formal_bridge::raw_full::image_round_trip::awk_program_image_cached_", "formal_bridge::raw_full::image_round_trip::write_lean_raw_ir_modules"], debug: true},
     {path: "src/trace.rs", stage: "test-trace-unit", words: ["-p", "xsh", "--lib", "trace::"], debug: true},
     {path: "src/stdlib.rs", stage: "test-stdlib-unit", words: ["-p", "xsh", "--lib", "stdlib::", "--skip", "stdlib::tests::cold_start_phase_profile"], debug: true},
     {path: "src/loader.rs", stage: "test-loader-unit", words: ["-p", "xsh", "--lib", "loader::"], debug: true},
@@ -2592,6 +2592,36 @@ test test_frozen_witness_tool_changes_select_their_contract_tests {
     assert [entry.id for entry in selected.cases] == ["verification/frozen-witnesses"]
     assert selected.products.is_empty()
     assert selected.unresolved.is_empty()
+  }
+}
+
+test test_closure_row_changes_select_their_contract_tests {
+  let context = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/performance/closure_fixture.py", "dev/performance/closure_rows.py", "dev/performance/test_closure_rows.py"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in selected.cases] == ["verification/closure-rows"]
+    assert selected.products.is_empty()
+    assert selected.unresolved.is_empty()
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.test_closure_rows"]
+    } else {
+      assert false
+    }
+  }
+}
+
+test test_worker_dag_changes_select_their_contract_tests {
+  let context = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/performance/worker_dag.py", "dev/performance/worker_dag/driver.xsh", "dev/performance/worker_dag/worker.xsh", "dev/performance/test_worker_dag.py", "dev/performance/pinned_launch.py", "dev/performance/pinned_launch/launch.sh", "dev/performance/test_pinned_launch.py"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in selected.cases] == ["verification/worker-dag"]
+    assert selected.products.is_empty()
+    assert selected.unresolved.is_empty()
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.test_worker_dag", "dev.performance.test_pinned_launch"]
+    } else {
+      assert false
+    }
   }
 }
 

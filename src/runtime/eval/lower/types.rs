@@ -636,6 +636,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .cloned()
     }
 
+    /// The checked type of `value` as its use site sees it: an optional
+    /// receiver an enclosing guard already unwrapped reads as its payload.
+    pub(super) fn checked_receiver_type(&self, value: ExprId, slots: &SlotScope) -> Option<Type> {
+        match self.checked_expr_type(value)? {
+            Type::Optional(payload) if slots.postfix_receivers.contains_key(&value) => Some(*payload),
+            ty => Some(ty),
+        }
+    }
+
     pub(super) fn is_empty_record_in_map_context(&self, value: ExprId, ty: Option<TypeExprId>) -> bool {
         ty.is_some_and(|ty| self.program.arena.type_expr_tags[ty.index()] == ArenaTypeExprTag::Map)
             && matches!(self.program.arena.expr_kind(value), ArenaExprKind::Record(fields) if self.program.arena.record_fields(fields).is_empty())

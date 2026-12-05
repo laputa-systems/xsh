@@ -490,6 +490,9 @@ pub(in crate::runtime::eval) enum PipelineStageSlotRole {
 struct TemporarySlotWriters {
     /// Values bound whole by unguarded `MatchExpr` arms.
     initializers: Vec<usize>,
+    /// The initializers whose binding arm follows an unguarded `null` arm of
+    /// the same `MatchExpr`: the slot holds the payload of an optional value.
+    optional_payload_initializers: Vec<usize>,
     /// Any statement, destructuring pattern or comprehension target that
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
@@ -10605,6 +10608,11 @@ impl<'a> FullDecoder<'a> {
                 [] => return Err(IrVerifyError::new("temporary driver slot has no structural initializer")),
                 _ => return Err(IrVerifyError::new("temporary driver slot has multiple structural initializers")),
             };
+            let source = if writes.is_some_and(|writes| writes.optional_payload_initializers.contains(&initializer)) {
+                Type::Optional(Box::new(expected.clone()))
+            } else {
+                expected.clone()
+            };
             let result = if matches!(expected, Type::Module(_)) {
                 let actual = match self.expression_checked_type_id(initializer)? {
                     Some(type_id) => Some(self.semantic_type(type_id)?),
@@ -10615,7 +10623,7 @@ impl<'a> FullDecoder<'a> {
                         "temporary module receiver has no checked source type",
                     )
                 })?;
-                if actual == expected {
+                if actual == source {
                     Ok(())
                 } else {
                     Err(IrVerifyError::new(
@@ -10623,7 +10631,7 @@ impl<'a> FullDecoder<'a> {
                     ))
                 }
             } else {
-                self.checked_expression_matches_type(initializer, &expected)
+                self.checked_expression_matches_type(initializer, &source)
             };
             result.map_err(|_| {
                     IrVerifyError::new(
@@ -10702,6 +10710,7 @@ impl<'a> FullDecoder<'a> {
                 else {
                     unreachable!("expression tag and generated view disagree")
                 };
+                let mut after_null_arm = false;
                 for arm in &mut arms {
                     charge(1)?;
                     let (pattern, guard, _) = arm?;
@@ -10711,9 +10720,14 @@ impl<'a> FullDecoder<'a> {
                         && guard.is_none()
                     {
                         if temporaries.contains(&slot) {
-                            direct_binds.push((instruction, slot, value.raw() as usize));
+                            direct_binds.push((instruction, slot, value.raw() as usize, after_null_arm));
                         }
                         continue;
+                    }
+                    if guard.is_none()
+                        && matches!(self.checked_pattern_view(pattern_id)?, schema::PatternView::Literal(literal) if literal.is_null()?)
+                    {
+                        after_null_arm = true;
                     }
                     let capture_slots = self.pattern_capture_slots(pattern_id as usize)?;
                     charge(capture_slots.len())?;
@@ -10769,13 +10783,16 @@ impl<'a> FullDecoder<'a> {
                 }
             }
         }
-        for (instruction, slot, value) in direct_binds {
+        for (instruction, slot, value, optional_payload) in direct_binds {
             charge(1)?;
             let entry = writers.entry(slot).or_default();
             if condition_roots.contains(&instruction) {
                 entry.other += 1;
             } else {
                 entry.initializers.push(value);
+                if optional_payload {
+                    entry.optional_payload_initializers.push(value);
+                }
             }
         }
         Ok(writers)

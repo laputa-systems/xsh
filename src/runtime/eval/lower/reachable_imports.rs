@@ -360,7 +360,28 @@ fn module_exports(program: &ArenaProgram, module: &ArenaUserModule) -> FxHashSet
             ArenaStmtKind::ErrorDef(definition) => {
                 exports.insert(program.arena.error_def(definition).name);
             }
-            _ => {}
+            ArenaStmtKind::Use(_)
+            | ArenaStmtKind::Export(_)
+            | ArenaStmtKind::Assign { .. }
+            | ArenaStmtKind::SignalHook(_)
+            | ArenaStmtKind::Return(_)
+            | ArenaStmtKind::Yield(_)
+            | ArenaStmtKind::YieldDelegate(_)
+            | ArenaStmtKind::Defer(..)
+            | ArenaStmtKind::If { .. }
+            | ArenaStmtKind::While { .. }
+            | ArenaStmtKind::For { .. }
+            | ArenaStmtKind::Loop { .. }
+            | ArenaStmtKind::Guard { .. }
+            | ArenaStmtKind::Sugar { .. }
+            | ArenaStmtKind::Assert { .. }
+            | ArenaStmtKind::Break { .. }
+            | ArenaStmtKind::Continue
+            | ArenaStmtKind::Exit(_)
+            | ArenaStmtKind::Match { .. }
+            | ArenaStmtKind::Command(_)
+            | ArenaStmtKind::TailBareIdent(_)
+            | ArenaStmtKind::Expr(_) => {}
         }
     }
     exports

@@ -94,6 +94,7 @@ impl Evaluator {
             .collect();
         Ok(ProcessInvocation {
             target: plan.target.clone(),
+            argv0: plan.argv0.clone(),
             argv: plan.argv.clone(),
             cwd,
             env,
@@ -471,8 +472,8 @@ pub(super) fn record_int_field(
     }
 }
 
-pub(super) fn display_spawn_argv(target: &[u8], argv: &[Vec<u8>]) -> String {
-    std::iter::once(target)
+pub(super) fn display_spawn_argv(argv0: &[u8], argv: &[Vec<u8>]) -> String {
+    std::iter::once(argv0)
         .chain(argv.iter().map(Vec::as_slice))
         .map(|item| String::from_utf8_lossy(item).into_owned())
         .collect::<Vec<_>>()

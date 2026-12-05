@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use rustix::{event as revent, fs as rfs, io as rio, process as rprocess, stdio, termios};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io;
 use std::num::NonZeroI32;
@@ -823,7 +823,11 @@ pub(crate) fn completion_error(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessInvocation {
+    /// The program to execute, by name or path.
     pub target: Vec<u8>,
+    /// The child's `argv[0]`, which need not name `target`.
+    pub argv0: Vec<u8>,
+    /// The child's arguments after `argv[0]`.
     pub argv: Vec<Vec<u8>>,
     pub cwd: PathBuf,
     pub env: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -929,6 +933,7 @@ pub struct SpawnOptions {
 pub struct SpawnedProcess {
     pub pid: u32,
     pub target: Vec<u8>,
+    pub argv0: Vec<u8>,
     pub argv: Vec<Vec<u8>>,
     pub options: SpawnOptions,
 }
@@ -1078,6 +1083,7 @@ pub struct ManagedChild {
     pub pid: u32,
     group: ProcessGroup,
     pub target: Vec<u8>,
+    pub argv0: Vec<u8>,
     pub argv: Vec<Vec<u8>>,
     pub cwd: PathBuf,
     pub env_overlay: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -1790,6 +1796,7 @@ pub fn spawn_command(
     Ok(SpawnedProcess {
         pid,
         target: invocation.target.clone(),
+        argv0: invocation.argv0.clone(),
         argv: invocation.argv.clone(),
         options,
     })
@@ -1907,6 +1914,7 @@ fn spawn_managed_inner(
         pid,
         group,
         target: invocation.target.clone(),
+        argv0: invocation.argv0.clone(),
         argv: invocation.argv.clone(),
         cwd: invocation.cwd.clone(),
         env_overlay: invocation.env_overlay.clone(),
@@ -4050,6 +4058,14 @@ fn change_process_signal_action(
     Ok(())
 }
 
+fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .arg0(OsStr::from_bytes(&invocation.argv0))
+        .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
+    command
+}
+
 fn command_with_stdio(
     invocation: &ProcessInvocation,
     executable: PathBuf,
@@ -4059,14 +4075,8 @@ fn command_with_stdio(
     group: ProcessGroupConfig,
     inherited: u8,
 ) -> Result<Command, RunError> {
-    let mut command = Command::new(executable);
+    let mut command = invocation_command(invocation, executable);
     command
-        .args(
-            invocation
-                .argv
-                .iter()
-                .map(|arg| OsString::from_vec(arg.clone())),
-        )
         .current_dir(&invocation.cwd)
         .stdin(stdin)
         .stdout(stdout)
@@ -4094,14 +4104,8 @@ fn command_with_managed_stdio(
     executable: PathBuf,
     options: SpawnManagedOptions,
 ) -> Result<Command, RunError> {
-    let mut command = Command::new(executable);
+    let mut command = invocation_command(invocation, executable);
     command
-        .args(
-            invocation
-                .argv
-                .iter()
-                .map(|arg| OsString::from_vec(arg.clone())),
-        )
         .current_dir(&invocation.cwd)
         .stdin(managed_stdio(options.stdin))
         .stdout(managed_stdio(options.stdout))
@@ -4265,7 +4269,7 @@ impl RootedExecImage {
                 .map_err(|_| RunError::new("nul-argv", "argv and environment cannot contain NUL"))
         };
         let mut argument_strings = Vec::with_capacity(invocation.argv.len() + 1);
-        argument_strings.push(c_string(invocation.target.clone())?);
+        argument_strings.push(c_string(invocation.argv0.clone())?);
         for argument in &invocation.argv {
             argument_strings.push(c_string(argument.clone())?);
         }
@@ -4815,6 +4819,7 @@ mod tests {
     fn pipeline_clone_failure_reaps_started_stage() {
         let invocation = ProcessInvocation {
             target: b"/bin/sleep".to_vec(),
+            argv0: b"/bin/sleep".to_vec(),
             argv: vec![b"30".to_vec()],
             cwd: std::env::current_dir().unwrap(),
             env: BTreeMap::new(),
@@ -5050,6 +5055,7 @@ mod tests {
             .collect();
         let invocation = ProcessInvocation {
             target: b"sh".to_vec(),
+            argv0: b"sh".to_vec(),
             argv: vec![
                 b"-c".to_vec(),
                 b"printf redirected; printf captured >&2".to_vec(),
@@ -5127,6 +5133,7 @@ mod tests {
         let run = |redirections: Vec<ProcessRedirection>| {
             let invocation = ProcessInvocation {
                 target: b"sh".to_vec(),
+                argv0: b"sh".to_vec(),
                 argv: vec![b"-c".to_vec(), b"printf out; printf err >&2".to_vec()],
                 cwd: std::env::current_dir().expect("current directory"),
                 env: BTreeMap::clone(&env),
@@ -5163,6 +5170,7 @@ mod tests {
         let cwd = std::env::current_dir().expect("current directory");
         let invocation = ProcessInvocation {
             target: b"sh".to_vec(),
+            argv0: b"sh".to_vec(),
             argv: vec![b"-c".to_vec(), b"sleep 5".to_vec()],
             cwd: cwd.clone(),
             env,

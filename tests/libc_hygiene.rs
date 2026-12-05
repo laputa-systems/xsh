@@ -45,9 +45,10 @@ const FROM_CRATE: &str = "libc";
 /// Crate being migrated to; its public API defines what counts as migratable.
 const TO_CRATE: &str = "rustix";
 
-/// First-path-components under `TO_CRATE/src` to skip (a `.rs` suffix is
-/// ignored, so `"runtime"` skips both `runtime/` and `runtime.rs`). These hold
-/// internal or unstable APIs that are not real migration targets.
+/// First-path-components under `TO_CRATE/src` to skip (a `.rs` suffix and a
+/// mangling suffix are ignored, so `"runtime"` skips `runtime/`, `runtime.rs`
+/// and `runtime_448b8ad740e2a26f.rs`). These hold internal or unstable APIs that
+/// are not real migration targets.
 const TO_SKIP_DIRS: &[&str] = &["backend", "maybe_polyfill", "runtime"];
 
 // Renames: FROM_CRATE symbols whose TO_CRATE equivalent can't be auto-discovered
@@ -267,15 +268,29 @@ fn rust_files_under(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether a file (given relative to the target crate's `src/`) is in a skipped
-/// area. Matches the first path component with any `.rs` suffix stripped, so
-/// both `runtime/` and `runtime.rs` are covered by a `"runtime"` entry.
+/// area. Matches the first path component with any `.rs` suffix and mangling
+/// suffix stripped, so `runtime/`, `runtime.rs` and `runtime_448b8ad740e2a26f.rs`
+/// are all covered by a `"runtime"` entry.
 fn is_skipped(rel: &Path) -> bool {
     let Some(Component::Normal(first)) = rel.components().next() else {
         return false;
     };
     let name = first.to_string_lossy();
     let stem = name.strip_suffix(".rs").unwrap_or(&name);
-    TO_SKIP_DIRS.contains(&stem)
+    TO_SKIP_DIRS.contains(&unmangled_module_name(stem))
+}
+
+/// rustix 1.1.6 renamed its unstable `runtime` module to `runtime_` followed by
+/// 16 hex digits, and rotates the digits periodically to deter outside callers.
+fn unmangled_module_name(stem: &str) -> &str {
+    match stem.rsplit_once('_') {
+        Some((module, suffix))
+            if suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            module
+        }
+        _ => stem,
+    }
 }
 
 /// Advisory module path for a suggestion, derived from the file's location:
@@ -651,6 +666,16 @@ fn no_migratable_libc_calls() {
             violations.len()
         );
         panic!("libc hygiene check failed (see stderr above)");
+    }
+}
+
+#[test]
+fn skipped_modules_survive_rustix_runtime_name_rotation() {
+    for skipped in ["runtime.rs", "runtime_448b8ad740e2a26f.rs", "runtime_0123456789abcdef/mod.rs"] {
+        assert!(is_skipped(Path::new(skipped)), "{skipped} should be skipped");
+    }
+    for audited in ["runtime_support.rs", "runtime_448b8ad7.rs", "process/runtime_448b8ad740e2a26f.rs"] {
+        assert!(!is_skipped(Path::new(audited)), "{audited} should be audited");
     }
 }
 

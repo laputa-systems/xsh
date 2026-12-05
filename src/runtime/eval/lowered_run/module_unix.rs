@@ -440,7 +440,7 @@ macro_rules! with_unix_call_rows {
                 invocation.env = replacement;
                 invocation.env_overlay.clear();
                 if $this.unix_fake_active() {
-                    $this.unix_fake_log("exec_env", &[("command", String::from_utf8_lossy(&plan.target).into_owned()), ("argv", display_spawn_argv(&plan.target, &plan.argv)), ("argv0", argv0.unwrap_or_default())], $span)?;
+                    $this.unix_fake_log("exec_env", &[("command", String::from_utf8_lossy(&plan.target).into_owned()), ("argv", display_spawn_argv(&plan.argv0, &plan.argv)), ("argv0", argv0.unwrap_or_default())], $span)?;
                     return Ok(Value::ok(Value::Unit));
                 }
                 $this.flush_shared_stdio();
@@ -882,7 +882,7 @@ impl Evaluator {
                             "command",
                             String::from_utf8_lossy(&plan.target).into_owned(),
                         ),
-                        ("argv", display_spawn_argv(&plan.target, &plan.argv)),
+                        ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
                     ],
                     span,
                 )?;
@@ -955,7 +955,7 @@ impl Evaluator {
         let pid = self.unix_next_pid;
         self.unix_next_pid += 1;
         let command = String::from_utf8_lossy(&plan.target).into_owned();
-        let argv = std::iter::once(plan.target.as_slice())
+        let argv = std::iter::once(plan.argv0.as_slice())
             .chain(plan.argv.iter().map(Vec::as_slice))
             .map(|item| Value::Str(String::from_utf8_lossy(item).into_owned().into()))
             .collect::<Vec<_>>();
@@ -970,7 +970,7 @@ impl Evaluator {
         let mut fields = vec![
             ("pid", pid.to_string()),
             ("command", command.clone()),
-            ("argv", display_spawn_argv(&plan.target, &plan.argv)),
+            ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
             ("detach", "true".to_string()),
             ("new_session", new_session.to_string()),
             ("ignore_hup", "true".to_string()),
@@ -1001,7 +1001,7 @@ impl Evaluator {
         let pid = self.unix_next_pid;
         self.unix_next_pid += 1;
         let command = String::from_utf8_lossy(&plan.target).into_owned();
-        let argv = std::iter::once(plan.target.as_slice())
+        let argv = std::iter::once(plan.argv0.as_slice())
             .chain(plan.argv.iter().map(Vec::as_slice))
             .map(|item| Value::Str(String::from_utf8_lossy(item).into_owned().into()))
             .collect::<Vec<_>>();
@@ -1011,7 +1011,7 @@ impl Evaluator {
             &[
                 ("pid", pid.to_string()),
                 ("command", command.clone()),
-                ("argv", display_spawn_argv(&plan.target, &plan.argv)),
+                ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
                 ("log", "append".to_string()),
                 ("log_path", log_path),
                 ("detach", "true".to_string()),
@@ -1044,7 +1044,7 @@ impl Evaluator {
         self.unix_next_pid += 1;
         let command = String::from_utf8_lossy(&plan.target).into_owned();
         let logger = String::from_utf8_lossy(&logger_plan.target).into_owned();
-        let argv = std::iter::once(plan.target.as_slice())
+        let argv = std::iter::once(plan.argv0.as_slice())
             .chain(plan.argv.iter().map(Vec::as_slice))
             .map(|item| Value::Str(String::from_utf8_lossy(item).into_owned().into()))
             .collect::<Vec<_>>();
@@ -1054,11 +1054,11 @@ impl Evaluator {
                 ("pid", pid.to_string()),
                 ("log_pid", log_pid.to_string()),
                 ("command", command.clone()),
-                ("argv", display_spawn_argv(&plan.target, &plan.argv)),
+                ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
                 ("logger", logger),
                 (
                     "logger_argv",
-                    display_spawn_argv(&logger_plan.target, &logger_plan.argv),
+                    display_spawn_argv(&logger_plan.argv0, &logger_plan.argv),
                 ),
                 ("detach", "true".to_string()),
                 ("new_session", "false".to_string()),

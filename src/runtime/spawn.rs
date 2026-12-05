@@ -52,6 +52,7 @@ type ChildHook = Box<dyn FnMut() -> io::Result<()> + Send + Sync + 'static>;
 
 pub(crate) struct Command {
     program: OsString,
+    arg0: Option<OsString>,
     args: Vec<OsString>,
     cwd: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
@@ -66,6 +67,7 @@ impl Command {
     pub(crate) fn new(program: impl AsRef<OsStr>) -> Self {
         Self {
             program: program.as_ref().to_owned(),
+            arg0: None,
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
@@ -74,6 +76,11 @@ impl Command {
             reset: None,
             hooks: Vec::new(),
         }
+    }
+
+    pub(crate) fn arg0(&mut self, arg0: impl AsRef<OsStr>) -> &mut Self {
+        self.arg0 = Some(arg0.as_ref().to_owned());
+        self
     }
 
     pub(crate) fn args<I, S>(&mut self, args: I) -> &mut Self
@@ -158,7 +165,7 @@ impl Command {
             let cstring = |bytes: &[u8]| std::ffi::CString::new(bytes)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul byte in command"));
             let program = cstring(self.program.as_bytes())?;
-            let args = std::iter::once(&self.program).chain(&self.args)
+            let args = std::iter::once(self.arg0.as_ref().unwrap_or(&self.program)).chain(&self.args)
                 .map(|arg| cstring(arg.as_bytes())).collect::<io::Result<Vec<_>>>()?;
             let env = self.env.iter().map(|(name, value)| {
                 let mut entry = name.as_bytes().to_vec();
@@ -171,6 +178,9 @@ impl Command {
             (program, args, env, argv, envp)
         };
         let mut command = std::process::Command::new(&self.program);
+        if let Some(arg0) = &self.arg0 {
+            command.arg0(arg0);
+        }
         command.args(&self.args);
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
@@ -421,11 +431,11 @@ mod direct {
     }
 
     pub(super) fn spawn(command: Command) -> io::Result<Child> {
-        let Command { program, args, cwd, env, stdio, group, reset, hooks: _ } = command;
+        let Command { program, arg0, args, cwd, env, stdio, group, reset, hooks: _ } = command;
         let SignalReset { signals, sigpipe_ignored } = reset.expect("a direct spawn resets signals");
 
+        let mut argv_storage = vec![c_string(arg0.as_ref().unwrap_or(&program))?];
         let program = c_string(&program)?;
-        let mut argv_storage = vec![program.clone()];
         for arg in &args {
             argv_storage.push(c_string(arg)?);
         }

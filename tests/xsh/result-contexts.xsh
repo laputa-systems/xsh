@@ -64,3 +64,104 @@ print ${translated is Err(E.Failed)}
   assert output.stdout == """true
 """
 }
+
+error Pull = Late
+
+pure late_item() -> Result[Int, Pull] {
+  Err(.Late("late item"))
+}
+
+stream late_items() [error] -> Stream[Int] {
+  yield 1
+  yield late_item()?
+}
+
+proc collected_items() [error] -> Result[Int, Error] {
+  let items = late_items() |> collect()
+  Ok(items.len())
+}
+
+proc looped_items() [error] -> Result[Int, Error] {
+  var total = 0
+  for item in late_items() {
+    total += item
+  }
+  Ok(total)
+}
+
+proc comprehended_items() [error] -> Result[Int, Error] {
+  let items = [item * 2 for item in late_items()]
+  Ok(items.len())
+}
+
+proc counted_lines(location: Path) [fs, error] -> Result[Int, Error] {
+  var count = 0
+  for _ in location.lines()? {
+    count += 1
+  }
+  Ok(count)
+}
+
+proc matched_lines(location: Path) [fs, error] -> Result[Int, Error] {
+  var count = 0
+  for line in location.lines()? {
+    if let [_, _] = rx"^(a\w+)$".captures(line) {
+      count += 1
+    }
+  }
+  Ok(count)
+}
+
+proc streamed_rows() [process, error] -> Result[Int, Error] {
+  let rows = run.stream --text sh -c "echo row; exit 4" |> collect()
+  Ok(rows.len())
+}
+
+test test_stream_pull_failures_return_err_from_the_pulling_result_function { |ctx|
+  assert collected_items() is Err(Pull.Late)
+  assert looped_items() is Err(Pull.Late)
+  assert comprehended_items() is Err(Pull.Late)
+  assert streamed_rows() is Err(ProcessError.NonzeroExit {..})
+  let text = test.temp_file(ctx, name: "lines.txt", contents: b"alpha\nbeta\nalso\n")?
+  assert counted_lines(text)? == 3
+  assert matched_lines(text)? == 2
+  let invalid = test.temp_file(ctx, name: "invalid.txt", contents: b"alpha\n\xff\xfe\nalso\n")?
+  assert counted_lines(invalid) is Err(_)
+  assert matched_lines(invalid) is Err(_)
+}
+
+test test_stream_pull_failures_without_a_result_boundary_stay_fatal { |ctx|
+  let prelude = r"""error Pull = Late
+
+stream late_items() [error] -> Stream[Int] {
+  yield 1
+  yield Err(Pull.Late("late item"))?
+}
+"""
+  for source in [
+    r"""let items = late_items() |> collect()
+print items.len()
+""",
+    r"""for item in late_items() {
+  print $item
+}
+""",
+    r"""proc total() -> Int {
+  late_items() |> sum()
+}
+
+proc totalled() -> Result[Int, Error] {
+  Ok(total())
+}
+
+print ${totalled() is Err(_)}
+""",
+  ] {
+    test.expect(
+      ctx,
+      prelude + source,
+      status: 3,
+      stderr: ["err[runtime.error]: late item", "err: Pull.Late: late item"],
+    )?
+  }
+}

@@ -2446,6 +2446,7 @@ fn lowered_accepted_exit_codes(
 fn empty_command_plan() -> CommandPlan {
     CommandPlan {
         target: Vec::new(),
+        argv0: Vec::new(),
         argv: Vec::new(),
         cwd: None,
         env: BTreeMap::new(),
@@ -2481,25 +2482,19 @@ fn lowered_command_plan_value(
     span: Span,
 ) -> Result<Box<CommandPlan>, RuntimeError> {
     let target = lowered_command_target_bytes(target, span)?;
-    let argv_words = lowered_argv_list(Some(argv), "process.command_argv", span)?;
-    if argv_words.is_empty() {
+    let mut argv_words = lowered_argv_list(Some(argv), "process.command_argv", span)?.into_iter();
+    let Some(argv0) = argv_words.next() else {
         return Err(RuntimeError::new(
             "argv-empty",
             "argv must include argv[0], the child program name",
         )
         .with_span(span));
-    }
-    for word in &argv_words {
-        if word.contains(&0) {
-            return Err(
-                RuntimeError::new("nul-argv", "argv items cannot contain NUL bytes")
-                    .with_span(span),
-            );
-        }
-    }
-    let mut argv = Vec::with_capacity(argv_words.len().saturating_sub(1));
-    for word in argv_words.into_iter().skip(1) {
-        argv.push(word);
+    };
+    let argv: Vec<Vec<u8>> = argv_words.collect();
+    if argv0.contains(&0) || argv.iter().any(|word| word.contains(&0)) {
+        return Err(
+            RuntimeError::new("nul-argv", "argv items cannot contain NUL bytes").with_span(span),
+        );
     }
     let cwd = cwd
         .map(|value| lowered_path_like_arg(value, "process.command_argv", span))
@@ -2541,6 +2536,7 @@ fn lowered_command_plan_value(
 
     let mut plan = empty_command_plan();
     plan.target = target;
+    plan.argv0 = argv0;
     plan.argv = argv;
     plan.cwd = cwd;
     plan.env = env;
@@ -2593,6 +2589,7 @@ impl Evaluator {
             .and_then(|root| fs_module::rooted_command_executable(root, &rel, span))
         {
             Ok(executable) => {
+                plan.argv0 = plan.target.clone();
                 plan.rooted_executable = Some(executable);
                 Ok(lowered_result_ok(LoweredValue::Command(plan)))
             }

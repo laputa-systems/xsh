@@ -1,4 +1,8 @@
+import os
+from pathlib import Path
+import subprocess
 import unittest
+from unittest.mock import patch
 
 from dev.performance import qualified_bench as q
 
@@ -43,3 +47,28 @@ class OracleTests(unittest.TestCase):
         self.assertEqual(combined['samples_bytes'], [30, 10, 12, 11, 13])
         with self.assertRaises(ValueError):
             q.combine_tree_rounds(rounds[:4])
+
+
+class FreshSourceLaunchTests(unittest.TestCase):
+    def test_children_get_fresh_source_whatever_the_caller_sets(self):
+        report = b'xsht check: 1 file in 0.1s (thread time by stage: check 0.1s)\n'
+        for name, answer in (('tree-memory', b'wrong\n'), ('tooling-check', b'')):
+            for caller in (None, '/var/tmp/caller-prepared-cache'):
+                with self.subTest(name=name, caller_cache=caller), patch.dict(os.environ):
+                    os.environ.pop('XSH_PREPARED_CACHE', None)
+                    if caller is not None:
+                        os.environ['XSH_PREPARED_CACHE'] = caller
+                    environments = []
+
+                    def launch(argv, **kwargs):
+                        environments.append(kwargs['env'])
+                        return subprocess.CompletedProcess(argv, 0, answer, report if answer == b'' else b'')
+
+                    with patch.object(q.subprocess, 'run', side_effect=launch):
+                        if name == 'tree-memory':
+                            with self.assertRaises(ValueError):
+                                q.measure(name, Path('/var/tmp/products'))
+                        else:
+                            q.measure(name, Path('/var/tmp/products'))
+                    self.assertTrue(environments)
+                    self.assertEqual({env['XSH_PREPARED_CACHE'] for env in environments}, {'off'})

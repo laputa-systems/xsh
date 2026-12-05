@@ -10,6 +10,7 @@ import statistics
 import subprocess
 import tempfile
 
+from dev.performance import fresh_source
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / 'dev/performance/stats_shape'
@@ -60,7 +61,7 @@ def evaluate(samples):
 
 def command(argv):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(argv, cwd=ROOT, env=fresh_source.child_environment(), capture_output=True, text=True)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     if done.returncode:
         raise RuntimeError(f'{argv}: exit {done.returncode}\n{done.stderr}')

@@ -8,13 +8,51 @@ test test_unix_cpu_features_are_named {
   }
 }
 
+# Busybox, Alpine's /bin/sh, selects its applet from argv[0], so the probe is xsh reading its own argv[0] from the process table.
+proc argv0_probe(ctx: TestContext) [fs, error] -> Result[Path] {
+  test.temp_file(ctx, name: "argv0-probe.xsh", contents: bytes.from_text(r"""proc main(...argv: List[Str]) [fs, io, process, error] {
+  if argv.len() > 0 and argv[0] == "--stdin" { io.write_stdout(io.stdin_text()?) }
+  io.write_stdout((process.threads(process.current_pid()?)? |> collect())[0].argv0)
+  if argv.len() > 0 and argv[0] != "--stdin" {
+    io.flush_stdout()?
+    Path(argv[0]).write("")?
+  }
+}
+"""))
+}
+
 test test_unix_exec_preserves_the_command_name_from_path { |ctx|
   let bin = test.temp_dir(ctx, name: "unix-exec-path-name")?
-  fp"{bin}/argv0-probe".symlink(to: p"/bin/sh")
-  let result = test.expect(ctx, r"""let command = process.command_argv("argv0-probe", ["argv0-probe", "-c", "printf %s \"$0\""])
-unix.exec(command)?
-""", status: 0, env: {PATH: bin.display()})?
+  fp"{bin}/argv0-probe".symlink(to: ctx.xsh_bin)
+  let result = test.expect(ctx, r"""proc main(...argv: List[Str]) [process, error] {
+  unix.exec(process.command_argv("argv0-probe", ["argv0-probe", Path(argv[0])]))?
+}
+""", status: 0, args: [argv0_probe(ctx)?], env: {PATH: bin})?
   assert result.stdout == "argv0-probe"
+}
+
+test test_unix_exec_and_spawn_give_the_child_the_plan_argv0 { |ctx|
+  let probe = argv0_probe(ctx)?
+  let replaced = test.expect(ctx, r"""proc main(...argv: List[Str]) [process, error] {
+  unix.exec(process.command_argv(Path(argv[0]), ["argv0-probe", Path(argv[1])]))?
+}
+""", status: 0, args: [ctx.xsh_bin, probe])?
+  assert replaced.stdout == "argv0-probe"
+  let replaced_env = test.expect(ctx, r"""proc main(...argv: List[Str]) [process, error] {
+  let environment: Map[Str, Str] = {}
+  unix.exec_env(process.command_argv(Path(argv[0]), ["argv0-probe", Path(argv[1])]), environment)?
+}
+""", status: 0, args: [ctx.xsh_bin, probe])?
+  assert replaced_env.stdout == "argv0-probe"
+
+  let root = test.temp_dir(ctx, name: "unix-spawn-argv0")?
+  let log = fp"{root}/log"
+  let done = fp"{root}/done"
+  let plan = process.command_argv(ctx.xsh_bin, ["argv0-probe", probe, done])
+  let started = unix.spawn_process_group_log(plan, log)?
+  assert started.argv[0] == "argv0-probe"
+  wait until done.exists() within 30s every 10ms
+  assert log.read_text()? == "argv0-probe"
 }
 
 test test_unix_exec_preserves_command_redirections_and_cwd { |ctx|

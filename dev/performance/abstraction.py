@@ -14,6 +14,7 @@ import tempfile
 import time
 
 
+from dev.performance import fresh_source
 from dev.performance.core_bench import window
 from dev.performance.profile_bench import profile_report
 
@@ -122,7 +123,7 @@ def rank(rows):
 def execute(command: list[str], cwd: Path | str) -> tuple[str, float, float]:
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=120)
+    done = subprocess.run(command, cwd=cwd, env=fresh_source.child_environment(), capture_output=True, text=True, timeout=120)
     elapsed = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)

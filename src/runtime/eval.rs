@@ -4688,7 +4688,6 @@ impl Evaluator {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.profile.is_none()
             && self.coverage.is_none()
             && !self.trace_enabled
             && self.within_deadlines.is_empty()
@@ -7051,6 +7050,20 @@ impl Evaluator {
         }
     }
 
+    fn record_returned_failure(&mut self, error: &Value, span: Span, frames: Vec<TracebackFrame>) {
+        let error = TraceError::from_propagated_value(error);
+        if self.pending_traceback.as_ref().is_some_and(|recorded| recorded.error == error) {
+            return;
+        }
+        self.pending_traceback = Some(Traceback {
+            failing_span: Some(span),
+            exe_path: self.exe_path_for_traceback(),
+            operation_kind: "result.propagate".to_string(),
+            error,
+            frames,
+        });
+    }
+
     fn handle_cli_parse_stop(&mut self, value: &Value) -> Option<u8> {
         let Value::Error(error) = value else {
             return None;
@@ -8531,7 +8544,7 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
                 within: None,
                 propagated: false,
                 propagated_run_error: Some(original),
-                scope_cleanup: false,
+                enclosing_result: false,
                 family_name: Name::PROCESS_ERROR,
                 family_identity: Name::PROCESS_ERROR,
                 variant_name,

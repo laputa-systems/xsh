@@ -1001,6 +1001,7 @@ while !go.exists()? {{ time.sleep(5ms)? }}
 fn pipeline_job_invocation(script: &Path) -> ProcessInvocation {
     ProcessInvocation {
         target: cargo_env!("CARGO_BIN_EXE_xsh").as_bytes().to_vec(),
+        argv0: cargo_env!("CARGO_BIN_EXE_xsh").as_bytes().to_vec(),
         argv: vec![script.as_os_str().as_bytes().to_vec()],
         cwd: PathBuf::from("/"),
         env: BTreeMap::new(),
@@ -1467,6 +1468,7 @@ fn pipeline_job_keeps_its_stages_after_a_later_stage_cannot_start() {
 fn pipeline_job_simple_invocation(target: &[u8], argv: &[&[u8]]) -> ProcessInvocation {
     ProcessInvocation {
         target: target.to_vec(),
+        argv0: target.to_vec(),
         argv: argv.iter().map(|arg| arg.to_vec()).collect(),
         cwd: PathBuf::from("/"),
         env: BTreeMap::new(),

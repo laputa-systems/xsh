@@ -28,6 +28,7 @@ impl Evaluator {
                 )
             } else {
                 let invocation = ProcessInvocation {
+                    argv0: name.clone(),
                     target: name,
                     argv: Vec::new(),
                     cwd: self.cwd.clone(),
@@ -84,7 +85,7 @@ impl Evaluator {
                         (
                             Arc::from("argv"),
                             LoweredValue::Str(
-                                display_spawn_argv(&started.target, &started.argv).into(),
+                                display_spawn_argv(&started.argv0, &started.argv).into(),
                             ),
                         ),
                         (

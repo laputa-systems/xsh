@@ -15,7 +15,7 @@ import tempfile
 import time
 import zlib
 
-from dev.performance import core_bench
+from dev.performance import core_bench, fresh_source
 from dev.performance.compression import corpus, reference
 
 HERE = Path(__file__).resolve().parent
@@ -111,7 +111,7 @@ class Shootout:
             if rss:
                 rss_file.unlink(missing_ok=True)
                 argv = ['/usr/bin/time', '-f', '%M', '-o', rss_file, *argv]
-            env = dict(os.environ, LC_ALL='C', XSH_MODULE_PATH=str(self.args.xsh_source / 'core'))
+            env = {**fresh_source.child_environment(), 'LC_ALL': 'C', 'XSH_MODULE_PATH': str(self.args.xsh_source / 'core')}
             with core_bench.pin_cpu(cpu):
                 start = time.monotonic_ns() if measure and not rss else None
                 done = subprocess.run(argv, cwd=wd, env=env, input=data if stream else b'',

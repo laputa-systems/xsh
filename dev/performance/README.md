@@ -334,3 +334,153 @@ if the verification binaries are elsewhere.
 
 Retained bytes are structural estimates, not allocator traffic or RSS. The
 runner exits successfully only after all comparisons produce verdicts.
+
+## Prepared-cache closure rows
+
+`closure_rows.py` measures a short command over a generated import closure
+under each prepared-cache state. `closure_fixture.py` writes eight leaves,
+sixteen intermediates importing two leaves each, sixteen commands importing two
+intermediates each, a static entry that runs one command and prints one JSON
+record, and a dynamic entry that loads 64 plugins with `module.load`. Each
+plugin imports one command, so all of them share the static closure. The
+dynamic entry prints one record per plugin and an aggregate. The oracle
+evaluates the seeded arithmetic in Python; it never reads XSH output.
+
+Each module has 24 helper functions, about 6 KB of source, so preparation is
+about 98% of a cache-off run. Every sample must match the oracle exactly, with
+status 0 and empty stderr.
+
+Run, from the XSH checkout:
+
+```sh
+python3 -B -m dev.performance.closure_rows \
+  --baseline PATH/xsh@REVISION [--candidate PATH/xsh@REVISION] \
+  --profile verification --target x86_64-unknown-linux-musl \
+  --repeats 6 --json closure.json
+```
+
+| Row | Policy at the launch | Setup outside timing | Required cache observation |
+|---|---|---|---|
+| `off` | `XSH_PREPARED_CACHE=off` | none | no cache directory; default location untouched |
+| `miss` | new private absolute directory per sample | empty directory | a new prepared entry |
+| `hit` | primed absolute directory per arm and variant | one priming run that stored an entry | every entry unchanged (name, inode, size, mtime) |
+| `edited` | new absolute directory per sample | prime, then change one leaf's value and revision | a new entry, old entries kept; output follows the edit |
+| `comment` | new absolute directory per sample | prime, then append a comment to the same leaf | a new entry; output unchanged |
+
+Every launch sets `XDG_CACHE_HOME` to an empty private directory and drops
+inherited `XSH_PREPARED_CACHE` and `XSH_MODULE_PATH`. A sample is rejected
+when anything appears under that default location, or when the cache
+directory before and after the run contradicts its row: a `hit` that stored,
+a `miss` that found an entry, a run that stored nothing, a lost entry or a
+leftover temporary file. Until the runtime reports its own cache result
+(XSH-238), the directory is the only evidence. A miss whose store failed looks
+like a hit on an unchanged directory; the `hit` row rules this out only by
+requiring the primed entry. `effective_state` is where the runtime receipt
+joins the directory observation; the receipt must agree with it.
+
+With `--candidate`, each sample pair runs both executables back to back.
+Their order alternates per row and round, and the run needs an even
+`--repeats` so each executable goes first equally often. The JSON keeps every sample:
+pair, order, arm, wall and CPU time, peak RSS, user instructions, the observed,
+receipt and effective cache state, entry counts and cache bytes after the run,
+the executable's SHA-256, revision, and host load averages. It also records
+profile, target and `perf-gate-ready` before and after the run. Executables
+are hashed before and after the window. CPU is the child's user and system
+time. RSS is `ru_maxrss` of the single XSH process. User instructions come from a
+kernel counter opened before the launch and enabled at `exec`. It counts the
+child and its threads, matches `perf stat -e instructions:u`, and is `null`
+when the kernel refuses it.
+
+When the executable has no ELF build ID, a `miss` in a new directory also
+hashes the whole executable once and stores the digest beside the entry; the
+`edited` and `comment` rows reuse that digest from their priming run.
+
+## Worker graph and pinned launch
+
+`worker_dag.py` runs a generated 16-task graph: leaves `L0`–`L7`, pairs
+`P0`–`P3` over two leaves each, quarters `Q0` and `Q1` over two pairs each,
+final `F` over both quarters, and independent `I`. The XSH driver
+`worker_dag/driver.xsh` schedules it with Laputa's `pm/execute.xsh` shape:
+`process.wait_any` over at most `jobs` spawned workers, a task with a receipt
+counted as current, and only a failed task's dependents blocked. Every executed
+task is a fresh `xsh worker_dag/worker.xsh` that imports a generated closure of
+34 modules (eight leaves, sixteen intermediates over two leaves, eight tops over
+two intermediates, an entry and a version module; 1,675 lines, 34 KB). On the
+verification build one worker costs about 247M instructions from source, 265M on
+a miss that stores, and 136M on a hit.
+
+```sh
+python3 -B -m dev.performance.worker_dag --xsh PATH --perf --json .work/tmp/worker-dag.json
+python3 -B -m dev.performance.worker_dag --xsh PATH --part controls
+python3 -B -m dev.performance.pinned_launch --xsh PATH --repeats 5
+```
+
+Each row runs at jobs 1 and 4. Jobs 1 and 4 launch the same workers and must
+produce the same bytes.
+
+| Row | Cache at launch | Outputs before timing | Workers |
+|---|---|---|---:|
+| `source-preparation` | `off` | none | 16 |
+| `empty-shared-cache` | private, empty | none | 16 |
+| `prepared-hit` | primed by an untimed run | none | 16 |
+| `application-hit` | primed | all current | 0 |
+| `mixed-application` | primed | all except `L0`, `P0`, `Q0`, `F` | 4 |
+| `edited-import` | primed with version A, then edited to B | none | 16 |
+
+The runner passes the row's `XSH_PREPARED_CACHE` to the driver, and the driver
+passes it to each worker in that worker's launch. Neither inherits it. Each launch
+also gets a private `XDG_CACHE_HOME`, which must stay empty. The cache state of a
+sample comes from the directory, compared before and after. An empty cache must
+gain exactly the driver and worker images. A primed cache must keep every entry's
+name, inode, size and mtime. An edit must keep all of these and add one image.
+Partial entries fail the sample. The directory cannot tell a hit from a miss
+that did not store. XSH-238's runtime receipt will fill the `runtime_receipt`
+field of that evidence, and `cache_evidence` will require it to agree.
+
+The Python oracle computes every output and receipt from the generator's
+parameters. It also checks the exact set of launched and current tasks. No
+worker may start before its inputs finish, both in the driver's
+spawn and reap times and in the workers' own `time.boottime` intervals. At most
+`jobs` workers may be live, judged from the driver's intervals, which contain
+each process lifetime. At jobs 4, a 16-worker row must run at least two workers
+at once, judged from the workers' intervals, which lie inside each process
+lifetime. The mixed row is a chain, so it never overlaps. With `--perf`,
+`perf stat` counts `instructions:u` over the whole process tree. Wall and CPU
+time come from `wait4` on the measured tree. RSS is the largest single process
+peak in that tree, perf included. It is not a sum.
+
+The two controls are untimed. In the barrier control, a gate script holds the
+first four workers before `exec`, so they miss the empty cache together.
+`strace` must show at least two of them publishing the same image. An in-script
+barrier then proves the four workers were live at once. A rerun must reuse the
+single surviving entry unchanged. In the failed-leaf control, `L3` gets a
+malformed input. `P1`, `Q0` and `F` must not run, `I` and the other tasks must
+match the oracle, and the driver must exit 1 naming `L3`. No worker may outlive
+the driver.
+
+`pinned_launch.py` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
+follows usr's `bootstrap/xsh-run`: it checks a preseeded runtime's length with
+`wc -c` and its SHA-256 with `sha256sum`, then `exec`s the runtime. The sentinel
+times this beside direct execution of the same copy on `print "ok"`, with the
+same primed prepared cache. It requires the cache to be unchanged and a wrong
+digest to be refused. It records the untimed `execve` chain. Both commands come
+from `/bin/sh`'s userland, so the cost depends on that userland.
+
+Measured once on the verification build of `bcd270924` (2026-12-05, x86_64
+musl, `instructions:u` over the process tree):
+
+- Concurrent first runs each prepare and store the same entry. Nothing
+  coordinates misses, so the first four workers at jobs 4 all start before any
+  has published. With an empty cache, jobs 4 cost 2,803M instructions against
+  2,409M at jobs 1 (+16%), and an edited import cost 2,786M against 2,392M. Three
+  extra misses at 265M − 136M each predict +386M. The cost is paid once per key
+  and is bounded by the job count. Results are correct and one valid entry
+  remains. Rows with a primed cache or with the cache off differ by under 0.2%
+  between jobs 1 and 4. A primed hit costs 2,260M against 4,099M with the cache
+  off.
+- On this host's BusyBox userland, the pinned launcher costs about 2,800 times
+  direct execution. On the 55,019,400-byte verification `xsh`, the launcher
+  took a median of 5,262M instructions and 1,352 ms, against 1.86M and 61 ms
+  direct. A 29,027,768-byte `dist` `xsh` took 2,760M against 1.60M. BusyBox
+  `wc -c < FILE` reads the whole file (1,474M instructions), and `sha256sum`
+  takes 3,796M.

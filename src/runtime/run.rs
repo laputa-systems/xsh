@@ -293,6 +293,7 @@ mod tests {
         env.insert(b"PATH".to_vec(), b"/bin:/usr/bin".to_vec());
         let invocation = ProcessInvocation {
             target: b"xsh-definitely-missing-command".to_vec(),
+            argv0: b"xsh-definitely-missing-command".to_vec(),
             argv: Vec::new(),
             cwd: PathBuf::from("."),
             env,

@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 
+from dev.performance import fresh_source
 
 FETCH_ARGS = ('pm.xsh', '--', 'sources', 'fetch', '--repo', '.', '--all')
 
@@ -183,7 +184,7 @@ def execute(argv, cwd, env):
 
 
 def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
-    env = dict(os.environ)
+    env = fresh_source.child_environment()
     env['XSH_MODULE_PATH'] = f'{laputa_root}:{xsh_root / "core"}'
     env['LAPUTA_SOURCE_CACHE'] = str(laputa_root / '.cache' / 'sources')
     env['XSH_M1_TARGET'] = target

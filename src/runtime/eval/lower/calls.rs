@@ -1001,7 +1001,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let runtime_module = !statically_resolved
                     && !matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(_) if self.source_slot(base, slots).is_none());
                 if runtime_module
-                    && let Some(Type::Module(exports)) = self.checked_expr_type(base)
+                    && let Some(Type::Module(exports)) = self.checked_receiver_type(base, slots)
                     && let Some(
                         ModuleExportType::Callable { sig, .. },
                     ) = exports.get(&name)
