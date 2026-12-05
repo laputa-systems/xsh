@@ -1532,11 +1532,23 @@ run. A self-append computes the suffix through ordinary list dispatch and
 joins it to the prefix when the assignment commits. The store holds the
 complete previous list until that commit. With exclusive access to the
 binding map, the writer can release the frame's share and append directly to
-the stored list. Each binding carries a write revision so refresh detects a replacement even
-when the old and new values compare equal in XSH.
-An alias or snapshot keeps its original contents through copy-on-write.
-Context checks, hook and trace state, concurrent worker restrictions and
-resource and callback ownership govern eligibility for the in-place update.
+the stored list. An alias or snapshot keeps its original contents through
+copy-on-write. The prefix already belongs to the binding's scope. Only the
+suffix needs a resource transfer. If the binding or suffix holds a callback
+that requires a separate lease in the frame and the store, publication builds
+the two representations. Contexts, hooks, tracing and concurrent worker
+restrictions retain their ordinary assignment checks.
+
+Each binding carries a write revision so refresh detects a replacement even
+when the old and new values compare equal in XSH. The root frame caches the
+store index and write revision for each bound slot. A store key change
+invalidates cached indices. Writes through scope notify the root to check its
+bindings before resuming. Root assignments update the slot and store together.
+
+Publication converts compact statistics records and slice views to ordinary
+records and owned scalars, including inside containers. A record crossing
+between executable programs owns its dynamic field spellings so releasing the
+source module cannot rename a field in a retained value.
 
 Linux post-fork setup applies a plan prepared in the parent. Child setup uses
 async-signal-safe operations and performs no allocation or locking. Keep XSH
