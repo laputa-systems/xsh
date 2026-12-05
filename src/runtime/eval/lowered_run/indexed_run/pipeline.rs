@@ -344,12 +344,7 @@ impl Evaluator {
         let items: Vec<_> = items.into_iter().map(|item| std::sync::Mutex::new(Some(item))).collect();
         let next_item = std::sync::atomic::AtomicUsize::new(0);
         let shared = self.lowered_shared_state();
-        let symbols = shared
-            .indexed_program
-            .as_ref()
-            .expect("verified lowered par-map execution has an indexed program")
-            .symbol_owner()
-            .clone();
+        let symbols = execution.program().symbol_owner().clone();
         let base_slots = slots.to_vec();
         let call_stack = self.call_stack.clone();
         let profiling = self.profile.is_some();
@@ -770,12 +765,7 @@ impl Evaluator {
         let worker_count = jobs.min(items.len()).max(1);
         let chunk_size = items.len().div_ceil(worker_count);
         let shared = self.lowered_shared_state();
-        let symbols = shared
-            .indexed_program
-            .as_ref()
-            .expect("verified fused par-map has an indexed program")
-            .symbol_owner()
-            .clone();
+        let symbols = execution.program().symbol_owner().clone();
         let base_slots = slots.to_vec();
         let call_stack = self.call_stack.clone();
         // Set once a chunk fails or leaves a control flow, so no worker starts

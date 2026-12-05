@@ -253,12 +253,7 @@ impl WorkList {
         item: LoweredValue,
     ) -> Result<JoinHandle<WorkListCompletion>, RuntimeError> {
         let item_index = self.dispatched;
-        let symbols = shared
-            .indexed_program
-            .as_ref()
-            .expect("verified lowered par-map execution has an indexed program")
-            .symbol_owner()
-            .clone();
+        let symbols = self.execution.program().symbol_owner().clone();
         let execution = self.execution.thread_local();
         let callback = self.callback;
         let span = self.span;

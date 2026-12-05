@@ -325,3 +325,70 @@ probe v2 true
 """
   expect_every_cache(ctx, root, RELOAD_READER, [root.display()], expected, -1)?
 }
+
+const WORKER_CHILD = r"""##! Child module whose par-map workers build child-only records.
+
+## Reads one dynamic key from any record.
+export pure read(r: Record, key: Str) -> Result[Any, Error] { r.get(key) }
+
+## A list par-map whose workers materialize child-only records.
+export proc listed() [error] -> Result[Int, Error] {
+  let items = [1, 2] |> par-map(jobs: 2) { |n|
+    let empty: List[Record] = []
+    let queue = empty.to_queue()
+    queue.push({lane63_child_worker_only: n})
+    let failed: Result[Int, Record] = Err({lane63_child_worker_err: n})
+    let found = read({lane63_child_worker_arg: n}, ["lane63", "child", "worker", "arg"].join("_"))?.require(Int)?
+    match failed {
+      Ok(_) => 0
+      Err(_) => found
+    }
+  }
+  items |> sum()
+}
+
+## A fused par-map and reduce-by whose workers materialize child-only records.
+export proc reduced() [error] -> Result[Int, Error] {
+  let totals = [1, 2, 3] |> par-map(jobs: 2) { |n|
+    let empty: List[Record] = []
+    let queue = empty.to_queue()
+    queue.push({lane63_child_reduce_only: n})
+    n
+  } |> reduce-by(sum: true) { |n| {key: "all", value: n} }
+  totals["all"]
+}
+
+## A work-list par-map whose workers materialize child-only records.
+export proc queued() [error] -> Result[Int, Error] {
+  let work = [1, 2].to_queue()
+  var total = 0
+  for item in work |> par-map(jobs: 2) { |n|
+    let empty: List[Record] = []
+    let queue = empty.to_queue()
+    queue.push({lane63_child_queue_only: n})
+    n
+  } {
+    total += item
+  }
+  total
+}
+"""
+
+const WORKER_READER = r"""type Workers = module {
+  export pure read(r: Record, key: Str) -> Result[Any, Error]
+  export proc listed() [error] -> Result[Int, Error]
+  export proc reduced() [error] -> Result[Int, Error]
+  export proc queued() [error] -> Result[Int, Error]
+}
+let workers = module.load(Path(args[0]))?.require(Workers)?
+print f"listed {workers.listed()?}"
+print f"reduced {workers.reduced()?}"
+print f"queued {workers.queued()?}"
+"""
+
+test child_par_map_workers_build_records_under_the_child_program { |ctx|
+  let root = test.temp_dir(ctx, name: "lane63-child-workers")?
+  let child = fp"{root}/workers.xsh"
+  child.write(WORKER_CHILD)
+  expect_every_cache(ctx, root, WORKER_READER, [child.display()], "listed 3\nreduced 6\nqueued 3\n", 1)?
+}
