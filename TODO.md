@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 226
+Next: 237
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -11,6 +11,38 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-236 · P3 · The shared module fact-row cache test never replays against a grown arena
+
+- **Area:** Checker, tests
+- **Where:** `loads_sharing_module_records_match_their_rows_once_and_match_full_publication` and `CompactImport::body_fact_rows` in `src/sema/check/module_record.rs`
+- **Problem:** `301d3c28a` caches, per shared module record, the arena rows each imported module's body facts name, and replays them on later loads. Its safety argument is that the workspace arena only grows. The test parses both entries and both modules into one `ArenaProgram` up front, so the cache is never replayed against a later, larger arena; its reuse assertion cannot fail because a `OnceLock` cannot be set twice; and the two modules never write the same row, so later-import-wins and collect-yield removal go untested. The cache is also valid only if a module's checked output names spans in module sources alone, and nothing checks that. An independent review (2026-12-05) found no defect in the code itself.
+- **Recommendation:** Replay the second load against an arena grown by a newly parsed entry and module, include two imports that publish facts for the same row, and compare with full publication fact by fact. Pass the module's source to `body_fact_rows` and assert that cached rows name only module sources.
+- **Effort:** S
+
+### XSH-235 · P2 · Verified payload and store provenance is a debug assertion, not a type invariant
+
+- **Area:** Runtime, indexed IR, safety
+- **Where:** instruction and driver payload views in `src/runtime/eval/indexed/full/schema.rs` (`decode`, `DriverPayloadView::decode`); unchecked verified field reads from `1a1e65888`..`de0e16492`
+- **Problem:** Verified string and span fields are read without bounds checks because the full IR verifier already checked them. That is sound only when the payload belongs to the exact store that was verified. `7d7e1a30d` checks this with `debug_assert!(payload.check_store(execution).is_ok())`, so release builds rely on every caller pairing them correctly, and nothing in the safe interfaces prevents a mismatched pair.
+- **Recommendation:** Make the verified execution own or brand its payloads so a payload from another store cannot be constructed or passed through safe interfaces, then drop the debug assertion. Add a focused Lean model and production-correspondence test of that boundary; broad Lean expansion stays paused. Owner steering, 2026-12-05.
+- **Effort:** M
+
+### XSH-234 · P1 · Profiling switches optimized routes to slower machinery
+
+- **Area:** Profiler, runtime
+- **Where:** `scalar_fast_path_ready` in `src/runtime/eval.rs` (disabled under profile, coverage and trace); the integer pipeline callback route (`a2f13d566`, `4f5f4b3dd`)
+- **Problem:** The charter requires observation not to change execution routes. Scalar call plans and integer pipeline callbacks disable themselves under profiling, tracing and coverage, so a profile measures the slower generic route. This is most of the roughly 10% median profiler overhead left after hooks (about 1%) and allocation counting (about 4%). The faster the optimized routes get, the more a profile misattributes.
+- **Recommendation:** Keep scalar calls and pipeline callbacks on their routes under profiling and attribute them there. Fix this before adding more execution routes. All required attribution must remain available through `xsht`; `profile_bench --instructions` and other hardware counters stay optional supplementary evidence. Owner steering, 2026-12-05. Candidate `03911a2dd` on `perf/lane28-profile-route` keeps every route gated by `scalar_fast_path_ready` (scalar, inlined, forwarded and callable plans, fast expressions, integer pipeline callbacks) under profiling, discards hook events from abandoned fast attempts (Laputa's `trim` had been counted 2–3 times), and matched base attribution exactly in 57 cases. Profiled/plain instructions fell from 1.115 to 1.041 on 20 of 37 `profile_bench` cases. To finish it: run the change gate, complete all `profile_bench` cases, and bring `abs-record-return-b`'s unprofiled cost (+0.52%) under 0.5%. Trace and coverage still switch routes; they need the same in-plan markers.
+- **Effort:** M
+
+### XSH-233 · P2 · Dynamic module loads prepare functions the caller never calls
+
+- **Area:** Runtime modules, language contract
+- **Where:** `module.load`, `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; docs/SPEC.md module loading
+- **Problem:** Recipe preparation is 58% of the Laputa catalog's instructions and about 42% of the world plan's. Laputa loads many recipe modules to read their metadata without calling most of their functions, but each load lowers and verifies every reachable function. `perf/neon-s4a-lazy-module` (`6d6975aa5`) lowered functions on first use: catalog -18.6%, world plan -12.5% instructions. It also moved build failures of deferred functions from a catchable `module.load` error to an uncatchable first-call failure. Exact detection at load time costs the whole win.
+- **Recommendation:** Keep the current error contract (owner, 2026-12-05): every build failure of a loaded module stays a catchable `module.load` error, reported at load time. Operational tools such as usr sync depend on precise failure handling and recovery. The lazy-module branch is rejected as designed, and no deferred or data-only preparation mode that moves failure timing is authorized. Reduce repeated preparation through prepared-program caching (XSH-229) and exact reuse of checked, lowered and verified imports instead. Deferred lowering is acceptable only if a cheap load-time check reports exactly the same failures with the same text.
+- **Effort:** L
+
 ### XSH-231 · P2 · An optional module call with `??` fails to compile with an internal IR verification error
 
 - **Area:** Runtime, lowering
@@ -19,7 +51,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Make the temporary driver slot's type fact agree with the lowered `MatchExpr` initializer for optional-call results (likely `Result[Int, Error]?` against the unwrapped arm type). Add a native regression test with the script above, writing the module to a temporary directory.
 - **Effort:** S
 
-### XSH-231 · P2 · Path.exists reports a dangling symlink as existing
+### XSH-232 · P2 · Path.exists reports a dangling symlink as existing
 
 - **Area:** Standard library, filesystem
 - **Where:** `Path.exists` (documented in `docs/reference/stdlib.md` as "Checks a filesystem property for a path")
@@ -35,12 +67,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** When `mode:` is omitted, create with `0o777` narrowed by the umask and skip the explicit chmod, matching `Path.mkdir` and `mkdir(2)`. Keep the exact chmod only when the caller passes a mode, and document that difference. Add tests for both forms, with and without `parents: true`, under a non-zero umask.
 - **Effort:** S
 
-### XSH-229 · P2 · Each run re-checks and re-lowers the script's whole module closure
+### XSH-229 · P1 · Each run re-checks and re-lowers the script's whole module closure
 
 - **Area:** Runtime, startup
 - **Where:** script entry (`xsh FILE`): parse, check, lower and verify of the entry script and every `use`d module
 - **Problem:** No prepared program persists between processes, so a large script pays its full front-end cost on every invocation, even when it does almost nothing. usr sync's XSH executor (`tools/sync/sync.xsh`, about 40 modules) spends 0.31–0.32 s user CPU on `sync launchers fd`, which only prints one line, against near zero for a one-line script. `xsht check` attributes 0.38 s of thread time to the same closure (load 0.06 s, check 0.20 s, lower 0.12 s). Paired benchmarks on macOS arm64 at `e1b2e08b6` (7 interleaved rounds, busy host, usr `tools/bench/bench.py --xsh`) measure XSH at 1.57–1.87x Python's CPU on every sync command, and Python reuses cached bytecode. For short commands the fixed front-end cost dominates.
-- **Recommendation:** Cache the verified prepared program on disk, keyed by the runtime build and the content digests of the entry and every module in its closure, and load it instead of rebuilding when every key matches. Store the cache under the user cache directory and fall back to a rebuild on any mismatch or read error. Measure a cold run, a warm run, and a run with one module edited. Add tests that an edited module, a changed runtime, and a corrupt cache entry each force a rebuild.
+- **Recommendation:** Cache the verified prepared program on disk, keyed by the runtime build and the content digests of the entry and every module in its closure, and load it instead of rebuilding when every key matches. Store the cache under the user cache directory and fall back to a rebuild on any mismatch or read error. Measure a cold run, a warm run, and a run with one module edited. Add tests that an edited module, a changed runtime, and a corrupt cache entry each force a rebuild. Owner steering (2026-12-05) makes this the priority: it is the preferred way to stop repeated preparation because it keeps the module error contract (XSH-233). The cache identity must cover dependency resolution, not only content digests. Design runtime compatibility, invalidation, corruption handling, security (cache directory ownership and permissions) and atomic publication explicitly. Report cold-source, cache-hit, cache-miss and edited-dependency runs separately; fresh-source preparation must get faster too. `perf/lane27-prepared-cache` has an opt-in prototype.
 - **Effort:** L
 
 ### XSH-228 · P2 · Every durable write on macOS is a full device flush
@@ -67,13 +99,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Route errors raised while pulling a stream through the same propagation as `?` at the pull site, so they return from the enclosing `Result` proc (and stay fatal only where the contract has no error boundary). Add regression tests for `collect()` and `for` over a failing `archive.list` stream inside a `Result` proc, asserting the caller receives `Err` with the archive error kind.
 - **Effort:** M
 
-### XSH-225 · P3 · A top-level loop that publishes a list on every iteration copies it
+### XSH-225 · P1 · Binding publication copies whole values, so top-level collection growth can be quadratic
 
 - **Area:** Runtime, performance
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`step_statements` publication before a statement) and `assign_binding_identity` in `src/runtime/eval.rs`
 - **Problem:** Appends to a list variable are linear inside procedures and at top level when the loop body's statements read only slots (`items = items.push(i)`, `.extend`, `+`, `+=`: -99% instructions at 8,000 and 16,000 appends). A top-level loop statement that may read published bindings (a call such as `items.push(line.trim())` or `x = x + f(i)`, a method other than `push`/`extend`, `print`, `run`, a pipeline or a `match`) still publishes the changed list first, and publishing converts and copies the whole list, so such loops stay quadratic (8,000 appends with a `match` in the body: 11.0 G instructions).
-- **Recommendation:** Publish only the bindings a reader can observe, or publish lists as shared handles so a publication does not copy the vector. Keep the existing top-level aliasing tests (`tests/xsh/list-append-top-level-aliasing.xsh`) passing and add a scaling case with a call in the loop body.
-- **Effort:** M
+- **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases.
+- **Effort:** L
 
 ### XSH-224 · P3 · A body limit hides a failing HTTP status
 
