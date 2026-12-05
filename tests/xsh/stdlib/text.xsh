@@ -52,6 +52,71 @@ test test_text_replace_preserves_noops_and_applies_unicode_matches {
   assert name.replace("éz", with: "").replace("🌍", with: "!") == "café!"
 }
 
+proc aggregate_field_rows(rows: List[Str]) [error] -> Result[Str] {
+  var count = 0
+  var total = 0
+  var groups: Map[Int] = {}
+  for row in rows {
+    let fields = row.fields()
+    let value = fields[1].parse_int()?
+    let key = fields[2]
+    count += 1
+    total += value
+    groups[key] = (groups.get(key) ?? 0) + 1
+  }
+  Ok(f"{count} {total} {groups.get("x") ?? 0} {groups.get("y") ?? 0} {groups.get("z") ?? 0}")
+}
+
+test test_text_fields_rows_aggregate_through_index_try_and_map_updates {
+  let rows = ["a 1 x", "  b\t2  y ", "c 3 x"]
+  assert aggregate_field_rows(rows) == Ok("3 6 2 1 0")
+  assert (aggregate_field_rows(["a 1 x", "b nope y"]) ?? "failed") == "failed"
+  assert aggregate_field_rows([]) == Ok("0 0 0 0 0")
+}
+
+test test_text_fields_outlive_their_source_and_share_no_state {
+  var line = "alpha beta  gamma"
+  let fields = line.fields()
+  line = "changed"
+  let again = "x::y::z".fields(delimiter: "::")
+  assert fields == ["alpha", "beta", "gamma"]
+  assert fields[1] == "beta"
+  assert fields[2].upper() == "GAMMA"
+  assert again == ["x", "y", "z"]
+  assert "".fields() == []
+  assert "  ".fields() == []
+  assert "é 🌍".fields() == ["é", "🌍"]
+  var seen: Map[Int] = {}
+  seen[fields[0]] = 1
+  seen[fields[1]] = 2
+  assert seen["alpha"] == 1
+  assert seen.len() == 2
+}
+
+test test_map_index_assignment_keeps_value_semantics_and_key_checks {
+  var counts: Map[Int] = {}
+  counts["a"] = 1
+  let snapshot = counts
+  counts["a"] = (counts.get("a") ?? 0) + 1
+  counts["b"] = (counts.get("b") ?? 0) + 1
+  assert counts.len() == 2
+  assert counts["a"] == 2
+  assert counts["b"] == 1
+  assert snapshot.len() == 1
+  assert snapshot["a"] == 1
+  var numbers: Map[Int, Int] = {}
+  numbers[1] = 10
+  numbers[2] = numbers[1] + 1
+  numbers[1] += 5
+  assert numbers[1] == 15
+  assert numbers[2] == 11
+  var items = [1, 2, 3]
+  let before = items
+  items[1] = items[0] + items[2]
+  assert items == [1, 4, 3]
+  assert before == [1, 2, 3]
+}
+
 # Wrapping is per input line, greedy, and measured in Unicode scalar values.
 test test_text_wrap_fills_lines_and_cuts_overlong_words {
   # Empty text wraps to no lines at all, while a blank input line is a line

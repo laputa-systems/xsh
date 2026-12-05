@@ -320,6 +320,31 @@ fn indexed_eager_atom_value<'e>(
     Ok(value)
 }
 
+fn indexed_slot_index_value(
+    execution: &FullExecution<'_>,
+    base: u32,
+    key: u32,
+    slots: &mut [LoweredValue],
+    span: Span,
+) -> Result<Option<LoweredValue>, RuntimeError> {
+    let (base_tag, base_payload) = indexed_value(execution.instruction_id(base), span)?;
+    if base_tag != FullTag::ExprParam || execution.program().has_scheme_callable_values() {
+        return Ok(None);
+    }
+    let (key_tag, key_payload) = indexed_value(execution.instruction_id(key), span)?;
+    if !key_tag.is_eager_atom() {
+        return Ok(None);
+    }
+    let ExprView::Param(slot) = ExprView::decode(execution, base_tag, base_payload)
+        .map_err(|error| indexed_error(error, span))?
+    else {
+        unreachable!("parameter tag has a typed parameter view")
+    };
+    let key = indexed_eager_atom_value(execution, key_tag, key_payload, slots, span)?;
+    lowered_freeze_large_slot_list(&mut slots[slot]);
+    crate::runtime::eval::lowered_ops::lowered_index_ref(&slots[slot], &key, span).map(Some)
+}
+
 pub(super) fn indexed_frame_apply_tag(tag: FullTag) -> bool {
     matches!(
         tag,
@@ -1846,6 +1871,9 @@ impl Evaluator {
                     return Err(RuntimeError::new("indexed-ir", "a literal generic index requires invocation-bound scheduling").with_span(span));
                 };
                 let index = index.raw();
+                if let Some(value) = indexed_slot_index_value(execution, base, index, slots, span)? {
+                    return Ok(ControlFlow::Continue(value));
+                }
                 let base = match self.eval_indexed_expr(execution, base, slots, span)? {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),

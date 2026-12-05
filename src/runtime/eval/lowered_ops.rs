@@ -1917,8 +1917,14 @@ pub(super) fn lowered_str_method_value(
                 Some(value) => lowered_str_arg(value, "fields", span)?,
                 None => "",
             };
+            let (shared, offset, _) = lowered_str_parts(text)
+                .expect("a string receiver has string parts");
+            let origin = text_value.as_ptr() as usize;
             Ok(LoweredValue::List(crate::modules::text::fields_text(
-                text_value, delimiter, |field| LoweredValue::Str(field.into()),
+                text_value, delimiter, |field| {
+                    let start = offset + (field.as_ptr() as usize - origin);
+                    lowered_str_view_value(Arc::clone(&shared), start, start + field.len())
+                },
             )))
         }
         "split" if args.len() == 1 || args.len() == 2 => {
@@ -2775,26 +2781,52 @@ pub(super) fn lowered_index_from_end_value(
     }
 }
 
+pub(super) fn lowered_index_borrowed(
+    base: &LoweredValue,
+    index: &LoweredValue,
+    span: Span,
+) -> Option<Result<LoweredValue, RuntimeError>> {
+    match (base, index) {
+        (LoweredValue::Map(values), index) => Some(lowered_map_key_ref(index, span).and_then(|key| {
+            key.get(values).cloned().ok_or_else(|| {
+                RuntimeError::new("map-missing", format!("map has no key {key:?}")).with_span(span)
+            })
+        })),
+        (LoweredValue::List(values), LoweredValue::Int(index)) => Some(
+            values.get(*index as usize).cloned().ok_or_else(|| {
+                RuntimeError::new("index-out-of-range", "list index").with_span(span)
+            }),
+        ),
+        (LoweredValue::SharedList(values), LoweredValue::Int(index)) => Some(
+            values.get(*index as usize).cloned().ok_or_else(|| {
+                RuntimeError::new("index-out-of-range", "list index").with_span(span)
+            }),
+        ),
+        _ => None,
+    }
+}
+
+pub(super) fn lowered_index_ref(
+    base: &LoweredValue,
+    index: &LoweredValue,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    match lowered_index_borrowed(base, index, span) {
+        Some(result) => result,
+        None => lowered_index_value(base.clone(), index.clone(), span),
+    }
+}
+
 pub(super) fn lowered_index_value(
     base: LoweredValue,
     index: LoweredValue,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    match (base.materialize_list(), index) {
-        (LoweredValue::Map(values), index) => {
-            let key = lowered_map_key_ref(&index, span)?;
-            key.get(&values).cloned().ok_or_else(|| {
-                RuntimeError::new("map-missing", format!("map has no key {key:?}")).with_span(span)
-            })
-        }
-        (LoweredValue::List(values), LoweredValue::Int(index)) => values
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(|| RuntimeError::new("index-out-of-range", "list index").with_span(span)),
-        (LoweredValue::SharedList(values), LoweredValue::Int(index)) => values
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(|| RuntimeError::new("index-out-of-range", "list index").with_span(span)),
+    let base = base.materialize_list();
+    if let Some(result) = lowered_index_borrowed(&base, &index, span) {
+        return result;
+    }
+    match (base, index) {
         (LoweredValue::Record(fields) | LoweredValue::Module(fields), index)
             if lowered_str_value(&index).is_some() =>
         {
