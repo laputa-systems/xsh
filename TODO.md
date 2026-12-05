@@ -11,6 +11,14 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-228 · P2 · Every durable write on macOS is a full device flush
+
+- **Area:** Standard library, filesystem, performance
+- **Where:** `fs.fsync`, `Path.write_atomic`, `FsRoot.write_atomic` (`src/modules/fs.rs`, through Rust's `File::sync_all`)
+- **Problem:** On Apple platforms `File::sync_all` issues `fcntl(F_FULLFSYNC)`, which flushes the drive's cache. Measured on macOS arm64 with the `e1b2e08b6` release build: 100 rounds of `write_atomic` plus a directory `fs.fsync` take 0.80 s, against 0.04–0.10 s for the same sequence in Python with `os.fsync` (plain `fsync`). usr sync's links task journals each link durably, so applying 183 links into an empty home takes 7.9 s wall time (1.4 s CPU) in XSH against 0.84 s in Python. Scripts cannot choose a cheaper ordering guarantee.
+- **Recommendation:** Let callers pick the guarantee: for example, `fs.fsync(path, durability: .Barrier | .Full)` and the same option on `write_atomic`, where `.Barrier` uses `F_BARRIERFSYNC` on Apple and `fsync` elsewhere. Document which one is the default. Keep `.Full` available for data that must survive power loss. Test that both options reach the matching syscall on macOS and Linux.
+- **Effort:** S
+
 ### XSH-227 · P3 · No way to read a bounded prefix of a file
 
 - **Area:** Standard library, filesystem
