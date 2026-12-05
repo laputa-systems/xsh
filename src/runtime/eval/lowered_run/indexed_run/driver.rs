@@ -1,15 +1,16 @@
 use super::{
-    Arc, AssignOp, Binding, ControlFlow, Evaluator, ExprView, Flow, FullDriverTag, FullExecution,
-    FullTag, LoweredFunctionKey, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue,
+    Arc, AssignOp, Binding, ControlFlow, Evaluator, Flow, FullDriverTag,
+    LoweredFunctionKey, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue,
     RecordMap, RuntimeError, Span, StmtFlow, Type, Value,
-    bind_lowered_comp_target, compound_assignment_value, indexed_error, indexed_value,
+    bind_lowered_comp_target, compound_assignment_value, indexed_error,
     lowered_stmt_flow_to_flow, lowered_type_name,
     lowered_value_from_runtime_any, runtime_error_from_value,
     ValueView, value_matches_static_type,
 };
 use crate::runtime::eval::lowered_ops::{lowered_binding_for_kind, lowered_is_empty_record};
+use crate::runtime::eval::PublishedRootValue;
 use crate::symbol::QualifiedName;
-use crate::runtime::eval::indexed::full::schema::{DriverPayloadView, StmtView};
+use crate::runtime::eval::indexed::full::schema::DriverPayloadView;
 
 impl Evaluator {
     // Expression transport retains the statement target separately from its payload.
@@ -113,7 +114,7 @@ impl Evaluator {
                 bindings: top_level_slots
                     .iter()
                     .filter(|slot| slot.mutable)
-                    .map(|slot| (slot.clone(), Some(slots[slot.slot].clone())))
+                    .map(|slot| (slot.clone(), PublishedRootValue::from_slot(&slots[slot.slot])))
                     .collect(),
             });
         let result = (|| {
@@ -512,22 +513,6 @@ impl Evaluator {
         }
     }
 
-    pub(super) fn indexed_root_value_unchanged(value: &LoweredValue, previous: &LoweredValue) -> bool {
-        match (value, previous) {
-            (LoweredValue::SharedList(value), LoweredValue::SharedList(previous)) => {
-                Arc::ptr_eq(value, previous)
-            }
-            (LoweredValue::Map(value), LoweredValue::Map(previous)) => Arc::ptr_eq(value, previous),
-            (LoweredValue::Record(value), LoweredValue::Record(previous)) => {
-                Arc::ptr_eq(value, previous)
-            }
-            (LoweredValue::RecordVec(value), LoweredValue::RecordVec(previous)) => {
-                Arc::ptr_eq(value, previous)
-            }
-            _ => value == previous,
-        }
-    }
-
     /// Whether an expression that reads only slots must still synchronize the
     /// script's root bindings first: scopes were written since the last
     /// synchronization, or a signal hook or trace may read bindings mid-run.
@@ -540,103 +525,42 @@ impl Evaluator {
                 .is_some_and(|root| root.scope_revision != self.scope_write_revision)
     }
 
-    pub(super) fn indexed_root_statement_reads_only_slots(
-        &self,
-        execution: &FullExecution<'_>,
-        statement: u32,
-        slots: &[LoweredValue],
-        span: Span,
-    ) -> Result<bool, RuntimeError> {
-        if self.force_frames {
-            return Ok(false);
-        }
-        let (tag, payload) = indexed_value(execution.instruction_id(statement), span)?;
-        if !matches!(tag, FullTag::StmtAssign | FullTag::StmtLet | FullTag::StmtIf | FullTag::StmtIfBool) {
-            return Ok(false);
-        }
-        let value = match StmtView::decode(execution, tag, payload)
-            .map_err(|error| indexed_error(error, span))?
+    pub(super) fn append_root_list(
+        &mut self,
+        slots: &mut [LoweredValue],
+        slot: usize,
+        mut prefix: Arc<Vec<LoweredValue>>,
+        mut suffix: Vec<LoweredValue>,
+        allow_take: bool,
+    ) -> LoweredValue {
+        if allow_take
+            && self.owned_scope_counts.is_empty()
+            && self.binding_graph_edges.is_empty()
+            && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
+            && let Some(root) = &mut self.indexed_root_slots
+            && root.address == slots.as_ptr() as usize
+            && root.scope_revision == self.scope_write_revision
+            && let Some((binding, previous)) = root.bindings.iter_mut().find(|(binding, _)| binding.slot == slot)
+            && let PublishedRootValue::List(previous) = previous
+            && let Some(identity) = &binding.runtime_identity
+            && let Some(stored) = Arc::get_mut(&mut self.binding_values).and_then(|bindings| bindings.get_mut(identity))
+            && stored.mutable
+            && let LoweredValue::SharedList(items) = &mut stored.value
+            && Arc::ptr_eq(items, &prefix)
         {
-            StmtView::Assign { value, .. } => value.raw(),
-            StmtView::Let { value, .. } => return Ok(execution.is_in_place(value.raw())),
-            StmtView::If { branches, .. } => {
-                for branch in branches {
-                    let (condition, _) = branch.map_err(|error| indexed_error(error, span))?;
-                    if !execution.is_in_place(condition.raw()) {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
-            StmtView::IfBool { branches, .. } => {
-                for branch in branches {
-                    let (condition, _) = branch.map_err(|error| indexed_error(error, span))?;
-                    if !execution.is_in_place(condition.raw()) {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
-            _ => unreachable!("statement tag has its typed view"),
-        };
-        if execution.is_in_place(value) {
-            return Ok(true);
+            drop(prefix);
+            *previous = std::sync::Weak::new();
+            slots[slot] = LoweredValue::List(Vec::new());
+            Arc::make_mut(items).append(&mut suffix);
+            let value = LoweredValue::SharedList(Arc::clone(items));
+            slots[slot] = value.clone();
+            *previous = Arc::downgrade(items);
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            root.scope_revision = self.scope_write_revision;
+            return value;
         }
-        let (tag, payload) = indexed_value(execution.instruction_id(value), span)?;
-        if tag != FullTag::ExprMethod || execution.registered_call_plan(value).is_some() {
-            return Ok(false);
-        }
-        let ExprView::Method { receiver, name, args, .. } = ExprView::decode(execution, tag, payload)
-            .map_err(|error| indexed_error(error, span))?
-        else {
-            unreachable!("method tag has a method view")
-        };
-        if !matches!(&*name, "push" | "extend") || !execution.is_in_place(receiver.raw()) {
-            return Ok(false);
-        }
-        let (tag, payload) = indexed_value(execution.instruction_id(receiver.raw()), span)?;
-        let ExprView::Param(slot) = ExprView::decode(execution, tag, payload)
-            .map_err(|error| indexed_error(error, span))?
-        else {
-            return Ok(false);
-        };
-        if !matches!(slots.get(slot), Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) {
-            return Ok(false);
-        }
-        for arg in args {
-            let arg = arg.map_err(|error| indexed_error(error, span))?;
-            if !execution.is_in_place(arg.raw()) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    pub(super) fn reclaim_indexed_root_slot(&mut self, slots: &[LoweredValue], slot: usize) {
-        let Some(root) = self
-            .indexed_root_slots
-            .as_mut()
-            .filter(|root| root.address == slots.as_ptr() as usize)
-        else {
-            return;
-        };
-        let Some((binding, previous)) = root
-            .bindings
-            .iter_mut()
-            .find(|(binding, _)| binding.slot == slot)
-        else {
-            return;
-        };
-        if previous.take().is_none() {
-            return;
-        }
-        if let Some(identity) = &binding.runtime_identity
-            && let Some(bindings) = Arc::get_mut(&mut self.binding_values)
-            && let Some(stored) = bindings.get_mut(identity)
-            && super::lowered_shares_backing(&stored.value, &slots[slot])
-        {
-            stored.value = LoweredValue::Unit;
-        }
+        Arc::make_mut(&mut prefix).append(&mut suffix);
+        LoweredValue::SharedList(prefix)
     }
 
     /// Whether `slot` holds a script binding that is also visible through scopes.
@@ -648,6 +572,27 @@ impl Evaluator {
                     .iter()
                     .any(|(binding, _)| binding.slot == slot)
         })
+    }
+
+    pub(super) fn publish_indexed_root_assignment(
+        &mut self, slots: &mut [LoweredValue], slot: usize, span: Span,
+    ) -> Result<(), RuntimeError> {
+        let Some(root) = &self.indexed_root_slots else { return Ok(()) };
+        if root.address != slots.as_ptr() as usize { return Ok(()) }
+        let Some(position) = root.bindings.iter().position(|(binding, _)| binding.slot == slot) else { return Ok(()) };
+        let (binding, previous) = &root.bindings[position];
+        if previous.matches(&slots[slot]) { return Ok(()) }
+        let identity = binding.runtime_identity.clone().ok_or_else(|| {
+            RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity").with_span(span)
+        })?;
+        let current = root.scope_revision == self.scope_write_revision;
+        let value = Self::share_indexed_root_value(std::mem::replace(&mut slots[slot], LoweredValue::Unit));
+        slots[slot] = value.clone();
+        self.assign_binding_identity(&identity, value, span)?;
+        let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
+        root.bindings[position].1 = PublishedRootValue::from_slot(&slots[slot]);
+        if current { root.scope_revision = self.scope_write_revision; }
+        Ok(())
     }
 
     pub(in crate::runtime::eval) fn sync_indexed_root_slots(
@@ -666,29 +611,10 @@ impl Evaluator {
             let scope_changed = root.scope_revision != self.scope_write_revision;
             for (binding, previous) in &mut root.bindings {
                 let slot = &mut slots[binding.slot];
-                if !previous
-                    .as_ref()
-                    .is_some_and(|previous| Self::indexed_root_value_unchanged(slot, previous))
-                {
-                    *slot =
-                        Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
-                    let value = slot.clone();
-                    let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
-                        RuntimeError::new(
-                            "indexed-ir",
-                            "driver slot has no lexical binding identity",
-                        )
-                        .with_span(span)
-                    })?;
-                    self.assign_binding_identity(identity, value, span)?;
-                } else if scope_changed {
-                    let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
-                        RuntimeError::new(
-                            "indexed-ir",
-                            "driver slot has no lexical binding identity",
-                        )
-                        .with_span(span)
-                    })?;
+                let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
+                    RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity").with_span(span)
+                })?;
+                if scope_changed {
                     let stored = self.binding_by_identity(identity).ok_or_else(|| {
                         RuntimeError::new(
                             "unknown-name",
@@ -696,18 +622,23 @@ impl Evaluator {
                         )
                         .with_span(span)
                     })?;
-                    let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
-                        RuntimeError::new(
-                            "type-error",
-                            format!("driver binding `{}` no longer matches its checked type", binding.name),
-                        )
-                        .with_span(span)
-                    })?;
-                    *slot = Self::share_indexed_root_value(value);
-                } else if matches!(slot, LoweredValue::Path(_)) {
-                    continue;
+                    if !previous.matches(&stored.value) {
+                        let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| {
+                            RuntimeError::new(
+                                "type-error",
+                                format!("driver binding `{}` no longer matches its checked type", binding.name),
+                            )
+                            .with_span(span)
+                        })?;
+                        *slot = Self::share_indexed_root_value(value);
+                        *previous = PublishedRootValue::from_slot(slot);
+                        continue;
+                    }
                 }
-                *previous = Some(slot.clone());
+                if previous.matches(slot) { continue }
+                *slot = Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
+                self.assign_binding_identity(identity, slot.clone(), span)?;
+                *previous = PublishedRootValue::from_slot(slot);
             }
             root.scope_revision = self.scope_write_revision;
             Ok(())

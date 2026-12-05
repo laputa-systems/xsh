@@ -1518,16 +1518,21 @@ waits, cancellation, and detached reaping. `src/runtime/signal.rs` records
 signals in the handler; the evaluator interprets them at checkpoints. Process
 groups are the unit of cancellation.
 
-Top-level statements run on the root frame's slots. The binding store keeps
-each binding's published value in the same slot form, keyed by binding
-identity; name scopes map names to identities and hold no values. Publication
-shares a changed slot's container with the store and with the change-detection
-record, without converting or copying it. Every store reader, including calls,
-stream pulls, imports, signal hooks, and traces, runs after the root slots are
-published. An in-place list update of a root slot first drops both shares when
-they still hold the slot's container and marks the slot for republication, so
-the slot owns the container until the next reader and the update never copies
-it.
+Top-level statements read indexed frame slots. Name scopes resolve through
+binding identities to the published values. A root assignment publishes its
+result before the next instruction, including cleanup or unwind. When a
+capture writes through the store, the root frame refreshes its slots before
+resuming. Signal hooks and workers retain their own binding snapshots.
+
+A root list assignment keeps the evaluated prefix alive while its arguments
+run. A self-append computes the suffix through ordinary list dispatch and
+joins it to the prefix when the assignment commits. The store holds the
+complete previous list until that commit. With exclusive access to the
+binding map, the writer can release the frame's share and append directly to
+the stored list. The change detector holds a weak reference to the list.
+An alias or snapshot keeps its original contents through copy-on-write.
+Context checks, hook and trace state, concurrent worker restrictions and
+resource and callback ownership govern eligibility for the in-place update.
 
 Linux post-fork setup applies a plan prepared in the parent. Child setup uses
 async-signal-safe operations and performs no allocation or locking. Keep XSH

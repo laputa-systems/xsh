@@ -1807,12 +1807,37 @@ struct LoweredBindingIdentity {
     exported: bool,
 }
 
+enum PublishedRootValue {
+    List(std::sync::Weak<Vec<LoweredValue>>),
+    Value(LoweredValue),
+}
+
+impl PublishedRootValue {
+    fn from_slot(slot: &LoweredValue) -> Self {
+        match slot {
+            LoweredValue::SharedList(items) => Self::List(Arc::downgrade(items)),
+            value => Self::Value(value.clone()),
+        }
+    }
+
+    fn matches(&self, slot: &LoweredValue) -> bool {
+        match (self, slot) {
+            (Self::List(previous), LoweredValue::SharedList(items)) => previous.as_ptr() == Arc::as_ptr(items),
+            (Self::List(_), _) => false,
+            (Self::Value(LoweredValue::Map(previous)), LoweredValue::Map(value)) => Arc::ptr_eq(previous, value),
+            (Self::Value(LoweredValue::Record(previous)), LoweredValue::Record(value)) => Arc::ptr_eq(previous, value),
+            (Self::Value(LoweredValue::RecordVec(previous)), LoweredValue::RecordVec(value)) => Arc::ptr_eq(previous, value),
+            (Self::Value(previous), value) => previous == value,
+        }
+    }
+}
+
 // A driver owns slot copies of surrounding bindings. Script calls use scopes,
 // so their writes and direct slot writes must meet at each evaluation boundary.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
-    bindings: Vec<(LoweredTopLevelSlot, Option<LoweredValue>)>,
+    bindings: Vec<(LoweredTopLevelSlot, PublishedRootValue)>,
 }
 
 #[derive(Clone, Debug)]
@@ -4968,7 +4993,7 @@ impl Evaluator {
             bindings: hook.lowered_slots
                 .iter()
                 .filter(|slot| slot.mutable)
-                .map(|slot| (slot.clone(), Some(slots[slot.slot].clone())))
+                .map(|slot| (slot.clone(), PublishedRootValue::from_slot(&slots[slot.slot])))
                 .collect(),
         });
         let result = self.eval_indexed_body_as_signal_hook(
