@@ -63,6 +63,10 @@ impl InstructionProof {
         self.open.is_empty()
     }
 
+    pub(super) fn complete_for(&self, range: &Range<usize>) -> bool {
+        self.range == *range && self.complete()
+    }
+
     pub(super) fn copy_marks_into(&self, output: &mut [bool]) -> bool {
         let Some(target) = output.get_mut(self.range.clone()) else {
             return false;

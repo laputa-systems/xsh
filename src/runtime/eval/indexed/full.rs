@@ -18149,6 +18149,81 @@ impl IndexedReturnAnalysis {
     }
 
     fn build(decoder: &FullDecoder<'_>) -> Result<Self, IrVerifyError> {
+        let range = &decoder.instruction_range;
+        if let Some(tags) = decoder.store.tags.get(range.clone())
+            && !tags.iter().any(|tag| matches!(tag,
+                FullTag::ExprTry | FullTag::ExprLoop | FullTag::StmtLoop
+                | FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile
+                | FullTag::StmtFor | FullTag::StmtForRecord | FullTag::StmtForStrLines
+                | FullTag::StmtBreak | FullTag::StmtBreakValue | FullTag::StmtContinue
+            ))
+            && decoder.borrowed_instruction_parents.is_none()
+            && decoder.instruction_proof.as_ref().is_some_and(|proof| proof.borrow().complete_for(range))
+            && decoder.instruction_states.as_ref().is_some_and(|states| {
+                let states = states.borrow();
+                states.len() == range.len() && states.iter().all(|&state| state == 2)
+            })
+        {
+            let summary = Self::without_try_or_loop(decoder, tags);
+            #[cfg(any(test, debug_assertions))]
+            {
+                let full = Self::build_full(decoder);
+                let agrees = match (&summary, &full) {
+                    (Ok(summary), Ok(full)) => summary.uncaught_try_roots == full.uncaught_try_roots
+                        && summary.loop_transfers == full.loop_transfers
+                        && summary.loop_values == full.loop_values
+                        && summary.loop_unit_exits == full.loop_unit_exits,
+                    (Err(summary), Err(full)) => summary == full,
+                    _ => false,
+                };
+                debug_assert!(agrees, "return analyses disagree for owner {}", decoder.owner);
+                #[cfg(test)]
+                assert!(agrees, "return analyses disagree for owner {}", decoder.owner);
+            }
+            return summary;
+        }
+        Self::build_full(decoder)
+    }
+
+    fn collects_loop_values(decoder: &FullDecoder<'_>) -> bool {
+        decoder.producer_demand == crate::runtime::eval::ProducerDemand::Needed
+            || IrFunctionId::from_raw(decoder.owner).and_then(|owner| decoder.store.functions.get(owner.index())).is_some_and(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
+    }
+
+    fn without_try_or_loop(decoder: &FullDecoder<'_>, tags: &[FullTag]) -> Result<Self, IrVerifyError> {
+        let start = decoder.instruction_range.start;
+        let mut callback_roots = rustc_hash::FxHashSet::default();
+        for (local, tag) in tags.iter().enumerate() {
+            if *tag == FullTag::ExprPipeline {
+                indexed_pipeline_callback_roots(decoder, start + local, &mut callback_roots)?;
+            }
+        }
+        let mut reachability = Vec::new();
+        #[cfg(test)]
+        let mut reachability_visits = 0;
+        for (local, tag) in tags.iter().enumerate() {
+            if matches!(tag, FullTag::ExprIf | FullTag::StmtIf | FullTag::StmtIfBool) {
+                let visits = indexed_children_reachable_from_parent(decoder, start + local, &[], &mut reachability)?;
+                #[cfg(test)] { reachability_visits += visits; }
+                #[cfg(not(test))] let _ = visits;
+            }
+        }
+        let collect_values = Self::collects_loop_values(decoder);
+        Ok(Self {
+            uncaught_try_roots: rustc_hash::FxHashSet::default(),
+            loop_transfers: FxHashMap::default(),
+            loop_values: collect_values.then(FxHashMap::default),
+            loop_unit_exits: collect_values.then(rustc_hash::FxHashSet::default),
+            #[cfg(test)]
+            node_visits: 0,
+            #[cfg(test)]
+            edge_visits: 0,
+            #[cfg(test)]
+            reachability_visits,
+        })
+    }
+
+    fn build_full(decoder: &FullDecoder<'_>) -> Result<Self, IrVerifyError> {
         let range = decoder.instruction_range.clone();
         let node_count = range.len();
         let mut parents = vec![None; node_count];
@@ -18317,8 +18392,7 @@ impl IndexedReturnAnalysis {
         }
 
         let mut loop_transfers = FxHashMap::default();
-        let collect_values = decoder.producer_demand == crate::runtime::eval::ProducerDemand::Needed
-            || IrFunctionId::from_raw(decoder.owner).and_then(|owner| decoder.store.functions.get(owner.index())).is_some_and(|function| matches!(function.contract, FullCallableContract::Scheme(_)));
+        let collect_values = Self::collects_loop_values(decoder);
         let mut loop_values = collect_values.then(FxHashMap::<usize, Vec<usize>>::default);
         let mut loop_unit_exits = collect_values.then(rustc_hash::FxHashSet::default);
         let mut reached = vec![false; node_count];
@@ -45606,7 +45680,7 @@ pure foreign(payload, count: Int) {
         let decoder = return_analysis_decoder(&program, "choose_chain");
         let analysis = decoder.return_analysis().unwrap();
         let instruction_count = decoder.instruction_range.len();
-        assert!(analysis.node_visits <= instruction_count * 4);
+        assert_eq!(analysis.node_visits, 0, "verified branch chain has no try or loop transfers");
         assert!(analysis.edge_visits <= instruction_count * 2);
         assert!(analysis.reachability_visits <= instruction_count * 3);
     }
