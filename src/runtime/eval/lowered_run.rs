@@ -7308,13 +7308,8 @@ impl Evaluator {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable
         // argument list of the checked word type needs no lowered slot.
-        if let [capture] = header.captures.as_slice()
-            && capture.kind == LoweredType::List
-            && let Some(identity) = &capture.runtime_identity
-            && identity.is_script_args()
-            && let Some(checked) = &capture.checked_type
-            && matches!(checked, Type::List(item) if matches!(item.as_ref(), Type::Str | Type::Bytes))
-            && self.script_arguments.matches(checked)
+        if let Some(word) = super::ScriptArgumentWord::for_capture(header)
+            && self.script_arguments.matches_word(word)
         {
             return Ok(());
         }

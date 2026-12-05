@@ -1,12 +1,13 @@
 use super::decode::RecordEntryView;
 use super::schema::{ExprView, StmtView};
 use super::{ExecutableOwner, FullCallableContract, FullExecution, FullTag, PreparedInvocationBindings};
-use crate::runtime::eval::IndexOperand;
+use crate::runtime::eval::{IndexOperand, ScriptArgumentWord, ScriptArguments};
 use crate::syntax::node::BinaryOp;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const MAX_INLINE_DEPTH: u8 = 6;
 const SCALAR_CONTEXT: u8 = 16;
+const SCRIPT_ARGUMENT_WORD_SHIFT: u8 = 5;
 const UNAVAILABLE: u8 = u8::MAX;
 
 #[derive(Clone, Copy)]
@@ -14,8 +15,13 @@ pub(in crate::runtime::eval) struct InlineExpr(u8);
 
 impl InlineExpr {
     #[inline]
-    pub(in crate::runtime::eval) fn fits(self, depth: u8) -> bool {
-        self.0 & (SCALAR_CONTEXT - 1) <= depth
+    pub(in crate::runtime::eval) fn fits(self, depth: u8, args: &ScriptArguments) -> bool {
+        if self.0 & (SCALAR_CONTEXT - 1) > depth {
+            return false;
+        }
+        let words = self.0 >> SCRIPT_ARGUMENT_WORD_SHIFT;
+        (words & ScriptArgumentWord::Text as u8 == 0 || args.matches_word(ScriptArgumentWord::Text))
+            && (words & ScriptArgumentWord::Bytes as u8 == 0 || args.matches_word(ScriptArgumentWord::Bytes))
     }
 
     #[inline]
@@ -25,7 +31,7 @@ impl InlineExpr {
 
     fn include(&mut self, child: Self) {
         let depth = (self.0 & (SCALAR_CONTEXT - 1)).max(child.0 & (SCALAR_CONTEXT - 1));
-        self.0 = depth | ((self.0 | child.0) & SCALAR_CONTEXT);
+        self.0 = depth | ((self.0 | child.0) & !(SCALAR_CONTEXT - 1));
     }
 }
 
@@ -135,7 +141,11 @@ impl FullExecution<'_> {
                 child(right.raw())?;
                 false
             }
-            _ if tag == FullTag::ExprDirectPureCall && self.scalar_call(instruction).is_some() => true,
+            _ if tag == FullTag::ExprDirectPureCall => {
+                let words = self.scalar_call(instruction)?.inline_script_argument_words()?;
+                proof.0 |= words << SCRIPT_ARGUMENT_WORD_SHIFT;
+                true
+            }
             _ => return None,
         };
         if needs_scalar_context {

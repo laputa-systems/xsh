@@ -114,3 +114,22 @@ env ({PATH: "/first:/second"}) {
 }
 """, "1\n")
 }
+
+test a_scalar_record_child_uses_the_current_machine_at_the_limit { |ctx|
+  check_replay(ctx, r"""
+pure keep(n: Int, _unused: Str) -> Int { n }
+
+stream nested(n: Int) -> Stream[Int] {
+  if n == 0 {
+    let r = {value: keep(n, "ok")}
+    yield r.value
+  } else {
+    let values = nested(n - 1) |> collect()
+    yield @values
+  }
+}
+
+let values = nested(30) |> collect()
+print (values[0])
+""", "0\n")
+}

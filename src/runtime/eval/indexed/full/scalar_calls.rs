@@ -16,6 +16,7 @@ use super::{
 use crate::runtime::eval::lowered_ops::{checked_int_binary, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
+    ScriptArgumentWord,
 };
 use crate::sema::types::{CallableKind, Type};
 use crate::symbol::Name;
@@ -518,7 +519,7 @@ impl ScalarBodyPlan {
         self.eval_accepted_int_args_observed(args, observer).map(Some)
     }
 
-    #[inline]
+    #[inline(always)]
     fn eval_accepted_int_args_observed<O: ScalarCallObserver>(
         &self,
         args: &[i64],
@@ -2008,6 +2009,22 @@ impl ScalarCall {
         self.reads_slots
     }
 
+    pub(super) fn inline_script_argument_words(&self) -> Option<u8> {
+        if !matches!((&self.body, self.arg_sources.as_ref()),
+                (
+                    ScalarBodyKind::StrTrim { param_slot },
+                    [ArgBinding { target_local: Some(target), source: ScalarArgSource::StrConst(_) }],
+                ) if param_slot == target)
+        {
+            return None;
+        }
+        if self.header.captures.is_empty() {
+            Some(0)
+        } else {
+            ScriptArgumentWord::for_capture(&self.header).map(|word| word as u8)
+        }
+    }
+
     #[inline]
     fn eval_int_bool_direct_with_locals<O: ScalarCallObserver>(
         arg_sources: &[ArgBinding],
@@ -2585,9 +2602,10 @@ pure nonint(value: Str) -> Str { generic(value) }
                 }
                 let plan = plan.unwrap();
                 let input = plan.prepare_input(&program, &[]).unwrap().unwrap();
-                for value in [plan.evaluate_input(&program, input), plan.evaluate_direct(&program, &[])] {
-                    assert!(matches!(value.unwrap(), Some(LoweredValue::Int(n)) if n == last as i64));
-                }
+                let prepared = plan.evaluate_input(&program, input).unwrap();
+                assert!(matches!(prepared, LoweredValue::Int(n) if n == last as i64));
+                let direct = plan.evaluate_direct(&program, &[]).unwrap();
+                assert!(matches!(direct, Some(LoweredValue::Int(n)) if n == last as i64));
             }
         });
     }

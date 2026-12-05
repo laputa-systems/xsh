@@ -624,6 +624,34 @@ struct ScriptArguments {
     all_bytes: std::sync::OnceLock<bool>,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum ScriptArgumentWord {
+    Text = 1,
+    Bytes = 2,
+}
+
+impl ScriptArgumentWord {
+    fn for_type(ty: &Type) -> Option<Self> {
+        let Type::List(item) = ty else { return None; };
+        match item.as_ref() {
+            Type::Str => Some(Self::Text),
+            Type::Bytes => Some(Self::Bytes),
+            _ => None,
+        }
+    }
+
+    fn for_capture(header: &FunctionHeader) -> Option<Self> {
+        let [capture] = header.captures.as_slice() else { return None; };
+        if capture.kind != LoweredType::List
+            || !capture.runtime_identity.as_ref().is_some_and(RuntimeBindingIdentity::is_script_args)
+        {
+            return None;
+        }
+        Self::for_type(capture.checked_type.as_ref()?)
+    }
+}
+
 impl ScriptArguments {
     fn new(words: Vec<Value>) -> Self {
         let words = words.iter()
@@ -642,15 +670,25 @@ impl ScriptArguments {
     }
 
     fn matches(&self, ty: &Type) -> bool {
-        let validate = || value_matches_static_type(ValueView::Lowered(&self.binding.value), ty);
-        if let Type::List(item) = ty {
-            match item.as_ref() {
-                Type::Str => return *self.all_text.get_or_init(validate),
-                Type::Bytes => return *self.all_bytes.get_or_init(validate),
-                _ => {}
-            }
+        if let Some(word) = ScriptArgumentWord::for_type(ty) {
+            return self.matches_word(word);
         }
-        validate()
+        value_matches_static_type(ValueView::Lowered(&self.binding.value), ty)
+    }
+
+    #[inline]
+    fn matches_word(&self, word: ScriptArgumentWord) -> bool {
+        let cache = match word {
+            ScriptArgumentWord::Text => &self.all_text,
+            ScriptArgumentWord::Bytes => &self.all_bytes,
+        };
+        *cache.get_or_init(|| {
+            let item = match word {
+                ScriptArgumentWord::Text => Type::Str,
+                ScriptArgumentWord::Bytes => Type::Bytes,
+            };
+            value_matches_static_type(ValueView::Lowered(&self.binding.value), &Type::List(Box::new(item)))
+        })
     }
 
     fn lowered(&self) -> LoweredValue {

@@ -144,10 +144,11 @@ A route that declines an expression must do so before dispatching observable
 work or consuming a value. In-place execution uses verification marks. Inline
 records, conditionals and value blocks use a memoized eligibility proof over
 verified instructions before evaluating their children. An inline operand
-that exits the expression carries that outcome to its caller. The frame
-scheduler retains completed operands and resumes at the next child. Dynamic
-calls retain the callee and evaluated arguments when a scalar body is
-unavailable. Serial stage plans separate integer trees from comparisons.
+that exits the expression carries that outcome to its caller. A scalar call
+that can decline runs through the current frame scheduler, which retains
+completed operands and resumes at the next child. Dynamic calls retain
+the callee and evaluated arguments when a scalar body is unavailable.
+Serial stage plans separate integer trees from comparisons.
 They retain the current item through route selection and deliver arithmetic
 errors without reevaluating the stage.
 

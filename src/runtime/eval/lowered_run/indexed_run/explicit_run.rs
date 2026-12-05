@@ -4396,7 +4396,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return false;
         }
         let proof = self.calls[index].execution.inline_expr(instruction);
-        proof.fits(depth) && (!proof.needs_scalar_context() || self.scalar_fast_path_ready())
+        proof.fits(depth, &self.evaluator.script_arguments)
+            && (!proof.needs_scalar_context() || self.scalar_fast_path_ready())
     }
 
     fn eval_inline_expr(
@@ -4431,10 +4432,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if call.execution.is_in_place(instruction) {
             return self.eval_inline_in_place(index, instruction, span);
         }
-        match self.eval_inline_tree(index, instruction, span)? {
-            InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
-            done => Ok(done),
-        }
+        self.eval_inline_tree(index, instruction, span)
     }
 
     fn eval_inline_in_place(
@@ -4445,22 +4443,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<InlineOperand, RuntimeError> {
         let call = &mut self.calls[index];
         match self.evaluator.eval_indexed_expr(&call.execution, instruction, &mut call.slots, span)? {
-            ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
-            ControlFlow::Break(value) => {
-                self.complete_expression_escape(index, value)?;
-                Ok(InlineOperand::Escaped)
-            }
-        }
-    }
-
-    fn eval_inline_nested(
-        &mut self,
-        index: usize,
-        instruction: u32,
-        span: Span,
-    ) -> Result<InlineOperand, RuntimeError> {
-        let execution = self.calls[index].execution.thread_local();
-        match self.evaluator.eval_indexed_expr(&execution, instruction, &mut self.calls[index].slots, span)? {
             ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
             ControlFlow::Break(value) => {
                 self.complete_expression_escape(index, value)?;
@@ -4558,13 +4540,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
             FullTag::ExprDirectPureCall => {
-                if self.scalar_fast_path_ready()
-                    && let Some(plan) = execution.scalar_call(instruction)
-                    && let Some(value) = self.try_eval_scalar_call_direct(index, &execution, plan)?
-                {
-                    return Ok(InlineOperand::Value(value));
-                }
-                Ok(InlineOperand::Pending)
+                let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
+                let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
+                    .expect("verified inline scalar arguments");
+                Ok(InlineOperand::Value(value))
             }
             FullTag::ExprStrByteLen => {
                 let ExprView::StrByteLen { receiver, span: value_span } =
@@ -4670,7 +4649,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
             }
-            _ => Ok(InlineOperand::Pending),
+            _ => unreachable!("verified inline expression"),
         }
     }
 
@@ -5919,7 +5898,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if vtag == FullTag::ExprDirectPureCall
                         && !execution.program().has_scheme_callable_values()
                         && let Some(plan) = execution.scalar_call(value_raw)
-                        && let Some(evaluated) = self.try_eval_scalar_call_direct(index, &execution, plan)?
+                        && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     {
                         self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
                         return Ok(());
@@ -5927,7 +5906,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
                         && !execution.program().has_scheme_callable_values()
                         && let Some(site) = execution.fast_callable_site(value_raw)
-                        && let Some(evaluated) = self.try_eval_fast_callable_site(index, &execution, site)
+                        && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, &execution, site)
                     {
                         self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
                         return Ok(());
@@ -6987,29 +6966,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn try_eval_scalar_call_direct(
-        &mut self,
-        index: usize,
-        caller: &FullExecution<'p>,
+        evaluator: &mut Evaluator,
+        slots: &[LoweredValue],
+        caller: &FullExecution<'_>,
         plan: &ScalarCall,
-    ) -> Result<Option<LoweredValue>, RuntimeError> {
+    ) -> Option<LoweredValue> {
         let span = plan.call_span;
         if !plan.header.captures.is_empty()
-            && self.evaluator.validate_unused_scalar_captures(&plan.header, span).is_err()
+            && evaluator.validate_unused_scalar_captures(&plan.header, span).is_err()
         {
-            return Ok(None);
+            return None;
         }
-        let slots = &self.calls[index].slots;
-        let evaluated = match &mut self.evaluator.profile {
+        let evaluated = match &mut evaluator.profile {
             Some(profile) => {
                 let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
                 profile.observe_scalar_call(caller.sources(), call, |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
             }
             None => plan.evaluate_direct(caller.program(), slots),
         };
-        match evaluated {
-            Ok(Some(value)) => Ok(Some(value)),
-            Ok(None) | Err(_) => Ok(None),
-        }
+        evaluated.ok().flatten()
     }
 
     fn try_eval_callable_scalar_direct(
@@ -7048,21 +7023,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     #[inline(always)]
     fn try_eval_fast_callable_site(
-        &mut self,
-        index: usize,
+        evaluator: &mut Evaluator,
+        slots: &[LoweredValue],
         execution: &FullExecution<'_>,
         site: &FastCallableSite,
     ) -> Option<LoweredValue> {
-        let slots = &self.calls[index].slots;
         let mut int_args = [0i64; 8];
         let (plan, argc) = site.resolve_target_and_args(execution.program(), slots, &mut int_args)?;
         if !plan.header.captures.is_empty()
-            && self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_err()
+            && evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_err()
         {
             return None;
         }
         let args = &int_args[..argc];
-        let evaluated = match &mut self.evaluator.profile {
+        let evaluated = match &mut evaluator.profile {
             Some(profile) => {
                 let call = site.observed_call(slots, plan).expect("callable identity is interned");
                 profile.observe_scalar_call(execution.sources(), call, |calls| plan.evaluate_int_args_observed(args, calls))
@@ -7133,13 +7107,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        let execution = self.calls[index].execution.thread_local();
-        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let call = &self.calls[index];
+        let execution = &call.execution;
+        let (tag, _) = indexed_value(execution.instruction_id(instruction), span)?;
         if tag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
             && let Some(plan) = execution.scalar_call(instruction)
         {
-            return Ok(match self.try_eval_scalar_call_direct(index, &execution, plan)? {
+            return Ok(match Self::try_eval_scalar_call_direct(self.evaluator, &call.slots, execution, plan) {
                 Some(value) => InlineOperand::Value(value),
                 None => InlineOperand::Pending,
             });
@@ -7147,7 +7122,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
             && let Some(site) = execution.fast_callable_site(instruction)
-            && let Some(value) = self.try_eval_fast_callable_site(index, &execution, site)
+            && let Some(value) = Self::try_eval_fast_callable_site(self.evaluator, &call.slots, execution, site)
         {
             return Ok(InlineOperand::Value(value));
         }
@@ -7156,6 +7131,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 return Ok(InlineOperand::Pending);
             }
             let call = &mut self.calls[index];
+            let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
             let value = super::indexed_eager_atom_value(
                 &call.execution,
                 tag,
@@ -7164,7 +7140,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 span,
             )?;
             let value = if tag == FullTag::ExprParam {
-                super::materialize_indexed_callable(self.evaluator, &execution, &self.calls[index].applications, instruction, value, span)?
+                super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, instruction, value, span)?
             } else {
                 value
             };
@@ -7176,7 +7152,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             return self.eval_inline_in_place(index, instruction, span);
         }
-        if !execution.inline_expr(instruction).fits(depth) {
+        if !execution.inline_expr(instruction).fits(depth, &self.evaluator.script_arguments) {
             return Ok(InlineOperand::Pending);
         }
         self.eval_inline_child(index, instruction, span)
@@ -7191,7 +7167,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<Option<FrameContinuation>, RuntimeError> {
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
-            && let Some(value) = self.try_eval_scalar_call_direct(index, caller, plan)?
+            && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
         {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(None);
@@ -7550,7 +7526,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     unreachable!("if-expression tag has an if-expression view")
                 };
                 if !self.evaluator.force_frames
-                    && execution.inline_expr(instruction).fits(6)
+                    && execution.inline_expr(instruction).fits(6, &self.evaluator.script_arguments)
                     && self.scalar_fast_path_ready()
                 {
                     match self.eval_inline_child(index, instruction, value_span)? {
@@ -7729,7 +7705,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             ExprViewKind::Record => {
                 if !self.evaluator.force_frames
-                    && execution.inline_expr(instruction).fits(6)
+                    && execution.inline_expr(instruction).fits(6, &self.evaluator.script_arguments)
                     && self.scalar_fast_path_ready()
                 {
                     match self.eval_inline_child(index, instruction, span)? {
