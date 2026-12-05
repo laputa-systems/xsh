@@ -181,14 +181,14 @@ impl SymbolOwner {
     }
 
     fn intern_existing(&self, text: &str, symbol: Symbol) -> Name {
-        if self
-            .0
-            .symbols
-            .read()
-            .expect("symbol owner poisoned")
-            .contains_key(&symbol)
         {
-            return Name(symbol);
+            let owned = self.0.symbols.read().expect("symbol owner poisoned");
+            if owned.contains_key(&symbol) {
+                let interner = interner().read().expect("symbol interner poisoned");
+                if interner.dynamic_entry(symbol).is_some_and(|entry| entry.text.as_ref() == text) {
+                    return Name(symbol);
+                }
+            }
         }
         self.intern_dynamic(text)
     }
@@ -677,18 +677,16 @@ impl Interner {
         self.dynamic.get_mut(dynamic_index(symbol)?)?.as_mut()
     }
 
+    fn dynamic_entry(&self, symbol: Symbol) -> Option<&DynamicSymbol> {
+        self.dynamic.get(dynamic_index(symbol)?)?.as_ref()
+    }
+
     fn dynamic_text_len(&self, symbol: Symbol) -> Option<usize> {
-        self.dynamic
-            .get(dynamic_index(symbol)?)?
-            .as_ref()
-            .map(|entry| entry.text.len())
+        self.dynamic_entry(symbol).map(|entry| entry.text.len())
     }
 
     fn sole_owner(&self, symbol: Symbol) -> Option<usize> {
-        self.dynamic
-            .get(dynamic_index(symbol)?)?
-            .as_ref()?
-            .sole_owner
+        self.dynamic_entry(symbol)?.sole_owner
     }
 }
 
@@ -990,6 +988,29 @@ mod tests {
                  interner().read().unwrap().get("lane63_reused_shape_key")),
                 (true, false, false, true, Some(replacement.symbol())),
             );
+        });
+    }
+
+    #[test]
+    fn foreign_owner_interning_survives_observed_slot_reuse() {
+        with_isolated_interner(concat!(module_path!(), "::foreign_owner_interning_survives_observed_slot_reuse").trim_start_matches("xsh::"), || {
+            let producer = SymbolOwner::new();
+            let observed = producer.intern("lane63_foreign_spelling").symbol();
+            assert_eq!(interner().read().unwrap().get("lane63_foreign_spelling"), Some(observed));
+
+            let consumer = SymbolOwner::new();
+            let replacement = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    drop(producer);
+                    consumer.intern("lane63_replacement_spelling")
+                }).join().unwrap()
+            });
+            assert_eq!(replacement.symbol(), observed);
+
+            let resumed = consumer.intern_existing("lane63_foreign_spelling", observed);
+            assert_eq!(resumed.as_str(), "lane63_foreign_spelling");
+            assert_eq!(resumed, consumer.intern("lane63_foreign_spelling"));
+            assert_ne!(resumed, replacement);
         });
     }
 
