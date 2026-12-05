@@ -3568,7 +3568,7 @@ pub struct Evaluator {
     next_within_id: u64,
     scope_ids: Vec<u64>,
     next_runtime_scope_id: u64,
-    owned_scope_parents: FxHashMap<u64, u64>,
+    owned_scope_parents: ScopeParents,
     owned_scope_counts: FxHashMap<u64, OwnedHostCounts>,
     signal_state: EvaluatorSignalState,
     /// Non-forced shutdown stops ordinary work but lets registered cleanup finish.
@@ -3845,6 +3845,51 @@ impl PreparedTestProgram {
 }
 
 #[derive(Default)]
+struct ScopeParents(Vec<(u64, u64)>);
+
+impl ScopeParents {
+    fn get(&self, scope: &u64) -> Option<&u64> {
+        match self.0.last() {
+            Some((last, parent)) if last == scope => Some(parent),
+            _ => self.0.binary_search_by_key(scope, |entry| entry.0).ok().map(|at| &self.0[at].1),
+        }
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, scope: &u64) -> bool {
+        self.get(scope).is_some()
+    }
+
+    fn insert(&mut self, scope: u64, parent: u64) {
+        match self.0.last() {
+            Some((last, _)) if *last >= scope => match self.0.binary_search_by_key(&scope, |entry| entry.0) {
+                Ok(at) => self.0[at].1 = parent,
+                Err(at) => self.0.insert(at, (scope, parent)),
+            },
+            _ => self.0.push((scope, parent)),
+        }
+    }
+
+    fn remove(&mut self, scope: &u64) {
+        if self.0.last().is_some_and(|(last, _)| last == scope) {
+            self.0.pop();
+        } else if let Ok(at) = self.0.binary_search_by_key(scope, |entry| entry.0) {
+            self.0.remove(at);
+        }
+    }
+}
+
+impl FromIterator<(u64, u64)> for ScopeParents {
+    fn from_iter<I: IntoIterator<Item = (u64, u64)>>(entries: I) -> Self {
+        let mut parents = Self::default();
+        for (scope, parent) in entries {
+            parents.insert(scope, parent);
+        }
+        parents
+    }
+}
+
+#[derive(Default)]
 struct OwnedHostCounts { activities: usize, capabilities: usize }
 
 impl OwnedHostCounts {
@@ -4045,7 +4090,7 @@ impl Evaluator {
             next_within_id: 1,
             scope_ids: vec![0],
             next_runtime_scope_id: 1,
-            owned_scope_parents: FxHashMap::default(),
+            owned_scope_parents: ScopeParents::default(),
             owned_scope_counts: FxHashMap::default(),
             signal_state: EvaluatorSignalState::default(),
             cleanup_depth: 0,
@@ -10182,6 +10227,38 @@ mod capture_transfer_tests {
         *self_stream.lock().expect("test stream holder") = None;
         evaluator.exit_owned_host_scope(child_scope).unwrap();
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
+    }
+
+    #[test]
+    fn scope_parent_table_tracks_nested_detached_and_reparented_scopes() {
+        let mut evaluator = Evaluator::new(Vec::new());
+        let root = evaluator.current_scope_id();
+        let outer = evaluator.enter_owned_host_scope();
+        let producer = evaluator.enter_owned_host_scope();
+        let nested = evaluator.enter_owned_host_scope();
+        assert_eq!(evaluator.owned_scope_parents.get(&outer), Some(&root));
+        assert_eq!(evaluator.owned_scope_parents.get(&producer), Some(&outer));
+        assert_eq!(evaluator.owned_scope_parents.get(&nested), Some(&producer));
+        evaluator.detach_owned_host_scopes(2);
+        let consumer = evaluator.enter_owned_host_scope();
+        assert_eq!(evaluator.owned_scope_parents.get(&producer), Some(&outer));
+        evaluator.reattach_owned_host_scopes(&[producer, nested]);
+        assert_eq!(evaluator.owned_scope_parents.get(&producer), Some(&consumer));
+        assert_eq!(evaluator.owned_scope_parents.get(&nested), Some(&producer));
+        assert!(evaluator.scope_descends_from(nested, outer));
+        assert!(!evaluator.scope_descends_from(consumer, nested));
+        evaluator.exit_owned_host_scope(nested).unwrap();
+        evaluator.detach_owned_host_scopes(1);
+        evaluator.exit_owned_host_scope(consumer).unwrap();
+        assert!(!evaluator.owned_scope_parents.contains_key(&consumer));
+        assert!(!evaluator.owned_scope_parents.contains_key(&nested));
+        assert!(evaluator.owned_scope_parents.contains_key(&producer));
+        evaluator.reattach_owned_host_scopes(&[producer]);
+        evaluator.exit_owned_host_scope(producer).unwrap();
+        evaluator.exit_owned_host_scope(outer).unwrap();
+        assert!(!evaluator.owned_scope_parents.contains_key(&producer));
+        assert!(!evaluator.owned_scope_parents.contains_key(&outer));
+        assert_eq!(evaluator.current_scope_id(), root);
     }
 
     #[test]
