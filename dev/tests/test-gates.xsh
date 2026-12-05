@@ -2595,6 +2595,21 @@ test test_frozen_witness_tool_changes_select_their_contract_tests {
   }
 }
 
+test test_closure_row_changes_select_their_contract_tests {
+  let context = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/performance/closure_fixture.py", "dev/performance/closure_rows.py", "dev/performance/test_closure_rows.py"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in selected.cases] == ["verification/closure-rows"]
+    assert selected.products.is_empty()
+    assert selected.unresolved.is_empty()
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.test_closure_rows"]
+    } else {
+      assert false
+    }
+  }
+}
+
 test test_annotation_erasure_tool_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
   for changed_path in ["dev/performance/corpus/erase_sites.py", "dev/performance/corpus/test_erase_sites.py"] {
