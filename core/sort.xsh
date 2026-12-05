@@ -159,7 +159,7 @@ type SortRecordOrder = {record: SortRecord, key: Str}
 type SortRecordMode = {month: Bool, human_numeric: Bool, general_numeric: Bool, version: Bool, numeric: Bool}
 type SortKeyBounds = {start: Int, end: Int?}
 type SortKeyRange = {start: Int, end: Int?, offset: Int, count: Int, start_blank: Bool, end_blank: Bool}
-type SortKeyMode = {spec: Str, mode: SortRecordMode, flags: Str, reverse: Bool, range: SortKeyRange}
+type SortKeyMode = {spec: Str, mode: SortRecordMode, reverse: Bool, range: SortKeyRange, blank: Bool, dictionary: Bool, ignore_nonprinting: Bool, fold_case: Bool}
 type SortKeyPatterns = {number: Regex, digits: Regex, plain_numeric: Bool, grouping: Str}
 type SortRecordPlan = {has_key: Bool, mode: SortRecordMode, key_modes: List[SortKeyMode], plain_whole_line: Bool, last_resort: Bool}
 type GeneralNumericInput = {text: Str, source_ends: List[Int]}
@@ -630,10 +630,7 @@ pure key_options_are_explicit(spec: Str) -> Bool {
 }
 
 pure key_effective_options(spec: Str, opts: SortOptions) -> SortOptions {
-  key_options_for_flags(key_flags(spec), opts)
-}
-
-pure key_options_for_flags(flags: Str, opts: SortOptions) -> SortOptions {
+  let flags = key_flags(spec)
   return opts when flags == ""
   {
     ...opts,
@@ -708,7 +705,7 @@ pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool
   at == offset
 }
 
-pure key_bounds_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> SortKeyBounds {
+pure key_bounds_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions, blank: Bool) -> SortKeyBounds {
   var at = 0
   var field = 0
   var start = line.len()
@@ -725,8 +722,7 @@ pure key_bounds_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: Sort
     }
     if field == key.start {
       start = field_start
-      if delimiter.is_empty() and (opts.blank or key.start_blank or is_numeric_sort(opts) or
-        is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)) {
+      if delimiter.is_empty() and (blank or key.start_blank) {
         while start < line.len() and (line.byte_at(start) ?? 0) in [32, 9] { start += 1 }
       }
       start = if key.offset > line.len() - start { line.len() } else { start + key.offset }
@@ -747,12 +743,16 @@ pure key_bounds_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: Sort
   {start: start, end: end}
 }
 
-pure key_start_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int {
-  key_bounds_raw(line, delimiter, key, opts).start
+pure key_skip_blanks(opts: SortOptions) -> Bool {
+  opts.blank or is_numeric_sort(opts) or is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)
 }
 
-pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Bytes {
-  let bounds = key_bounds_raw(line, delimiter, key, opts)
+pure key_start_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int {
+  key_bounds_raw(line, delimiter, key, opts, key_skip_blanks(opts)).start
+}
+
+pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions, blank: Bool) -> Bytes {
+  let bounds = key_bounds_raw(line, delimiter, key, opts, blank)
   if let end = bounds.end {
     if end > bounds.start { line[bounds.start..end] } else { b"" }
   } else {
@@ -760,13 +760,9 @@ pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, o
   }
 }
 
-pure key_range_bytes_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
-  key_range_bytes_planned(line, delimiter, key_range_plan(spec), opts)
-}
-
 pure key_field_value_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
   let key = key_range_plan(spec)
-  let bounds = key_bounds_raw(line, delimiter, key, opts)
+  let bounds = key_bounds_raw(line, delimiter, key, opts, key_skip_blanks(opts))
   let start = bounds.start
   return b"" unless key_text_byte_boundary(line, start, opts)
   if let end = bounds.end {
@@ -1081,22 +1077,21 @@ pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> 
 }
 
 pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions) -> Str {
-  let key_opts = key_options_for_flags(key.flags, opts)
   let {reverse, mode, ..} = key
-  let selected = key_range_bytes_planned(record.bytes, bytes.from_text(sort_delimiter(opts)), key.range, key_opts)
+  let selected = key_range_bytes_planned(record.bytes, bytes.from_text(sort_delimiter(opts)), key.range, opts, key.blank)
   if ! mode.month and ! mode.human_numeric and ! mode.general_numeric and ! mode.version and ! mode.numeric {
-    return character_order_sort_key(selected, key_opts.dictionary, key_opts.ignore_nonprinting, key_opts.fold_case, reverse)
+    return character_order_sort_key(selected, key.dictionary, key.ignore_nonprinting, key.fold_case, reverse)
   }
   let key = if mode.month {
     padded_decimal(if let Ok(value) = selected.utf8() { month_order(value, opts) } else { 0 }, 2)
   } else if mode.human_numeric {
-    human_numeric_order_key_raw(selected, key_opts)
+    human_numeric_order_key_raw(selected, opts)
   } else if mode.general_numeric {
     opts.general_numeric_keys[sort_direction_bytes(selected, false)].key
   } else if mode.version {
     version_key_bytes(selected)
   } else {
-    numeric_order_key_raw(selected, key_opts)
+    numeric_order_key_raw(selected, opts)
   }
   if reverse { sort_direction_key(key, true) } else { key }
 }
@@ -1153,7 +1148,8 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
     if has_key {
       for spec in opts.key {
         let key_opts = key_effective_options(spec, opts)
-        yield {spec: spec, mode: sort_record_mode(key_opts), flags: key_flags(spec), reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec)}
+        yield {spec: spec, mode: sort_record_mode(key_opts), reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec),
+          blank: key_skip_blanks(key_opts), dictionary: key_opts.dictionary, ignore_nonprinting: key_opts.ignore_nonprinting, fold_case: key_opts.fold_case}
       }
     }
   }
@@ -1235,16 +1231,15 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     plain_numeric: opts.decimal_point in [".", ","] and grouping in ["", ",", ".", " ", "'"] and grouping != opts.decimal_point,
     grouping: grouping,
   }
-  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, flags: "", reverse: opts.reverse, range: key_range_plan("")}] }
+  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, reverse: opts.reverse, range: key_range_plan(""), blank: key_skip_blanks(opts),
+    dictionary: opts.dictionary, ignore_nonprinting: opts.ignore_nonprinting, fold_case: opts.fold_case}] }
   var keys = []
   for column in columns {
     let {spec, mode} = column
-    let key_opts = if plan.has_key { key_effective_options(spec, opts) } else { opts }
-    let start = key_index(spec)
-    let end = key_end_field_index(spec)
+    let start = column.range.start
+    let end = column.range.end
     let skip_blanks = if plan.has_key {
-      delimiter.is_empty() and (key_opts.blank or "b" in key_flags(spec.split(",").get(0) ?? "") or is_numeric_sort(key_opts) or
-        is_human_numeric_sort(key_opts) or is_general_numeric_sort(key_opts) or is_month_sort(key_opts))
+      delimiter.is_empty() and (column.blank or column.range.start_blank)
     } else {
       opts.blank and ! (mode.month or mode.human_numeric or mode.general_numeric or mode.version or mode.numeric)
     }
@@ -1282,7 +1277,7 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     } else {
       collect {
         for record in records {
-          if let Ok(text) = key_range_bytes_raw(record.bytes, bytes.from_text(delimiter), spec, key_opts).utf8() {
+          if let Ok(text) = key_range_bytes_planned(record.bytes, bytes.from_text(delimiter), column.range, opts, column.blank).utf8() {
             yield text
           } else {
             valid = false
@@ -1295,16 +1290,16 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     let texts: List[Str] = if mode.month {
       [padded_decimal(month_order(text, opts), 2) for text in selected]
     } else if mode.human_numeric {
-      [human_numeric_order_key_raw(bytes.from_text(text), key_opts) for text in selected]
+      [human_numeric_order_key_raw(bytes.from_text(text), opts) for text in selected]
     } else if mode.general_numeric {
       [opts.general_numeric_keys[sort_direction_bytes(bytes.from_text(text), false)].key for text in selected]
     } else if mode.version {
       [version_key_bytes(bytes.from_text(text)) for text in selected]
     } else if mode.numeric {
-      [numeric_order_key_text(text, key_opts, patterns) for text in selected]
-    } else if key_opts.dictionary or key_opts.ignore_nonprinting {
-      [character_order_key(text, key_opts.dictionary, key_opts.ignore_nonprinting, key_opts.fold_case) for text in selected]
-    } else if key_opts.fold_case {
+      [numeric_order_key_text(text, opts, patterns) for text in selected]
+    } else if column.dictionary or column.ignore_nonprinting {
+      [character_order_key(text, column.dictionary, column.ignore_nonprinting, column.fold_case) for text in selected]
+    } else if column.fold_case {
       [text.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ") for text in selected]
     } else {
       selected
