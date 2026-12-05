@@ -17,3 +17,4 @@ xsh-codec = { path = "../xsh-codec", version = "0.0.1" }
 [dev-dependencies]
 lzma-rust2 = { version = "0.16.5", default-features = false, features = ["std", "encoder", "xz", "optimization"] }
 tempfile = "3"
+zstd = { version = "0.13.3", default-features = false }

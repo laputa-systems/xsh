@@ -2617,6 +2617,7 @@ dependencies = [
  "tempfile",
  "xsh-codec",
  "xsh-root",
+ "zstd",
 ]
 
 [[package]]
