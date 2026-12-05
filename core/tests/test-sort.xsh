@@ -2197,3 +2197,47 @@ test test_sort_check_spans_report_the_first_disorder_across_span_boundaries { |c
     }
   }
 }
+
+test test_sort_large_runs_merge_and_check_like_the_ordinary_routes { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-large-runs")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let sorted_file = fp"{root}/sorted"
+  let kinds = [
+    {args: [], rows: [f"w{index:05}" for index in range(2000)], runs: [f"w{index:05}" for index in range(2000)]},
+    {args: ["-r"], rows: [f"w{1999 - index:05}" for index in range(2000)], runs: [f"w{1999 - index:05}" for index in range(2000)]},
+    {args: ["-n"], rows: [f"{index * 3 - 1000}" for index in range(2000)], runs: [f"{index * 3 - 1000}" for index in range(2000)]},
+    {args: ["-t,", "-k2,2n"], rows: [f"r{index * 7 % 13},{index * 3 - 1000}" for index in range(2000)], runs: [f"r{index * 7 % 13},{index * 3 - 1000}" for index in range(2000)]},
+    {args: ["-t,", "-k2,2"], rows: [f"r,{index:05}\u{e9}" for index in range(2000)], runs: [f"r,{index:05}\u{e9}" for index in range(2000)]},
+    {args: ["-u"], rows: [f"w{index:05}" for index in range(1200)], runs: [f"w{index / 2:05}" for index in range(2400)]},
+  ]
+  for kind in kinds {
+    for part in range(3) {
+      let owned = [kind.runs[index] for index in range(kind.runs.len()) if index % 3 == part]
+      fp"{root}/run-{part}".write(bytes.from_text(owned.join("\n") + "\n"))
+    }
+    let operands = [f"{root}/run-{part}" for part in range(3)]
+    let merged = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "-m", @kind.args, @operands], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert merged.exit_code()? == 0, kind.args.join(" ")
+    assert stdout.read_bytes()? == bytes.from_text(kind.rows.join("\n") + "\n"), kind.args.join(" ")
+    assert stderr.read_bytes()?.is_empty(), kind.args.join(" ")
+
+    sorted_file.write(bytes.from_text(kind.rows.join("\n") + "\n"))
+    let checked = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "-c", @kind.args, f"{sorted_file}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert checked.exit_code()? == 0, kind.args.join(" ")
+    assert stderr.read_bytes()?.is_empty(), kind.args.join(" ")
+
+    var swapped = kind.rows
+    swapped[1000] = kind.rows[1001]
+    swapped[1001] = kind.rows[1000]
+    sorted_file.write(bytes.from_text(swapped.join("\n") + "\n"))
+    let failed = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "-c", @kind.args, f"{sorted_file}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert failed.exit_code()? == 1, kind.args.join(" ")
+    assert stderr.read_text()? == f"sort: {sorted_file}:1002: disorder: {kind.rows[1000]}\n", kind.args.join(" ")
+    assert stdout.read_bytes()?.is_empty(), kind.args.join(" ")
+  }
+}

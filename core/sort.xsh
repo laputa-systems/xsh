@@ -165,10 +165,6 @@ type GeneralNumericInput = {text: Str, source_ends: List[Int]}
 type SortInput = {name: Bytes, path: Path, stdin: Bool, compressed: Str?}
 type SortMergeReader = {fd: Int, name: Bytes, pending: Bytes, pending_at: Int, eof: Bool, current: SortRecord?, current_order: Str?}
 type SortKeyError = {kind: Str, value: Str}
-type SortIntPair = {left: Int, right: Str}
-type SortTextPair = {left: Str, right: Str}
-type SortBulk = {kind: Str, field: Int}
-type SortCheck = {index: Int, line: Str, count: Int}
 
 ## Unicode algorithms receive a view only when the original byte range is valid UTF-8.
 pure sort_utf8_text(data: Bytes) -> Str? {
@@ -1926,7 +1922,9 @@ pure legacy_key_args(argv: List[Str], traditional: Bool) -> List[Str] {
   normalized
 }
 
-pure bulk_numeric_pairs(text: Str, delimiter: Str, field: Int) -> List[SortIntPair]? {
+## Orders one text file by a plain integer key and then the whole line with a few whole-input operations.
+## Returns null whenever any line needs the general key rules, leaving the ordinary route to decide.
+pure bulk_numeric_order(text: Str, delimiter: Str, field: Int, reverse: Bool) -> Str? {
   return null when text.is_empty() or text.find("\"") != null or text.find("\r") != null
   let body = if text.ends_with("\n") { text.byte_slice(0, length: text.byte_len() - 1) } else { text }
   let lines = body.split("\n")
@@ -1946,14 +1944,7 @@ pure bulk_numeric_pairs(text: Str, delimiter: Str, field: Int) -> List[SortIntPa
   let low = (numbers |> min()) ?? { |_| return null }
   let high = (numbers |> max()) ?? { |_| return null }
   return null when low < BULK_KEY_LOW or high > BULK_KEY_HIGH
-  numbers |> zip(lines)
-}
-
-## Orders one text file by a plain integer key and then the whole line with a few whole-input operations.
-## Returns null whenever any line needs the general key rules, leaving the ordinary route to decide.
-pure bulk_numeric_order(text: Str, delimiter: Str, field: Int, reverse: Bool) -> Str? {
-  guard let pairs = bulk_numeric_pairs(text, delimiter, field) else { return null }
-  let ordered = pairs |> sort(desc: reverse)
+  let ordered = numbers |> zip(lines) |> sort(desc: reverse)
   (ordered |> map .right).join("\n") + "\n"
 }
 
@@ -1962,195 +1953,6 @@ proc bulk_numeric_sort(input: SortInput, opts: SortOptions, field: Int) [fs, err
   let text = data.utf8() ?? { |_| return null }
   guard let ordered = bulk_numeric_order(text, sort_delimiter(opts), field, opts.reverse) else { return null }
   bytes.from_text(ordered)
-}
-
-pure ordinary_text_key_field(opts: SortOptions, plan: SortRecordPlan) -> Int? {
-  return null unless plan.last_resort and plan.has_key and opts.key.len() == 1 and ! opts.blank and ! opts.fold_case and
-    ! opts.dictionary and ! opts.ignore_nonprinting
-  let delimiter = sort_delimiter(opts)
-  return null unless delimiter.byte_len() == 1 and delimiter not in ["\n", "\r", "\""]
-  let mode = plan.key_modes[0].mode
-  return null when mode.month or mode.human_numeric or mode.general_numeric or mode.version or mode.numeric
-  let field = key_index(opts.key[0])
-  if field >= 0 and opts.key[0] == f"{field + 1},{field + 1}" { field } else { null }
-}
-
-pure bulk_text_pairs(text: Str, delimiter: Str, field: Int) -> List[SortTextPair]? {
-  return null when text.is_empty() or text.find("\"") != null or text.find("\r") != null or text.starts_with("\u{feff}")
-  let body = if text.ends_with("\n") { text.byte_slice(0, length: text.byte_len() - 1) } else { text }
-  let lines = body.split("\n")
-  let table = csv.decode(text, headers: false, delimiter:) ?? { |_| return null }
-  let rows = table.require(List[List[Str]]) ?? { |_| return null }
-  return null when rows.len() != lines.len() or rows[0].len() <= field
-  (rows |> map .[field]) |> zip(lines)
-}
-
-pure sort_bulk_kind(opts: SortOptions, plan: SortRecordPlan, random_requested: Bool) -> SortBulk? {
-  return null when opts.debug or opts.zero_terminated or random_requested or has_general_numeric_keys(opts)
-  return {kind: "line", field: -1} when plan.plain_whole_line
-  if let field = ordinary_numeric_key_field(opts, plan) { return {kind: "number", field: field} }
-  if let field = ordinary_text_key_field(opts, plan) { return {kind: "text", field: field} }
-  null
-}
-
-pure bulk_lines(text: Str) -> List[Str] {
-  let body = if text.ends_with("\n") { text.byte_slice(0, length: text.byte_len() - 1) } else { text }
-  body.split("\n")
-}
-
-pure items_in_order(items: List[SortIntPair], reverse: Bool) -> Bool {
-  items == (items |> sort(desc: reverse))
-}
-
-pure texts_in_order(items: List[SortTextPair], reverse: Bool) -> Bool {
-  items == (items |> sort(desc: reverse))
-}
-
-pure first_text_disorder(items: List[SortTextPair], reverse: Bool) -> Int {
-  return -1 when texts_in_order(items, reverse)
-  var low = 0
-  var high = items.len() - 1
-  while high - low > 1 {
-    let middle = (low + high) / 2
-    if texts_in_order(items[low..middle + 1], reverse) { low = middle } else { high = middle }
-  }
-  high
-}
-
-pure lines_in_order(lines: List[Str], reverse: Bool, strict: Bool) -> Bool {
-  return false unless lines == (lines |> sort(desc: reverse))
-  ! strict or set.from(lines).len() == lines.len()
-}
-
-pure first_disorder(items: List[SortIntPair], reverse: Bool) -> Int {
-  return -1 when items_in_order(items, reverse)
-  var low = 0
-  var high = items.len() - 1
-  while high - low > 1 {
-    let middle = (low + high) / 2
-    if items_in_order(items[low..middle + 1], reverse) { low = middle } else { high = middle }
-  }
-  high
-}
-
-pure first_disorder_strict(lines: List[Str], reverse: Bool, strict: Bool) -> Int {
-  return -1 when lines_in_order(lines, reverse, strict)
-  var low = 0
-  var high = lines.len() - 1
-  while high - low > 1 {
-    let middle = (low + high) / 2
-    if lines_in_order(lines[low..middle + 1], reverse, strict) { low = middle } else { high = middle }
-  }
-  high
-}
-
-pure bulk_check_text(text: Str, opts: SortOptions, bulk: SortBulk) -> SortCheck? {
-  return {index: -1, line: "", count: 0} when text.is_empty()
-  if bulk.kind == "line" {
-    let lines = bulk_lines(text)
-    let index = first_disorder_strict(lines, opts.reverse, opts.unique)
-    return {index: index, line: if index >= 0 { lines[index] } else { "" }, count: lines.len()}
-  }
-  if bulk.kind == "number" {
-    guard let pairs = bulk_numeric_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
-    let index = first_disorder(pairs, opts.reverse)
-    return {index: index, line: if index >= 0 { pairs[index].right } else { "" }, count: pairs.len()}
-  }
-  guard let pairs = bulk_text_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
-  let index = first_text_disorder(pairs, opts.reverse)
-  {index: index, line: if index >= 0 { pairs[index].right } else { "" }, count: pairs.len()}
-}
-
-pure next_line_start(text: Str, from: Int) -> Int {
-  for step in range(4) {
-    if let at = text.find("\n", start: from + step) { return at + 1 }
-  }
-  -1
-}
-
-proc bulk_check(input: SortInput, opts: SortOptions, bulk: SortBulk) [fs, error] -> SortCheck? {
-  let data = input.path.read_bytes() ?? { |_| return null }
-  let text = data.utf8() ?? { |_| return null }
-  let length = text.byte_len()
-  var start = 0
-  var before = 0
-  var size = 16384
-  loop {
-    var end = length
-    var boundary = -1
-    if start + size < length { boundary = next_line_start(text, start + size) }
-    let more = boundary > 0 and boundary < length
-    if more {
-      let follow = next_line_start(text, boundary)
-      end = if follow > 0 { follow } else { length }
-    }
-    guard let checked = bulk_check_text(text.byte_slice(start, length: end - start), opts, bulk) else { return null }
-    if checked.index >= 0 { return {index: before + checked.index, line: checked.line, count: 0} }
-    return checked unless more
-    before += checked.count - 1
-    start = boundary
-    size *= 8
-  }
-}
-
-pure bulk_merge_text(texts: List[Str], opts: SortOptions, bulk: SortBulk) -> Str? {
-  if bulk.kind == "line" {
-    let merged = collect {
-      for text in texts {
-        continue when text.is_empty()
-        let part = bulk_lines(text)
-        return null unless lines_in_order(part, opts.reverse, false)
-        yield @part
-      }
-    }
-    return "" when merged.is_empty()
-    let ordered = merged |> sort(desc: opts.reverse)
-    let kept = if opts.unique { ordered |> unique-by { |line| line } } else { ordered }
-    return kept.join("\n") + "\n"
-  }
-  if bulk.kind == "number" {
-    let merged: List[SortIntPair] = collect {
-      for text in texts {
-        continue when text.is_empty()
-        guard let part = bulk_numeric_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
-        return null unless items_in_order(part, opts.reverse)
-        yield @part
-      }
-    }
-    return "" when merged.is_empty()
-    return ((merged |> sort(desc: opts.reverse)) |> map .right).join("\n") + "\n"
-  }
-  let merged: List[SortTextPair] = collect {
-    for text in texts {
-      continue when text.is_empty()
-      guard let part = bulk_text_pairs(text, sort_delimiter(opts), bulk.field) else { return null }
-      return null unless texts_in_order(part, opts.reverse)
-      yield @part
-    }
-  }
-  return "" when merged.is_empty()
-  ((merged |> sort(desc: opts.reverse)) |> map .right).join("\n") + "\n"
-}
-
-proc bulk_sort_merge(inputs: List[SortInput], opts: SortOptions, bulk: SortBulk) [fs, error] -> Str? {
-  let texts = collect {
-    for input in inputs {
-      let data = input.path.read_bytes() ?? { |_| return null }
-      yield data.utf8() ?? { |_| return null }
-    }
-  }
-  bulk_merge_text(texts, opts, bulk)
-}
-
-## Writes merged text as the streaming merge does: a flush after each line that reaches 64 KiB since the last one, then the rest.
-proc write_bulk_merge(merged: Str) [io, env, process] {
-  var at = 0
-  while merged.byte_len() - at >= 65536 {
-    let cut = (merged.find("\n", start: at + 65535) ?? merged.byte_len() - 1) + 1
-    finish_sort_stdout_bytes(bytes.from_text(merged.byte_slice(at, length: cut - at)), intermediate: true)
-    at = cut
-  }
-  if at < merged.byte_len() { finish_sort_stdout_bytes(bytes.from_text(merged.byte_slice(at))) }
 }
 
 ## A final unterminated record in one operand ends before the next operand starts.
@@ -2865,15 +2667,6 @@ proc write_sort_output(output_data: Bytes, has_output: Bool, output: Path, outpu
   }
 }
 
-proc report_sort_disorder(name: Bytes, index: Int, line: Bytes, zero_terminated: Bool) [io, env, process, error] {
-  let record_ending = if zero_terminated { b"\0" } else { b"\n" }
-  io.write_stderr_bytes(bytes.concat([
-    bytes.from_text(f"{gnu.prog()}: {gnu.quote_bytes(name, always: false)}:{index + 1}: disorder: "),
-    line,
-    record_ending,
-  ]))
-}
-
 proc main(...argv: List[Str]) [fs, process, env, error, io] {
   let parsed_args = cli.applet(
     normalize_output_args(legacy_key_args(argv, traditional_key_syntax())),
@@ -3237,12 +3030,16 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   var inputs_are_regular = true
+  var input_bytes = 0
   for input in inputs {
     if input.stdin {
       inputs_are_regular = false
     } else {
       match fs.stat(input.path, follow_symlinks: true) {
-        Ok(metadata) => if metadata.mode / 4096 % 16 != 8 { inputs_are_regular = false }
+        Ok(metadata) => {
+          if metadata.mode / 4096 % 16 != 8 { inputs_are_regular = false }
+          input_bytes += metadata.size
+        }
         Err(failure) => {
           gnu.error(f"cannot read: {gnu.quote_bytes(input.name, always: false)}: {gnu.strerror(failure)}")
           exit 2
@@ -3268,26 +3065,17 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     }
   }
 
-  if can_stream_sort_merge(inputs, opts, check_enabled, inputs_are_regular) {
-    if let bulk = sort_bulk_kind(opts, sort_record_plan(opts, has_key), random_requested) {
-      if let merged = bulk_sort_merge(inputs, opts, bulk) {
-        write_bulk_merge(merged)
-        return
-      }
+  if input_bytes >= 8192 and (check_enabled or opts.merge) {
+    let helper = fp"{gnu.invoked_path().parent()}/lib/sort_bulk.xsh"
+    if helper.exists() and ! is_ascii_digit(opts.thousands_separator.byte_at(0) ?? 0) {
+      let executable = applet.current_exe()?
+      let code = process.run(process.command_argv(executable, [f"{executable}", "--", f"{helper}", gnu.prog(), @argv]))?.exit_code()?
+      if code != 99 { exit code }
     }
+  }
+  if can_stream_sort_merge(inputs, opts, check_enabled, inputs_are_regular) {
     stream_sort_merge(inputs, opts, has_key)
     return
-  }
-  if check_enabled and ! opts.merge and inputs.len() == 1 and inputs_are_regular {
-    if let bulk = sort_bulk_kind(opts, sort_record_plan(opts, has_key), random_requested) {
-      if let checked = bulk_check(inputs[0], opts, bulk) {
-        if checked.index >= 0 {
-          if ! silent_check { report_sort_disorder(inputs[0].name, checked.index, bytes.from_text(checked.line), false) }
-          exit 1
-        }
-        return
-      }
-    }
   }
   if ! opts.merge and ! check_enabled and ! opts.debug and ! random_requested and ! opts.unique and ! opts.zero_terminated and
     inputs.len() == 1 and inputs_are_regular and ! has_general_numeric_keys(opts) {
@@ -3321,7 +3109,15 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         let duplicate = opts.unique and same_sort_record_key(previous, current, opts, plan)
 
         if unordered or duplicate {
-          if ! silent_check { report_sort_disorder(inputs[0].name, index, current.bytes, opts.zero_terminated) }
+          if ! silent_check {
+            let name = inputs[0].name
+            let record_ending = if opts.zero_terminated { b"\0" } else { b"\n" }
+            io.write_stderr_bytes(bytes.concat([
+              bytes.from_text(f"{gnu.prog()}: {gnu.quote_bytes(name, always: false)}:{index + 1}: disorder: "),
+              current.bytes,
+              record_ending,
+            ]))
+          }
           exit 1
         }
       }
