@@ -14,6 +14,7 @@ use super::serial_pipeline::{
 };
 use super::work_list::{CallbackFlow, WorkList, WorkListStep};
 use super::super::LoweredRetryDelays;
+use super::driver::SlotAssignment;
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, BindingNamespaceLease, ControlFlow,
     Evaluator,
@@ -6009,8 +6010,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             let mut prefix = None;
                             let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
                             let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
-                            let sum = self.finish_list_append(index, slot, prefix, sum);
-                            self.apply_fast_slot_assignment(index, slot, AssignOp::Set, sum, false, value_span)?;
+                            self.check_context_assignment(index, slot, &sum, value_span)?;
+                            let assignment = match prefix {
+                                Some(prefix) => self.finish_list_append(index, slot, prefix, sum),
+                                None => SlotAssignment::Pending(sum),
+                            };
+                            self.store_assignment(index, slot, assignment, value_span)?;
                             return Ok(());
                         }
                     }
@@ -6970,9 +6975,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn finish_list_append(
-        &mut self, index: usize, slot: usize, prefix: Option<Arc<Vec<LoweredValue>>>, value: LoweredValue,
-    ) -> LoweredValue {
-        let Some(prefix) = prefix else { return value };
+        &mut self, index: usize, slot: usize, prefix: Arc<Vec<LoweredValue>>, value: LoweredValue,
+    ) -> SlotAssignment {
         let suffix = value.into_list_items().expect("a successful list append returns a list");
         let allow_take = !self.root_slot_take_unsafe(index);
         self.evaluator.append_root_list(&mut self.calls[index].slots, slot, prefix, suffix, allow_take)
@@ -6980,7 +6984,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn apply_slot_assignment(
         &mut self, index: usize, slot: usize, op: AssignOp, value: LoweredValue, singleton: bool, span: Span,
-    ) -> Result<LoweredValue, RuntimeError> {
+    ) -> Result<SlotAssignment, RuntimeError> {
         let slots = &self.calls[index].slots;
         if indexed_assignment_takes_target(&slots[slot], op, &value, singleton)
             && self.evaluator.indexed_root_binds(slots, slot)
@@ -6988,9 +6992,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             let prefix = Arc::clone(prefix);
             let value = if singleton { LoweredValue::List(vec![value]) } else { value };
-            return Ok(self.finish_list_append(index, slot, Some(prefix), value));
+            return Ok(self.finish_list_append(index, slot, prefix, value));
         }
-        apply_indexed_assignment(&mut self.calls[index].slots[slot], op, value, singleton, span)
+        apply_indexed_assignment(&mut self.calls[index].slots[slot], op, value, singleton, span).map(SlotAssignment::Pending)
     }
 
     fn apply_fast_slot_assignment(
@@ -7015,11 +7019,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             (op, _, value) => {
                 let updated = self.apply_slot_assignment(index, slot, op, value, singleton, span)?;
-                let target = &mut self.calls[index].slots[slot];
-                *target = updated;
+                return self.store_assignment(index, slot, updated, span);
             }
         }
         self.publish_slot_assignment(index, slot, span)
+    }
+
+    fn store_assignment(&mut self, index: usize, slot: usize, assignment: SlotAssignment, span: Span) -> Result<(), RuntimeError> {
+        if let SlotAssignment::Pending(value) = assignment {
+            self.calls[index].slots[slot] = value;
+            self.publish_slot_assignment(index, slot, span)?;
+        }
+        Ok(())
     }
 
     fn publish_slot_assignment(&mut self, index: usize, slot: usize, span: Span) -> Result<(), RuntimeError> {
@@ -9112,28 +9123,32 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     let owner_scope = self.calls[index].slot_scope(slot);
                     let incoming = (transfers_resource && (op != AssignOp::Set || list_prefix.is_some()))
                         .then(|| value.clone());
-                    let value = self.finish_list_append(index, slot, list_prefix, value);
-                    let value = if let Some(check) = check.as_ref() {
-                        checked_indexed_assignment(
+                    let assignment = if let Some(check) = check.as_ref() {
+                        debug_assert!(list_prefix.is_none());
+                        SlotAssignment::Pending(checked_indexed_assignment(
                             &self.calls[index].slots[slot],
                             op,
                             value,
                             singleton,
                             check,
                             span,
-                        )?
+                        )?)
+                    } else if let Some(prefix) = list_prefix {
+                        self.finish_list_append(index, slot, prefix, value)
                     } else {
                         self.apply_slot_assignment(index, slot, op, value, singleton, span)?
                     };
                     if transfers_resource {
                         self.evaluator
                             .transfer_owned_host_resources_in_lowered_value(
-                                incoming.as_ref().unwrap_or(&value),
+                                incoming.as_ref().unwrap_or(match &assignment {
+                                    SlotAssignment::Pending(value) => value,
+                                    SlotAssignment::Published => &self.calls[index].slots[slot],
+                                }),
                                 owner_scope,
                             );
                     }
-                    self.calls[index].slots[slot] = value;
-                    self.publish_slot_assignment(index, slot, span)?;
+                    self.store_assignment(index, slot, assignment, span)?;
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));

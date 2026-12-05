@@ -242,7 +242,7 @@ pure value() -> Int { answer }
 ## Return the leased callable.
 export pure make() -> Pure { return value }
 """)
-  for suffix in ["[i]", "[i, callback]"] {
+  for suffix in [{items: "[i]", width: 1}, {items: "[i, callback]", width: 2}] {
     check_publication_growth(ctx, r"""type Plugin = module { export pure make() -> Pure }
 let callback = module.load(p"PLUGIN")?.require(Plugin)?.make()
 let n = SIZE
@@ -252,14 +252,14 @@ for i in range(n) { xs += SUFFIX }
 assert xs[0].require(Pure)?.call().require(Int)? == 17
 assert snapshot.len() == 1
 assert snapshot[0].require(Pure)?.call().require(Int)? == 17
-if xs.len() == 2 * n + 1 {
+assert xs.len() == WIDTH * n + 1
+if WIDTH == 2 {
   assert xs[-1].require(Pure)?.call().require(Int)? == 17
   print ${xs[-2].require(Int)? + 1}
 } else {
-  assert xs.len() == n + 1
   print ${xs[-1].require(Int)? + 1}
 }
-""".replace("PLUGIN", with: plugin.display()).replace("SUFFIX", with: suffix))
+""".replace("PLUGIN", with: plugin.display()).replace("SUFFIX", with: suffix.items).replace("WIDTH", with: f"{suffix.width}"))
   }
 }
 

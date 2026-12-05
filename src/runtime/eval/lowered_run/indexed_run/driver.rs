@@ -11,6 +11,11 @@ use crate::runtime::eval::lowered_ops::{lowered_binding_for_kind, lowered_is_emp
 use crate::symbol::QualifiedName;
 use crate::runtime::eval::indexed::full::schema::DriverPayloadView;
 
+pub(super) enum SlotAssignment {
+    Published,
+    Pending(LoweredValue),
+}
+
 impl Evaluator {
     // Expression transport retains the statement target separately from its payload.
     // In particular, callback returns and loop controls must cross retry and cleanup.
@@ -539,7 +544,7 @@ impl Evaluator {
         mut prefix: Arc<Vec<LoweredValue>>,
         mut suffix: Vec<LoweredValue>,
         allow_take: bool,
-    ) -> LoweredValue {
+    ) -> SlotAssignment {
         for item in &mut suffix {
             crate::runtime::eval::lowered_ops::normalize_binding_item(item);
         }
@@ -552,23 +557,44 @@ impl Evaluator {
         if !self.owned_scope_counts.is_empty() {
             for value in &suffix { self.collect_lowered_resources(value, &mut resources); }
         }
-        if allow_take && !has_edges
+        if allow_take
             && let Some(root) = &mut self.indexed_root_slots
             && root.address == slots.as_ptr() as usize
             && root.scope_revision == self.scope_write_revision
             && let Some(binding) = root.bindings.get_mut(slot).and_then(Option::as_mut)
-            && (self.binding_graph_edges.is_empty() || !self.binding_graph_edges.contains_key(&binding.identity))
             && let Some(handle) = binding.store_index(&self.binding_values, self.binding_keys_revision)
             && let Some((_, stored)) = Arc::get_mut(&mut self.binding_values).and_then(|store| store.get_index_mut(handle))
             && stored.mutable
             && let LoweredValue::SharedList(items) = &mut stored.value
-            && Arc::ptr_eq(items, &prefix)
+            && binding.write_revision == stored.revision
+            && (Arc::ptr_eq(items, &prefix)
+                || (matches!(&slots[slot], LoweredValue::SharedList(current) if Arc::ptr_eq(current, &prefix))
+                    && self.binding_graph_edges.contains_key(&binding.identity)))
         {
-            drop(prefix);
             slots[slot] = LoweredValue::List(Vec::new());
-            Arc::make_mut(items).append(&mut suffix);
-            let value = LoweredValue::SharedList(Arc::clone(items));
-            slots[slot] = value.clone();
+            if !has_edges && Arc::ptr_eq(items, &prefix) {
+                drop(prefix);
+                Arc::make_mut(items).append(&mut suffix);
+                slots[slot] = LoweredValue::SharedList(Arc::clone(items));
+            } else {
+                let mut internal = suffix.clone();
+                if has_edges {
+                    let mut edges = Vec::new();
+                    for item in &mut internal {
+                        super::super::module_utils::internalize_lowered_binding_value(item, &mut edges);
+                    }
+                    if !edges.is_empty() {
+                        let graph = Arc::make_mut(&mut self.binding_graph_edges);
+                        let targets = graph.entry(binding.identity.clone()).or_default();
+                        for edge in edges {
+                            if let Err(index) = targets.binary_search(&edge) { targets.insert(index, edge); }
+                        }
+                    }
+                }
+                Arc::make_mut(items).append(&mut internal);
+                Arc::make_mut(&mut prefix).append(&mut suffix);
+                slots[slot] = LoweredValue::SharedList(prefix);
+            }
             stored.revision = stored.revision.wrapping_add(1);
             binding.write_revision = stored.revision;
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
@@ -576,10 +602,10 @@ impl Evaluator {
             if !resources.resources.is_empty() || !resources.streams.is_empty() {
                 self.apply_resource_transfer_worklist(resources, self.scope_ids[0]);
             }
-            return value;
+            return SlotAssignment::Published;
         }
         Arc::make_mut(&mut prefix).append(&mut suffix);
-        LoweredValue::SharedList(prefix)
+        SlotAssignment::Pending(LoweredValue::SharedList(prefix))
     }
 
     /// Whether `slot` holds a script binding that is also visible through scopes.
