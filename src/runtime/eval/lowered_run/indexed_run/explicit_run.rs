@@ -5590,13 +5590,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.evaluator.rearm_swallowed_interruptions();
         }
         self.evaluator.service_pending_signal(span)?;
-        if self.evaluator.shutting_down() {
-            return Err(RuntimeError::abort(
-                self.evaluator.signal_state.shutdown_status.unwrap_or(3),
-                self.evaluator.signal_state.shutdown_force,
-            ).with_span(span));
-        }
-        Ok(())
+        self.evaluator.shutdown_abort(span)
     }
 
     fn step_scan_lines(
@@ -13302,7 +13296,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        if let Err(error) = self.evaluator.service_pending_signal(span) {
+        let polled = self
+            .evaluator
+            .service_pending_signal(span)
+            .and_then(|()| self.evaluator.shutdown_abort(span));
+        if let Err(error) = polled {
             if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
                 pipeline.finish(evaluator, Some(&error))
             }) {
@@ -13313,11 +13311,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
             }
             return Err(error);
-        }
-        if self.evaluator.shutting_down() {
-            return self.with_caller_bindings(index, span, |evaluator| {
-                pipeline.finish(evaluator, None)
-            });
         }
         self.publish_caller_bindings(index, span)?;
         let pulled = {
@@ -15186,6 +15179,52 @@ proc parent() {
                 ));
                 assert!(frames.calls.is_empty());
                 assert_eq!(frames.evaluator.lookup(checks).unwrap().value, Value::Int(1));
+            });
+        });
+    }
+
+    #[test]
+    fn stage_value_poll_during_shutdown_unwinds_with_the_shutdown_abort() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "proc counted() -> Int { range(3) |> map { |i| i * 2 + 1 } |> count() }\n";
+            let (program, source_id) = full_program(source);
+            program.symbol_owner().with_current(|| {
+                let counted = Name::intern("counted");
+                let span = Span::new(source_id, 0, 0);
+                let mut evaluator = Evaluator::new(Vec::new());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = true;
+                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                frames
+                    .push_call(LoweredFunctionKey::Name(counted), CallableKind::Proc, Vec::new(), span, None)
+                    .expect("counted frame starts");
+                let mut callbacks = 0;
+                loop {
+                    let index = frames.calls.len() - 1;
+                    if matches!(frames.calls[index].work.last(), Some(FrameWork::StageValue(_))) {
+                        if callbacks == 1 {
+                            break;
+                        }
+                        callbacks += 1;
+                    }
+                    frames.step(index).expect("the pipeline steps before shutdown");
+                }
+                frames.evaluator.signal_state.shutdown_status = Some(138);
+                frames.evaluator.signal_state.shutdown_complete = true;
+
+                let index = frames.calls.len() - 1;
+                let error = frames.step(index).expect_err("a stage poll during shutdown fails");
+                assert_eq!(error.abort.map(|signal| (signal.status, signal.force)), Some((138, false)));
+                frames.begin_error_unwind(error);
+                while frames.result.is_none() {
+                    let index = frames.calls.len() - 1;
+                    if let Err(error) = frames.step(index) {
+                        frames.begin_error_unwind(error);
+                    }
+                }
+                let result = frames.result.take().expect("the abort completes the machine");
+                assert!(matches!(result, Err(error) if error.abort.is_some_and(|signal| signal.status == 138)));
+                assert!(frames.calls.is_empty());
             });
         });
     }

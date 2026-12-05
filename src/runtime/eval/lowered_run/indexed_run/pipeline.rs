@@ -505,17 +505,10 @@ impl Evaluator {
                 if gave_up.is_some() {
                     continue;
                 }
-                let reason = match self.service_pending_signal(span) {
-                    Err(error) => Some(error),
-                    Ok(()) if self.shutting_down() => Some(
-                        RuntimeError::abort(
-                            self.signal_state.shutdown_status.unwrap_or(3),
-                            self.signal_state.shutdown_force,
-                        )
-                        .with_span(span),
-                    ),
-                    Ok(()) => None,
-                };
+                let reason = self
+                    .service_pending_signal(span)
+                    .and_then(|()| self.shutdown_abort(span))
+                    .err();
                 if let Some(reason) = reason {
                     stopped.store(true, std::sync::atomic::Ordering::Relaxed);
                     abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -914,17 +907,10 @@ impl Evaluator {
                     }
                 }
                 if gave_up.is_none() {
-                    let reason = match self.service_pending_signal(span) {
-                        Err(error) => Some(error),
-                        Ok(()) if self.shutting_down() => Some(
-                            RuntimeError::abort(
-                                self.signal_state.shutdown_status.unwrap_or(3),
-                                self.signal_state.shutdown_force,
-                            )
-                            .with_span(span),
-                        ),
-                        Ok(()) => None,
-                    };
+                    let reason = self
+                        .service_pending_signal(span)
+                        .and_then(|()| self.shutdown_abort(span))
+                        .err();
                     if let Some(reason) = reason {
                         stopped.store(true, std::sync::atomic::Ordering::Relaxed);
                         abandoned.store(true, std::sync::atomic::Ordering::Relaxed);

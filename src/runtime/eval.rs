@@ -4509,6 +4509,23 @@ impl Evaluator {
             && (self.cleanup_depth == 0 || self.signal_state.shutdown_force)
     }
 
+    #[inline]
+    pub(super) fn shutdown_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        if self.shutting_down() {
+            return Err(self.shutdown_abort_error(span));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn shutdown_abort_error(&self, span: Span) -> RuntimeError {
+        RuntimeError::abort(
+            self.signal_state.shutdown_status.unwrap_or(3),
+            self.signal_state.shutdown_force,
+        )
+        .with_span(span)
+    }
+
     #[cfg(feature = "native-tests")]
     fn test_cancel_request(&self) -> TestCancelRequest {
         match self

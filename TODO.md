@@ -59,14 +59,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Extend the module-slot initializer proof to a `Result` payload bound by a match arm, on the same footing as the optional payload rule from XSH-231, and add native tests for top-level, nested and in-function matches.
 - **Effort:** S
 
-### XSH-247 · P1 · A hooked signal that arrives during a pipeline with callbacks panics the evaluator
-
-- **Area:** Runtime, signals, pipelines
-- **Where:** `expect("indexed frame work")` in the frame stepper of `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; signal-hook delivery from `service_pending_signal` while a serial pipeline stage callback is on the frame stack
-- **Problem:** With `on USR1 [io] { print "hook" }` registered, a `USR1` sent by another process while `range(3000000) |> map { |i| i * 2 + 1 } |> count()` runs panics with `indexed frame work`. Sending the signal from inside the callback does not panic, so it depends on where delivery interrupts the pipeline's frame work. Found while measuring XSH-240 (2026-12-05) on base `bcd270924`; present before and after that change. A script that installs a signal hook and runs a pipeline can crash on an ordinary signal.
-- **Recommendation:** Reproduce deterministically (deliver at each pipeline poll point, not by timing), find which frame is stepped with empty work after the hook returns, and fix the delivery point so the hook runs between complete work items of the interrupted frame. Add a native test that delivers the signal at every poll point of a map, where, fold and count pipeline, with and without a callback, and checks the hook ran and the result is exact. Check the same for a deadline expiring at those points.
-- **Effort:** M
-
 ### XSH-246 · P3 · Prepared-cache tests claim more than they check
 
 - **Area:** Runner, tests
