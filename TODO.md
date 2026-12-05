@@ -51,12 +51,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Route errors raised while pulling a stream through the same propagation as `?` at the pull site, so they return from the enclosing `Result` proc (and stay fatal only where the contract has no error boundary). Add regression tests for `collect()` and `for` over a failing `archive.list` stream inside a `Result` proc, asserting the caller receives `Err` with the archive error kind.
 - **Effort:** M
 
-### XSH-225 · P2 · Appending to a list variable copies the whole list
+### XSH-225 · P2 · Appending to a top-level list variable copies the whole list
 
 - **Area:** Runtime, performance
-- **Where:** `src/runtime/eval/lowered_ops.rs` (`"push"` takes `items` by value after the receiver was cloned out of the variable) and `src/runtime/eval/lowered_run/indexed_run/assignments.rs` `apply_indexed_assignment` (its ownership fast path covers indexed targets only; a plain variable falls through to `current.clone()`)
-- **Problem:** `items = items.push(x)` and `items += [x]` on a local `var` copy the vector on every iteration, so building a list in a loop is quadratic. Measured at `e1b2e08b6` (release build, macOS arm64, one run each): 100,000 iterations of `items = items.push("x")` took 106 s and `items += ["x"]` took 98 s, while 100,000 iterations of `out += "xy"` on a `Str` took 0.36 s. Found while porting usr sync's JSON config editing (2026-12-04), which had to switch to `Regex.find` and comprehensions to stay linear.
-- **Recommendation:** When the receiver of `push`/`extend` or the target of a list `+=` is a local variable that the assignment overwrites, move the value out of the slot (as the indexed path already does with `std::mem::replace`) so the vector is appended in place. Keep the semantics for aliased values. Add a scaling regression test (for example 100,000 appends under a time bound in the verification profile).
+- **Where:** `src/runtime/eval/lowered_run/indexed_run/driver.rs` (`sync_indexed_root_slots`) and the `indexed_root_binds` guard on the in-place list paths in `explicit_run.rs`
+- **Problem:** Inside procedures, `items = items.push(x)`, `.extend`, `items = items + rhs` and `items += [x]` now append in place (8,000 appends: -90% to -98% instructions). At top level, an assignment to a published root binding converts the whole list to a runtime value on every root sync, and the root guard blocks the in-place take, so building a top-level list in a loop is still quadratic: 8,000 appends cost 11.0 G instructions for `push` and 24.3 G for `+`, and `items += [x]` takes about 3.6 s.
+- **Recommendation:** Publish root lists as shared handles, or convert a root slot only when a reader observes it, so a top-level append can reuse the vector; then let the in-place list paths run for root slots. Keep aliasing semantics for copies taken before the loop, closures and functions reading the global. Extend `tests/runtime/collections.rs` scaling checks to top-level forms.
 - **Effort:** M
 
 ### XSH-224 · P3 · A body limit hides a failing HTTP status
