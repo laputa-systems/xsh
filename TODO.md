@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 220
+Next: 221
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -55,6 +55,27 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide between reusing threads across stages and making shared-state construction cheaper using the parent-side attribution. Preserve ordering, failure selection and cleanup.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
+
+### XSH-220 · P2 · Indexed IR rejects `?` on a call whose record argument holds `set.empty()`
+
+- **Area:** Compiler lowering
+- **Where:** indexed IR build (`compact.indexed-build`, `full_ir_verification`) for the ground match that `?` lowers to
+- **Problem:** `xsht check` and `xsh` reject this valid program with `indexed IR could not encode full_ir_verification: ground match expression has no subject contract ... ExprModuleCall`. Reproduced with release builds of master `beaf9c127` plus XSH-216 and an older checkout build, aarch64-apple-darwin:
+  ```xsh
+  type State = {seen: Set[Str]}
+  proc step(state: State) -> Result[State, Error] {
+    Ok(state)
+  }
+  proc drive() -> Result[Int, Error] {
+    let state = step(State(seen: set.empty()))?
+    Ok(state.seen.len())
+  }
+  let n = drive()?
+  print $n
+  ```
+  Binding the record first still fails; `["a"].to_set()` in the field, or `let none: Set[Str] = set.empty()` passed as the field, compiles and prints `0`. laputa-systems/buildlib's work-list `check_graph.reconcile` hit it.
+- **Recommendation:** Give the `?` match subject the call's checked result contract when the argument's element type is inferred from the record field rather than the expression; add the reproducer as a native test.
+- **Fix with:** root-cause
 
 ### XSH-214 · P3 · Native Linux cargo dev dist passes raw --defsym to the clang link driver
 
