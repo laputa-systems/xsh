@@ -47,15 +47,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-222 · P2 · Output printed inside a par-map callback is discarded
-
-- **Area:** Runtime pipelines
-- **Where:** `par-map` worker evaluation; observed with the `cd30aa848` release build on macOS arm64
-- **Problem:** `print` inside a `par-map` callback, or in any procedure the callback calls, writes nothing to the script's stdout, while `eprint` from the same callback reaches stderr. SPEC 13 says independent I/O remains available in a callback. Reproducer: `proc noisy(name: Str) -> Result[Str, Error] { print f"inside {name}"; eprint f"err {name}"; Ok(name) }` then `for item in ["a"].to_queue() |> par-map(jobs: 1) { |n| noisy(n) ?? "x" } { print f"got {item}" }` prints `got a` and `err a` but never `inside a`. buildlib's `check_graph.reconcile` runs every task callback this way, so a task that reports progress with `print` loses it silently; usr's XSH sync executor runs its `links` task outside the graph for this reason.
-- **Recommendation:** Route worker stdout to the script's stdout as stderr already is, or reject `print` in a callback at check time if worker output must stay ordered. Add a runtime test that a callback's `print` reaches stdout for list and work-list sources.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance

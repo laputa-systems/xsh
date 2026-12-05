@@ -30,6 +30,30 @@ impl ParMapWorkerOwnership {
     }
 }
 
+/// The output a worker buffered, which its stage writes to the parent's
+/// streams once the worker is done.
+#[derive(Default)]
+pub(super) struct WorkerOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl WorkerOutput {
+    pub(super) fn take(worker: &mut Evaluator) -> Self {
+        Self { stdout: std::mem::take(&mut worker.stdout), stderr: std::mem::take(&mut worker.stderr) }
+    }
+
+    pub(super) fn extend(&mut self, other: &Self) {
+        self.stdout.extend_from_slice(&other.stdout);
+        self.stderr.extend_from_slice(&other.stderr);
+    }
+
+    pub(super) fn adopt(self, evaluator: &mut Evaluator) {
+        evaluator.stdout.extend(self.stdout);
+        evaluator.stderr.extend(self.stderr);
+    }
+}
+
 /// Whether a `par-map` item failed: by a runtime error, by a failure that is
 /// propagating out of its callback, or by returning an `Err` from the
 /// enclosing function, which is what `fail` does. Any other `return`, a
@@ -258,7 +282,7 @@ impl Evaluator {
                         let _ = sender.send((
                             chunk_index,
                             results,
-                            std::mem::take(&mut worker.stderr),
+                            WorkerOutput::take(&mut worker),
                             (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
                             worker.profile.take(),
                             timing,
@@ -270,7 +294,7 @@ impl Evaluator {
             }
             spawn_end = profiling.then(std::time::Instant::now);
             drop(sender);
-            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, Vec<u8>, ParMapWorkerOwnership)>> =
+            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, WorkerOutput, ParMapWorkerOwnership)>> =
                 (0..workers.len()).map(|_| None).collect();
             let mut remaining = workers.len();
             // The stage never returns before its workers do: they borrow this
@@ -281,10 +305,10 @@ impl Evaluator {
             let mut gave_up: Option<RuntimeError> = None;
             while remaining > 0 {
                 match receiver.recv_timeout(std::time::Duration::from_millis(1)) {
-                    Ok((chunk_index, results, worker_stderr, events, profile, timing, ownership)) => {
+                    Ok((chunk_index, results, worker_output, events, profile, timing, ownership)) => {
                         worker_profiles.push((profile, timing.wall_ns));
                         if profiling { worker_timings[chunk_index] = timing; }
-                        completed[chunk_index] = Some((results, worker_stderr, ownership));
+                        completed[chunk_index] = Some((results, worker_output, ownership));
                         worker_traces[chunk_index] = events;
                         remaining -= 1;
                     }
@@ -336,13 +360,13 @@ impl Evaluator {
             self.prune_binding_values();
             let mut ordered: Vec<Option<ParMapItemOutcome>> =
                 (0..item_count).map(|_| None).collect();
-            let mut stderr = Vec::new();
+            let mut output = WorkerOutput::default();
             for completed in completed {
-                let (mut results, worker_stderr, _) = completed.expect("par-map worker missing");
+                let (mut results, worker_output, _) = completed.expect("par-map worker missing");
                 for (item_index, result) in results.drain(..) {
                     ordered[item_index] = Some(result);
                 }
-                stderr.extend(worker_stderr);
+                output.extend(&worker_output);
             }
             // Items skipped after a failure have no outcome, and an item the
             // stage interrupted did not end on its own. Of the others, the
@@ -367,7 +391,7 @@ impl Evaluator {
                 if let Some(flow) = flow {
                     self.pending_value_block_flow = Some(flow);
                     self.pending_traceback = traceback;
-                    return Ok((results, stderr));
+                    return Ok((results, output));
                 }
                 results.push(value);
             }
@@ -379,7 +403,7 @@ impl Evaluator {
                         .with_span(span),
                 );
             }
-            Ok((results, stderr))
+            Ok((results, output))
         });
         let parent_wait_ns = spawn_end.map(crate::runtime::eval::profile::nanos).unwrap_or(0);
         self.profile_opaque("parallel-wait", span, wait_start, false);
@@ -404,8 +428,8 @@ impl Evaluator {
         for (events, dropped) in worker_traces {
             self.adopt_worker_trace(events, dropped);
         }
-        let (chunks, stderr) = outcome?;
-        self.stderr.extend(stderr);
+        let (chunks, output) = outcome?;
+        output.adopt(self);
         Ok(chunks)
     }
 
@@ -670,7 +694,7 @@ impl Evaluator {
                         (
                             chunk_index,
                             result,
-                            std::mem::take(&mut worker.stderr),
+                            WorkerOutput::take(&mut worker),
                             flow,
                             traceback,
                             interrupted,
@@ -683,7 +707,7 @@ impl Evaluator {
             let mut completed: Vec<
                 Option<(
                     Result<BTreeMap<String, LoweredValue>, RuntimeError>,
-                    Vec<u8>,
+                    WorkerOutput,
                     Option<StmtFlow>,
                     Option<Traceback>,
                     bool,
@@ -699,10 +723,10 @@ impl Evaluator {
                 while index < workers.len() {
                     if workers[index].is_finished() {
                         let worker = workers.swap_remove(index);
-                        let (chunk_index, result, worker_stderr, flow, traceback, interrupted, ownership) =
+                        let (chunk_index, result, worker_output, flow, traceback, interrupted, ownership) =
                             worker.join().expect("fused par-map worker thread panicked");
                         completed[chunk_index] =
-                            Some((result, worker_stderr, flow, traceback, interrupted, ownership));
+                            Some((result, worker_output, flow, traceback, interrupted, ownership));
                         progress = true;
                     } else {
                         index += 1;
@@ -735,12 +759,10 @@ impl Evaluator {
                 None => Ok(completed),
             }
         })?;
-        self.stderr.extend(
-            completed
-                .iter()
-                .filter_map(|entry| entry.as_ref())
-                .flat_map(|(_, stderr, _, _, _, _)| stderr.iter().copied()),
-        );
+        for (_, output, _, _, _, _) in completed.iter().flatten() {
+            self.stdout.extend_from_slice(&output.stdout);
+            self.stderr.extend_from_slice(&output.stderr);
+        }
         let mut bindings_added = false;
         for entry in completed.iter().flatten() {
             bindings_added |= self.adopt_par_map_worker_ownership(&entry.5);

@@ -99,3 +99,27 @@ print $total
     std::fs::remove_file(script).expect("remove runtime stats script");
     std::fs::remove_file(report).expect("remove runtime stats report");
 }
+
+#[test]
+fn par_map_callback_output_reaches_stdout_for_every_stage_shape() {
+    let output = run_temp_script(
+        "par-map-callback-print",
+        r#"
+proc noisy(name: Str) -> Result[Str, Error] {
+  print f"inside {name}"
+  eprint f"err {name}"
+  Ok(name)
+}
+for item in ["list"] |> par-map(jobs: 1) { |name| noisy(name) ?? "x" } { print f"got {item}" }
+for item in ["queue"].to_queue() |> par-map(jobs: 1) { |name| noisy(name) ?? "x" } { print f"got {item}" }
+let fused = ["fused"] |> par-map(jobs: 1) { |name| noisy(name) ?? "x" } |> reduce-by(sum: true) { |name| {key: name, value: 1} }
+print f"got {fused.keys().join(separator: ",")}"
+"#,
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "inside list\ngot list\ninside queue\ngot queue\ninside fused\ngot fused\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "err list\nerr queue\nerr fused\n");
+}

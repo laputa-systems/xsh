@@ -1,4 +1,4 @@
-use super::pipeline::{ParMapWorkerOwnership, par_map_item_failed};
+use super::pipeline::{ParMapWorkerOwnership, WorkerOutput, par_map_item_failed};
 use super::serial_pipeline::ParMapCallback;
 use super::{
     Arc, Evaluator, FullExecution, LoweredValue, ParMapItemOutcome, RuntimeError, Span,
@@ -92,7 +92,7 @@ pub(super) struct CallbackFlow {
 struct WorkListCompletion {
     item_index: usize,
     outcome: ParMapItemOutcome,
-    stderr: Vec<u8>,
+    output: WorkerOutput,
     trace: (Vec<TraceEvent>, u64),
     ownership: ParMapWorkerOwnership,
 }
@@ -307,7 +307,7 @@ impl WorkList {
                 let completion = WorkListCompletion {
                     item_index,
                     outcome: ParMapItemOutcome { result, flow, traceback, interrupted },
-                    stderr: std::mem::take(&mut worker.stderr),
+                    output: WorkerOutput::take(&mut worker),
                     trace: (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
                     ownership: ParMapWorkerOwnership::capture(&worker),
                 };
@@ -349,8 +349,8 @@ impl WorkList {
     }
 
     fn adopt(&mut self, evaluator: &mut Evaluator, completion: WorkListCompletion) -> ParMapItemOutcome {
-        let WorkListCompletion { outcome, stderr, trace, ownership, .. } = completion;
-        evaluator.stderr.extend(stderr);
+        let WorkListCompletion { outcome, output, trace, ownership, .. } = completion;
+        output.adopt(evaluator);
         evaluator.adopt_worker_trace(trace.0, trace.1);
         if evaluator.adopt_par_map_worker_ownership(&ownership) {
             evaluator.binding_keys_revision = evaluator.binding_keys_revision.wrapping_add(1);
