@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 262
+Next: 263
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -385,6 +385,15 @@ match total() {
 - **Where:** `docs/SPEC.md` near line 3961 (and `docs/templates/SPEC.md`), which gives `.NAME.RANDOM.tmp` "the way `write_atomic` names its own temporary file"; `rooted_write_atomic` in `src/modules/fs.rs` formats `.NAME.tmp.PID.NANOS`; `write_atomic_unnamed` there uses tempfile's default `.tmpXXXXXX`
 - **Problem:** A consumer that sweeps temporaries a killed writer left behind must match their names, and the SPEC's sentence sends it to one pattern while the runtime produces three. Found by reading the source during the usr sync recovery work on 2026-12-05, where stale-stage cleanup had to match each form separately; not observed as a runtime failure.
 - **Recommendation:** Either give the three writers one documented temporary-name form, or correct the SPEC sentence and document each form where its writer is specified, so cleanup code has a contract to match.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-262 · P3 · `durability: .Barrier` fails where macOS refuses F_BARRIERFSYNC instead of issuing F_FULLFSYNC
+
+- **Area:** Standard library, filesystem, durability
+- **Where:** `Durability::sync_once` (macOS branch) in `src/modules/fs.rs`, reached from `fs.fsync`, `FsRoot.fsync`, `Path.write_atomic` and `FsRoot.write_atomic`; the durability paragraph of `docs/templates/SPEC.md`
+- **Problem:** On macOS `.Barrier` issues `fcntl(F_BARRIERFSYNC)` and returns its errno unchanged, and the SPEC says neither option falls back. A filesystem that does not implement the barrier would fail the write even though `F_FULLFSYNC` there gives a stronger guarantee than the caller asked for. Unmeasured: no filesystem has yet been seen to refuse `F_BARRIERFSYNC`, and which ones refuse `F_FULLFSYNC` as well is also unknown.
+- **Recommendation:** Record the errno each request returns on APFS, HFS+, exFAT, FAT32, SMB, NFS and one FUSE mount. If a filesystem refuses the barrier but accepts the full flush, retry with `F_FULLFSYNC` for that errno only, which strengthens and never weakens the guarantee; state it in the SPEC, and test it with the DYLD interposer in `tests/xsh/stdlib/fs_durability.xsh` returning that errno for `F_BARRIERFSYNC`.
 - **Fix with:** none
 - **Effort:** S
 
