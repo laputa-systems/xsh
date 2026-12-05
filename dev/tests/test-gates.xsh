@@ -2610,6 +2610,21 @@ test test_closure_row_changes_select_their_contract_tests {
   }
 }
 
+test test_worker_dag_changes_select_their_contract_tests {
+  let context = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/performance/worker_dag.py", "dev/performance/worker_dag/driver.xsh", "dev/performance/worker_dag/worker.xsh", "dev/performance/test_worker_dag.py", "dev/performance/pinned_launch.py", "dev/performance/pinned_launch/launch.sh", "dev/performance/test_pinned_launch.py"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in selected.cases] == ["verification/worker-dag"]
+    assert selected.products.is_empty()
+    assert selected.unresolved.is_empty()
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.test_worker_dag", "dev.performance.test_pinned_launch"]
+    } else {
+      assert false
+    }
+  }
+}
+
 test test_annotation_erasure_tool_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
   for changed_path in ["dev/performance/corpus/erase_sites.py", "dev/performance/corpus/test_erase_sites.py"] {
