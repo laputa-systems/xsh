@@ -26,6 +26,7 @@ pub struct CompactDeclOutput {
     /// The signature CLI entries of the entry script: one bare `cli main`,
     /// or one entry per subcommand path.
     pub(crate) cli_entries: Vec<crate::sema::cli_entry::CliEntryPlan>,
+    pub(crate) loaded_with_byte_arguments: bool,
     pub diagnostics: Vec<Diagnostic>,
     pub function_return_types: BTreeMap<crate::source::Span, Type>,
     /// Full checker signatures are keyed by body span, whose source ID keeps

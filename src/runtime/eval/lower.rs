@@ -10171,7 +10171,7 @@ fn script_arguments_type(
     scope: &CompactRootScope<'_>,
     declarations: &CompactDeclOutput,
 ) -> Type {
-    let item = if crate::sema::check::byte_argument_main_for_root(
+    let item = if declarations.loaded_with_byte_arguments || crate::sema::check::byte_argument_main_for_root(
         program,
         scope.root_statements(),
         &declarations.parameter_types,

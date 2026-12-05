@@ -1591,7 +1591,9 @@ fn prepare_dynamic_module(
                 };
                 Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
             }).collect();
-            (checked.into_compact(), contracts)
+            let mut declarations = checked.into_compact();
+            declarations.loaded_with_byte_arguments = byte_script_arguments;
+            (declarations, contracts)
         });
         if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
