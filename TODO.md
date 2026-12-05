@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 242
+Next: 247
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,46 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-246 · P3 · Prepared-cache tests claim more than they check
+
+- **Area:** Runner, tests
+- **Where:** `tests/runtime/prepared_cache.rs`; the memo unit test in `src/prepared_cache.rs`
+- **Problem:** From an independent review (2026-12-05), each read against the code but not yet run as a counterexample. The "declared help" and "selected" cases use a fixture with top-level statements and no CLI metadata, so `project_cli_entry` returns `None` and every case runs `EntryScope::Complete`; the shared-directory case asserts only that the directory is non-empty, which is already true after the first command. The group-writable-directory case removes the path before running, so it never tests a read. Every resealed-damage case fails inside `decode_image`; none reaches the verifier, `install_prepared_image`, the CLI index or eviction. The relative-setting case does not set the working directory it then inspects. The memo test changes the file's length, never a same-size replacement.
+- **Recommendation:** Give the CLI cases a fixture that really projects, and assert the entry kind each run stored and reused (XSH-238's receipt makes that direct). Add a resealed image that decodes and then fails verification, one that verifies and then fails installation, a damaged CLI index, an eviction past the limit, a read through an existing group-writable directory, and a same-size executable replacement. Fold these into the transition journey of the roadmap's operational supplement.
+- **Effort:** S
+
+### XSH-245 · P2 · Shipped Linux products carry no ELF build ID, so their cache identity is a stat-keyed memo
+
+- **Area:** Release engineering, runner
+- **Where:** `runtime_identity` and `memoized_executable_digest` in `src/prepared_cache.rs`; link flags for the `dist` profile (docs/RELENG.md)
+- **Problem:** `target/x86_64-unknown-linux-musl/dist/xsh` has no `NT_GNU_BUILD_ID` note (the verification build has one), so every shipped Linux run takes the fallback: a digest of the executable memoized under device, inode, size, mtime and ctime. A same-size replacement within one timestamp tick, a coarse-timestamp filesystem, or a clock step back can reuse a stale digest and load images written by a different build. The first run after each install also hashes the whole executable. Likelihood of a stale reuse is low and unmeasured; the weaker identity on the shipping path is certain.
+- **Recommendation:** Emit a content-derived build ID in every Linux link (for example `--build-id=sha256`) and assert in the release checks that each product has one. Then decide whether the memo fallback still has a consumer; if it stays, add a same-size-replacement test.
+- **Effort:** S
+
+### XSH-244 · P3 · A sealed image can demand unbounded work before the verifier runs
+
+- **Area:** Runner, image decoding
+- **Where:** `PayloadScan` and `extra_symbol_positions` in `src/runtime/eval/indexed/full/program_image/shapes.rs`; `Vec<T>::take` and `ImageReader::len` in `program_image.rs`; prepared regex compilation in the same file
+- **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. The seal is an unkeyed BLAKE3 checksum, so it stops damage but not a writer with access to the directory. Before `FullVerifier` runs: `PayloadScan` follows shared blocks with no visited set or step budget, so a small image whose rows all name the same nested blocks costs the product of their lengths; `Vec::take` reserves `len` elements when `len` is bounded only by the remaining byte count, so a 64 MiB entry can request gigabytes and abort; every prepared regex is compiled with no aggregate cap. Reaching this needs write access to the private directory (see XSH-242), so it is defense in depth for the claim that a cached image is untrusted.
+- **Recommendation:** Give the scan a visited set or a budget proportional to the image size, bound each reservation by the bytes that remain divided by the element's minimum encoded size, and cap total regex compilation. Each rejection falls back to preparation. Test with resealed images built to hit each bound.
+- **Effort:** S
+
+### XSH-243 · P2 · A cached image's run state and CLI plan are used without verification
+
+- **Area:** Runner, verified execution boundary
+- **Where:** `decode_image` and `ImageRunState` in `src/runtime/eval/indexed/full/program_image.rs`; `PreparedCliIndex::decode`, `PreparedSignatureCli` and `CliDescriptorPlan::take` in `src/runtime/eval/prepared_image.rs` and `src/modules/cli.rs`; their uses in `src/runtime/eval.rs` and `explicit_run.rs`
+- **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. `FullVerifier::verify` covers the `FullProgram` only. The run state decoded beside it (signature CLI commands with their statement and function tables, parameter lists, byte-argument flags) and the separate CLI index are installed as read. A sealed entry whose command table names a statement or function index out of range, repeats a parameter name, or lists more parameters than the target has slots panics on an index or an `expect`; a `CliDescriptorPlan` that skips `normalize` can hand back a default of the wrong type for a return type the verifier trusted. Reaching this needs a writer with access to the private directory (XSH-242) or an encoder bug, but the documented contract is that a cached image is untrusted and a rejected one falls back.
+- **Recommendation:** Validate the run state and the CLI index against the verified program before installing them: index ranges, unique parameter names, slot counts and types against the target function, byte-argument flags against the entry's `args` type, and `CliDescriptorPlan` through the same normalization as a fresh build. Any failure is a miss. Add resealed-image tests for each. Do this with XSH-235, which makes verified provenance a type.
+- **Effort:** M
+
+### XSH-242 · P2 · The prepared-cache directory and entry checks admit a symlinked directory and writable entries
+
+- **Area:** Runner, filesystem trust
+- **Where:** `open_private_directory`, `read_private_file` and `evict_oldest` in `src/prepared_cache.rs`
+- **Problem:** From an independent review (2026-12-05), confirmed by reading the code. `open_private_directory` opens the configured path without `O_NOFOLLOW` and accepts any directory the user owns that group and other cannot write, so 0755 passes and a symlink planted where the leaf should be (possible when `XSH_PREPARED_CACHE` names a path under a shared parent) redirects the cache into another directory the user owns; entries are then written there and `evict_oldest` may unlink any `*.tmp`, `*.xshprep` or `*.xshexe` file in it. `read_private_file` checks type, owner and size but not the mode, so an entry that is group- or other-writable (restored from a backup, or created under a loose umask by other tooling) can be rewritten in place by another user with a valid seal and the victim's source digests, and the verifier checks soundness, not correspondence to source. The default location under the user's own cache directory is not exposed to the symlink case.
+- **Recommendation:** Open the leaf with `O_NOFOLLOW`, require mode 0700 on it (no group or other access), and refuse an entry with any group or other write bit or more than one link. Restrict eviction and temporary-file cleanup to names this cache generates. Each refusal is a miss with no write. Add tests for a symlinked leaf, a 0755 directory, a 0660 entry and a foreign `*.tmp` file.
+- **Effort:** S
 
 ### XSH-241 · P2 · Hashing has no bounded composable interface, so consumers spool or materialize payloads
 
