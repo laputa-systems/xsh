@@ -5682,14 +5682,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             return Ok(());
                         }
                     }
-                    let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
-                        (value_raw, false)
-                    } else {
-                        indexed_assignment_operand(&execution, value_raw, op, value_span)?
-                    };
-                    if let Some(evaluated) = self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
-                        return Ok(());
+                    if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
+                        let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
+                            (value_raw, false)
+                        } else {
+                            indexed_assignment_operand(&execution, value_raw, op, value_span)?
+                        };
+                        if let Some(evaluated) = self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
+                            self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
+                            return Ok(());
+                        }
                     }
                 }
                 let check = check
