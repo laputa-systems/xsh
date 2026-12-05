@@ -1,5 +1,5 @@
 use super::{
-    ArenaCommand, ArenaExprKind, ArenaStmtKind, AssignOp, BlockId, BuildExprId, BuildExprRow,
+    ArenaCommand, ArenaExprKind, ArenaExprOrRun, ArenaStmtKind, AssignOp, BlockId, BuildExprId, BuildExprRow,
     DeferKind, BuildPatternRow, BuildStmtId, BuildStmtRow, CompactLowerConstructProbe, ExprId, FxHashMap,
     LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, cleanup_lowered_pattern_slots,
      lowered_arena_run_capture_type,
@@ -75,25 +75,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let tail = self.program.arena.core_stmt_id(tail);
         let mut lowered = Vec::with_capacity(ids.len());
         for stmt in prefix {
-            lowered.push(self.lower_stmt_with_blocker_guard(
-                *stmt,
-                slots,
-                current_function,
-                item_slot,
-            )?);
+            let statement =
+                self.lower_stmt_with_blocker_guard(*stmt, slots, current_function, item_slot)?;
+            self.push_lowered_statement(*stmt, statement, slots, &mut lowered);
         }
         let completion_control = purpose.completes_control(&self.program.arena, tail);
         if !completion_control && self.bodies.statement_positions.get(&tail)
             == Some(&crate::sema::check::StatementPosition::Statement)
         {
-            lowered.push(self.lower_stmt_with_blocker_guard(
-                tail,
-                slots,
-                current_function,
-                item_slot,
-            )?);
+            let statement =
+                self.lower_stmt_with_blocker_guard(tail, slots, current_function, item_slot)?;
+            self.push_lowered_statement(tail, statement, slots, &mut lowered);
             return Some(lowered);
         }
+        let source = tail;
         let tail_span = self.program.arena.stmt_span(tail);
         let tail = match self.program.arena.stmt_kind(tail) {
             ArenaStmtKind::Expr(expr) => {
@@ -220,8 +215,24 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if transfers_resource {
             self.scratch.borrow_mut().mark_resource_transfer(tail);
         }
-        lowered.push(tail);
+        self.push_lowered_statement(source, tail, slots, &mut lowered);
         Some(lowered)
+    }
+
+    fn push_lowered_statement(
+        &self,
+        source: StmtId,
+        statement: BuildStmtId,
+        slots: &mut SlotScope,
+        lowered: &mut Vec<BuildStmtId>,
+    ) {
+        if let ArenaStmtKind::Expr(expression) | ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) =
+            self.program.arena.stmt_kind(self.program.arena.core_stmt_id(source))
+            && let Some(binding) = self.bind_typed_return(expression, statement, slots)
+        {
+            lowered.push(binding);
+        }
+        lowered.push(statement);
     }
 
     pub(super) fn lower_block(
@@ -432,12 +443,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let ids = self.program.arena.stmt_ids(statements).collect::<Vec<_>>();
         let mut lowered = Vec::with_capacity(ids.len());
         for stmt in ids {
-            lowered.push(self.lower_stmt_with_blocker_guard(
-                stmt,
-                slots,
-                current_function,
-                item_slot,
-            )?);
+            let statement =
+                self.lower_stmt_with_blocker_guard(stmt, slots, current_function, item_slot)?;
+            self.push_lowered_statement(stmt, statement, slots, &mut lowered);
         }
         Some(lowered)
     }

@@ -1,13 +1,83 @@
 use super::{
     Arc, AssignOp, BinaryOp, BuildBoolId, BuildBoolRow, BuildExprId, BuildExprRow, BuildIntId,
-    BuildIntRow, BuildPatternRow, BuildStmtId, BuildStmtRow, CompactLowerConstructProbe,
-    LoweredStrPredicate, LoweredValue, ScanBytes, ScanCheck, ScanCondition, Span,
+    BuildIntRow, BuildPatternRow, BuildStmtId, BuildStmtRow, CompactLowerConstructProbe, ExprId,
+    LoweredStrPredicate, LoweredValue, ScanBytes, ScanCheck, ScanCondition, SlotScope, Span, Type,
 };
 
 #[derive(Clone, Copy)]
 enum ScanConditionRow { Expr(BuildExprId), Bool(BuildBoolId) }
 
+// A pure body whose result fits `MAX_STEPS` in `indexed/full/scalar_calls.rs`
+// runs as a scalar call plan over its expression rows, and a typed result
+// binding would cost that plan one more step.
+const SCALAR_PLAN_STEPS: usize = 31;
+
 impl CompactLowerConstructProbe<'_, '_> {
+    pub(super) fn bind_typed_return(
+        &self,
+        expression: ExprId,
+        statement: BuildStmtId,
+        slots: &mut SlotScope,
+    ) -> Option<BuildStmtId> {
+        let value = {
+            let scratch = self.scratch.borrow();
+            match scratch.statements[statement.index()] {
+                BuildStmtRow::Return { value } if !scratch.resource_transfers[statement.index()] => value,
+                _ => return None,
+            }
+        };
+        if !self.exceeds_scalar_plan_steps(value) {
+            return None;
+        }
+        let ty = self.checked_expr_type(expression)?;
+        let (slot, binding) = match ty {
+            Type::Int => {
+                let typed = self.lower_int_expr_candidate(&value)?;
+                if self.lowered_int_expr_needs_type_context(&typed) {
+                    return None;
+                }
+                let slot = slots.reserve("typed return");
+                (slot, BuildStmtRow::LetInt { slot, value: typed })
+            }
+            Type::Bool => {
+                let typed = self.lower_bool_expr_candidate(&value)?;
+                if self.lowered_bool_expr_needs_type_context(&typed) {
+                    return None;
+                }
+                let slot = slots.reserve("typed return");
+                (slot, BuildStmtRow::LetBool { slot, value: typed })
+            }
+            _ => return None,
+        };
+        let binding = push_build_row!(self, stmt, binding);
+        let result = push_build_row!(self, expr, BuildExprRow::Param(slot));
+        let mut scratch = self.scratch.borrow_mut();
+        scratch.expression_spans[result.index()] = scratch.expression_spans[value.index()];
+        scratch.statements[statement.index()] = BuildStmtRow::Return { value: result };
+        scratch.statement_spans[binding.index()] = scratch.statement_spans[statement.index()].take();
+        Some(binding)
+    }
+
+    fn exceeds_scalar_plan_steps(&self, value: BuildExprId) -> bool {
+        let scratch = self.scratch.borrow();
+        if !matches!(scratch.expressions[value.index()], BuildExprRow::Binary { .. }) {
+            return false;
+        }
+        let mut pending = vec![value];
+        let mut nodes = 0;
+        while let Some(value) = pending.pop() {
+            nodes += 1;
+            if nodes > SCALAR_PLAN_STEPS {
+                return true;
+            }
+            if let BuildExprRow::Binary { left, right, .. } = &scratch.expressions[value.index()] {
+                pending.push(*left);
+                pending.push(*right);
+            }
+        }
+        false
+    }
+
     pub(super) fn lower_int_expr_candidate(&self, expr: &BuildExprId) -> Option<BuildIntId> {
         if self
             .scratch
@@ -1592,5 +1662,111 @@ impl CompactLowerConstructProbe<'_, '_> {
             return false;
         }
         self.collect_scan_checks(else_body[0], trimmed_slot, checks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::runtime::eval::route_witness::RouteWitnessSink;
+    use crate::runtime::eval::{CallableKind, Evaluator, FullBuilder, LoweredFunctionKey};
+    use crate::runtime::value::Value;
+    use crate::sema::check::Checker;
+    use crate::source::{SourceMap, Span};
+    use crate::symbol::Name;
+    use crate::syntax::parser::Parser;
+    use std::sync::Arc;
+
+    const WIDE: &str = "value + value + value + value + value + value + value + value + value * scale + value + value + value + value + value + value + value + value";
+
+    fn wide_program(source: &str) -> (Arc<crate::runtime::eval::FullProgram>, SourceMap, crate::source::SourceId, Name) {
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("typed-returns.xsh", source.to_string());
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
+        let checked = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(checked.diagnostics.is_empty(), "{source}\n{:?}", checked.diagnostics);
+        let program = FullBuilder::build_compact(&parsed.arena, &checked, source, Arc::new(sources.clone()), source_id)
+            .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        let name = program.symbol_owner().with_current(|| Name::intern("wide"));
+        (Arc::new(program), sources, source_id, name)
+    }
+
+    fn generic_binaries(sink: &RouteWitnessSink) -> Vec<&'static str> {
+        sink.take_records()
+            .into_iter()
+            .map(|record| record.tag.name)
+            .filter(|name| *name == "ExprBinary")
+            .collect()
+    }
+
+    fn verify_wide_result(source: &str, kind: CallableKind) {
+        let (program, sources, source_id, name) = wide_program(source);
+        let start = source.find("value * scale").expect("the fixture multiplies once");
+        let overflow = Span::new(source_id, start, start + "value * scale".len());
+        for force_frames in [false, true] {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone());
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            evaluator.force_frames = force_frames;
+            let sink = RouteWitnessSink::default();
+            evaluator.install_route_witness_sink(sink.clone());
+            let mut call = |scale| {
+                evaluator
+                    .call_indexed_direct(LoweredFunctionKey::Name(name), kind, &[Value::Int(2), Value::Int(scale)], Span::at(source_id, 0))
+                    .expect("the wide function is lowered")
+            };
+            assert_eq!(call(5).unwrap(), Value::Int(42), "{source} frames={force_frames}");
+            let error = call(i64::MAX).expect_err("the scaled operand overflows");
+            assert_eq!(
+                (error.kind.as_str(), error.message.as_str(), error.span),
+                ("integer-overflow", "integer overflow", Some(overflow)),
+                "{source} frames={force_frames}"
+            );
+            assert_eq!(generic_binaries(&sink), Vec::<&str>::new(), "{source} frames={force_frames}");
+        }
+    }
+
+    #[test]
+    fn wide_integer_tail_evaluates_typed_operations_and_keeps_its_overflow_span() {
+        verify_wide_result(&format!("pure wide(value: Int, scale: Int) -> Int {{\n  {WIDE}\n}}\n"), CallableKind::Pure);
+    }
+
+    #[test]
+    fn wide_integer_return_statements_evaluate_typed_operations_and_keep_their_overflow_span() {
+        verify_wide_result(&format!("pure wide(value: Int, scale: Int) -> Int {{\n  return {WIDE}\n}}\n"), CallableKind::Pure);
+        verify_wide_result(
+            &format!("pure wide(value: Int, scale: Int) -> Int {{\n  if value % 2 == 0 {{\n    return {WIDE}\n  }}\n  0\n}}\n"),
+            CallableKind::Pure,
+        );
+        verify_wide_result(&format!("proc wide(value: Int, scale: Int) -> Int {{\n  {WIDE}\n}}\n"), CallableKind::Proc);
+    }
+
+    #[test]
+    fn wide_boolean_tail_evaluates_typed_operations_and_short_circuits() {
+        let source = "pure wide(value: Int) -> Bool {\n  (value % 2 == 0 and value * 2 > 0 and value % 3 == 0 and value % 5 == 0 and value % 7 == 0) or value % 11 == 1\n}\n";
+        let (program, sources, source_id, name) = wide_program(source);
+        let start = source.find("value * 2").expect("the fixture doubles once");
+        let overflow = Span::new(source_id, start, start + "value * 2".len());
+        for force_frames in [false, true] {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone());
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            evaluator.force_frames = force_frames;
+            let sink = RouteWitnessSink::default();
+            evaluator.install_route_witness_sink(sink.clone());
+            let mut call = |value| {
+                evaluator
+                    .call_indexed_direct(LoweredFunctionKey::Name(name), CallableKind::Pure, &[Value::Int(value)], Span::at(source_id, 0))
+                    .expect("the wide function is lowered")
+            };
+            for (value, expected) in [(0, false), (420, true), (12, true), (i64::MAX, false)] {
+                assert_eq!(call(value).unwrap(), Value::Bool(expected), "value={value} frames={force_frames}");
+            }
+            let error = call(1 << 62).expect_err("the doubled operand overflows");
+            assert_eq!(
+                (error.kind.as_str(), error.message.as_str(), error.span),
+                ("integer-overflow", "integer overflow", Some(overflow)),
+                "frames={force_frames}"
+            );
+            assert_eq!(generic_binaries(&sink), Vec::<&str>::new(), "frames={force_frames}");
+        }
     }
 }
