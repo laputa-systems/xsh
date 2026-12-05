@@ -115,6 +115,9 @@ fn intern_preloaded_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
 }
 
 fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
+    let symbols =
+        SymbolOwner::current().expect("dynamic record shape requires an active symbol owner");
+    assert!(symbols.owns_names(&fields), "dynamic record shape requires the producer's symbol owner");
     let shapes = runtime_record_shapes();
     if let Some(shape) = shapes
         .read()
@@ -138,9 +141,6 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
     if shapes.dynamic.len() >= MAX_DYNAMIC_RECORD_SHAPES {
         shapes.dynamic.retain(|_, shape| shape.strong_count() != 0);
     }
-    let symbols =
-        SymbolOwner::current().expect("dynamic record shape requires an active symbol owner");
-    symbols.retain_names(&fields);
     let shape = make_record_shape(fields.clone(), Some(symbols));
     if shapes.dynamic.len() < MAX_DYNAMIC_RECORD_SHAPES {
         shapes.dynamic.insert(fields, Arc::downgrade(&shape));
@@ -367,6 +367,7 @@ impl RecordMap {
         }
     }
 
+    /// Dynamic fields must still belong to the active producer's symbol owner.
     #[inline]
     pub fn from_name_values(mut fields: Vec<(Name, Value)>) -> Self {
         fields.sort_by_key(|(name, _)| *name);
@@ -2395,9 +2396,9 @@ mod tests {
         let producer = SymbolOwner::new();
         let field = producer.intern("record_field_owned_only_by_producer_63");
         let consumer = SymbolOwner::new();
-        let record = consumer.with_current(|| {
+        let record = consumer.with_current(|| producer.with_current(|| {
             RecordMap::from_name_values(vec![(field, Value::Int(63))])
-        });
+        }));
         drop(producer);
 
         assert_eq!(field.as_str(), "record_field_owned_only_by_producer_63");

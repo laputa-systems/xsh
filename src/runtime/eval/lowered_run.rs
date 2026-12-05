@@ -7983,7 +7983,7 @@ impl Evaluator {
             let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, crate::runtime::value::FunctionName::name(name), Arc::clone(&generation)));
             record_fields.push((name, value));
         }
-        let record = RecordMap::from_name_values(record_fields);
+        let record = module_program.symbol_owner().with_current(|| RecordMap::from_name_values(record_fields));
 
         Arc::make_mut(&mut self.module_value_cache).insert(
             key,
@@ -8209,7 +8209,7 @@ impl Evaluator {
             })
             .unwrap_or_default();
         Ok(ModuleTopLevelValues {
-            exports: RecordMap::from_name_values(record_fields),
+            exports: indexed.symbol_owner().with_current(|| RecordMap::from_name_values(record_fields)),
             visible_bindings,
             lexical_bindings: Arc::clone(&self.binding_values),
             binding_graph_edges: Arc::clone(&self.binding_graph_edges),

@@ -169,8 +169,9 @@ impl SymbolOwner {
         let mut symbols = self.0.symbols.write().expect("symbol owner poisoned");
         let mut interner = interner().write().expect("symbol interner poisoned");
         let symbol = interner.intern_dynamic(text);
-        if symbols.insert(symbol, ()).is_none() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = symbols.entry(symbol) {
             interner.retain(symbol, self.identity());
+            entry.insert(());
         }
         Name(symbol)
     }
@@ -220,20 +221,9 @@ impl SymbolOwner {
         (symbols.len(), bytes)
     }
 
-    pub(crate) fn retain_names(&self, names: &[Name]) {
-        let retained = self.0.symbols.read().expect("symbol owner poisoned");
-        if names.iter().all(|name| name.is_preloaded() || retained.contains_key(&name.symbol())) {
-            return;
-        }
-        drop(retained);
-        let mut symbols = self.0.symbols.write().expect("symbol owner poisoned");
-        let mut interner = interner().write().expect("symbol interner poisoned");
-        for &name in names {
-            let symbol = name.symbol();
-            if !name.is_preloaded() && symbols.insert(symbol, ()).is_none() {
-                interner.retain(symbol, self.identity());
-            }
-        }
+    pub(crate) fn owns_names(&self, names: &[Name]) -> bool {
+        let owned = self.0.symbols.read().expect("symbol owner poisoned");
+        names.iter().all(|name| name.is_preloaded() || owned.contains_key(&name.symbol()))
     }
 }
 
@@ -646,9 +636,7 @@ impl Interner {
     }
 
     fn retain(&mut self, symbol: Symbol, owner: usize) {
-        let Some(entry) = self.dynamic_entry_mut(symbol) else {
-            return;
-        };
+        let entry = self.dynamic_entry_mut(symbol).expect("retaining an unallocated dynamic symbol");
         if entry.owners == 0 {
             entry.sole_owner = Some(owner);
         } else if entry.sole_owner != Some(owner) {
@@ -949,6 +937,61 @@ mod tests {
     use crate::sema::types::Type;
     use xsh_registry::types::BUILTIN_TYPE_NAMES;
     use xsh_registry::{CORE_BUILTIN_SYMBOLS, FIXED_SEMANTIC_SYMBOLS};
+
+    fn with_isolated_interner(test: &str, run: impl FnOnce()) {
+        const CHILD_TEST: &str = "XSH_ISOLATED_SYMBOL_TEST";
+        if std::env::var(CHILD_TEST).as_deref() == Ok(test) {
+            run();
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD_TEST, test)
+            .output().unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && output.contains("1 passed"),
+            "{output}{}", String::from_utf8_lossy(&child.stderr));
+    }
+
+    #[test]
+    fn shaped_record_cannot_claim_a_released_key() {
+        with_isolated_interner(concat!(module_path!(), "::shaped_record_cannot_claim_a_released_key").trim_start_matches("xsh::"), || {
+            use crate::runtime::value::{RecordMap, Value};
+
+            let producer = SymbolOwner::new();
+            let stale = producer.intern("lane63_released_shape_key");
+            drop(producer);
+            assert_eq!(interner().read().unwrap().get("lane63_released_shape_key"), None);
+
+            let consumer = SymbolOwner::new();
+            let invalid = std::panic::catch_unwind(|| consumer.with_current(|| {
+                RecordMap::from_name_values(vec![(stale, Value::Int(7))])
+            }));
+            let recorded_vacant_slot = consumer.dynamic_stats().0 != 0;
+
+            let other = SymbolOwner::new();
+            let replacement = other.intern("lane63_reused_shape_key");
+            assert_eq!(replacement, stale, "the isolated interner reuses the released slot");
+            let forged_match = invalid.as_ref().ok().is_some_and(|record| {
+                record.get("lane63_reused_shape_key") == Some(&Value::Int(7))
+                    && record.keys().next() != Some("lane63_reused_shape_key")
+            });
+            let late = std::panic::catch_unwind(|| consumer.with_current(|| {
+                RecordMap::from_name_values(vec![(stale, Value::Int(8))])
+            }));
+            let rejected_vacant_slot = invalid.is_err();
+            let rejected_after_reuse = late.is_err();
+            drop(late);
+            drop(invalid);
+            drop(consumer);
+
+            assert_eq!(
+                (rejected_vacant_slot, recorded_vacant_slot, forged_match, rejected_after_reuse,
+                 interner().read().unwrap().get("lane63_reused_shape_key")),
+                (true, false, false, true, Some(replacement.symbol())),
+            );
+        });
+    }
 
     #[test]
     fn name_order_matches_spelling_for_preloaded_and_dynamic_symbols() {
