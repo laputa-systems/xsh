@@ -1449,7 +1449,7 @@ pub(super) struct CachedModule {
 struct ModuleTopLevelValues {
     exports: RecordMap,
     visible_bindings: Vec<(Name, super::RuntimeBindingIdentity)>,
-    lexical_bindings: Arc<FxHashMap<super::RuntimeBindingIdentity, super::Binding>>,
+    lexical_bindings: Arc<super::BindingStore>,
     binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
@@ -7904,6 +7904,7 @@ impl Evaluator {
         self.module_value_cache = values.module_cache;
         Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
             .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        self.root_refresh_pending = self.indexed_root_slots.is_some();
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);

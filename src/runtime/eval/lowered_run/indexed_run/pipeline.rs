@@ -7,7 +7,7 @@ use super::{
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
     lowered_stats_field_value, lowered_str_value, lowered_value_from_runtime_any,
 };
-use crate::runtime::eval::Binding;
+use crate::runtime::eval::BindingStore;
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView, StmtView};
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
@@ -16,7 +16,7 @@ use crate::trace::TraceEvent;
 pub(super) struct ParMapWorkerOwnership {
     indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
     module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
-    binding_values: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Vec<u64>>>,
 }
 

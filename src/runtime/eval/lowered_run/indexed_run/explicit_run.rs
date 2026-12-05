@@ -5322,10 +5322,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn step(&mut self, index: usize) -> Result<(), RuntimeError> {
-        if let Some(root) = &self.evaluator.indexed_root_slots
-            && root.scope_revision != self.evaluator.scope_write_revision
-            && root.address == self.calls[index].slots.as_ptr() as usize
-        {
+        if self.evaluator.root_refresh_pending {
             let call = &mut self.calls[index];
             self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
         }

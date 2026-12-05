@@ -608,6 +608,8 @@ pub struct Propagation {
     pub traceback: Traceback,
 }
 
+type BindingStore = indexmap::IndexMap<RuntimeBindingIdentity, Binding, rustc_hash::FxBuildHasher>;
+
 #[derive(Clone, Debug)]
 struct Binding {
     revision: u64,
@@ -803,7 +805,7 @@ struct RegisteredSignalHook {
     lowered_slots: Vec<LoweredTopLevelSlot>,
     scope: FxHashMap<Name, RuntimeBindingIdentity>,
     script_arguments: Arc<ScriptArguments>,
-    binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     span: Span,
     ignore_pending_primary: bool,
@@ -1808,12 +1810,44 @@ struct LoweredBindingIdentity {
     exported: bool,
 }
 
+struct RootBinding {
+    identity: RuntimeBindingIdentity,
+    kind: LoweredType,
+    index: usize,
+    keys_revision: u64,
+    write_revision: u64,
+}
+
+impl RootBinding {
+    fn track(
+        bindings: &mut Vec<Option<Self>>, slot: &LoweredTopLevelSlot,
+        identity: &RuntimeBindingIdentity, store: &BindingStore, keys_revision: u64, write_revision: u64,
+    ) {
+        if bindings.len() <= slot.slot { bindings.resize_with(slot.slot + 1, || None); }
+        bindings[slot.slot] = Some(Self {
+            identity: identity.clone(),
+            kind: slot.kind,
+            index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
+            keys_revision,
+            write_revision,
+        });
+    }
+
+    fn store_index(&mut self, store: &BindingStore, keys_revision: u64) -> Option<usize> {
+        if self.keys_revision != keys_revision {
+            self.index = store.get_index_of(&self.identity)?;
+            self.keys_revision = keys_revision;
+        }
+        Some(self.index)
+    }
+}
+
 // A driver owns slot copies of surrounding bindings. Script calls use scopes,
 // so their writes and direct slot writes must meet at each evaluation boundary.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
-    bindings: Vec<(LoweredTopLevelSlot, u64)>,
+    bindings: Vec<Option<RootBinding>>,
 }
 
 #[derive(Clone, Debug)]
@@ -3483,7 +3517,7 @@ pub struct Evaluator {
     exe_path: String,
     scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
-    binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_keys_revision: u64,
     dynamic_functions_revision: u64,
@@ -3501,6 +3535,7 @@ pub struct Evaluator {
     stream_consumer_program: Option<usize>,
     indexed_root_slots: Option<IndexedRootSlots>,
     scope_write_revision: u64,
+    root_refresh_pending: bool,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
     lowered_slot_pool: Vec<Vec<LoweredValue>>,
     tag_variants: FxHashMap<Name, usize>,
@@ -3733,7 +3768,7 @@ struct LoweredSharedState {
     exe_path: String,
     scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
-    binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_namespace_leases: BindingNamespaceLeases,
     module_export_signatures:
@@ -4038,7 +4073,7 @@ impl Evaluator {
                 .unwrap_or_default(),
             scopes: vec![FxHashMap::default()],
             script_arguments: Arc::new(ScriptArguments::new(argv)),
-            binding_values: Arc::new(FxHashMap::default()),
+            binding_values: Arc::new(BindingStore::default()),
             binding_graph_edges: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
@@ -4051,6 +4086,7 @@ impl Evaluator {
             stream_consumer_program: None,
             indexed_root_slots: None,
             scope_write_revision: 0,
+            root_refresh_pending: false,
             indexed_dynamic_functions: Arc::new(FxHashMap::default()),
             lowered_slot_pool: Vec::new(),
             tag_variants: FxHashMap::default(),
@@ -4424,6 +4460,7 @@ impl Evaluator {
             stream_consumer_program: None,
             indexed_root_slots: None,
             scope_write_revision: 0,
+            root_refresh_pending: false,
             indexed_dynamic_functions: shared.indexed_dynamic_functions.clone(),
             lowered_slot_pool: Vec::new(),
             tag_variants: shared.tag_variants.clone(),
@@ -4917,6 +4954,7 @@ impl Evaluator {
         self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         self.indexed_root_slots = saved_root_slots;
+        self.update_root_refresh_pending();
         self.scopes = saved_scopes;
         result
     }
@@ -4958,7 +4996,9 @@ impl Evaluator {
                 .with_span(call_span));
             };
             slots[slot_info.slot] = Self::share_indexed_root_value(value);
-            if slot_info.mutable { bindings.push((slot_info.clone(), binding.revision)); }
+            if slot_info.mutable {
+                RootBinding::track(&mut bindings, slot_info, identity, &self.binding_values, self.binding_keys_revision, binding.revision);
+            }
         }
         let indexed_body = &hook.indexed_body;
         let program = Arc::clone(&indexed_body.program);
@@ -4970,6 +5010,7 @@ impl Evaluator {
             scope_revision: self.scope_write_revision,
             bindings,
         });
+        self.root_refresh_pending = false;
         let result = self.eval_indexed_body_as_signal_hook(
             view, indexed_body.body, &mut slots, call_span,
         );
@@ -7339,6 +7380,7 @@ impl Evaluator {
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let bindings = Arc::make_mut(&mut self.binding_values);
         let revision = bindings.get(identity).map_or(0, |previous| {
+            self.root_refresh_pending = self.indexed_root_slots.is_some();
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             previous.revision.wrapping_add(1)
         });
@@ -7449,14 +7491,18 @@ impl Evaluator {
         let bindings = Arc::make_mut(&mut self.binding_values);
         let identities: Vec<_> = bindings.keys().filter(|identity| dead.contains(&identity.namespace)).cloned().collect();
         let mut removed = Vec::new();
-        for identity in identities { if let Some(binding) = bindings.remove(&identity) { removed.push(binding); } }
+        for identity in identities { if let Some(binding) = bindings.swap_remove(&identity) { removed.push(binding); } }
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let mut removed_scope_binding = false;
         for scope in &mut self.scopes {
             let len = scope.len();
             scope.retain(|_, identity| !dead.contains(&identity.namespace));
             removed_scope_binding |= scope.len() != len;
         }
-        if removed_scope_binding { self.scope_write_revision = self.scope_write_revision.wrapping_add(1); }
+        if removed_scope_binding {
+            self.root_refresh_pending = self.indexed_root_slots.is_some();
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+        }
         if !self.binding_graph_edges.is_empty() {
             Arc::make_mut(&mut self.binding_graph_edges).retain(|identity, _| !dead.contains(&identity.namespace));
         }
@@ -7500,6 +7546,12 @@ impl Evaluator {
         value: LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        if let LoweredValue::SharedList(items) = &value
+            && let Some(Binding { mutable: true, value: LoweredValue::SharedList(stored), .. }) = self.binding_values.get(identity)
+            && Arc::ptr_eq(items, stored)
+        {
+            return Ok(());
+        }
         // An Int carries no resources or binding edges. An exclusive map can
         // validate and replace its entry through the same lookup.
         if matches!(value, LoweredValue::Int(_))
@@ -7510,6 +7562,7 @@ impl Evaluator {
         {
             binding.value = value;
             binding.revision = binding.revision.wrapping_add(1);
+            self.root_refresh_pending = self.indexed_root_slots.is_some();
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             return Ok(());
         }
@@ -7535,6 +7588,7 @@ impl Evaluator {
             .expect("binding existence checked");
         binding.value = stored;
         binding.revision = binding.revision.wrapping_add(1);
+        self.root_refresh_pending = self.indexed_root_slots.is_some();
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         Ok(())
     }

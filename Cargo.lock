@@ -2567,6 +2567,7 @@ dependencies = [
  "graviola",
  "graviola-cpu",
  "http",
+ "indexmap",
  "laputa-deser",
  "laputa-deser-csv",
  "laputa-deser-ini",
