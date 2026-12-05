@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 237
+Next: 242
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,38 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-241 · P2 · Hashing has no bounded composable interface, so consumers spool or materialize payloads
+
+- **Area:** Standard library, hashing, filesystem, performance
+- **Where:** `src/modules/hash.rs` (native 64 KiB reader loop) and the registered hash API in `crates/xsh-registry/src/signature/modules.rs`; consumers usr `tools/sync/sync_ownership.xsh` and Laputa `pm/local.xsh`, `pm/root.xsh`
+- **Problem:** The public API hashes whole bytes, a path, or stdin in one shot. usr's ownership fingerprint writes every header and file body into a scratch spool and hashes the spool; its Python predecessor updates one hash incrementally. Laputa reads whole files through `FsRoot` before hashing them. Unmeasured: the cost is a hypothesis from source review (2026-12-05 supplement), not a demonstrated slowdown.
+- **Recommendation:** First measure wall, CPU, peak RSS, logical bytes and scratch bytes on one 150 MiB file (plus a 16 MiB control) and 2,400 files of 64 KiB, with a metadata fixture, against an independent streaming SHA-256 oracle over the canonical encoding `D <label> <mode>\n`, `F <label> <mode> <size>\n<bytes>`, `L <label> <mode> <target>\n` (pre-order, ASCII-sorted children, `lstat`, mode `& 0o7777` in bare octal). Only if the cost is material, expose the existing native hasher over a confined reader or a sequence of header/body chunks. Keep `FsRoot` confinement, catchable mid-stream read failures and no digest for incomplete input; no consumer-specific fingerprint function.
+- **Effort:** M
+
+### XSH-240 · P2 · Live deadlines, signal hooks and child handles turn off the scalar fast paths
+
+- **Area:** Runtime, performance
+- **Where:** `scalar_fast_path_ready` in `src/runtime/eval.rs`; its call, expression and integer-pipeline routes in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `serial_pipeline.rs`
+- **Problem:** The gate excludes deadlines, registered signal hooks, retained process handles, live process streams and network jobs, as well as observers and pending cancellation. Operational scripts such as Laputa's concurrent executor keep computing while they own children, so the measured abstraction gains may not reach them. The size of the gap is unmeasured.
+- **Recommendation:** Run one existing direct/helper pair and one loop/map-filter-fold pair with no context, under an unfired signal hook, under a nonexpiring deadline, and while owning an idle ready child; compare absolute times and exact results, with route evidence that does not itself force a route (XSH-234). Add untimed witnesses that deliver the signal, expire the deadline and cancel the child during computation. If the gap is material, prefer shared typed execution with safe polling; never drop a liveness guard.
+- **Effort:** M
+
+### XSH-239 · P3 · Every prepared-cache store scans all entries for eviction
+
+- **Area:** Runner, performance
+- **Where:** store and eviction in `src/prepared_cache.rs`
+- **Problem:** Each successful image store enumerates and stats every matching entry before deciding whether to evict. The 512 MiB byte cap does not bound the entry count, so a miss in a cache of many small entries may pay a scan proportional to occupancy. Unmeasured.
+- **Recommendation:** Measure one fixed miss with 0, 100 and 1,000 unrelated valid entries, plus one near-limit control for bounded occupancy and fallback, on a shipping product. Change maintenance only if the shipping cost is material; no index, database or daemon.
+- **Effort:** S
+
+### XSH-238 · P1 · No receipt shows whether a run reused a prepared program
+
+- **Area:** Runner, observability, benchmarks
+- **Where:** `src/runner.rs` cache lookup and publication; `src/prepared_cache.rs`; benchmark rows labeled by requested `XSH_PREPARED_CACHE` state (XSH harness, usr `tools/bench/bench.py --xsh-prepared`)
+- **Problem:** Benchmarks label rows off, miss, hit or edited from the requested setting. A runtime that ignores the setting, rejects an entry, cannot write the directory or falls back to preparation still produces a row labeled "hit". Phase diagnostics disable the cache, so they cannot attest to a hit.
+- **Recommendation:** Add the smallest receipt of requested policy and actual result (disabled, hit, miss and stored, miss with failed store, rejected and rebuilt) that observes the same cache path without changing it, for example a counter in `runtime-stats` or an opt-in receipt file. Benchmarks reject or mark inconclusive any row whose receipt disagrees with its label.
+- **Effort:** S
 
 ### XSH-236 · P3 · The shared module fact-row cache test never replays against a grown arena
 
@@ -90,6 +122,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`step_statements` publication before a statement) and `assign_binding_identity` in `src/runtime/eval.rs`
 - **Problem:** Appends to a list variable are linear inside procedures and at top level when the loop body's statements read only slots (`items = items.push(i)`, `.extend`, `+`, `+=`: -99% instructions at 8,000 and 16,000 appends). A top-level loop statement that may read published bindings (a call such as `items.push(line.trim())` or `x = x + f(i)`, a method other than `push`/`extend`, `print`, `run`, a pipeline or a `match`) still publishes the changed list first, and publishing converts and copies the whole list, so such loops stay quadratic (8,000 appends with a `match` in the body: 11.0 G instructions).
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases.
+- **Acceptance (2026-12-05 supplement):** a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Effort:** L
 
 ### XSH-224 · P3 · A body limit hides a failing HTTP status
