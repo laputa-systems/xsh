@@ -685,23 +685,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
 
 [[package]]
-name = "hickory-proto"
-version = "0.26.3"
-source = "git+https://github.com/laputa-systems/hickory-dns?rev=bd37cafbdd86112a6da32878f8c9bab22e14377e#bd37cafbdd86112a6da32878f8c9bab22e14377e"
-dependencies = [
- "data-encoding",
- "idna",
- "ipnet",
- "jni",
- "once_cell",
- "rand",
- "thiserror",
- "tinyvec",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1213,6 +1196,24 @@ dependencies = [
  "log",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "laputa-hickory-proto"
+version = "0.26.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "dc0c515be45e1220e81498c8d38a3d26bd45729e343bee1f0c9e436cfa987f0a"
+dependencies = [
+ "data-encoding",
+ "idna",
+ "ipnet",
+ "jni",
+ "once_cell",
+ "rand",
+ "thiserror",
+ "tinyvec",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -2653,13 +2654,13 @@ dependencies = [
  "graviola",
  "graviola-cpu",
  "h12tiny-client",
- "hickory-proto",
  "http",
  "http-body-util",
  "laputa-async-executor",
  "laputa-async-io",
  "laputa-async-net",
  "laputa-futures-lite",
+ "laputa-hickory-proto",
  "laputa-hyper-futures-lite",
  "laputa-rustix",
  "libc",
