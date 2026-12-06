@@ -523,10 +523,11 @@ export proc cgroup_id(relative: Str) [fs, error] -> Int? {
 
 # The directories directly under `dir`, or the error that stopped the listing.
 proc child_directories(dir: Path) [fs, error] -> Result[List[Path], Error] {
-  var found = []
-  for entry in fs.children(dir, stat: true)? {
-    continue when entry.kind != "dir"
-    found += [entry.path]
+  let found = collect {
+    for entry in fs.children(dir, stat: true)? {
+      continue when entry.kind != "dir"
+      yield entry.path
+    }
   }
   Ok(found)
 }

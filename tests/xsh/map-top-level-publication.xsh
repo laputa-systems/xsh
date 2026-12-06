@@ -262,16 +262,17 @@ print f"{seen.len()} {count()} {before.len()} {"only-before" in seen} {"w25" in 
 
 proc measure_growth(ctx: TestContext, name: Str, source: Str) [fs, process, error] {
   let root = test.temp_dir(ctx, name: name)?
-  var allocated = []
-  for size in [1000, 4000] {
-    let script = fp"{root}/loop.xsh"
-    script.write(source.replace("SIZE", with: f"{size}"))
-    let report = fp"{root}/report.json"
-    let output = run.capture --text "xsht" "runtime-stats" "--json" $report $script
-    assert output.status.exited_with(0), f"{name}: {output.stderr}"
-    assert output.stdout == f"{size}\n", f"{name}: {output.stdout}"
-    let parsed = json.decode(report.read_text()?)?.require(RuntimeReport)?
-    allocated += [parsed.execution.alloc_bytes]
+  let allocated = collect {
+    for size in [1000, 4000] {
+      let script = fp"{root}/loop.xsh"
+      script.write(source.replace("SIZE", with: f"{size}"))
+      let report = fp"{root}/report.json"
+      let output = run.capture --text "xsht" "runtime-stats" "--json" $report $script
+      assert output.status.exited_with(0), f"{name}: {output.stderr}"
+      assert output.stdout == f"{size}\n", f"{name}: {output.stdout}"
+      let parsed = json.decode(report.read_text()?)?.require(RuntimeReport)?
+      yield parsed.execution.alloc_bytes
+    }
   }
   assert allocated[1] < allocated[0] * 8, f"{name}: 4x the iterations allocated {allocated[1]} vs {allocated[0]} bytes"
 }

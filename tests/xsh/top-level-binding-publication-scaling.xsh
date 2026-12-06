@@ -195,13 +195,14 @@ print $count
 
 proc check_publication_growth(ctx: TestContext, source: Str) [fs, process, error] {
   let root = test.temp_dir(ctx, name: "publication-growth")?
-  var allocated = []
-  for size in [1000, 4000] {
-    let script = fp"{root}/loop.xsh"
-    script.write(source.replace("SIZE", with: f"{size}"))
-    let cost = measure_loop(script, fp"{root}/report.json")?
-    assert cost.output == f"{size}\n", cost.output
-    allocated += [cost.bytes]
+  let allocated = collect {
+    for size in [1000, 4000] {
+      let script = fp"{root}/loop.xsh"
+      script.write(source.replace("SIZE", with: f"{size}"))
+      let cost = measure_loop(script, fp"{root}/report.json")?
+      assert cost.output == f"{size}\n", cost.output
+      yield cost.bytes
+    }
   }
   assert allocated[1] < allocated[0] * 8, f"4x the appends allocated {allocated[1]} vs {allocated[0]} bytes"
 }

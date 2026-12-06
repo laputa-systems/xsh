@@ -47,10 +47,11 @@ proc run_loader(ctx: TestContext, root: Path, module_file: Path, cache: Str) [fs
 }
 
 proc module_images(cache: Path) [fs, error] -> Result[List[StoredImage]] {
-  var images: List[StoredImage] = []
-  for image in cache.glob("*.module.xshprep")? {
-    let stat = fs.stat(image)?
-    images += [{path: image, ino: stat.ino, mtime_ns: stat.mtime_ns}]
+  let images: List[StoredImage] = collect {
+    for image in cache.glob("*.module.xshprep")? {
+      let stat = fs.stat(image)?
+      yield {path: image, ino: stat.ino, mtime_ns: stat.mtime_ns}
+    }
   }
   images
 }

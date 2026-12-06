@@ -105,13 +105,14 @@ pure fixture(body: Str) -> Str {
 
 test test_hooked_signal_at_each_pipeline_poll_ends_the_run_once { |ctx|
   let usr1 = 128 + process.signal("USR1")?.number
-  var failures = []
-  for pipeline in PIPELINES {
-    for at in ["0", "1", "499", "999"] {
-      let output = test.run_script(ctx, fixture(pipeline.body), args: [at])?
-      if output.status != usr1 or output.stdout != "hook\n" or "panicked" in output.stderr {
-        let panicked = "panicked" in output.stderr
-        failures += [f"{pipeline.name} at {at}: status={output.status} panicked={panicked} stdout={json.encode(output.stdout)?}"]
+  let failures = collect {
+    for pipeline in PIPELINES {
+      for at in ["0", "1", "499", "999"] {
+        let output = test.run_script(ctx, fixture(pipeline.body), args: [at])?
+        if output.status != usr1 or output.stdout != "hook\n" or "panicked" in output.stderr {
+          let panicked = "panicked" in output.stderr
+          yield f"{pipeline.name} at {at}: status={output.status} panicked={panicked} stdout={json.encode(output.stdout)?}"
+        }
       }
     }
   }
