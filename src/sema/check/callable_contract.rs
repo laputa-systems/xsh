@@ -43,17 +43,64 @@ pub(crate) struct SchemaIdentity {
 impl SchemaIdentity {
     pub(crate) fn retained_heap_bytes(&self) -> usize {
         self.module.as_ref().map_or(0, |module| module.len())
-            + match &self.semantics {
-                SchemaSemantics::Structural(ty) => ty.retained_bytes(),
-                SchemaSemantics::Retained => 0,
-            }
+            + self.semantics.retained_heap_bytes()
+    }
+
+    /// What a module contract compares: the checked type and the field
+    /// defaults of a schema that has no identity of its own, or `None` for a
+    /// schema known only by its declaration.
+    fn content(&self) -> Option<(&Type, &str)> {
+        match &self.semantics {
+            SchemaSemantics::Structural(ty) => Some((ty, "")),
+            SchemaSemantics::Content(content) => Some((&content.ty, &content.defaults)),
+            SchemaSemantics::Retained => None,
+        }
+    }
+
+    /// An alias without bounds adds no obligation to the schema it names.
+    fn transparent(&self) -> bool {
+        match &self.semantics {
+            SchemaSemantics::Structural(_) => true,
+            SchemaSemantics::Content(content) => content.alias,
+            SchemaSemantics::Retained => false,
+        }
+    }
+
+    fn same_content(&self, other: &Self) -> bool {
+        match (self.content(), other.content()) {
+            (Some(left), Some(right)) => left == right,
+            _ => self == other,
+        }
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SchemaSemantics {
     Structural(Arc<Type>),
+    /// A schema with defaults or validation and no identity of its own: a
+    /// module contract compares its content, whatever its name.
+    Content(Arc<SchemaContent>),
+    /// A nominal or generic schema, or one whose defaults are not all
+    /// constants: a module contract compares its declaration.
     Retained,
+}
+
+impl SchemaSemantics {
+    pub(crate) fn retained_heap_bytes(&self) -> usize {
+        match self {
+            Self::Structural(ty) => ty.retained_bytes(),
+            Self::Content(content) => content.ty.retained_bytes() + content.defaults.len(),
+            Self::Retained => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SchemaContent {
+    pub(crate) ty: Type,
+    /// Each field default in a canonical text, in field-name order.
+    pub(crate) defaults: Arc<str>,
+    pub(crate) alias: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -187,27 +234,97 @@ pub(crate) fn schema_identities(program: &ArenaProgram, constructors: &crate::se
             None => program.root_nominal_namespace.map(|namespace| Arc::from(namespace.as_str().as_str())),
         };
         let declaration = program.arena.type_def(definition);
-        let semantics = match &declaration.body {
-            ArenaTypeDefBody::Alias(_) if declaration.type_parameters.is_empty() => {
-                match constructors.instantiate_checked(&program.arena, definition, &[]) {
-                    Ok(ty) if structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
-                    _ => SchemaSemantics::Retained,
-                }
+        let content = |defaults: Option<&BTreeMap<crate::symbol::Name, crate::sema::constants::LiteralConstant>>, alias: bool| {
+            match constructors.instantiate_checked(&program.arena, definition, &[]) {
+                Ok(ty) if alias && structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
+                Ok(ty) if defaults.is_none_or(BTreeMap::is_empty) && structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
+                Ok(ty) => SchemaSemantics::Content(Arc::new(SchemaContent { ty, defaults: canonical_defaults(defaults).into(), alias })),
+                Err(_) => SchemaSemantics::Retained,
             }
+        };
+        let semantics = match &declaration.body {
+            _ if declaration.nominal || !declaration.type_parameters.is_empty() => SchemaSemantics::Retained,
+            ArenaTypeDefBody::Alias(_) => content(None, declaration.bounds.is_none()),
             ArenaTypeDefBody::RecordSchema(fields)
-                if !declaration.nominal && declaration.bounds.is_none() && declaration.type_parameters.is_empty()
-                    && program.arena.schema_fields(*fields).iter().all(|field| field.default.is_none())
-                    && constructors.defaults(definition).is_some_and(BTreeMap::is_empty) =>
+                if declaration.bounds.is_none()
+                    && constructors.defaults(definition).is_some_and(|defaults|
+                        defaults.len() == program.arena.schema_fields(*fields).iter().filter(|field| field.default.is_some()).count()) =>
             {
-                match constructors.instantiate_checked(&program.arena, definition, &[]) {
-                    Ok(ty) if structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
-                    _ => SchemaSemantics::Retained,
-                }
+                content(constructors.defaults(definition), false)
             }
             _ => SchemaSemantics::Retained,
         };
         (definition, SchemaIdentity { module, name, semantics })
     }).collect())
+}
+
+fn canonical_defaults(defaults: Option<&BTreeMap<crate::symbol::Name, crate::sema::constants::LiteralConstant>>) -> String {
+    fn text(out: &mut String, tag: char, value: &str) {
+        use std::fmt::Write;
+        let _ = write!(out, "{tag}{}:{value}", value.len());
+    }
+    fn bytes(out: &mut String, tag: char, value: &[u8]) {
+        use std::fmt::Write;
+        let _ = write!(out, "{tag}{}:", value.len());
+        for byte in value { let _ = write!(out, "{byte:02x}"); }
+    }
+    fn key(out: &mut String, key: &crate::map_key::MapKey) {
+        use crate::map_key::MapKey;
+        use std::fmt::Write;
+        match key {
+            MapKey::Str(value) => text(out, 's', value),
+            MapKey::Int(value) => { let _ = write!(out, "i{value};"); }
+            MapKey::Bool(value) => { let _ = write!(out, "b{};", u8::from(*value)); }
+            MapKey::Bytes(value) => bytes(out, 'y', value),
+            MapKey::Path(value) => bytes(out, 'p', value),
+            MapKey::Duration(value) => { let _ = write!(out, "d{value};"); }
+        }
+    }
+    fn constant(out: &mut String, value: &crate::sema::constants::LiteralConstant) {
+        use crate::sema::constants::LiteralConstant as C;
+        use std::fmt::Write;
+        match value {
+            C::Null => out.push('n'),
+            C::Bool(value) => { let _ = write!(out, "b{};", u8::from(*value)); }
+            C::Int(value) => { let _ = write!(out, "i{value};"); }
+            C::Float(bits) => { let _ = write!(out, "f{bits};"); }
+            C::Duration(value) => { let _ = write!(out, "d{value};"); }
+            C::Str(value) => text(out, 's', value),
+            C::Path(value) => text(out, 'p', value),
+            C::Bytes(value) => bytes(out, 'y', value),
+            C::Regex(regex) => text(out, 'r', &regex.pattern),
+            C::Tag { family, variant, fields } => {
+                text(out, 't', &family.as_str());
+                text(out, 'v', &variant.as_str());
+                let _ = write!(out, "{};", fields.len());
+                for field in fields.iter() { constant(out, field); }
+            }
+            C::EmptyMap => out.push('e'),
+            C::Map(entries) => {
+                let _ = write!(out, "m{};", entries.len());
+                for (entry, value) in entries.iter() { key(out, entry); constant(out, value); }
+            }
+            C::List(items) => {
+                let _ = write!(out, "l{};", items.len());
+                for item in items.iter() { constant(out, item); }
+            }
+            C::Record(record) => {
+                let mut fields = record.iter().map(|(name, value)| (name.as_str().to_string(), value)).collect::<Vec<_>>();
+                fields.sort_by(|left, right| left.0.cmp(&right.0));
+                let _ = write!(out, "c{};", fields.len());
+                for (name, value) in fields { text(out, 'k', &name); constant(out, value); }
+            }
+            C::Set(keys) => {
+                let _ = write!(out, "S{};", keys.len());
+                for entry in keys.iter() { key(out, entry); }
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut fields = defaults.into_iter().flatten().map(|(name, value)| (name.as_str().to_string(), value)).collect::<Vec<_>>();
+    fields.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, value) in fields { text(&mut out, 'k', &name); constant(&mut out, value); }
+    out
 }
 
 fn structural_contract_type(ty: &Type, wire_enums: &PreparedWireEnums) -> bool {
@@ -439,10 +556,7 @@ impl CheckedCallableContract {
             std::mem::size_of::<BTreeMap<TypeDefId, SchemaIdentity>>()
                 + self.schema_identities.len() * std::mem::size_of::<(TypeDefId, SchemaIdentity)>()
                 + self.schema_identities.values().filter_map(|identity| identity.module.as_ref()).map(|module| module.len()).sum::<usize>()
-                + self.schema_identities.values().map(|identity| match &identity.semantics {
-                    SchemaSemantics::Structural(ty) => ty.retained_bytes(),
-                    SchemaSemantics::Retained => 0,
-                }).sum::<usize>()
+                + self.schema_identities.values().map(|identity| identity.semantics.retained_heap_bytes()).sum::<usize>()
         } else { 0 };
         scheme.saturating_add(identities)
     }
@@ -560,6 +674,14 @@ impl CheckedCallableContract {
         })
     }
 
+    /// Whether a module contract entry holds an export with this declaration
+    /// to its schema declarations: where neither side names a retained
+    /// schema, the ground types imply every schema.
+    pub(crate) fn keeps_schemas_of(&self, declaration: Option<&Self>) -> bool {
+        self.names_schema_instance_arguments() || self.requires_retained_schema()
+            || declaration.is_some_and(Self::requires_retained_schema)
+    }
+
     pub(crate) fn names_schema_instance_arguments(&self) -> bool {
         fn visit(schema: &SchemaExpectation<SchemeType>) -> bool {
             schema.instances.iter().any(|instance| !instance.arguments.is_empty()) || schema.children.values().any(visit)
@@ -672,6 +794,7 @@ impl CheckedCallableContract {
         { return Ok(None); }
         let mut schemas = BoundEquivalence::new(&self.schema_identities, &generalized.schema_identities,
             self.scheme_callables.as_deref(), generalized.scheme_callables.as_deref());
+        schemas.schema_content = module_callback;
         let mut schema_matches = |left: Option<&SchemaExpectation<SchemeType>>, right: Option<&SchemaExpectation<SchemeType>>, left_type: &SchemeType, right_type: &SchemeType|
             -> Result<bool, ContractComparisonError> {
             let right_schema = right.map(|schema| constraints.instantiate_schema(schema, &instance, origin)
@@ -821,6 +944,8 @@ fn scheme_has_callable_relationship(scheme: &TypeScheme) -> bool {
 #[derive(Clone)]
 struct BoundEquivalence<'a> {
     preserve_schema_context: bool,
+    /// A module contract compares schemas by content rather than by name.
+    schema_content: bool,
     types: BTreeMap<SchemeTypeParameterId, SchemeTypeParameterId>,
     rows: BTreeMap<SchemeRowParameterId, SchemeRowParameterId>,
     effects: BTreeMap<SchemeEffectParameterId, SchemeEffectParameterId>,
@@ -859,7 +984,7 @@ impl<'a> BoundEquivalence<'a> {
         right_callables: Option<&'a super::super::scheme_callable::SchemeCallableTable>,
         completed_callables: Option<Rc<RefCell<SchemeCallableComparisonMemo>>>) -> Self
     {
-        Self { preserve_schema_context: false, types: BTreeMap::new(), rows: BTreeMap::new(), effects: BTreeMap::new(), left_schemas, right_schemas,
+        Self { preserve_schema_context: false, schema_content: false, types: BTreeMap::new(), rows: BTreeMap::new(), effects: BTreeMap::new(), left_schemas, right_schemas,
             left_callables, right_callables, active_callables: BTreeSet::new(), completed_callables,
             correspondence: None, guard_call_memo: Rc::default(), active_guard_calls: BTreeSet::new() }
     }
@@ -1081,18 +1206,36 @@ impl BoundEquivalence<'_> {
         let right = right.filter(|schema| schema_has_obligations(schema));
         match (left, right) {
             (None, None) => true,
-            (Some(left), Some(right)) => left.instances.len() == right.instances.len()
-                && left.instances.iter().zip(&right.instances).all(|(left, right)| {
-                    self.left_schemas.get(&left.definition).is_some_and(|identity| Some(identity) == self.right_schemas.get(&right.definition))
-                        && left.arguments.len() == right.arguments.len()
-                        && left.arguments.iter().zip(&right.arguments).all(|(left, right)| self.ty(left, right))
-                })
+            (Some(left), Some(right)) => self.schema_instances(&left.instances, &right.instances)
                 && left.children.values().filter(|child| schema_has_obligations(child)).count()
                     == right.children.values().filter(|child| schema_has_obligations(child)).count()
                 && left.children.iter().filter(|(_, child)| schema_has_obligations(child)).all(|(component, left)| right.children.get(component)
                     .is_some_and(|right| self.schema(Some(left), Some(right)))),
             _ => false,
         }
+    }
+
+    fn schema_instances(&mut self, left: &[crate::sema::constants::SchemaInstance<SchemeType>], right: &[crate::sema::constants::SchemaInstance<SchemeType>]) -> bool {
+        let (left, right) = if self.schema_content {
+            (self.owned_instances(left, self.left_schemas), self.owned_instances(right, self.right_schemas))
+        } else { (left, right) };
+        left.len() == right.len()
+            && left.iter().zip(right).all(|(left, right)| {
+                self.left_schemas.get(&left.definition).is_some_and(|identity| self.right_schemas.get(&right.definition).is_some_and(|other|
+                    if self.schema_content { identity.same_content(other) } else { identity == other }))
+                    && left.arguments.len() == right.arguments.len()
+                    && left.arguments.iter().zip(&right.arguments).all(|(left, right)| self.ty(left, right))
+            })
+    }
+
+    /// The instances a schema obliges by content: an alias that only names
+    /// the next instance adds nothing of its own.
+    fn owned_instances<'s>(&self, instances: &'s [crate::sema::constants::SchemaInstance<SchemeType>],
+        identities: &BTreeMap<TypeDefId, SchemaIdentity>) -> &'s [crate::sema::constants::SchemaInstance<SchemeType>]
+    {
+        let start = instances.iter().position(|instance| !identities.get(&instance.definition).is_some_and(SchemaIdentity::transparent))
+            .unwrap_or(instances.len().saturating_sub(1));
+        &instances[start..]
     }
 
     fn interface_schema(&mut self, left: Option<&SchemaExpectation<SchemeType>>, right: Option<&SchemaExpectation<SchemeType>>, left_type: &SchemeType, right_type: &SchemeType) -> bool {
@@ -1128,6 +1271,7 @@ impl BoundEquivalence<'_> {
         let mut equivalence = BoundEquivalence::with_memo(&left.schema_identities, &right.schema_identities,
             self.left_callables, self.right_callables, self.completed_callables.as_ref().map(Rc::clone));
         equivalence.preserve_schema_context = self.preserve_schema_context;
+        equivalence.schema_content = self.schema_content;
         equivalence.active_callables = self.active_callables.clone();
         equivalence.scheme(&left.scheme, &right.scheme)
             && equivalence.effects(left.scheme.effects().contract(), right.scheme.effects().contract())
@@ -1164,6 +1308,7 @@ impl BoundEquivalence<'_> {
         let mut nested = BoundEquivalence::with_memo(&left.canonical().schema_identities, &right.canonical().schema_identities,
             self.left_callables, self.right_callables, Some(Rc::clone(&memo)));
         nested.preserve_schema_context = self.preserve_schema_context;
+        nested.schema_content = self.schema_content;
         nested.active_callables = self.active_callables.clone();
         nested.active_callables.insert(pair);
         #[cfg(test)]

@@ -9994,7 +9994,7 @@ export let tuned = tune
     #[test]
     fn forged_image_facts_the_source_does_not_establish_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 6] = [
                 ("a tail for a generic module", TAIL_PLUGIN, |_, _| {}),
                 ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program, _| program.strip_ground_schemas()),
                 ("forged schema module and name", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
@@ -10004,8 +10004,15 @@ export let tuned = tune
                 ("forged structural schema semantics", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
                     identity.semantics = crate::sema::check::SchemaSemantics::Retained;
                 })),
+                ("forged schema defaults", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    if let crate::sema::check::SchemaSemantics::Content(content) = &identity.semantics {
+                        let mut content = (**content).clone();
+                        content.defaults = Arc::from("");
+                        identity.semantics = crate::sema::check::SchemaSemantics::Content(Arc::new(content));
+                    }
+                })),
                 ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
-                    if identity.semantics == crate::sema::check::SchemaSemantics::Retained {
+                    if matches!(identity.semantics, crate::sema::check::SchemaSemantics::Content(_)) {
                         identity.semantics = crate::sema::check::SchemaSemantics::Structural(Arc::new(crate::sema::types::Type::Record(
                             std::collections::BTreeMap::from([(Name::intern("name"), crate::sema::types::Type::Str), (Name::intern("level"), crate::sema::types::Type::Int)]).into())));
                     }

@@ -1452,6 +1452,15 @@ argument the contract's parameter admits. An export's return type may be
 narrower than the contract's: a record with more fields, a validated type
 where its base is written, or a narrower error. It never returns `Int` where
 the contract returns `UInt`, at any depth.
+An entry and an export that name a schema agree on it when the two schemas
+have the same content: the same checked type, which carries each refinement
+such as a range or `NonEmpty`, and the same field defaults. Their names do
+not matter, so an alias or a second declaration with that content satisfies
+the entry, and a schema with other content, such as one with a default
+against one without, does not; a callable export and a value export of a
+callable take this rule alike. A nominal type, a generic schema, and a schema
+with a default that is not a constant are their declarations, and only the
+same declaration satisfies them.
 A statically imported module bound to a contract type is checked by these
 rules when the program is checked; a `module.load` value is checked by
 the same rules when `.require(Contract)` runs. A module-typed parameter or

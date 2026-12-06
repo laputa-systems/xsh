@@ -297,3 +297,83 @@ print f"{forwarded.sub.inc(1)} {forwarded.sub.wrap(2)} {forwarded.handlers[0](3)
 """, status: 0, args: [f"{root}/forwarded.xsh", f"{root}/loaded.xsh"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "2 2 4 5 5\n", output.stdout
 }
+
+const SETTINGS = """##! Settings.
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+## The same content under another name.
+export type Same = {name: Str, level: Int = 1}
+## An alias of the settings.
+export type Alias = Settings
+## No default.
+export type Bare = {name: Str, level: Int}
+## Another default.
+export type Higher = {name: Str, level: Int = 2}
+## A list that may be empty.
+export type Plain = {xs: List[Int], level: Int = 1}
+## A list that holds at least one item.
+export type Filled = {xs: NonEmpty[Int], level: Int = 1}
+"""
+
+const SETTINGS_EXPORTS = """##! Settings exports.
+use settings
+pure tune_settings(s: settings.Settings) -> settings.Settings { s }
+pure fill_settings(f: settings.Filled) -> settings.Filled { f }
+## Tunes settings.
+export pure tune(s: settings.Settings) -> settings.Settings { s }
+## Tunes settings, exported as a value.
+export let tuned = tune_settings
+## Fills settings.
+export pure fill(f: settings.Filled) -> settings.Filled { f }
+## Fills settings, exported as a value.
+export let filled = fill_settings
+"""
+
+# A contract and an export agree on a retained schema when the two schemas
+# have the same content, whatever they are named; a callable export and a
+# value export of a callable take the same rule.
+test test_contract_and_export_agree_on_a_retained_schema_by_content { |ctx|
+  let root = test.temp_dir(ctx, name: "module-schema-content")?
+  fp"{root}/settings.xsh".write(SETTINGS)
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(SETTINGS_EXPORTS)
+  let output = test.expect(ctx, """use settings
+type Local = {name: Str, level: Int = 1}
+type LocalFilled = {xs: NonEmpty[Int], level: Int = 1}
+type SameC = module { export pure tune(s: settings.Same) -> settings.Same }
+type SameV = module { export let tuned: pure(s: settings.Same) -> settings.Same }
+type LocalC = module { export pure tune(s: Local) -> Local }
+type LocalV = module { export let tuned: pure(s: Local) -> Local }
+type AliasC = module { export pure tune(s: settings.Alias) -> settings.Alias }
+type AliasV = module { export let tuned: pure(s: settings.Alias) -> settings.Alias }
+type FilledC = module { export pure fill(f: LocalFilled) -> LocalFilled }
+type FilledV = module { export let filled: pure(f: LocalFilled) -> LocalFilled }
+type BareC = module { export pure tune(s: settings.Bare) -> settings.Bare }
+type BareV = module { export let tuned: pure(s: settings.Bare) -> settings.Bare }
+type HigherC = module { export pure tune(s: settings.Higher) -> settings.Higher }
+type HigherV = module { export let tuned: pure(s: settings.Higher) -> settings.Higher }
+type PlainC = module { export pure fill(f: settings.Plain) -> settings.Plain }
+type PlainV = module { export let filled: pure(f: settings.Plain) -> settings.Plain }
+let raw = module.load(Path(args[0]))?
+let same_c = raw.require(SameC)?
+let same_v = raw.require(SameV)?
+let local_c = raw.require(LocalC)?
+let local_v = raw.require(LocalV)?
+let alias_c = raw.require(AliasC)?
+let alias_v = raw.require(AliasV)?
+let filled_c = raw.require(FilledC)?
+let filled_v = raw.require(FilledV)?
+let filled = LocalFilled(xs: [1])
+print f"{same_c.tune(settings.Same(name: "a")).level} {same_v.tuned(settings.Same(name: "b")).level}"
+print f"{local_c.tune(Local(name: "c")).level} {local_v.tuned(Local(name: "d")).level}"
+print f"{alias_c.tune(settings.Settings(name: "e")).level} {alias_v.tuned(settings.Settings(name: "f")).level}"
+print f"{filled_c.fill(filled).level} {filled_v.filled(filled).level}"
+match raw.require(BareC) { Ok(_) => print "bare callable accepted"; Err(error) => assert error is MismatchedExport }
+match raw.require(BareV) { Ok(_) => print "bare value accepted"; Err(error) => assert error is MismatchedExport }
+match raw.require(HigherC) { Ok(_) => print "higher callable accepted"; Err(error) => assert error is MismatchedExport }
+match raw.require(HigherV) { Ok(_) => print "higher value accepted"; Err(error) => assert error is MismatchedExport }
+match raw.require(PlainC) { Ok(_) => print "plain callable accepted"; Err(error) => assert error is MismatchedExport }
+match raw.require(PlainV) { Ok(_) => print "plain value accepted"; Err(error) => assert error is MismatchedExport }
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "1 1\n1 1\n1 1\n1 1\n", output.stdout
+}

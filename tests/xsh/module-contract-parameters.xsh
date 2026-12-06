@@ -183,14 +183,14 @@ export let tuned = tune_settings
 """
 
 # A value export of a callable takes the parameter rule of a callable
-# export: a contract may name a narrower record or `Any` for either. A value
-# export still refuses a contract that names another retained schema.
+# export: a contract may name a narrower record or `Any` for either, and
+# neither takes a contract whose schema differs in content.
 test test_value_callable_export_takes_the_rule_of_a_callable_export { |ctx|
   let root = test.temp_dir(ctx, name: "contract-parameters-value-callable")?
   fp"{root}/value_pick.xsh".write(VALUE_PICK)
   let output = test.expect(ctx, """use value_pick
 type One = {a: Int, b: Int}
-type Other = {name: Str, level: Int = 1}
+type Other = {name: Str, level: Int}
 type WrongValue = module { export let tuned: pure(s: Other) -> Other }
 type Tunes = module {
   export pure tune(s: value_pick.Settings) -> value_pick.Settings

@@ -1994,6 +1994,7 @@ impl ImageCodec for crate::sema::check::SchemaSemantics {
         match self {
             S::Structural(ty) => { 0u8.put(output)?; ty.put(output) }
             S::Retained => 1u8.put(output),
+            S::Content(content) => { 2u8.put(output)?; content.ty.put(output)?; content.defaults.put(output)?; content.alias.put(output) }
         }
     }
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
@@ -2001,6 +2002,9 @@ impl ImageCodec for crate::sema::check::SchemaSemantics {
         Ok(match input.u8()? {
             0 => S::Structural(ImageCodec::take(input)?),
             1 => S::Retained,
+            2 => S::Content(std::sync::Arc::new(crate::sema::check::SchemaContent {
+                ty: ImageCodec::take(input)?, defaults: ImageCodec::take(input)?, alias: ImageCodec::take(input)?,
+            })),
             _ => return malformed("schema semantics are invalid"),
         })
     }

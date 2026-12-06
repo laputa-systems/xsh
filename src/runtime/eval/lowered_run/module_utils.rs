@@ -440,14 +440,21 @@ impl Evaluator {
         Ok(specialization_retains_schema(requirement, scheme).then_some(requirement))
     }
 
-    /// A callable held in a value keeps every requirement a callable export
-    /// keeps, and also one that names a retained schema; a requirement whose
-    /// schemas its ground types already imply is checked by type alone.
+    /// A callable export keeps every requirement a generalized export needs,
+    /// and also one where the contract or the export names a retained
+    /// schema; where neither does, the ground types imply every schema and
+    /// the entry is checked by type alone.
     pub(in crate::runtime::eval) fn value_callable_schema_requirement<'r>(
         &self, context: Option<&FullProgram>, value: ValueView<'_>, requirement: Option<&'r crate::sema::check::CheckedCallableContract>, span: Span,
     ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
-        Ok(self.module_export_schema_requirement(context, value, requirement, span)?
-            .or_else(|| requirement.filter(|requirement| requirement.requires_retained_schema())))
+        if let Some(requirement) = self.module_export_schema_requirement(context, value, requirement, span)? { return Ok(Some(requirement)); }
+        let declaration = match value {
+            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable)) => callable.identity().as_qualified()
+                .and_then(|name| self.indexed_dynamic_functions.get(&name))
+                .and_then(|dynamic| dynamic.checked_contract.as_ref()),
+            _ => None,
+        };
+        Ok(requirement.filter(|requirement| requirement.keeps_schemas_of(declaration)))
     }
 
     pub(in crate::runtime::eval) fn retained_callable_type(
@@ -714,7 +721,7 @@ impl Evaluator {
     ) -> Result<bool, RuntimeError> {
         let export;
         let (expected, requirement) = match expected {
-            CallableContractView::Export { kind, sig } => match self.module_export_schema_requirement(context, value, requirement, span)? {
+            CallableContractView::Export { kind, sig } => match self.value_callable_schema_requirement(context, value, requirement, span)? {
                 Some(requirement) => {
                     export = crate::sema::types::TypedCallable { kind, sig: sig.clone() };
                     (CallableContractView::Value(&export), Some(requirement))

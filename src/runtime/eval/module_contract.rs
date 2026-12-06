@@ -138,7 +138,7 @@ fn export_mismatch(
         }
         (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(_)) => {
             let component = crate::sema::constants::SchemaComponent::Field(name);
-            let requirement = evaluator.module_export_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?;
+            let requirement = evaluator.value_callable_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?;
             callable_entry_mismatch(evaluator, value, *kind, sig, requirement, name, contracts, span)?
         }
         (ModuleExportType::Callable { .. }, _) => {
