@@ -545,6 +545,26 @@ print $total
 """, status: 0, stdout: "10 aaaaa 8 5 aaaaa\n6\n")
 }
 
+test test_list_sums_extend_in_place_and_keep_aliases { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) [io] {
+  var xs: List[Int] = []
+  var ys: List[Int] = [7]
+  let before = ys
+  for i in range(n) {
+    xs = xs + [i]
+    ys = ys + [i * 2]
+    xs += [0]
+  }
+  print ${xs.len()} ${ys.len()} ${before.len()} ${xs[2]}
+}
+work(4)
+var top: List[Int] = []
+let alias = top
+for i in range(3) { top = top + [i] }
+print ${top.len()} ${alias.len()} ${top[2]}
+""", status: 0, stdout: "8 5 1 1\n3 0 2\n")?
+}
+
 test test_failing_value_assignment_keeps_its_span_and_traceback { |ctx|
   compare_routes(ctx, r"""proc inner(n: Int) -> Int {
   var x = 9223372036854775800

@@ -167,11 +167,11 @@ fn program_image_round_trip_rederives_immediate_loop_bodies() {
     super::super::super::tests::run_with_large_stack(|| {
         let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
         let image = encode_checked(&entry);
-        let expected = entry.evaluator.indexed_program.as_ref().unwrap().store.in_place.get().unwrap().immediate_blocks.clone();
-        assert!(expected.iter().any(|immediate| *immediate));
+        let expected = entry.evaluator.indexed_program.as_ref().unwrap().store.in_place.get().unwrap().immediate.clone();
+        assert!(expected.blocks.iter().any(|&start| start != IR_NONE));
         let (evaluator, _) = installed_from_image(&image.bytes).unwrap();
         let decoded = evaluator.indexed_program.as_ref().unwrap();
-        assert_eq!(decoded.store.in_place.get().unwrap().immediate_blocks, expected);
+        assert_eq!(decoded.store.in_place.get().unwrap().immediate, expected);
     });
 }
 

@@ -1,5 +1,7 @@
 use super::schema::{InPlaceClass, InstructionKind};
 use super::IR_NONE;
+use crate::runtime::eval::AssignOp;
+use crate::source::Span;
 use std::ops::Range;
 
 pub(super) const HEIGHT_LIMIT: u16 = 128;
@@ -10,6 +12,44 @@ pub(super) fn instruction_from_offset(start: usize, offset: u32) -> Option<usize
     (offset != IR_NONE).then(|| start + offset as usize)
 }
 
+/// The `else_body` of an `if` row without an else arm.
+pub(in crate::runtime::eval) const NO_ELSE: u32 = IR_NONE;
+
+/// An operand of an immediate statement: an in-place expression with no
+/// stream-factory or scheme-callable wrapper. `atom` selects the eager-atom
+/// evaluation the frame route gives the same instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct ImmediateOperand {
+    pub(in crate::runtime::eval) instruction: u32,
+    pub(in crate::runtime::eval) atom: bool,
+}
+
+/// One `if` arm. While the verifier walks, `body` is the arm's block; in the
+/// installed table it is the first row of that block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct ImmediateBranch {
+    pub(in crate::runtime::eval) condition: ImmediateOperand,
+    pub(in crate::runtime::eval) body: u32,
+}
+
+/// A statement of an admitted block, derived by the verifier so the driver
+/// executes it without reopening its instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) enum ImmediateRow {
+    End,
+    Let { slot: u32, value: ImmediateOperand },
+    /// `span` is absent for a boolean assignment, which reports at the call.
+    Assign { slot: u32, op: AssignOp, value: ImmediateOperand, singleton: bool, span: Option<Span> },
+    /// `slot = slot + right`: a list held in `slot` is extended in place, any
+    /// other value assigns `value`.
+    AssignSum { slot: u32, value: ImmediateOperand, right: ImmediateOperand, sum_span: Span, span: Span },
+    /// `else_body` is `NO_ELSE` without an else arm; otherwise a block while
+    /// walking and a first row once installed, like a branch body.
+    If { branches: u32, count: u32, else_body: u32 },
+    Break,
+    Continue,
+}
+
 pub(super) struct InstructionProof {
     range: Range<usize>,
     marks: Vec<bool>,
@@ -17,6 +57,8 @@ pub(super) struct InstructionProof {
     statements: Vec<u32>,
     immediate: Vec<bool>,
     open: Vec<OpenInstruction>,
+    rows: Vec<(u32, ImmediateRow)>,
+    branches: Vec<ImmediateBranch>,
 }
 
 struct OpenInstruction {
@@ -37,12 +79,40 @@ impl InstructionProof {
             statements: vec![IR_NONE; len],
             immediate: vec![false; len],
             open: Vec::new(),
+            rows: Vec::new(),
+            branches: Vec::new(),
         }
+    }
+
+    /// Records the row of a statement entered as an immediate candidate. It is
+    /// installed only if its block is admitted once the whole program verifies.
+    pub(super) fn record_row(&mut self, instruction: usize, row: ImmediateRow, branches: &[ImmediateBranch]) {
+        let row = match row {
+            ImmediateRow::If { else_body, .. } => {
+                let start = u32::try_from(self.branches.len()).expect("branch rows fit a u32 index");
+                self.branches.extend_from_slice(branches);
+                ImmediateRow::If { branches: start, count: branches.len() as u32, else_body }
+            }
+            row => row,
+        };
+        self.rows.push((instruction as u32, row));
+    }
+
+    pub(super) fn copy_rows_into(&self, rows: &mut Vec<(u32, ImmediateRow)>, branches: &mut Vec<ImmediateBranch>) -> bool {
+        if !self.complete() {
+            return false;
+        }
+        let Ok(base) = u32::try_from(branches.len()) else { return false };
+        branches.extend_from_slice(&self.branches);
+        rows.extend(self.rows.iter().map(|&(instruction, row)| match row {
+            ImmediateRow::If { branches, count, else_body } => (instruction, ImmediateRow::If { branches: base + branches, count, else_body }),
+            row => (instruction, row),
+        }));
+        true
     }
 
     pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool) {
         debug_assert!(self.range.contains(&instruction));
-        debug_assert!(!immediate || kind == InstructionKind::Stmt);
         if let Some(parent) = self.open.last() {
             let parent = u32::try_from(parent.local)
                 .expect("instruction owner range fits a u32 parent index");
@@ -70,7 +140,7 @@ impl InstructionProof {
         let (immediate, depth) = if finished.statement {
             (finished.immediate && finished.depth <= HEIGHT_LIMIT, finished.depth)
         } else {
-            (self.marks[local], height)
+            (self.marks[local] && finished.immediate, height)
         };
         self.immediate[local] = finished.statement && immediate;
 

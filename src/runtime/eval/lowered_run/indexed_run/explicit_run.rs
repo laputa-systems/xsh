@@ -4,6 +4,7 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
+use crate::runtime::eval::indexed::full::in_place::{ImmediateOperand, ImmediateRow, NO_ELSE};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -2662,37 +2663,10 @@ enum InlineOperand {
     Escaped,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ImmediateStep {
-    Completed,
-    Escaped,
-    Pending,
-}
-
-impl From<InlineOperand> for ImmediateStep {
-    fn from(operand: InlineOperand) -> Self {
-        match operand {
-            InlineOperand::Value(_) => unreachable!("an evaluated operand is stored before its step completes"),
-            InlineOperand::Escaped => Self::Escaped,
-            InlineOperand::Pending => Self::Pending,
-        }
-    }
-}
-
-enum ImmediateStatement {
-    Let { slot: usize, value: u32, bool_row: bool },
-    Assign { slot: usize, op: AssignOp, value: u32, span: Span },
-    AssignValue { slot: usize, op: AssignOp, value: u32, span: Span },
-    If { branches: smallvec::SmallVec<[(u32, u32); 2]>, else_body: Option<u32> },
-    Break,
-    Continue,
-}
-
 enum BlockRun {
     Completed,
     Continued,
     Left,
-    Pending(smallvec::SmallVec<[(u32, usize); 2]>),
 }
 
 fn call_argument_at(
@@ -5794,44 +5768,31 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
-    fn run_immediate_statement(
-        &mut self,
-        index: usize,
-        statement: ImmediateStatement,
-        span: Span,
-    ) -> Result<ImmediateStep, RuntimeError> {
-        match statement {
-            ImmediateStatement::Let { slot, value, bool_row } => {
-                let operand = if bool_row {
-                    self.try_eval_fast_expr(index, value, span, 6)?
-                } else {
-                    self.try_eval_fast_value(index, value, span)?
-                };
-                let InlineOperand::Value(evaluated) = operand else {
-                    return Ok(operand.into());
-                };
-                self.calls[index].slots[slot] = evaluated;
-                self.declare_slot(index, slot);
+    /// Evaluates an operand of an admitted statement. The verifier proved it
+    /// in place and free of the wrappers that would hand it to frames.
+    #[inline(always)]
+    fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
+        let call = &mut self.calls[index];
+        if operand.atom {
+            let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
+            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            if tag == FullTag::ExprParam {
+                return super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, operand.instruction, value, span).map(Some);
             }
-            ImmediateStatement::Assign { slot, op, value, span } => {
-                let operand = self.try_eval_fast_expr(index, value, span, 6)?;
-                let InlineOperand::Value(evaluated) = operand else {
-                    return Ok(operand.into());
-                };
-                self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?;
-            }
-            ImmediateStatement::AssignValue { slot, op, value, span } => {
-                let execution = self.calls[index].execution.thread_local();
-                return self.assign_slot_in_place(index, &execution, slot, op, value, span);
-            }
-            ImmediateStatement::If { .. } | ImmediateStatement::Break | ImmediateStatement::Continue => {
-                unreachable!("control statements run through their block")
+            return Ok(Some(value));
+        }
+        match self.evaluator.eval_indexed_expr(&call.execution, operand.instruction, &mut call.slots, span)? {
+            ControlFlow::Continue(value) => Ok(Some(value)),
+            ControlFlow::Break(value) => {
+                self.complete_expression_escape(index, value)?;
+                Ok(None)
             }
         }
-        Ok(ImmediateStep::Completed)
     }
 
-    #[inline(never)]
+    /// The frame route's in-place slot assignment; `false` hands the
+    /// statement to frames before anything is evaluated.
+    #[inline(always)]
     fn assign_slot_in_place(
         &mut self,
         index: usize,
@@ -5840,7 +5801,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         op: AssignOp,
         value_raw: u32,
         value_span: Span,
-    ) -> Result<ImmediateStep, RuntimeError> {
+    ) -> Result<bool, RuntimeError> {
         let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
         if vtag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
@@ -5848,7 +5809,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, execution, plan)
         {
             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-            return Ok(ImmediateStep::Completed);
+            return Ok(true);
         }
         if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
@@ -5856,7 +5817,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, execution, site)
         {
             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-            return Ok(ImmediateStep::Completed);
+            return Ok(true);
         }
         if op == AssignOp::Set
             && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, execution, value_raw, slot, value_span)?
@@ -5864,19 +5825,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let left = self.calls[index].slots[slot].clone();
             match self.try_eval_fast_expr(index, right, sum_span, 6)? {
                 InlineOperand::Value(addend) => {
-                    let mut prefix = None;
-                    let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
-                    let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
-                    self.check_context_assignment(index, slot, &sum, value_span)?;
-                    let assignment = match prefix {
-                        Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
-                        Some(_) => unreachable!("a list sum retains a list prefix"),
-                        None => SlotAssignment::Pending(sum),
-                    };
-                    self.store_assignment(index, slot, assignment, value_span)?;
-                    return Ok(ImmediateStep::Completed);
+                    self.assign_list_sum(index, slot, left, addend, sum_span, value_span)?;
+                    return Ok(true);
                 }
-                InlineOperand::Escaped => return Ok(ImmediateStep::Escaped),
+                InlineOperand::Escaped => return Ok(true),
                 InlineOperand::Pending => {}
             }
         }
@@ -5889,38 +5841,30 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
                 InlineOperand::Value(evaluated) => {
                     self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
-                    return Ok(ImmediateStep::Completed);
+                    return Ok(true);
                 }
-                InlineOperand::Escaped => return Ok(ImmediateStep::Escaped),
+                InlineOperand::Escaped => return Ok(true),
                 InlineOperand::Pending => {}
             }
         }
-        Ok(ImmediateStep::Pending)
+        Ok(false)
     }
 
-    fn decode_immediate_statement(&self, index: usize, instruction: u32, span: Span) -> Result<Option<ImmediateStatement>, RuntimeError> {
-        let execution = &self.calls[index].execution;
-        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
-        Ok(match StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
-            StmtView::LetInt { slot, value } => Some(ImmediateStatement::Let { slot, value: value.raw(), bool_row: false }),
-            StmtView::LetBool { slot, value } => Some(ImmediateStatement::Let { slot, value: value.raw(), bool_row: true }),
-            StmtView::AssignInt { slot, op, value, span } => Some(ImmediateStatement::Assign { slot, op, value: value.raw(), span }),
-            StmtView::AssignBool { slot, value } => Some(ImmediateStatement::Assign { slot, op: AssignOp::Set, value: value.raw(), span }),
-            StmtView::Assign { slot, op, value, check: None, span } => Some(ImmediateStatement::AssignValue { slot, op, value: value.raw(), span }),
-            StmtView::If { branches, else_body } => Some(ImmediateStatement::If {
-                branches: branches.map(|branch| branch.map(|(condition, body)| (condition.raw(), body.block_id())))
-                    .collect::<Result<_, _>>().map_err(|error| indexed_error(error, span))?,
-                else_body: else_body.map(|body| body.block_id()),
-            }),
-            StmtView::IfBool { branches, else_body } => Some(ImmediateStatement::If {
-                branches: branches.map(|branch| branch.map(|(condition, body)| (condition.raw(), body.block_id())))
-                    .collect::<Result<_, _>>().map_err(|error| indexed_error(error, span))?,
-                else_body: else_body.map(|body| body.block_id()),
-            }),
-            StmtView::Break => Some(ImmediateStatement::Break),
-            StmtView::Continue => Some(ImmediateStatement::Continue),
-            _ => None,
-        })
+    /// Stores `left + addend` into `slot`, which held the list `left` and was
+    /// frozen for the sum, extending its storage when no one else holds it.
+    fn assign_list_sum(
+        &mut self, index: usize, slot: usize, left: LoweredValue, addend: LoweredValue, sum_span: Span, value_span: Span,
+    ) -> Result<(), RuntimeError> {
+        let mut prefix = None;
+        let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
+        let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
+        self.check_context_assignment(index, slot, &sum, value_span)?;
+        let assignment = match prefix {
+            Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
+            Some(_) => unreachable!("a list sum retains a list prefix"),
+            None => SlotAssignment::Pending(sum),
+        };
+        self.store_assignment(index, slot, assignment, value_span)
     }
 
     fn run_immediate_block(&mut self, index: usize, body: u32, span: Span) -> Result<bool, RuntimeError> {
@@ -5928,79 +5872,82 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_statement_block(index, body, span)?;
             return Ok(false);
         }
-        match self.run_immediate_statements(index, body, span)? {
-            BlockRun::Completed | BlockRun::Continued => Ok(true),
-            BlockRun::Left => Ok(false),
-            BlockRun::Pending(blocks) => {
-                let call_span = self.calls[index].call_span;
-                for &(block, position) in blocks.iter().rev() {
-                    self.push_statement_block(index, block, span)?;
-                    let call = &mut self.calls[index];
-                    let Some(FrameWork::Statements { cursor, .. }) = call.work.last_mut() else {
-                        unreachable!("a pushed block is on top");
-                    };
-                    for _ in 0..position {
-                        cursor.next(&call.execution, call_span)?;
-                    }
-                }
-                Ok(false)
-            }
-        }
+        let rows = self.calls[index].execution.immediate_block_rows(body).expect("the driver runs only admitted blocks");
+        Ok(match self.run_immediate_rows(index, rows)? {
+            BlockRun::Completed | BlockRun::Continued => true,
+            BlockRun::Left => false,
+        })
     }
 
-    fn run_immediate_statements(&mut self, index: usize, body: u32, span: Span) -> Result<BlockRun, RuntimeError> {
+    fn run_immediate_rows(&mut self, index: usize, mut row: u32) -> Result<BlockRun, RuntimeError> {
         let call_span = self.calls[index].call_span;
-        let mut cursor = StatementCursor::block(&self.calls[index].execution, body, span)?;
-        let mut position = 0usize;
         loop {
             self.refresh_root_slots(index)?;
             self.check_statement_interruptions(call_span)?;
-            let Some(instruction) = cursor.next(&self.calls[index].execution, call_span)? else {
+            let statement = self.calls[index].execution.immediate_row(row);
+            row += 1;
+            if statement == ImmediateRow::End {
                 return Ok(BlockRun::Completed);
-            };
+            }
             self.evaluator.pending_traceback = None;
-            let step = match self.decode_immediate_statement(index, instruction, call_span)? {
-                Some(ImmediateStatement::If { branches, else_body }) => {
+            match statement {
+                ImmediateRow::Let { slot, value } => {
+                    let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    self.calls[index].slots[slot as usize] = evaluated;
+                    self.declare_slot(index, slot as usize);
+                }
+                ImmediateRow::Assign { slot, op, value, singleton, span } => {
+                    let span = span.unwrap_or(call_span);
+                    let Some(evaluated) = self.eval_immediate_operand(index, value, span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    self.apply_fast_slot_assignment(index, slot as usize, op, evaluated, singleton, span)?;
+                }
+                ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
+                    let slot = slot as usize;
+                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_))
+                        && !self.slot_take_blocked(index, slot, span)
+                    {
+                        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
+                        let left = self.calls[index].slots[slot].clone();
+                        let Some(addend) = self.eval_immediate_operand(index, right, sum_span)? else {
+                            return Ok(BlockRun::Left);
+                        };
+                        self.assign_list_sum(index, slot, left, addend, sum_span, span)?;
+                    } else {
+                        let Some(evaluated) = self.eval_immediate_operand(index, value, span)? else {
+                            return Ok(BlockRun::Left);
+                        };
+                        self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
+                    }
+                }
+                ImmediateRow::If { branches, count, else_body } => {
                     let mut selected = else_body;
-                    let mut step = ImmediateStep::Completed;
-                    for (condition, block) in branches {
-                        match self.try_eval_fast_expr(index, condition, call_span, 6)? {
-                            InlineOperand::Value(value) => {
-                                if lowered_condition_bool(value, call_span)? {
-                                    selected = Some(block);
-                                    break;
-                                }
-                            }
-                            operand => {
-                                step = operand.into();
-                                break;
-                            }
+                    for branch in branches..branches + count {
+                        let branch = self.calls[index].execution.immediate_branch(branch);
+                        let Some(condition) = self.eval_immediate_operand(index, branch.condition, call_span)? else {
+                            return Ok(BlockRun::Left);
+                        };
+                        if lowered_condition_bool(condition, call_span)? {
+                            selected = branch.body;
+                            break;
                         }
                     }
-                    if step == ImmediateStep::Completed && let Some(block) = selected {
-                        match self.run_immediate_statements(index, block, span)? {
+                    if selected != NO_ELSE {
+                        match self.run_immediate_rows(index, selected)? {
                             BlockRun::Completed => {}
-                            BlockRun::Pending(mut blocks) => {
-                                blocks.push((body, position + 1));
-                                return Ok(BlockRun::Pending(blocks));
-                            }
                             run => return Ok(run),
                         }
                     }
-                    step
                 }
-                Some(ImmediateStatement::Break) => {
+                ImmediateRow::Break => {
                     self.break_loop(index, None, false)?;
                     return Ok(BlockRun::Left);
                 }
-                Some(ImmediateStatement::Continue) => return Ok(BlockRun::Continued),
-                Some(statement) => self.run_immediate_statement(index, statement, call_span)?,
-                None => ImmediateStep::Pending,
-            };
-            match step {
-                ImmediateStep::Completed => position += 1,
-                ImmediateStep::Escaped => return Ok(BlockRun::Left),
-                ImmediateStep::Pending => return Ok(BlockRun::Pending(smallvec::smallvec![(body, position)])),
+                ImmediateRow::Continue => return Ok(BlockRun::Continued),
+                ImmediateRow::End => unreachable!("a block's end row returns above"),
             }
         }
     }
@@ -6214,7 +6161,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if !transfers_resource
                     && check.is_none()
                     && self.scalar_fast_path_ready()
-                    && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)? != ImmediateStep::Pending
+                    && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)?
                 {
                     return Ok(());
                 }
