@@ -451,15 +451,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-277 · P3 · A list that changes between calls is re-validated in full, and lists of records are still walked on every reassignment
-
-- **Area:** Runtime, values, bindings
-- **Where:** `CheckedRecordArguments::accepts` in `src/runtime/eval/lowered_run.rs`; `shared_list_is_inert`, `collect_lowered_resources` in `src/runtime/eval.rs`; `needs_binding_normalization` in `src/runtime/eval/lowered_ops.rs`; `Type::may_hold_resource`
-- **Problem:** The shared list lane (`dc5bfb68d`, `b69dccb57`) remembers an accepted list argument and an inert published list by identity, so an unchanged list costs nothing per item. Two costs remain. A list that changes between calls has a new identity each time, so `total += count(xs); xs += [i]` checks every element on every call: 8,000 iterations cost 5.82 G instructions before and after, quadratic. And only lists of plain values are remembered as inert: a list of records or of nested lists is still walked on each reassignment of the binding that holds it, because the checker treats every record type as possibly holding a resource.
-- **Recommendation:** Record the proven argument type of a direct call as a verifier fact, so a call whose argument type the checker already proved skips the dynamic check without trusting the image beyond verification. For publication, derive from the static type whether a value can hold a resource or a detachable view (`may_hold_resource` on a record of plain fields is false), and skip both walks for such a binding; price both on the list rows in `.work/evidence/lane71/micro` and on both Laputa oracles.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-278 · P3 · Two crafted-image differences in the immediate statement driver are unproven and unfixed
 
 - **Area:** Runtime, IR verifier, evaluator routes
@@ -518,7 +509,7 @@ match total() {
 
 - **Area:** Tests, process
 - **Where:** `tests/xsh/run.xsh`; `process.spawn` error mapping in `src/runtime/process.rs`
-- **Problem:** Unproven cause. In one full native sweep on a loaded host (2026-12-06, default route) the spawn of a script written a moment earlier with a missing interpreter did not fail with `NotFound` (`assertion failed: failure is NotFound`); eight reruns passed, on the same binary and on master. A just-written executable can report `ETXTBSY` when another test thread forks while the file is still open for writing, which would map to a different error kind.
+- **Problem:** Unproven cause. In two full native sweeps on a loaded host (2026-12-06, default route, different binaries) the spawn of a script written a moment earlier with a missing interpreter did not fail with `NotFound` (`assertion failed: failure is NotFound`); eight reruns after the first and five after the second passed, on the same binaries and on master. A just-written executable can report `ETXTBSY` when another test thread forks while the file is still open for writing, which would map to a different error kind.
 - **Recommendation:** Print the failure's kind and message in the assertion so the next occurrence names the errno. If it is `ETXTBSY`, retry the exec for that errno in the spawn path as other runtimes do, or close the race in the test by writing the script before any sibling test can fork.
 - **Fix with:** root-cause
 - **Effort:** S
