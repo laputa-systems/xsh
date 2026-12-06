@@ -1189,3 +1189,34 @@ fn prepared_cache_derives_main_dispatch_from_the_verified_driver() {
         bytes
     });
 }
+
+#[test]
+fn prepared_cache_initializes_a_module_once_under_every_spelling() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let count = root.join("COUNT");
+    fixture.script("counted.xsh", &format!(
+        "##! Counted.\n\nproc bump() [fs, error] -> Result[Int] {{\n  let file = p{count:?}\n  let count = if file.exists() {{ file.read_text()? as Int }} else {{ 0 }}\n  file.write(f\"{{count + 1}}\")?\n  Ok(count + 1)\n}}\n\n## Times initialized.\nexport let value: Int = bump()?\n",
+    ));
+    std::os::unix::fs::symlink(root.join("counted.xsh"), root.join("alias.xsh")).expect("link the module");
+    std::fs::create_dir(root.join("nested")).expect("create a nested directory");
+    let loader = fixture.script("spellings.xsh", &format!(
+        "type Counted = module {{ export let value: Int }}\nfor file in [p\"{0}/counted.xsh\", p\"{0}/./counted.xsh\", p\"{0}/alias.xsh\", p\"{0}/nested/../counted.xsh\", p\"{0}/counted.xsh\"] {{\n  print module.load(file)?.require(Counted)?.value\n}}\n",
+        root.display(),
+    ));
+    let cache = fixture.cache("spellings");
+    let mut stored = BTreeMap::new();
+    for (label, setting) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
+        let _ = std::fs::remove_file(&count);
+        let run = xsh(&loader, &[], setting.map(PathBuf::as_path));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n1\n1\n1\n", "{label}: the module initialized more than once: {run:?}");
+        assert!(run.status.success(), "{label}: {run:?}");
+        match label {
+            "cold" => stored = module_images(&cache),
+            "warm" => assert_eq!(module_images(&cache), stored, "the warm run rebuilt the module image"),
+            _ => {}
+        }
+    }
+    assert_eq!(stored.len(), 1, "the cold run should store one module image");
+}
+

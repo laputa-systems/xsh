@@ -1425,8 +1425,7 @@ fn module_load_failure(
 struct ModuleSearchContext {
     roots: Arc<[PathBuf]>,
     byte_script_arguments: bool,
-    path: PathBuf,
-    importer: PathBuf,
+    importer_directory: Option<PathBuf>,
     working_directory: Option<PathBuf>,
     module_path: Option<OsString>,
 }
@@ -1434,7 +1433,7 @@ struct ModuleSearchContext {
 impl ModuleSearchContext {
     fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
         Self {
-            roots, byte_script_arguments, path: operand.path.to_owned(), importer: operand.importer.clone(),
+            roots, byte_script_arguments, importer_directory: operand.importer.parent().and_then(|directory| directory.canonicalize().ok()),
             working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
         }
     }
@@ -1494,7 +1493,7 @@ fn lookup_prepared_dynamic_module(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(key)
         .cloned()?;
-    let unchanged = search.working_directory.is_some() && &prepared.search == search
+    let unchanged = search.working_directory.is_some() && search.importer_directory.is_some() && &prepared.search == search
         && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .import_resolutions
