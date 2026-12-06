@@ -1,11 +1,28 @@
 # Loop bodies the verifier admits for immediate execution, and their
 # neighbours that stay on frames. Each program runs on the default route and,
 # under XSH_INTERNAL_TEST_FORCE_FRAMES=1, on frames; both must agree.
+# Tests named `frames_only` run under an open deadline or a signal hook, which
+# keep every iteration on frames until the driver services live contexts.
 
 pure timed_out(result: Result[Int]) -> Bool {
   match result {
     Ok(_) => false
     Err(failure) => failure is Timeout and "did not finish within 50ms" in failure.message
+  }
+}
+
+proc compare_routes(ctx: TestContext, source: Str, status: Int, stdout: Str, stderr: List[Str] = []) [fs, process, error] {
+  let xsh = ctx.xsh_bin
+  let script = test.temp_file(ctx, name: "routes.xsh", contents: bytes.from_text(source))?
+  let frames = run.capture --bytes XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+  let direct = run.capture --bytes XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+  assert frames.status.shell_code()? == status, frames.stderr as Str
+  assert direct.status.shell_code()? == status, direct.stderr as Str
+  assert direct.stdout == frames.stdout, direct.stdout as Str
+  assert direct.stderr == frames.stderr, direct.stderr as Str
+  assert frames.stdout as Str == stdout, frames.stdout as Str
+  for expected in stderr {
+    assert expected in frames.stderr as Str, frames.stderr as Str
   }
 }
 
@@ -173,7 +190,7 @@ print ${sum(100)}
   )?
 }
 
-test test_empty_iterations_stop_at_a_deadline {
+test test_frames_only_empty_iterations_stop_at_a_deadline {
   let result = within 50ms {
     for i in range(4000000000) { }
     0
@@ -181,7 +198,7 @@ test test_empty_iterations_stop_at_a_deadline {
   assert timed_out(result)
 }
 
-test test_scalar_iterations_stop_at_a_deadline {
+test test_frames_only_scalar_iterations_stop_at_a_deadline {
   let result = within 50ms {
     var x = 0
     for i in range(4000000000) {
@@ -193,7 +210,7 @@ test test_scalar_iterations_stop_at_a_deadline {
   assert timed_out(result)
 }
 
-test test_deadline_inside_one_long_iteration {
+test test_frames_only_deadline_inside_one_long_iteration {
   let result = within 50ms {
     var x = 0
     for round in range(2) {
@@ -235,7 +252,7 @@ work()
   assert output.stdout == "", output.stdout
 }
 
-test test_signal_hook_runs_inside_one_long_iteration { |ctx|
+test test_frames_only_signal_hook_runs_inside_one_long_iteration { |ctx|
   let output = test.expect(
     ctx,
     r"""on USR1 [io] {
@@ -256,7 +273,7 @@ work()
   assert output.stdout == "hook\n", output.stdout
 }
 
-test test_signal_hook_interrupts_empty_iterations { |ctx|
+test test_frames_only_signal_hook_interrupts_empty_iterations { |ctx|
   let output = test.expect(
     ctx,
     r"""on USR1 [io] {
@@ -304,7 +321,7 @@ work(12)
   )?
 }
 
-test test_while_iterations_stop_at_a_deadline {
+test test_frames_only_while_iterations_stop_at_a_deadline {
   let result = within 50ms {
     var x = 0
     while x >= 0 {
@@ -332,4 +349,173 @@ work()
     status: 3,
   )?
   assert output.stdout == "", output.stdout
+}
+
+test test_while_continue_and_nested_loops_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) [io] {
+  var i = 0
+  var odd = 0
+  while i < n {
+    i += 1
+    if i % 2 == 0 { continue }
+    odd += 1
+  }
+  var k = 0
+  for j in range(4) {
+    var m = 0
+    while m < j { m += 1; k += 1 }
+  }
+  var outer = 0
+  while outer < 3 {
+    outer += 1
+    for j in range(outer) { k += j }
+  }
+  print $i $odd $k
+}
+work(9)
+var t = 0
+while t < 6 { t += 2 }
+print $t
+""", status: 0, stdout: "9 5 10\n6\n")?
+}
+
+test test_failing_while_condition_keeps_its_span_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) -> Int {
+  var i = 0
+  var d = 3
+  while 12 / (d - i) > 0 {
+    i += 1
+  }
+  i
+}
+print ${work(5)}
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:9-4:21"])?
+}
+
+test test_failing_if_condition_keeps_its_span_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) -> Int {
+  var x = 0
+  for i in range(n) {
+    if 12 / (3 - i) > 1 { x += 1 }
+  }
+  x
+}
+print ${work(5)}
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:8-4:20"])?
+}
+
+test test_failure_in_a_called_loop_body_keeps_the_traceback { |ctx|
+  compare_routes(ctx, r"""proc inner(n: Int) -> Int {
+  var x = 0
+  for i in range(n) {
+    let t = 10 / (3 - i)
+    x += t
+  }
+  x
+}
+proc middle(n: Int) -> Int {
+  var k = 0
+  while k < 2 { k += inner(n) }
+  k
+}
+print ${middle(5)}
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:13-4:25"])?
+}
+
+test test_escaping_conditions_run_errdefer_and_defer { |ctx|
+  compare_routes(ctx, r"""error StepError = Failed(message: Str)
+proc work(r: Result[Int, StepError]) [io, error] -> Result[Int, StepError] {
+  errdefer { print "rolled back" }
+  defer { print "cleanup" }
+  var x = 0
+  for i in range(5) {
+    if r? > i { x += 1 }
+  }
+  var k = 0
+  while r? > k { k += 1 }
+  Ok(x + k)
+}
+print ${work(Ok(3))?}
+match work(Err(StepError.Failed(message: "nope"))) {
+  Ok(v) => print $v
+  Err(failure) => print "failed" $failure.message
+}
+""", status: 0, stdout: "cleanup\n6\ncleanup\nrolled back\nfailed nope\n")?
+}
+
+test test_call_method_and_frame_conditions_drive_while { |ctx|
+  compare_routes(ctx, r"""pure id(n: Int) -> Int { n }
+proc step(n: Int) -> Int { n + 1 }
+proc work(n: Int) [io] {
+  var i = 0
+  while id(i) < n { i += 1 }
+  var j = 0
+  while step(j) < n { j += 1 }
+  let xs = [1, 2, 3, 4]
+  var k = 0
+  while xs.len() > k { k += 1 }
+  var s = 0
+  while f"{s}" != "5" { s += 1 }
+  print $i $j $k $s
+}
+work(6)
+""", status: 0, stdout: "6 5 4 5\n")?
+}
+
+test test_break_and_failure_in_a_stream_loop_run_producer_cleanup { |ctx|
+  compare_routes(ctx, r"""stream items(limit: Int) [io] -> Stream[Int] {
+  defer { print "producer cleanup" }
+  for i in range(limit) { yield i }
+}
+proc work() [io] {
+  var x = 0
+  for i in items(10) {
+    if i == 4 { break }
+    x += i
+  }
+  print $x
+  var y = 9223372036854775800
+  for i in items(10) {
+    y += i
+  }
+  print $y
+}
+work()
+""", status: 3, stdout: "producer cleanup\n6\nproducer cleanup\n", stderr: ["integer-overflow", ":14:5"])?
+}
+
+type ProfiledSite = {kind: Str, name: Str, calls: Int}
+type ProfiledSites = {sites: List[ProfiledSite]}
+
+test test_profile_sites_and_counts_match_forced_frames { |ctx|
+  let root = test.temp_dir(ctx, name: "profile")?
+  let script = fp"{root}/profiled.xsh"
+  script.write(r"""pure id(n: Int) -> Int { n }
+proc work(n: Int) [io] -> Int {
+  var x = 0
+  let s = " abcz "
+  let xs = [1, 2, 3]
+  for i in range(n) {
+    if s.trim().count_chars() > 2 { x += 1 }
+    if xs.len() > i { x += 1 }
+    x = x + i
+  }
+  var k = 0
+  while id(k) < n { k += 1 }
+  while s.trim() != "" and k < 30 { k += 1 }
+  x + k
+}
+print ${work(20)}
+""")
+  let frames_report = fp"{root}/frames.json"
+  let direct_report = fp"{root}/direct.json"
+  let frames = run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off "xsht" profile --json $frames_report $script
+  let direct = run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES "xsht" profile --json $direct_report $script
+  assert frames.status.exited_with(0), frames.stderr
+  assert direct.status.exited_with(0), direct.stderr
+  let frame_sites = json.read(frames_report)?.require(ProfiledSites)?.sites |> map { |site| f"{site.kind} {site.name} {site.calls}" } |> collect()
+  let direct_sites = json.read(direct_report)?.require(ProfiledSites)?.sites |> map { |site| f"{site.kind} {site.name} {site.calls}" } |> collect()
+  assert direct_sites == frame_sites
+  assert "method count_chars 20" in frame_sites, frame_sites.join(", ")
+  assert "pure id 21" in frame_sites, frame_sites.join(", ")
 }

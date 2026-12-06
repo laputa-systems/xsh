@@ -38973,7 +38973,7 @@ for _ in range(2) {
 
     fn duplicate_fixture_leaf_expression(program: &mut FullProgram, instruction: usize) -> usize {
         let tag = program.store.tags[instruction];
-        assert!(matches!(tag, FullTag::ExprParam | FullTag::ExprInt | FullTag::ExprUInt));
+        assert!(matches!(tag, FullTag::ExprParam | FullTag::ExprInt | FullTag::ExprUInt | FullTag::BoolSlot));
         let payload = program
             .store
             .payload(program.store.data[instruction].range())
@@ -39487,6 +39487,148 @@ proc mixed(n: Int) [io] -> Int {
         assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
         program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = false;
         FullVerifier::verify(&program).unwrap();
+    }
+
+    fn payload_words(program: &FullProgram, instruction: usize) -> Vec<u32> {
+        program.store.payload(program.store.data[instruction].range()).unwrap().to_vec()
+    }
+
+    fn block_words(program: &FullProgram, raw: u32) -> (usize, Vec<u32>) {
+        let block = IrBlockId::from_raw(raw).unwrap().index();
+        (block, program.store.payload(program.store.blocks[block].instructions).unwrap().to_vec())
+    }
+
+    fn run_both_routes(program: &Arc<FullProgram>, function: &str, kind: CallableKind, args: &[Value]) -> [String; 2] {
+        [false, true].map(|force_frames| {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+            evaluator.force_frames = force_frames;
+            evaluator.indexed_program = Some(Arc::clone(program));
+            let result = evaluator.call_indexed_direct(
+                LoweredFunctionKey::Name(program_name(program, function)), kind, args, Span::at(program.store.source_id, 0),
+            ).unwrap();
+            format!("{:?}", result.map_err(|error| (error.kind.clone(), error.message.clone())))
+        })
+    }
+
+    #[test]
+    fn admitted_loop_bodies_open_no_statement_scope_per_iteration() {
+        run_with_large_stack(|| {
+            let program = Arc::new(fixture("immediate-route.xsh", "proc sum(n: Int) -> Int {\n  var x = 0\n  for i in range(n) { x += i }\n  x\n}\n\
+proc branch(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    if i % 2 == 0 { x += 1 }\n  }\n  x\n}\n\
+proc count(n: Int) -> Int {\n  var i = 0\n  while i < n { i += 1 }\n  i\n}\n\
+assert sum(64) == 2016\nassert branch(64) == 32\nassert count(64) == 64\n"));
+            FullVerifier::verify(&program).unwrap();
+            let mut opened = [0u64; 2];
+            let mut ready = [false; 2];
+            for (route, force_frames) in [false, true].into_iter().enumerate() {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                ready[route] = evaluator.scalar_fast_path_ready();
+                let before = evaluator.next_runtime_scope_id;
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
+                }
+                opened[route] = evaluator.next_runtime_scope_id - before;
+            }
+            assert!(opened[1] >= opened[0] + 128, "frames opened {} scopes, the immediate route {}; ready {ready:?}", opened[1], opened[0]);
+        });
+    }
+
+    #[test]
+    fn immediate_conditions_cannot_carry_forged_scheme_callable_contracts() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-scheme-operand.xsh", r#"pure items(maybe) { maybe?.items ?? [] }
+pure relay(maybe) { let lookup = items; lookup(maybe) }
+proc probe(s: Str, n: Int) -> Int {
+  var x = 0
+  let flags = [true, false, true]
+  for i in range(n) {
+    if s.trim().count_chars() > 2 { x += 1 } else if s.trim().count_chars() > 4 { x += 2 }
+  }
+  for i in range(n) {
+    if s.trim() == "z" { x += 4 }
+  }
+  for i in range(n) {
+    if flags[i] { x += 8 }
+  }
+  x
+}
+"#);
+            FullVerifier::verify(&program).unwrap();
+            assert!(program.has_scheme_callable_values());
+            let marks = program.store.in_place.get().unwrap();
+            let (_, condition) = function_instruction_indices(&program, "probe", FullTag::StmtIf).into_iter().find_map(|statement| {
+                let loop_body = statement_blocks_of(&program, statement);
+                let (_, branches) = block_words(&program, payload_words(&program, statement)[0]);
+                assert_eq!(branches.len(), 1 + 2 * branches[0] as usize);
+                let condition = branches[branches.len() - 2] as usize;
+                (loop_body.len() == 1 && marks.immediate_blocks[loop_body[0]] && marks.in_place[condition]
+                    && program.store.tags[condition].kind() == schema::InstructionKind::Expr).then_some((loop_body, condition))
+            }).expect("an immediate loop body holds an if over an in-place expression condition");
+            assert!(program.store.in_place.get().unwrap().in_place[condition]);
+            let scheme_fact = *program.store.checked_expr_types.iter().find(|fact| fact.is_contract()
+                && program.store.semantic.type_tag(fact.type_id).unwrap() == crate::runtime::eval::indexed::semantic::TypeTag::SchemeCallable)
+                .unwrap();
+            for function_ref in [scheme_fact.function_ref(), None] {
+                let mut forged = program.clone();
+                let position = forged.store.checked_expr_types.partition_point(|fact| (fact.instruction as usize) < condition);
+                assert!(forged.store.checked_expr_types.get(position).is_none_or(|fact| fact.instruction as usize != condition));
+                forged.store.checked_expr_types.insert(position, FullCheckedExprType {
+                    instruction: condition as u32,
+                    type_id: scheme_fact.type_id,
+                    purpose: FullCheckedExprPurpose::CheckedContract { function_ref },
+                });
+                forged.store.in_place.take();
+                assert!(FullVerifier::verify(&forged).is_err(), "a scheme-callable contract on an immediate condition must not verify");
+            }
+        });
+    }
+
+    #[test]
+    fn immediate_let_slots_cannot_be_forged_into_producer_slots() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-context-slot.xsh",
+                "proc leak() [env, error] -> Result[Int] {\n  var n = 0\n  env ({XSH_LANE67: \"1\"}) {\n    var h = range(3)\n    for i in range(1) { let t = i + 1 }\n    h = range(2)\n    for v in h { n += v }\n  }\n  n\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let assignments = function_instruction_indices(&program, "leak", FullTag::StmtAssign);
+            let (assignment, stream_slot) = function_instruction_indices(&program, "leak", FullTag::StmtLet).into_iter()
+                .find_map(|statement| {
+                    let slot = payload_words(&program, statement)[0];
+                    assignments.iter().find(|&&assignment| payload_words(&program, assignment)[0] == slot).map(|&assignment| (assignment, slot))
+                })
+                .expect("the stream binding is declared and then reassigned");
+            let marks = program.store.in_place.get().unwrap();
+            let lets = function_instruction_indices(&program, "leak", FullTag::StmtLetInt).into_iter()
+                .filter(|&statement| statement_blocks_of(&program, statement).iter().any(|&block| marks.immediate_blocks[block])
+                    && program.store.tags[payload_words(&program, statement)[1] as usize] == FullTag::IntBinary)
+                .collect::<Vec<_>>();
+            let lets = lets.into_iter().filter(|&statement| statement < assignment).collect::<Vec<_>>();
+            assert!(!lets.is_empty());
+            let mut reused = program.clone();
+            let slot_word = reused.store.data[lets[0]].range().start as usize;
+            assert_ne!(reused.store.extra[slot_word], stream_slot);
+            reused.store.extra[slot_word] = stream_slot;
+            reused.store.in_place.take();
+            assert!(FullVerifier::verify(&reused).is_err(), "an immediate let must not overwrite a live producer slot");
+            let let_slot = payload_words(&program, lets[0])[0];
+            let mut retargeted = program.clone();
+            let range = program.store.function_instruction_range(
+                program.store.functions.iter().position(|row| program.store.string(row.name).is_ok_and(|name| name == "leak")).unwrap(),
+            ).unwrap();
+            let mut uses = 0;
+            for instruction in range.filter(|&instruction| instruction >= assignment) {
+                if matches!(program.store.tags[instruction], FullTag::StmtAssign | FullTag::ExprParam)
+                    && payload_words(&program, instruction)[0] == stream_slot
+                {
+                    retargeted.store.extra[program.store.data[instruction].range().start as usize] = let_slot;
+                    uses += 1;
+                }
+            }
+            assert!(uses >= 2);
+            retargeted.store.in_place.take();
+            assert!(FullVerifier::verify(&retargeted).is_err(), "a producer must not adopt a slot an immediate let declared");
+        });
     }
 
     #[test]
