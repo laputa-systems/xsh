@@ -1142,7 +1142,7 @@ impl FullStore {
         let id = IrLocationId::from_raw(capture.use_location)?.index();
         let location = self.locations.get(id)?;
         let source = *self.location_sources.get(id)?;
-        Some(Span::new(source, location.start as usize, location.start as usize + location.len as usize))
+        Some(Span::from_start_len(source, location.start, location.len))
     }
 
     fn try_operand(&self, instruction: usize) -> Result<Option<usize>, IrVerifyError> {
@@ -1228,11 +1228,7 @@ impl FullStore {
             .get(id.index())
             .copied()
             .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
-        Ok(Span::new(
-            source_id,
-            location.start as usize,
-            location.start as usize + location.len as usize,
-        ))
+        Ok(Span::from_start_len(source_id, location.start, location.len))
     }
 
     /// # Safety
@@ -1263,11 +1259,7 @@ impl FullStore {
         let location = unsafe { *self.locations.get_unchecked(index) };
         // SAFETY: verification proved every payload location id in bounds of the location source column.
         let source_id = unsafe { *self.location_sources.get_unchecked(index) };
-        Span::new(
-            source_id,
-            location.start as usize,
-            location.start as usize + location.len as usize,
-        )
+        Span::from_start_len(source_id, location.start, location.len)
     }
 
     fn bytes(&self, raw: u32) -> Result<&[u8], IrVerifyError> {

@@ -35,6 +35,11 @@ impl Span {
         }
     }
 
+    #[inline]
+    pub const fn from_start_len(source_id: SourceId, start: u32, len: u32) -> Self {
+        Self { source_id, start, len }
+    }
+
     pub const fn at(source_id: SourceId, start: usize) -> Self {
         assert!(start <= u32::MAX as usize);
         Self {
