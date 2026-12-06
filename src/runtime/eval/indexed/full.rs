@@ -1770,7 +1770,8 @@ pub(in crate::runtime::eval) struct ScriptDispatch {
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
     // Boxed because rustc places a niche-bearing inline field at offset 0,
-    // which moves `store` and lengthens the hot decode paths that index it.
+    // which moves `store` and lengthens the hot decode paths that index it;
+    // the assertion after this struct keeps `store` first.
     script_driver: Box<ScriptDriver>,
     store: FullStore,
     statement_match_indexes: statement_matches::StatementMatchIndexes,
@@ -1799,6 +1800,8 @@ pub(in crate::runtime::eval) struct FullProgram {
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
 }
+
+const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PreparedTypeConstructor { Optional, Result, Other }
@@ -3051,6 +3054,7 @@ impl FullProgram {
     #[cfg(test)]
     pub(in crate::runtime::eval) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
+            + size_of::<ScriptDriver>()
             + self
                 .store
                 .retained_bytes()
