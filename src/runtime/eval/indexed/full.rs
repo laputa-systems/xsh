@@ -3134,6 +3134,9 @@ impl FullProgram {
 
     pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {
         let view = self.function_view(key, kind).ok()??;
+        if self.function_requires_invocation(view.index).ok()? {
+            return None;
+        }
         let signature = self.symbols.with_current(|| {
             verify_schemes::invocation_callable_signature(&self.store, view.index, &verify_schemes::CallSubstitution::default())
         }).ok()?;

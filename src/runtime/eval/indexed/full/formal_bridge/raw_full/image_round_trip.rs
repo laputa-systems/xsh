@@ -797,3 +797,52 @@ fn an_image_or_cli_index_whose_command_repeats_a_parameter_is_refused() {
         assert!(crate::runtime::eval::PreparedCliIndex::decode(&index).is_none(), "a CLI index with a repeated parameter decodes");
     });
 }
+
+#[test]
+fn a_guarded_contract_without_binders_has_no_ground_signature() {
+    use crate::runtime::eval::indexed::full::schema::FullSchemeTypeTag;
+    super::super::super::tests::run_with_large_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, "let wide: Any = 1\npure render(value) -> Str { if value == null { \"\" } else { f\"{value}\" } }\n").unwrap();
+        let entry = prepare_checked(&path.to_string_lossy(), &[]);
+        let mut program = FullProgram::clone(entry.evaluator.indexed_program.as_ref().unwrap());
+        let _symbols = program.symbols.enter();
+        let render = (0..program.store.functions.len())
+            .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == "render").expect("render is lowered");
+        let FullCallableContract::Scheme(scheme) = program.store.functions[render].contract else { panic!("render is generic") };
+        assert_ne!(program.store.schemes[scheme.index()].guards.len, 0, "render guards its parameter");
+        let key = LoweredFunctionKey::Name(Name::intern("render"));
+        assert!(program.verified_callable_type(key, CallableKind::Pure).is_none());
+        let any = (0..program.store.semantic.type_count()).map(|index| TypeId::new(index).unwrap())
+            .find(|&id| program.store.semantic.to_type(id).is_ok_and(|ty| ty == Type::Any)).expect("the program interns Any");
+        let root = program.store.schemes[scheme.index()].type_parameters;
+        let (start, removed) = (root.start as usize, root.len as usize);
+        assert_ne!(removed, 0, "render quantifies a type");
+        program.store.scheme_type_parameters.drain(start..start + removed);
+        for parameter in &mut program.store.scheme_type_parameters {
+            parameter.binder -= root.len;
+        }
+        program.store.schemes[scheme.index()].type_parameters = IrRange::new(root.start, 0);
+        let shift = |range: &mut IrRange| if range.start as usize > start { range.start -= root.len };
+        for other in &mut program.store.schemes {
+            shift(&mut other.type_parameters);
+        }
+        for guard in &mut program.store.scheme_guards {
+            shift(&mut guard.type_parameters);
+            guard.binding_starts[0] -= root.len;
+        }
+        for node in &mut program.store.scheme_types {
+            if node.tag == FullSchemeTypeTag::Parameter {
+                if (node.first as usize) < removed {
+                    node.tag = FullSchemeTypeTag::Ground;
+                    node.first = any.raw();
+                } else {
+                    node.first -= root.len;
+                }
+            }
+        }
+        FullVerifier::verify(&program).expect("a guarded contract without binders verifies");
+        assert!(program.verified_callable_type(key, CallableKind::Pure).is_none(), "a guarded contract reports a ground signature");
+    });
+}
