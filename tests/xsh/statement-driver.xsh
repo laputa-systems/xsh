@@ -1,8 +1,10 @@
 # Loop bodies the verifier admits for immediate execution, and their
 # neighbours that stay on frames. Each program runs on the default route and,
 # under XSH_INTERNAL_TEST_FORCE_FRAMES=1, on frames; both must agree.
-# Tests named `frames_only` run under an open deadline or a signal hook, which
-# keep every iteration on frames until the driver services live contexts.
+# Tests named `frames_only` run under an open deadline, which keeps every
+# iteration on frames until the driver services live contexts. An armed but
+# idle signal hook does not; its signal is served at the driver's statement
+# checkpoints.
 
 pure timed_out(result: Result[Int]) -> Bool {
   match result {
@@ -252,7 +254,7 @@ work()
   assert output.stdout == "", output.stdout
 }
 
-test test_frames_only_signal_hook_runs_inside_one_long_iteration { |ctx|
+test test_signal_hook_runs_inside_one_long_iteration { |ctx|
   let output = test.expect(
     ctx,
     r"""on USR1 [io] {
@@ -273,7 +275,7 @@ work()
   assert output.stdout == "hook\n", output.stdout
 }
 
-test test_frames_only_signal_hook_interrupts_empty_iterations { |ctx|
+test test_signal_hook_interrupts_empty_iterations { |ctx|
   let output = test.expect(
     ctx,
     r"""on USR1 [io] {

@@ -4882,7 +4882,6 @@ impl Evaluator {
             && !self.trace_enabled
             && self.within_deadlines.is_empty()
             && self.process_handles.is_empty()
-            && self.signal_hooks.is_empty()
             && self.live_process_streams == 0
             && self.net_jobs.is_empty()
             && self.network_wait_depth == 0
