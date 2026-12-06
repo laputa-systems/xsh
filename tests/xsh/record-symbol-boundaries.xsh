@@ -68,7 +68,7 @@ proc run_reader(ctx: TestContext, root: Path, script: Path, args: List[Str], cac
   let argv = ["/usr/bin/env", @marker, ctx.xsh_bin.display(), script.display(), @args]
   let status = process.run(process.command_argv(
     p"/usr/bin/env", argv, root,
-    env: {XSH_MODULE_PATH: root.display(), XSH_PREPARED_CACHE: cache}, stdout:, stderr:, timeout: 120s,
+    env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: cache}, stdout:, stderr:, timeout: 120s,
   ))?
   let code = if status.exited_with(0) { 0 } else { 1 }
   {status: code, stdout: stdout.read_text()?, stderr: stderr.read_text()?}
