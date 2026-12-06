@@ -423,3 +423,51 @@ fn type_tested_error_variant_reaches_only_the_error_types_it_satisfies() {
         }
     }
 }
+
+const DYNAMIC_SUCCESS_PAYLOAD: &str = "proc rows(fail: Bool) [error] -> Result[List[Any]] {\n  if fail { error.fail(\"failed\")? }\n  Ok([7])\n}\n\
+assert rows(false) is Ok(_)\n";
+
+const STORED_SUCCESS_PAYLOAD: &str = "pure wrap(xs: List[Int]) -> Result[List[Int]] { Ok(xs) }\n\
+assert wrap([7]) is Ok(_)\n";
+
+const DYNAMIC_SUCCESS_BRANCHES: &str = "proc rows(fail: Bool) -> Result[List[Any]] {\n  match fail { true => Ok([7]), false => Ok([8, 9]) }\n}\n\
+assert rows(false) is Ok(_)\n";
+
+#[test]
+fn uncontracted_success_constructor_is_proved_by_its_payload() {
+    for (name, source) in [
+        ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
+        ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
+    ] {
+        let program = checked_program(name, source);
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let owner = function_index(&program, "rows");
+        let forged = reissued(&program, owner, |callable| {
+            *callable.return_ty = Type::Result(Box::new(Type::List(Box::new(Type::Str))), Box::new(Type::Error));
+        });
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "ground producer value disagrees with its checked contract",
+            "{name}",
+        );
+    }
+}
+
+#[test]
+fn uncontracted_success_constructor_keeps_its_stored_payload_type() {
+    let program = checked_program("stored-success-payload.xsh", STORED_SUCCESS_PAYLOAD);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let owner = function_index(&program, "wrap");
+    let constructor = instruction_with_tag(&program, owner, FullTag::ExprOk, 0);
+    let mut forged = reissued(&program, owner, |callable| {
+        *callable.return_ty = Type::Result(Box::new(Type::List(Box::new(Type::Any))), Box::new(Type::Error));
+    });
+    assert!(forged.store.checked_expr_types.iter().any(|fact| fact.instruction as usize == constructor));
+    forged.store.checked_expr_types.retain(|fact| fact.instruction as usize != constructor);
+    assert_eq!(
+        FullVerifier::verify(&forged).unwrap_err().message,
+        "ground producer value disagrees with its checked contract",
+    );
+}

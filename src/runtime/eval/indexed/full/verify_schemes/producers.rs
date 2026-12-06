@@ -4118,6 +4118,44 @@ impl<'a> ProducerProof<'a> {
         }
     }
 
+    fn derived_only_from_uncontracted_success(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
+        let mut pending = vec![root];
+        let mut constructors = 0usize;
+        while let Some(instruction) = pending.pop() {
+            self.budget.charge(1)?;
+            if self.index.checked_contract_type_id(self.store, instruction).is_some() { return Ok(false); }
+            let arm = |value: usize, pending: &mut Vec<usize>| -> Result<(), IrVerifyError> {
+                if let Some(value) = decoder.checked_branch_value_instruction(value)? { pending.push(value); }
+                Ok(())
+            };
+            match decoder.expression_view(instruction)? {
+                schema::ExprView::Ok(_) => constructors += 1,
+                schema::ExprView::ValueBlock { mut body, .. } => match decoder.derive_checked_block_tail_expression(&mut body)? {
+                    Some(tail) => pending.push(tail),
+                    None => return Ok(false),
+                },
+                schema::ExprView::IfExpr { branches, else_value, .. } => {
+                    for branch in branches { arm(branch?.1.raw() as usize, &mut pending)?; }
+                    arm(else_value.raw() as usize, &mut pending)?;
+                }
+                schema::ExprView::PatternIf { branches, else_value, .. } => {
+                    for branch in branches { arm(branch?.1.raw() as usize, &mut pending)?; }
+                    arm(else_value.raw() as usize, &mut pending)?;
+                }
+                schema::ExprView::MatchExpr { arms, .. } => {
+                    if super::super::indexed_identity_match_subject(decoder, instruction)?.is_some() { return Ok(false); }
+                    for value in arms { arm(value?.2.raw() as usize, &mut pending)?; }
+                }
+                schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
+                    for value in arms { arm(value?.1.raw() as usize, &mut pending)?; }
+                    if let Some(fallback) = fallback { arm(fallback.raw() as usize, &mut pending)?; }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(constructors > 0)
+    }
+
     fn has_underivable_result(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
         let mut pending = vec![root];
         while let Some(instruction) = pending.pop() {
@@ -6105,7 +6143,10 @@ impl<'a> ProducerProof<'a> {
             let runtime_checked_input = self.runtime_checked_inputs.contains(owner, instruction);
             let literal_map = matches!(view, schema::ExprView::MapLiteral(_))
                 && matches!((actual.unvalidated(), container.unvalidated()), (Type::Map(_, _), Type::Map(_, _)));
-            if !fits && !noncompleting_result && !imported_callable_contract && !constructor_payload_contract && !validated_path_literal && !confined_path_format && !bounded_literal && !runtime_checked_input && !narrowed_read && !literal_list && !fresh_comprehension && !literal_record && !literal_map && !record_branches && !branch_verified_source && !checked_comprehension && contextual_list_source.is_none() && self.store.tags[instruction] != FullTag::ExprCapture {
+            let payload_derived_success = !fits && !owned_declared_fact
+                && matches!(container, Type::Result(_, _))
+                && self.derived_only_from_uncontracted_success(&decoder, instruction)?;
+            if !fits && !payload_derived_success && !noncompleting_result && !imported_callable_contract && !constructor_payload_contract && !validated_path_literal && !confined_path_format && !bounded_literal && !runtime_checked_input && !narrowed_read && !literal_list && !fresh_comprehension && !literal_record && !literal_map && !record_branches && !branch_verified_source && !checked_comprehension && contextual_list_source.is_none() && self.store.tags[instruction] != FullTag::ExprCapture {
                 if self.store.tags[instruction] == FullTag::ExprListComp
                     && let Some(required) = container.validated()
                     && actual.unvalidated().matches_expected(required.base())

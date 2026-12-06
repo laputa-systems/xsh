@@ -745,3 +745,60 @@ let note: Str? = cfg.note
     }
   }
 }
+
+# A `Result` constructor whose success payload is fresh dynamic storage is
+# proved by its payload against the declared success type, on both routes.
+test test_dynamic_boundary_result_constructors_store_dynamic_payloads { |ctx|
+  for case in [
+    [r"""
+proc rows(fail: Bool) [error] -> Result[List[Any]] {
+  if fail { error.fail("base failed")? }
+  Ok([7])
+}
+print (rows(false) is Ok(_))
+print (rows(true) is Err(_))
+""", "true\ntrue\n"],
+    [r"""
+type Leaf = { value: Any }
+proc rows() [error] -> Result[List[Leaf]] { Ok([{value: 7}]) }
+let captured: Result[Unit] = try {
+  let xs = rows()?
+  print xs.len()
+}
+print (captured is Ok(_))
+""", "1\ntrue\n"],
+    [r"""
+error Step = Bad(message: Str)
+pure listed() -> Result[List[Any]] { Ok([7, "x"]) }
+proc mapped() -> Result[Map[Str, Any]] { return Ok({a: 7}) }
+proc nested() -> Result[Map[Str, List[Any]]] { Ok({a: [[7]]}) }
+proc family() -> Result[List[Any], Step] { Ok([7]) }
+proc branch(b: Bool) -> Result[List[Any]] {
+  if b { Ok([7]) } else { match b { true => Ok([8]), false => Ok([9, 10]) } }
+}
+proc takes(r: Result[List[Any]]) -> Bool { r is Ok(_) }
+let fallback: List[Any] = listed() ?? [8]
+print fallback.len()
+print (mapped() is Ok(_))
+print (nested() is Ok(_))
+print (family() is Ok(_))
+print (branch(false) is Ok(_))
+print takes(Ok([7]))
+""", "2\ntrue\ntrue\ntrue\ntrue\ntrue\n"],
+    [r"""
+proc rows(fail: Bool) -> Result[List[Any]] {
+  match fail { true => Ok([7]), false => Ok([8, "x"]) }
+}
+print rows(false)?.len()
+""", "2\n"],
+  ] {
+    let script = test.temp_file(ctx, name: "dynamic-success.xsh", contents: bytes.from_text(case[0]))?
+    let xsh = ctx.xsh_bin
+    let direct = run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+    let frames = run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+    for output in [direct, frames] {
+      assert output.status.ok, output.stderr
+      assert output.stdout == case[1], output.stdout + output.stderr
+    }
+  }
+}
