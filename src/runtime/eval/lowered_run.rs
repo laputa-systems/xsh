@@ -1940,7 +1940,7 @@ fn module_tail_binding(
                 && ground(Some(name.namespace), name.member, scheme.kind(), scheme)
         });
     if export_signatures_complete && aliases_bound && tail.local_schemes.is_empty() && !program.has_scheme_contracts()
-        && !program.declares_schema_identities() && contracts_bound && qualified_bound
+        && contracts_bound && qualified_bound
     {
         ModuleTailBinding::Bound
     } else {
@@ -1964,6 +1964,7 @@ fn ground_scheme_agrees(
     verified: &crate::sema::types::CallableType,
 ) -> bool {
     scheme.kind() == kind
+        && crate::sema::check::scheme_schema_definitions(scheme).is_empty()
         && !scheme.callable().is_quantified()
         && *scheme.callable().requirements() == crate::sema::schemes::CallableRequirements::default()
         && scheme.return_schema().is_none_or(crate::sema::constants::SchemaExpectation::is_vacuous)
@@ -9626,6 +9627,9 @@ export pure double(n: Int) -> Int { n * 2 }
 export proc greet(name: Str) [io] { print f"hi {name}" }
 "#;
 
+    const IDENT_HELPER: &str = "##! Helper.\n\ntype Point = {x: Int}\n\npure take(p: Point) -> Int { p.x }\n\n## A value.\nexport pure value() -> Int { 1 }\n";
+    const IDENT_PLUGIN: &str = "##! Plugin.\nuse ihelper\n\n## Total.\nexport pure total() -> Int { ihelper.value() + 1 }\n";
+
     const SCHEMA_PLUGIN: &str = r#"##! Plugin.
 
 type Raw = {n: Int}
@@ -9642,6 +9646,7 @@ export let handlers = [bad]
         std::fs::create_dir(&modules).unwrap();
         std::fs::write(modules.join("helper.xsh"), TAIL_HELPER).unwrap();
         std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
+        std::fs::write(modules.join("ihelper.xsh"), IDENT_HELPER).unwrap();
         let plugin = modules.join("plugin.xsh");
         std::fs::write(&plugin, plugin_source).unwrap();
         let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
@@ -9697,6 +9702,8 @@ export let handlers = [bad]
         on_large_stack(|| {
             let warm = assert_warm_interface(GROUND_PLUGIN, true);
             assert!(warm.export_callable_aliases.len() == 2 && !warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
+            let warm = assert_warm_interface(IDENT_PLUGIN, true);
+            assert!(warm.checked_contracts.len() == 2 && warm.qualified_schemes.len() == 1);
         });
     }
 
@@ -9745,7 +9752,7 @@ export let handlers = [bad]
     #[test]
     fn forged_tail_facts_the_program_does_not_bind_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut ModuleImageTail)); 9] = [
+            let forgeries: [(&str, &str, fn(&mut ModuleImageTail)); 10] = [
                 ("alias signature", GROUND_PLUGIN, |tail| {
                     let (_, alias) = tail.export_callable_aliases.iter_mut().find(|(name, _)| named(*name, "work")).expect("work is an alias");
                     alias.signature.return_ty = Box::new(crate::sema::types::Type::Int);
@@ -9766,6 +9773,14 @@ export let handlers = [bad]
                 ("omitted contract", GROUND_PLUGIN, |tail| { tail.checked_contracts.pop(); }),
                 ("omitted qualified scheme", GROUND_PLUGIN, |tail| { tail.qualified_schemes.pop(); }),
                 ("omitted generic scheme", TAIL_PLUGIN, |tail| { tail.local_schemes.pop(); }),
+                ("schema identity on a ground contract", GROUND_PLUGIN, |tail| {
+                    let (_, contract) = tail.checked_contracts.iter_mut().find(|((_, name, _), _)| named(*name, "double")).expect("double has a contract");
+                    let (scheme, _) = contract.image_parts().expect("an image contract");
+                    let identities = std::collections::BTreeMap::from([(crate::syntax::arena::TypeDefId::from_index(0), crate::sema::check::SchemaIdentity {
+                        module: Some(Arc::from("host")), name: Name::intern("Positive"), semantics: crate::sema::check::SchemaSemantics::Retained,
+                    })]);
+                    *contract = crate::sema::check::CheckedCallableContract::from_image_parts(Arc::clone(scheme), crate::symbol::SymbolOwner::current().expect("the image symbol owner"), Arc::new(identities));
+                }),
                 ("forged schema identity", SCHEMA_PLUGIN, |tail| {
                     let (_, contract) = tail.checked_contracts.iter_mut().find(|((_, name, _), _)| named(*name, "bad")).expect("bad has a contract");
                     let (scheme, identities) = contract.image_parts().expect("an image contract");

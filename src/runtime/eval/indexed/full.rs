@@ -3105,10 +3105,6 @@ impl FullProgram {
         self.store.functions.iter().any(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
     }
 
-    pub(in crate::runtime::eval) fn declares_schema_identities(&self) -> bool {
-        !self.store.schema_identities.is_empty()
-    }
-
     pub(in crate::runtime::eval) fn let_function_reference(&self, name: Name) -> Result<Option<(LoweredFunctionKey, CallableKind)>, IrVerifyError> {
         let mut reference = None;
         for step in 0..self.driver_step_count()? {

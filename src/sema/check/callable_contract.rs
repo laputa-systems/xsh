@@ -140,33 +140,37 @@ impl Checker {
     }
 
     pub(super) fn callable_schema_identities(&self, program: &ArenaProgram, scheme: &TypeScheme) -> Arc<BTreeMap<TypeDefId, SchemaIdentity>> {
-        let mut types = scheme.params().iter().map(|parameter| &parameter.ty)
-            .chain(std::iter::once(scheme.return_type())).collect::<Vec<_>>();
-        let mut schemas = scheme.params().iter().filter_map(|parameter| parameter.schema_expectation.as_ref())
-            .chain(scheme.return_schema()).collect::<Vec<_>>();
-        while let Some(ty) = types.pop() {
-            match ty {
-                SchemeType::Callable { monotype, .. } => {
-                    types.extend(monotype.params().iter().map(|parameter| &parameter.ty));
-                    types.push(monotype.return_type());
-                    schemas.extend(monotype.params().iter().filter_map(|parameter| parameter.schema_expectation.as_ref()));
-                    schemas.extend(monotype.return_schema());
-                }
-                SchemeType::List(inner) | SchemeType::Stream(inner) | SchemeType::Set(inner)
-                | SchemeType::Optional(inner) | SchemeType::Validated(_, inner) => types.push(inner),
-                SchemeType::Map(key, value) | SchemeType::Result(key, value) => { types.push(key); types.push(value); }
-                SchemeType::Record { fields, .. } => types.extend(fields.values()),
-                SchemeType::Union(members) => types.extend(members),
-                SchemeType::Ground(_) | SchemeType::Parameter(_) | SchemeType::SchemeCallable(_) => {}
-            }
-        }
-        let mut definitions = BTreeSet::new();
-        while let Some(schema) = schemas.pop() {
-            definitions.extend(schema.instances.iter().map(|instance| instance.definition));
-            schemas.extend(schema.children.values());
-        }
-        schema_identities(program, &self.record_constructors, &self.wire_enums, definitions)
+        schema_identities(program, &self.record_constructors, &self.wire_enums, scheme_schema_definitions(scheme))
     }
+}
+
+pub(crate) fn scheme_schema_definitions(scheme: &TypeScheme) -> BTreeSet<TypeDefId> {
+    let mut types = scheme.params().iter().map(|parameter| &parameter.ty)
+        .chain(std::iter::once(scheme.return_type())).collect::<Vec<_>>();
+    let mut schemas = scheme.params().iter().filter_map(|parameter| parameter.schema_expectation.as_ref())
+        .chain(scheme.return_schema()).collect::<Vec<_>>();
+    while let Some(ty) = types.pop() {
+        match ty {
+            SchemeType::Callable { monotype, .. } => {
+                types.extend(monotype.params().iter().map(|parameter| &parameter.ty));
+                types.push(monotype.return_type());
+                schemas.extend(monotype.params().iter().filter_map(|parameter| parameter.schema_expectation.as_ref()));
+                schemas.extend(monotype.return_schema());
+            }
+            SchemeType::List(inner) | SchemeType::Stream(inner) | SchemeType::Set(inner)
+            | SchemeType::Optional(inner) | SchemeType::Validated(_, inner) => types.push(inner),
+            SchemeType::Map(key, value) | SchemeType::Result(key, value) => { types.push(key); types.push(value); }
+            SchemeType::Record { fields, .. } => types.extend(fields.values()),
+            SchemeType::Union(members) => types.extend(members),
+            SchemeType::Ground(_) | SchemeType::Parameter(_) | SchemeType::SchemeCallable(_) => {}
+        }
+    }
+    let mut definitions = BTreeSet::new();
+    while let Some(schema) = schemas.pop() {
+        definitions.extend(schema.instances.iter().map(|instance| instance.definition));
+        schemas.extend(schema.children.values());
+    }
+    definitions
 }
 
 pub(crate) fn schema_identities(program: &ArenaProgram, constructors: &crate::sema::constants::RecordConstructors,
