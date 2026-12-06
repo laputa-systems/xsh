@@ -539,7 +539,7 @@ impl<T: ImageCodec> ImageCodec for Vec<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let len = input.len()?;
-        let mut values = Vec::with_capacity(len);
+        let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<T>().max(1)));
         for _ in 0..len {
             values.push(T::take(input)?);
         }
@@ -2430,4 +2430,24 @@ pub(in crate::runtime::eval) fn decode_run_state(bytes: &[u8]) -> ImageResult<(I
     };
     input.finish()?;
     Ok((state, symbols))
+}
+
+#[test]
+fn image_vectors_reserve_no_more_than_the_image_holds() {
+    let elements = 1u32 << 16;
+    let mut bytes = elements.to_le_bytes().to_vec();
+    bytes.resize(4 + elements as usize, 0);
+    crate::mem_track::enable_tracking();
+    crate::mem_track::begin_stage();
+    let decoded = Vec::<[u64; 16]>::take(&mut ImageReader::new(&bytes));
+    let traffic = crate::mem_track::end_stage();
+    assert!(decoded.is_err());
+    assert!(traffic.alloc_bytes <= 2 * bytes.len(), "decoding reserved {} bytes for a {}-byte image", traffic.alloc_bytes, bytes.len());
+}
+
+#[test]
+fn module_tail_tables_are_no_longer_than_the_image() {
+    let bytes = (1u32 << 20).to_le_bytes();
+    let decoded = ModuleImageTail::take(&mut ImageReader::new(&bytes));
+    assert_eq!(decoded, Err(ImageError::Malformed("a pool is longer than the rest of the image".into())));
 }

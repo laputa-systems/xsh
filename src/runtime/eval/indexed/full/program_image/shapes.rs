@@ -227,11 +227,17 @@ pub(super) struct PayloadScan<'a> {
     extra: &'a [u32],
     blocks: &'a [FullBlock],
     symbols: BTreeSet<usize>,
+    budget: usize,
 }
 
 impl<'a> PayloadScan<'a> {
     fn new(extra: &'a [u32], blocks: &'a [FullBlock]) -> Self {
-        Self { extra, blocks, symbols: BTreeSet::new() }
+        Self { extra, blocks, symbols: BTreeSet::new(), budget: extra.len().saturating_mul(4).saturating_add(64) }
+    }
+
+    fn charge(&mut self, words: usize) -> Result<(), String> {
+        self.budget = self.budget.checked_sub(words).ok_or("payload rows reach more words than the image holds")?;
+        Ok(())
     }
 
     fn take(&self, cursor: &mut usize, end: usize) -> Result<u32, String> {
@@ -243,7 +249,7 @@ impl<'a> PayloadScan<'a> {
         Ok(word)
     }
 
-    fn block(&self, raw: u32, flags: u8) -> Result<(usize, usize), String> {
+    fn block(&mut self, raw: u32, flags: u8) -> Result<(usize, usize), String> {
         let block = raw.checked_sub(1).and_then(|index| self.blocks.get(index as usize))
             .ok_or_else(|| format!("block {raw} is not in the block table"))?;
         if block.flags & 1 != flags {
@@ -252,6 +258,7 @@ impl<'a> PayloadScan<'a> {
         let start = block.instructions.start as usize;
         let end = start.checked_add(block.instructions.len as usize).filter(|end| *end <= self.extra.len())
             .ok_or_else(|| format!("block {raw} leaves the word table"))?;
+        self.charge(end - start)?;
         Ok((start, end))
     }
 
@@ -293,6 +300,7 @@ impl<'a> PayloadScan<'a> {
                 if count > end - *cursor {
                     return Err(format!("{count} repeated elements cannot fit {} words", end - *cursor));
                 }
+                self.charge(count)?;
                 for _ in 0..count {
                     self.shape(element, cursor, end)?;
                 }
@@ -325,6 +333,7 @@ impl<'a> PayloadScan<'a> {
         let start = data.lhs as usize;
         let end = start.checked_add(data.rhs as usize).filter(|end| *end <= self.extra.len())
             .ok_or_else(|| format!("{} payload leaves the word table", row()))?;
+        self.charge(end - start).map_err(|error| format!("{}: {error}", row()))?;
         let mut cursor = start;
         for field in fields {
             self.shape(field, &mut cursor, end).map_err(|error| format!("{}: {error}", row()))?;
@@ -370,6 +379,7 @@ pub(super) fn semantic_symbol_positions(tables: &RawSemanticTables) -> Result<Ve
         return Err("semantic type tags and data differ in length".into());
     }
     let mut positions = Vec::new();
+    let mut words = tables.signature_extra.len();
     for (index, tag) in tables.type_tags.iter().enumerate() {
         match tag {
             TypeTag::ErrorFamily | TypeTag::ErrorFacet | TypeTag::Tag => positions.push(SemanticSymbol::TypeLhs(index)),
@@ -382,6 +392,7 @@ pub(super) fn semantic_symbol_positions(tables: &RawSemanticTables) -> Result<Ve
         let start = range.lhs as usize;
         let payload = start.checked_add(range.rhs as usize).and_then(|end| tables.signature_extra.get(start..end))
             .ok_or_else(|| format!("signature {index} leaves the signature word table"))?;
+        words = words.checked_sub(payload.len()).ok_or("signatures reach more words than the image holds")?;
         let [_, effects, params, ..] = payload else { return Err(format!("signature {index} has no header")) };
         let effects = if *effects == IR_NONE { 0 } else { *effects as usize };
         let params = *params as usize;
@@ -401,4 +412,48 @@ impl SemanticSymbol {
             Self::SignatureWord(index) => &mut tables.signature_extra[index],
         }
     }
+}
+
+#[test]
+fn a_payload_scan_refuses_blocks_shared_past_its_word_table() {
+    let width = 1000;
+    let mut extra = vec![1];
+    let outer = extra.len();
+    extra.push(width);
+    extra.extend(std::iter::repeat_n(2, width as usize));
+    let inner = extra.len();
+    extra.push(width);
+    extra.extend(std::iter::repeat_n(0, width as usize));
+    let block = |start: usize| FullBlock { instructions: IrRange::new(start as u32, width + 1), result: 0, owner: 0, flags: BLOCK_LIST, reserved: [0; 3] };
+    let blocks = [block(outer), block(inner)];
+    let words = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(word(WordRole::Raw)))));
+    let nested = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(words.clone()))));
+    let mut scan = PayloadScan::new(&extra[..inner], &blocks[..1]);
+    assert!(scan.row(&[nested.clone()], IrData { lhs: 0, rhs: 1 }, || "row".into()).is_err(), "the scan follows a block outside its table");
+    let mut scan = PayloadScan::new(&extra, &blocks);
+    let refused = scan.row(&[nested], IrData { lhs: 0, rhs: 1 }, || "row".into());
+    assert!(refused.as_ref().is_err_and(|error| error.contains("more words than the image holds")), "{refused:?}");
+    let mut scan = PayloadScan::new(&extra, &blocks);
+    assert_eq!(scan.row(&[words], IrData { lhs: 0, rhs: 1 }, || "row".into()), Ok(()));
+}
+
+#[test]
+fn semantic_symbol_positions_refuse_signatures_that_share_their_words() {
+    let params = 300;
+    let mut payload = vec![0, IR_NONE, params];
+    payload.extend(std::iter::repeat_n(0, 3 * params as usize));
+    let range = IrData { lhs: 0, rhs: payload.len() as u32 };
+    let tables = |signatures: usize| RawSemanticTables {
+        scheme_callable_owner: crate::sema::scheme_callable::SchemeCallableOwner::fresh(),
+        scheme_callable_count: 0,
+        type_tags: Vec::new(),
+        type_data: Vec::new(),
+        type_extra: Vec::new(),
+        signature_data: vec![range; signatures],
+        signature_extra: payload.clone(),
+        shapes: Vec::new(),
+        shape_fields: Vec::new(),
+    };
+    assert_eq!(semantic_symbol_positions(&tables(1)).map(|positions| positions.len()), Ok(params as usize));
+    assert!(semantic_symbol_positions(&tables(1000)).is_err());
 }

@@ -69,8 +69,8 @@ impl ImageCodec for ModuleImageTail {
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        let schemes = (0..u32::take(input)?).map(|_| TypeScheme::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
-        let identities: Vec<SchemaIdentities> = (0..u32::take(input)?)
+        let schemes = (0..input.len()?).map(|_| TypeScheme::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
+        let identities: Vec<SchemaIdentities> = (0..input.len()?)
             .map(|_| BTreeMap::<TypeDefId, SchemaIdentity>::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
         let qualified_schemes = Vec::<(QualifiedName, u32)>::take(input)?.into_iter()
             .map(|(name, index)| Ok((name, shared(&schemes, index)?))).collect::<ImageResult<Vec<_>>>()?;
