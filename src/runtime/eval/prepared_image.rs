@@ -137,6 +137,7 @@ impl Evaluator {
         };
         let dispatch = program.verified_script_dispatch(signature_cli.is_some(), entry).ok()?;
         if dispatch.automatic != state.auto_main_required || dispatch.forward_arguments != state.skip_final_main
+            || state.byte_arguments != program.verified_byte_arguments()
             || dispatch.automatic && !compact_main_functions_lowered(&program, signature_cli.as_ref())
         {
             return None;

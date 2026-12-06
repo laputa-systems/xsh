@@ -601,3 +601,14 @@ fn an_image_whose_declared_main_is_not_lowered_is_not_installed() {
         }));
     });
 }
+
+#[test]
+fn an_image_whose_script_argument_kind_disagrees_with_main_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let text = "print ${args.join(\",\")}\n";
+        let bytes = "proc main(...argv: List[Bytes]) [io] { print ${argv.len()} }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| assert!(state.byte_arguments)));
+        assert!(!forged_entry_installs(&[("entry.xsh", text)], None, |_, state| state.byte_arguments = true));
+        assert!(!forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| state.byte_arguments = false));
+    });
+}

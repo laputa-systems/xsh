@@ -3326,6 +3326,12 @@ impl FullProgram {
         Ok(dispatch)
     }
 
+    pub(in crate::runtime::eval) fn verified_byte_arguments(&self) -> bool {
+        self.script_driver.main_declaration.is_some()
+            && self.verified_callable_type(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc).is_some_and(|main| matches!(main.params.as_slice(),
+                [parameter] if parameter.rest && !parameter.defaulted && matches!(&parameter.ty, crate::sema::types::Type::List(item) if **item == crate::sema::types::Type::Bytes)))
+    }
+
     pub(in crate::runtime::eval) fn driver_step_count(&self) -> Result<usize, IrVerifyError> {
         Ok(self.driver_root_steps()?.len())
     }
