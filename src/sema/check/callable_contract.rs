@@ -746,11 +746,7 @@ impl CheckedCallableContract {
 }
 
 impl CheckedCallableContract {
-    pub(crate) fn image_parts(&self) -> Option<(&Arc<TypeScheme>, &Arc<BTreeMap<TypeDefId, SchemaIdentity>>)> {
-        self.scheme_callables.is_none().then_some((&self.scheme, &self.schema_identities))
-    }
-
-    pub(crate) fn from_image_parts(
+    pub(crate) fn from_parts(
         scheme: Arc<TypeScheme>, symbol_owner: SymbolOwner, schema_identities: Arc<BTreeMap<TypeDefId, SchemaIdentity>>,
     ) -> Self {
         Self { scheme, symbol_owner, schema_identities, scheme_callables: None }

@@ -1671,10 +1671,10 @@ fn prepare_dynamic_module(
             let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
             ).ok()?;
-            let tail = match tail.as_ref().map(|tail| module_tail_binding(tail, &decoded, program, &exported_functions)) {
-                Some(ModuleTailBinding::Disagrees) => return None,
-                Some(ModuleTailBinding::Bound) => tail,
-                Some(ModuleTailBinding::Unbound) | None => None,
+            let tail = match tail.map(|tail| (module_tail_binding(&tail, &decoded, program, &exported_functions), tail)) {
+                Some((ModuleTailBinding::Disagrees, _)) => return None,
+                Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
+                Some((ModuleTailBinding::Unbound, _)) | None => None,
             };
             Some((decoded, tail))
         }));
@@ -1693,7 +1693,7 @@ fn prepare_dynamic_module(
                     None
                 }
             }
-            Some((decoded, Some(tail))) => {
+            Some((decoded, Some((tail, derived)))) => {
                 receipt::module(Lookup::Hit, Store::Unattempted);
                 #[cfg(test)]
                 MODULE_TAIL_HITS.with(|hits| hits.set(hits.get() + 1));
@@ -1707,10 +1707,22 @@ fn prepare_dynamic_module(
                     let declarations = checked.into_runtime_declarations();
                     let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, true);
                     assert!(checked.tail == tail, "module `{display_path}`: the image tail differs from the checked interface\nimage: {tail:#?}\nchecked: {:#?}", checked.tail);
+                    fn keyed(contracts: &[((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)])
+                        -> BTreeMap<(Option<Name>, Name, CallableKind), &crate::sema::check::CheckedCallableContract>
+                    {
+                        contracts.iter().map(|(key, contract)| (*key, contract)).collect()
+                    }
+                    let (derived_contracts, checked_contracts) = (keyed(&derived.checked_contracts), keyed(&checked.checked_contracts));
+                    let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
+                        .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
+                        .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
+                    assert!(differing.is_empty() && checked.qualified_schemes == derived.qualified_schemes,
+                        "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
                     assert!(same_export_signatures(&export_signatures, &checked.export_signatures),
                         "module `{display_path}`: the verified export signatures differ from the checked ones\nverified: {export_signatures:#?}\nchecked: {:#?}", checked.export_signatures);
                 }
-                Some((decoded, CheckedModuleInterface { tail, export_signatures, local_schemes: Vec::new() }))
+                let DerivedModuleInterface { checked_contracts, qualified_schemes } = derived;
+                Some((decoded, CheckedModuleInterface { tail, checked_contracts, qualified_schemes, export_signatures, local_schemes: Vec::new() }))
             }
             None => None,
         };
@@ -1777,8 +1789,8 @@ fn prepare_dynamic_module(
         let module_program = Arc::new(module_program);
 
         let CheckedModuleInterface {
-            tail: ModuleImageTail { qualified_schemes, checked_contracts, tag_variants, error_families },
-            export_signatures, local_schemes,
+            tail: ModuleImageTail { tag_variants, error_families },
+            checked_contracts, qualified_schemes, export_signatures, local_schemes,
         } = interface;
         let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
         child.tag_variants.extend(tag_variants);
@@ -1817,6 +1829,8 @@ fn module_tail_oracle() -> bool {
 
 struct CheckedModuleInterface {
     tail: ModuleImageTail,
+    checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
+    qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
     export_signatures: Vec<(Name, super::ModuleExportSignature)>,
     local_schemes: Vec<((Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>)>,
 }
@@ -1884,11 +1898,11 @@ fn checked_module_interface(
     }
     CheckedModuleInterface {
         tail: ModuleImageTail {
-            qualified_schemes,
-            checked_contracts: canonical_order(checked_contracts, canonical),
             tag_variants: canonical_order(super::compact_runtime_tag_arities(declarations), canonical),
             error_families,
         },
+        checked_contracts: canonical_order(checked_contracts, canonical),
+        qualified_schemes,
         export_signatures,
         local_schemes,
     }
@@ -1980,11 +1994,15 @@ fn canonical_error_facets(ty: Type) -> Type {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ModuleTailBinding {
-    Bound,
+    Bound(DerivedModuleInterface),
     Unbound,
     Disagrees,
+}
+
+struct DerivedModuleInterface {
+    checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
+    qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
 }
 
 fn module_tail_binding(
@@ -1993,92 +2011,138 @@ fn module_tail_binding(
     source: &ArenaProgram,
     exported_functions: &[(Name, CallableKind)],
 ) -> ModuleTailBinding {
-    fn strictly_sorted<K: Ord, V>(entries: &[(K, V)]) -> bool {
-        entries.windows(2).all(|pair| pair[0].0 < pair[1].0)
-    }
-    if !(strictly_sorted(&tail.qualified_schemes)
-        && strictly_sorted(&tail.checked_contracts)
-        && strictly_sorted(&tail.tag_variants)
+    if !(tail.tag_variants.windows(2).all(|pair| pair[0].0 < pair[1].0)
         && tail.error_families.windows(2).all(|pair| pair[0] < pair[1]))
     {
         return ModuleTailBinding::Disagrees;
     }
     let Ok(identities) = program.function_identities() else { return ModuleTailBinding::Disagrees };
-    if program.has_scheme_contracts() {
+    if program.has_scheme_contracts()
+        || !exported_functions.iter().all(|&(name, kind)| identities.contains(&(LoweredFunctionKey::Name(name), kind)))
+    {
         return ModuleTailBinding::Unbound;
     }
-    let verified = |key: LoweredFunctionKey, kind: CallableKind| program.verified_callable_type(key, kind);
-    let declared = identities.iter().filter_map(|&(key, kind)| {
+    let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new() };
+    let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
+    for &(key, kind) in &identities {
         let (namespace, name) = match key {
             LoweredFunctionKey::Name(name) => (None, name),
             LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
         };
-        source_function_definition(source, namespace, name, kind).map(|(_, exported)| ((namespace, name, kind), exported))
-    }).collect::<BTreeMap<_, _>>();
-    let ground = |namespace: Option<Name>, name: Name, kind: CallableKind, scheme: &crate::sema::schemes::TypeScheme| {
-        let key = match namespace {
-            None => LoweredFunctionKey::Name(name),
-            Some(namespace) => LoweredFunctionKey::Qualified(QualifiedName::new(namespace, name)),
+        let Some((definition, exported)) = source_function_definition(source, namespace, name, kind) else {
+            if program.verified_callable_type(key, kind).is_none() { return ModuleTailBinding::Unbound; }
+            continue;
         };
-        program.declares_function_schemas(key, kind) == Some(false)
-            && source_function_definition(source, namespace, name, kind)
-                .zip(verified(key, kind))
-                .is_some_and(|((definition, _), verified)| ground_scheme_agrees(scheme, kind, definition, &verified))
-    };
-    let contracts_bound = tail.checked_contracts.len() == declared.len()
-        && tail.checked_contracts.iter().all(|((namespace, name, kind), contract)| {
-            declared.contains_key(&(*namespace, *name, *kind))
-                && contract.image_parts().is_some_and(|(scheme, identities)| identities.is_empty() && ground(*namespace, *name, *kind, scheme))
+        let Some(contract) = derived_ground_contract(program, &schemas, key, namespace, kind, definition) else {
+            return ModuleTailBinding::Unbound;
+        };
+        if exported && let Some(namespace) = namespace {
+            interface.qualified_schemes.push((QualifiedName::new(namespace, name), Arc::clone(contract.scheme())));
+        }
+        interface.checked_contracts.push(((namespace, name, kind), contract));
+    }
+    interface.checked_contracts.sort_by(|left, right| left.0.cmp(&right.0));
+    interface.qualified_schemes.sort_by(|left, right| left.0.cmp(&right.0));
+    if interface.checked_contracts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return ModuleTailBinding::Unbound;
+    }
+    ModuleTailBinding::Bound(interface)
+}
+
+struct SourceSchemas<'a> {
+    source: &'a ArenaProgram,
+    constructors: std::cell::OnceCell<crate::sema::constants::RecordConstructors>,
+    wire_enums: std::cell::OnceCell<crate::sema::wire_enums::PreparedWireEnums>,
+}
+
+impl SourceSchemas<'_> {
+    fn constructors(&self) -> &crate::sema::constants::RecordConstructors {
+        self.constructors.get_or_init(|| crate::sema::constants::RecordConstructors::collect(self.source))
+    }
+
+    fn implied(&self, annotation: crate::syntax::arena::TypeExprId, namespace: Option<Name>) -> Option<crate::sema::constants::SchemaExpectation> {
+        self.constructors().annotation_expectation(&self.source.arena, annotation, namespace).ok()
+    }
+
+    fn identities(
+        &self,
+        program: &super::indexed::full::FullProgram,
+        definitions: std::collections::BTreeSet<crate::syntax::arena::TypeDefId>,
+    ) -> Option<Arc<BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>>> {
+        if definitions.is_empty() { return Some(Arc::default()); }
+        let constructors = self.constructors();
+        let declared = definitions.iter().all(|&definition| {
+            definition.index() < self.source.arena.type_defs.len() && {
+                let namespace = constructors.namespace(definition);
+                constructors.definition(namespace, self.source.arena.type_def(definition).name) == Some(definition)
+                    && namespace.is_none_or(|namespace| self.source.modules.iter().any(|module| module.name == namespace))
+            }
         });
-    let exported_qualified = declared.iter().filter(|((namespace, _, _), exported)| namespace.is_some() && **exported).count();
-    let qualified_bound = || tail.qualified_schemes.len() == exported_qualified
-        && tail.qualified_schemes.iter().all(|(name, scheme)| {
-            declared.get(&(Some(name.namespace), name.member, scheme.kind())).is_some_and(|exported| *exported)
-                && ground(Some(name.namespace), name.member, scheme.kind(), scheme)
-        });
-    if contracts_bound && qualified_bound()
-        && exported_functions.iter().all(|&(name, kind)| identities.contains(&(LoweredFunctionKey::Name(name), kind)))
-        && identities.iter().all(|&(key, kind)| verified(key, kind).is_some())
-    {
-        ModuleTailBinding::Bound
-    } else {
-        ModuleTailBinding::Unbound
+        if !declared { return None; }
+        let wire_enums = self.wire_enums.get_or_init(|| crate::sema::wire_enums::PreparedWireEnums::prepare(self.source, |expr|
+            crate::sema::constants::LiteralConstant::analyze(&self.source.arena, expr, &FxHashMap::default())).0);
+        let identities = crate::sema::check::schema_identities(self.source, constructors, wire_enums, definitions);
+        identities.iter().all(|(definition, identity)| program.owned_schema_identity(*definition) == Some(identity)).then_some(identities)
     }
 }
 
-fn signature_agrees(kind: CallableKind, checked: &crate::sema::types::CallableType, verified: &crate::sema::types::CallableType) -> bool {
-    checked == verified
-        || (kind == CallableKind::Pure
-            && !matches!(checked.effects.concrete(), Ok(Some(_)))
-            && verified.effects == crate::sema::types::CallableEffects::finite([])
-            && checked.params == verified.params
-            && checked.return_ty == verified.return_ty)
-}
-
-fn ground_scheme_agrees(
-    scheme: &crate::sema::schemes::TypeScheme,
+fn derived_ground_contract(
+    program: &super::indexed::full::FullProgram,
+    schemas: &SourceSchemas<'_>,
+    key: LoweredFunctionKey,
+    namespace: Option<Name>,
     kind: CallableKind,
     definition: &crate::syntax::arena::ArenaFunctionDef,
-    verified: &crate::sema::types::CallableType,
-) -> bool {
-    scheme.kind() == kind
-        && crate::sema::check::scheme_schema_definitions(scheme).is_empty()
-        && !scheme.callable().is_quantified()
-        && *scheme.callable().requirements() == crate::sema::schemes::CallableRequirements::default()
-        && scheme.return_schema().is_none_or(crate::sema::constants::SchemaExpectation::is_vacuous)
-        && scheme.explicit_return() == !definition.return_ty_defaulted
-        && scheme.inferred_effects() == (kind != CallableKind::Pure && definition.effects.is_none() && !definition.test_declaration)
-        && scheme.params().len() == verified.params.len()
-        && scheme.params().iter().zip(&verified.params).all(|(parameter, verified)| {
-            parameter.schema_expectation.as_ref().is_none_or(crate::sema::constants::SchemaExpectation::is_vacuous)
-                && parameter.name == verified.name && parameter.defaulted == verified.defaulted && parameter.rest == verified.rest && parameter.ty.closed_ground_type().as_ref() == Some(&verified.ty)
-        })
-        && scheme.return_type().closed_ground_type().as_ref() == Some(verified.return_ty.as_ref())
-        && scheme.effects().concrete().is_ok_and(|effects| signature_agrees(kind, &crate::sema::types::CallableType {
-            params: verified.params.clone(),
-            return_ty: verified.return_ty.clone(),
-            effects: crate::sema::types::CallableEffects::from_clause(effects),
-        }, verified))
+) -> Option<crate::sema::check::CheckedCallableContract> {
+    use crate::sema::schemes::{SchemeParameter, SchemeType, TypeScheme};
+    let verified = program.verified_callable_type(key, kind)?;
+    let (parameters, result) = program.verified_ground_schemas(key, kind)?;
+    let declared = schemas.source.arena.params(definition.params);
+    if declared.len() != verified.params.len() || parameters.len() != verified.params.len() { return None; }
+    let implied_result = (!definition.return_ty_defaulted).then(|| schemas.implied(definition.return_ty, namespace)).flatten();
+    let implied_parameters = declared.iter().map(|declared| declared.annotation.and_then(|annotation| schemas.implied(annotation, namespace))).collect::<Vec<_>>();
+    let proven = |implied: &Option<crate::sema::constants::SchemaExpectation>, verified: &Option<crate::sema::constants::SchemaExpectation>|
+        implied.as_ref().filter(|schema| !schema.is_vacuous()) == verified.as_ref();
+    fn names_error_facet(ty: &crate::sema::types::Type) -> bool {
+        let mut facet = matches!(ty, crate::sema::types::Type::ErrorFacet(_));
+        ty.for_each_child(|child| facet |= names_error_facet(child));
+        facet
+    }
+    let annotated = |annotation: crate::syntax::arena::TypeExprId, verified: &crate::sema::types::Type|
+        schemas.constructors().resolve_type_checked(&schemas.source.arena, annotation, namespace).ok().as_ref() == Some(verified);
+    if names_error_facet(&verified.return_ty) || verified.params.iter().any(|parameter| names_error_facet(&parameter.ty))
+        || !proven(&implied_result, &result)
+        || declared.iter().zip(&verified.params).any(|(declared, verified)|
+            declared.name != verified.name || declared.annotation.is_some_and(|annotation| !annotated(annotation, &verified.ty)))
+        || implied_parameters.iter().zip(&parameters).any(|(implied, verified)| !proven(implied, verified))
+        || (!definition.return_ty_defaulted && !annotated(definition.return_ty, &verified.return_ty))
+        || definition.effects.is_some_and(|effects| verified.effects != crate::sema::types::CallableEffects::finite(schemas.source.arena.effects(effects)))
+    {
+        return None;
+    }
+    let types = verified.params.iter().map(|parameter| parameter.ty.clone()).chain(std::iter::once((*verified.return_ty).clone())).collect::<Vec<_>>();
+    let generalized = crate::sema::constraints::TypeConstraints::default().generalize_types(&types, 0).ok()?;
+    if !generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty() { return None; }
+    let mut types = generalized.types;
+    let return_type = types.pop()?;
+    let ground = |schema: &crate::sema::constants::SchemaExpectation| schema.map(&mut |ty| SchemeType::Ground(ty.clone()));
+    let params = verified.params.iter().zip(types).zip(&implied_parameters).map(|((parameter, ty), schema)| SchemeParameter {
+        name: parameter.name,
+        ty,
+        schema_expectation: schema.as_ref().map(ground),
+        defaulted: parameter.defaulted,
+        rest: parameter.rest,
+    }).collect();
+    let implicit = definition.effects.is_none();
+    let effects = if kind == CallableKind::Pure && implicit { None } else { Some(verified.effects.concrete().ok()??) };
+    let callable = crate::sema::schemes::CallableScheme::new(
+        Vec::new(), Vec::new(), params, return_type, implied_result.as_ref().map(ground),
+        !definition.return_ty_defaulted, crate::sema::schemes::CallableRequirements::default(),
+    ).ok()?;
+    let scheme = TypeScheme::with_callable(kind, Arc::new(callable), crate::sema::effects::CheckedEffects::from_clause(effects),
+        kind != CallableKind::Pure && implicit).ok()?;
+    let identities = schemas.identities(program, crate::sema::check::scheme_schema_definitions(&scheme))?;
+    Some(crate::sema::check::CheckedCallableContract::from_parts(Arc::new(scheme), schemas.source.symbol_owner().clone(), identities))
 }
 
 fn source_function_definition(
@@ -9712,6 +9776,20 @@ pure bad(x: Raw) -> Raw { Raw(n: x.n - 1) }
 export let handlers = [bad]
 "#;
 
+    const SCHEMA_HELPER: &str = "##! Helper.\n\n## A reading.\nexport type Reading = {source: Str, value: Int}\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## Reads a value.\nexport pure reading(x: Int) -> Reading { Reading(source: \"helper\", value: x) }\n";
+    const SCHEMA_EXPORT_PLUGIN: &str = r#"##! Plugin.
+use shelper
+
+pure tune(settings: shelper.Settings) -> shelper.Settings { shelper.Settings(name: settings.name, level: settings.level + 1) }
+
+## Reads a value.
+export pure read(x: Int) -> shelper.Reading { shelper.reading(x) }
+
+## Tunes settings.
+export let tuned = tune
+"#;
+    const INFERRED_SCHEMA_PLUGIN: &str = "##! Plugin.\nuse shelper\n\n## Reads a value.\nexport pure read(x: Int) { shelper.reading(x) }\n";
+
     fn tail_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let modules = root.path().join("modules");
@@ -9719,6 +9797,7 @@ export let handlers = [bad]
         std::fs::write(modules.join("helper.xsh"), TAIL_HELPER).unwrap();
         std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
         std::fs::write(modules.join("ihelper.xsh"), IDENT_HELPER).unwrap();
+        std::fs::write(modules.join("shelper.xsh"), SCHEMA_HELPER).unwrap();
         let plugin = modules.join("plugin.xsh");
         std::fs::write(&plugin, plugin_source).unwrap();
         let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
@@ -9767,6 +9846,10 @@ export let handlers = [bad]
             assert!(!warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
             let warm = assert_warm_interface(IDENT_PLUGIN, true);
             assert!(warm.checked_contracts.len() == 2 && warm.qualified_schemes.len() == 1);
+            for plugin in [SCHEMA_PLUGIN, SCHEMA_EXPORT_PLUGIN] {
+                let warm = assert_warm_interface(plugin, true);
+                assert!(warm.checked_contracts.values().any(|contract| !crate::sema::check::scheme_schema_definitions(contract.scheme()).is_empty()));
+            }
         });
     }
 
@@ -9775,12 +9858,15 @@ export let handlers = [bad]
         on_large_stack(|| {
             let warm = assert_warm_interface(TAIL_PLUGIN, false);
             assert!(!warm.local_schemes.is_empty() && !warm.export_signatures.is_empty());
-            let warm = assert_warm_interface(SCHEMA_PLUGIN, false);
-            assert!(warm.checked_contracts.values().any(|contract| contract.image_parts().is_some_and(|(_, identities)| !identities.is_empty())));
+            let warm = assert_warm_interface(INFERRED_SCHEMA_PLUGIN, false);
+            assert!(warm.checked_contracts.values().any(|contract| contract.scheme().return_schema().is_some()));
         });
     }
 
-    fn forge_module_tail(plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path, forge: fn(&mut ModuleImageTail)) -> (PathBuf, Vec<u8>) {
+    fn forge_module_image(
+        plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
+        forge: fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail),
+    ) -> (PathBuf, Vec<u8>) {
         let [(name, ..)] = &stored_images(cache_directory)[..] else { panic!("the preparation stores one module image") };
         let path = cache_directory.join(name);
         let original = std::fs::read(&path).unwrap();
@@ -9792,12 +9878,12 @@ export let handlers = [bad]
         let digests = super::super::prepared_image::source_digests(&sources);
         let owner = loaded.parsed.arena.symbol_owner().clone();
         let forged = owner.with_current(|| {
-            let (program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
+            let (mut program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
                 &original[range.clone()], Arc::clone(&sources), &digests, owner.clone(), &layout,
             ).expect("decode the stored image");
-            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { qualified_schemes: Vec::new(), checked_contracts: Vec::new(), tag_variants: Vec::new(), error_families: Vec::new() });
-            forge(&mut tail);
-            super::super::indexed::full::program_image::encode_module_image(&program, &digests, Arc::clone(&layout), Some(&tail)).expect("encode the forged tail")
+            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { tag_variants: Vec::new(), error_families: Vec::new() });
+            forge(&mut program, &mut tail);
+            super::super::indexed::full::program_image::encode_module_image(&program, &digests, Arc::clone(&layout), Some(&tail)).expect("encode the forged image")
         });
         let mut sealed = original[..range.start - 8].to_vec();
         sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
@@ -9808,55 +9894,73 @@ export let handlers = [bad]
         (path, original)
     }
 
-    fn named(name: Name, spelling: &str) -> bool {
-        name.with_str(|name| name == spelling)
+    fn forge_schema_identities(program: &mut super::super::indexed::full::FullProgram, forge: impl Fn(&mut crate::sema::check::SchemaIdentity)) {
+        let identities = program.owned_schema_identities_mut();
+        assert!(!identities.is_empty(), "the program owns schema identities");
+        identities.values_mut().for_each(forge);
     }
 
     #[test]
-    fn forged_tail_facts_the_program_does_not_bind_are_never_installed() {
+    fn forged_image_facts_the_source_does_not_establish_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut ModuleImageTail)); 6] = [
-                ("omitted contract", GROUND_PLUGIN, |tail| { tail.checked_contracts.pop(); }),
-                ("omitted qualified scheme", GROUND_PLUGIN, |tail| { tail.qualified_schemes.pop(); }),
-                ("a tail for a generic module", TAIL_PLUGIN, |_| {}),
-                ("schema identity on a ground contract", GROUND_PLUGIN, |tail| {
-                    let (_, contract) = tail.checked_contracts.iter_mut().find(|((_, name, _), _)| named(*name, "double")).expect("double has a contract");
-                    let (scheme, _) = contract.image_parts().expect("an image contract");
-                    let identities = std::collections::BTreeMap::from([(crate::syntax::arena::TypeDefId::from_index(0), crate::sema::check::SchemaIdentity {
-                        module: Some(Arc::from("host")), name: Name::intern("Positive"), semantics: crate::sema::check::SchemaSemantics::Retained,
-                    })]);
-                    *contract = crate::sema::check::CheckedCallableContract::from_image_parts(Arc::clone(scheme), crate::symbol::SymbolOwner::current().expect("the image symbol owner"), Arc::new(identities));
-                }),
-                ("stripped schemas", SCHEMA_PLUGIN, |tail| {
-                    let (_, contract) = tail.checked_contracts.iter_mut().find(|((_, name, _), _)| named(*name, "bad")).expect("bad has a contract");
-                    let (scheme, _) = contract.image_parts().expect("an image contract");
-                    let params = scheme.params().iter().cloned().map(|mut parameter| { parameter.schema_expectation = None; parameter }).collect();
-                    let effects = scheme.effects().concrete().expect("ground effects");
-                    let stripped = crate::sema::schemes::TypeScheme::new(
-                        scheme.kind(), Vec::new(), Vec::new(), params, scheme.return_type().clone(), None, scheme.explicit_return(), effects, scheme.inferred_effects(),
-                    ).expect("a stripped scheme");
-                    *contract = crate::sema::check::CheckedCallableContract::from_image_parts(Arc::new(stripped), crate::symbol::SymbolOwner::current().expect("the image symbol owner"), Arc::new(std::collections::BTreeMap::new()));
-                }),
-                ("forged schema identity", SCHEMA_PLUGIN, |tail| {
-                    let (_, contract) = tail.checked_contracts.iter_mut().find(|((_, name, _), _)| named(*name, "bad")).expect("bad has a contract");
-                    let (scheme, identities) = contract.image_parts().expect("an image contract");
-                    let identities = identities.keys().map(|definition| (*definition, crate::sema::check::SchemaIdentity {
-                        module: Some(Arc::from("host")), name: Name::intern("Positive"), semantics: crate::sema::check::SchemaSemantics::Retained,
-                    })).collect();
-                    *contract = crate::sema::check::CheckedCallableContract::from_image_parts(Arc::clone(scheme), crate::symbol::SymbolOwner::current().expect("the image symbol owner"), Arc::new(identities));
-                }),
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
+                ("a tail for a generic module", TAIL_PLUGIN, |_, _| {}),
+                ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program, _| program.strip_ground_schemas()),
+                ("forged schema module and name", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    identity.module = Some(Arc::from("host"));
+                    identity.name = Name::intern("Positive");
+                })),
+                ("forged structural schema semantics", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    identity.semantics = crate::sema::check::SchemaSemantics::Retained;
+                })),
+                ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    if identity.semantics == crate::sema::check::SchemaSemantics::Retained {
+                        identity.semantics = crate::sema::check::SchemaSemantics::Structural(Arc::new(crate::sema::types::Type::Record(
+                            std::collections::BTreeMap::from([(Name::intern("name"), crate::sema::types::Type::Str), (Name::intern("level"), crate::sema::types::Type::Int)]).into())));
+                    }
+                })),
             ];
             for (label, plugin_source, forge) in forgeries {
                 let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
                 let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
-                forge_module_tail(&plugin, plugin_source, &roots, &cache_directory, forge);
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
                 let hits = tail_hits();
                 let warm = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged tail was installed");
+                assert_eq!(tail_hits(), hits, "{label}: the forged image facts were installed");
                 assert_same_interface(label, &warm, &cold);
+            }
+        });
+    }
+
+    #[test]
+    fn a_resealed_module_program_with_other_schemas_never_installs_them() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\ntype Raw = {n: Int}\ntype Other = {n: Int = 0}\n\npure bad(x: Raw) -> Raw { Raw(n: x.n - 1) }\n\n## Handlers.\nexport let handlers = [bad]\n";
+            let forged = [
+                ("another schema", "##! Plugin.\n\ntype Raw = {n: Int}\ntype Other = {n: Int = 0}\n\npure bad(x: Other) -> Other { Other(n: x.n - 1) }\n\n## Handlers.\nexport let handlers = [bad]\n"),
+                ("another schema on one position", "##! Plugin.\n\ntype Raw = {n: Int}\ntype Other = {n: Int = 0}\n\npure bad(x: Raw) -> Other { Other(n: x.n - 1) }\n\n## Handlers.\nexport let handlers = [bad]\n"),
+            ];
+            for (label, forged) in forged {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                let (plugin, roots) = module_fixture(&directory, honest);
+                let cache = root.path().join("cache");
+                let other_cache = root.path().join("other-cache");
+                let cold = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_prepared(&directory, &roots);
+                std::fs::write(&plugin, forged).unwrap();
+                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+                forget_prepared(&directory, &roots);
+                std::fs::write(&plugin, honest).unwrap();
+                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_prepared(&directory, &roots);
+                assert_eq!(tail_hits(), hits, "{label}: the resealed program's schemas were installed");
+                assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
             }
         });
     }
@@ -9868,15 +9972,14 @@ export let handlers = [bad]
             let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
             drop(prepare(&plugin, &roots, &cache));
             forget_workspace(&roots);
-            let forgeries: [(&str, fn(&mut ModuleImageTail)); 2] = [
-                ("unordered contracts", |tail| tail.checked_contracts.reverse()),
-                ("repeated error family", |tail| {
+            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 1] = [
+                ("repeated error family", |_, tail| {
                     let family = tail.error_families[0];
                     tail.error_families.insert(0, family);
                 }),
             ];
             for (label, forge) in forgeries {
-                let (path, original) = forge_module_tail(&plugin, GROUND_PLUGIN, &roots, &cache_directory, forge);
+                let (path, original) = forge_module_image(&plugin, GROUND_PLUGIN, &roots, &cache_directory, forge);
                 let forged_inode = std::fs::metadata(&path).unwrap().ino();
                 let hits = tail_hits();
                 drop(prepare(&plugin, &roots, &cache));

@@ -3135,14 +3135,32 @@ impl FullProgram {
         self.store.functions.iter().any(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
     }
 
-    pub(in crate::runtime::eval) fn declares_function_schemas(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<bool> {
+    pub(in crate::runtime::eval) fn verified_ground_schemas(
+        &self, key: LoweredFunctionKey, kind: CallableKind,
+    ) -> Option<(Vec<Option<crate::sema::constants::SchemaExpectation>>, Option<crate::sema::constants::SchemaExpectation>)> {
         let index = self.function_view(key, kind).ok()??.index;
+        if !matches!(self.store.functions[index].contract, FullCallableContract::Ground(_)) { return None; }
         let substitution = verify_schemes::CallSubstitution::default();
         self.symbols.with_current(|| {
             let parameters = verify_schemes::invocation_parameter_schemas(&self.store, index, &substitution).ok()?;
             let result = verify_schemes::invocation_return_schema(&self.store, index, &substitution).ok()?;
-            Some(result.is_some() || parameters.iter().any(Option::is_some))
+            Some((parameters, result))
         })
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn strip_ground_schemas(&mut self) {
+        self.store.function_return_schemas.iter_mut().for_each(|schema| *schema = None);
+        self.store.function_parameter_schemas.iter_mut().for_each(Vec::clear);
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn owned_schema_identities_mut(&mut self) -> &mut BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity> {
+        &mut self.store.schema_identities
+    }
+
+    pub(in crate::runtime::eval) fn owned_schema_identity(&self, definition: crate::syntax::arena::TypeDefId) -> Option<&crate::sema::check::SchemaIdentity> {
+        self.store.schema_identities.get(&definition)
     }
 
     pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {

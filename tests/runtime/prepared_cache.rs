@@ -1008,6 +1008,32 @@ fn prepared_cache_reuses_module_images_across_load_orders() {
 }
 
 #[test]
+fn prepared_cache_installs_schema_typed_module_interfaces_without_checking() {
+    let fixture = Fixture::new();
+    fixture.script("shared.xsh", "##! Shared.\n\n## A reading.\nexport type Reading = {source: Str, value: Int}\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## Other settings of the same shape.\nexport type Other = {name: Str, level: Int = 1}\n\n## Reads a value.\nexport pure reading(x: Int) -> Reading { Reading(source: \"shared\", value: x) }\n");
+    fixture.script("schemas.xsh", "##! Plugin.\nuse shared\n\npure tune(settings: shared.Settings) -> shared.Settings { shared.Settings(name: settings.name, level: settings.level + 1) }\n\n## Reads a value.\nexport pure read(x: Int) -> shared.Reading { shared.reading(x + 1) }\n\n## Tunes settings.\nexport let tuned = tune\n");
+    let host = fixture.script("schema-host.xsh", &format!(
+        "use shared\ntype Plugin = module {{\n  export pure read(x: Int) -> shared.Reading\n  export let tuned: pure(settings: shared.Settings) -> shared.Settings\n}}\ntype Wrong = module {{\n  export let tuned: pure(settings: shared.Other) -> shared.Other\n}}\nlet loaded = module.load(p\"{}/schemas.xsh\")?\nlet plugin = loaded.require(Plugin)?\nlet reading = plugin.read(41)\nprint f\"{{reading.source}} {{reading.value}} {{plugin.tuned(shared.Settings(name: \"a\")).level}}\"\nmatch loaded.require(Wrong) {{\n  Ok(_) => print \"wrong contract accepted\"\n  Err(error) => print f\"rejected: {{error.message}}\"\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let expected = xsh(&host, &[], None);
+    let stdout = String::from_utf8_lossy(&expected.stdout);
+    assert!(stdout.starts_with("shared 42 2\nrejected: "), "{expected:?}");
+    let cache = fixture.cache("schemas");
+    let receipt = receipt_path(&cache);
+    let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("schema module (cold)", &expected, &cold);
+    assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{line}");
+    let images = module_images(&cache);
+    for run in ["first warm", "second warm"] {
+        let (warm, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(&format!("schema module ({run})"), &expected, &warm);
+        assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{run}: {line}");
+        assert_eq!(module_images(&cache), images, "{run}: the warm run rebuilt the module image");
+    }
+}
+
+#[test]
 fn prepared_cache_rebuilds_module_images_after_an_edit() {
     let fixture = Fixture::new();
     let recipe = fixture.root.path().join("recipe.xsh");

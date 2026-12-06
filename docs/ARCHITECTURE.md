@@ -1513,11 +1513,14 @@ exported function's signature from the verified program, and each callable
 A hit without a bound tail runs the checker. It is a miss unless each exported
 function's checked signature equals the verified one, or the function is
 generic; the verified program checks each generic instance when it is bound.
-The image tail carries only facts the verified program cannot express.
-Checked contracts and qualified schemes bind only when they are in canonical
-order, ground and schema-free, and agree with the verified signature and the
-parsed definition. Tag variants and error families bind by order only, because
-execution never reads them.
+The image tail carries only facts the verified program cannot express: tag
+variants and error families, which bind by order only, because execution never
+reads them. A bound hit derives each ground function's checked contract and
+each exported qualified scheme from the verified signature and schemas and the
+parsed definition. It binds only when the parsed annotations imply the same
+parameter and return schemas, so an inferred return schema does not bind, and
+when each named schema's identity, derived from the parsed declarations, equals
+the program's own. A closure with a generic function does not bind.
 
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules
