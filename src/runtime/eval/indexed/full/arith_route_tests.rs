@@ -682,3 +682,63 @@ fn duration_literal_route_conformance() {
 fn duration_constant_route_conformance() {
     duration_route(Form::Constant);
 }
+
+fn payload_start(program: &FullProgram, instruction: usize) -> usize {
+    program.store.data[instruction].range().start as usize
+}
+
+/// XSH-297, first form: a forged `x += [2]` on an `Int` slot, which the
+/// immediate row would add as an integer and frames would refuse as a type
+/// error. The producer proof checks the slot's value against its checked type
+/// and refuses the image, so neither route runs it.
+#[test]
+fn a_forged_singleton_list_sum_onto_an_int_slot_is_refused() {
+    run_with_large_stack(|| {
+        let source = "proc grow(n: Int) -> Int {\n  var x = 1\n  var xs = [1]\n  for i in range(n) {\n    xs += [2]\n  }\n  x + xs.len()\n}\nassert grow(1) == 3\n";
+        let program = checked_program("singleton-sum.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let owner = function_index(&program, "grow");
+        let assign = rows(&program, owner, FullTag::StmtAssign);
+        assert_eq!(assign.len(), 1);
+        let assigned = program.store.extra[payload_start(&program, assign[0])];
+        let mut lets: Vec<_> = rows(&program, owner, FullTag::StmtLetInt).into_iter()
+            .map(|row| program.store.extra[payload_start(&program, row)]).filter(|&slot| slot != assigned).collect();
+        lets.dedup();
+        let [int_slot] = lets[..] else { panic!("one Int slot besides the list: {lets:?}") };
+        let mut forged = program.clone();
+        forged.store.extra[payload_start(&program, assign[0])] = int_slot;
+        forged.store.in_place.take();
+        assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "ground producer value disagrees with its checked contract");
+    });
+}
+
+/// XSH-297, second form: a forged `IntBinary` whose right operand reads a slot
+/// holding a `Str`, which the in-place route would blame at the statement and
+/// frames at the operator. The producer proof checks each slot read against
+/// the slot's checked type, for a parameter and for a local alike.
+#[test]
+fn a_forged_int_binary_operand_reading_a_str_slot_is_refused() {
+    run_with_large_stack(|| {
+        let source = "proc add(a: Int, s: Str, n: Int) -> Int {\n  let t = s + \"!\"\n  var x = 0\n  for i in range(n) {\n    x = a + i\n  }\n  x + s.byte_len() + t.byte_len()\n}\nassert add(1, \"q\", 1) == 4\n";
+        let program = checked_program("int-binary-right.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let owner = function_index(&program, "add");
+        let binary = rows(&program, owner, FullTag::IntBinary);
+        assert_eq!(binary.len(), 1, "the loop's sum is one IntBinary row");
+        let start = payload_start(&program, binary[0]);
+        let (left, right) = (program.store.extra[start + 1] as usize, program.store.extra[start + 2] as usize);
+        assert_eq!((program.store.tags[left], program.store.tags[right]), (FullTag::IntSlot, FullTag::IntSlot));
+        let a_slot = program.store.extra[payload_start(&program, left)];
+        let t_slot = rows(&program, owner, FullTag::StmtLet).into_iter()
+            .map(|row| program.store.extra[payload_start(&program, row)]).next().expect("the Str local");
+        for (str_slot, refusal) in [
+            (a_slot + 1, "ground producer parameter disagrees with its signature"),
+            (t_slot, "ground producer value disagrees with its checked contract"),
+        ] {
+            let mut forged = program.clone();
+            forged.store.extra[payload_start(&program, right)] = str_slot;
+            forged.store.in_place.take();
+            assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, refusal, "slot {str_slot}");
+        }
+    });
+}
