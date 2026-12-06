@@ -2411,3 +2411,20 @@ test test_sort_large_check_and_merge_edges_keep_the_ordinary_results { |ctx|
   assert invalid.exit_code()? == 1
   assert stderr.read_text()? == "sort: input-0:2002: disorder: a\n"
 }
+
+test test_sort_separated_key_fields_keep_undecodable_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-undecodable-fields")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = b"k\xff,2,x\n,e\xfe,,\n\xfe,1\nb,,z,\n"
+  for case in [
+    {args: ["-t,", "-k2,2", "-k1,1"], expected: b"b,,z,\n\xfe,1\nk\xff,2,x\n,e\xfe,,\n"},
+    {args: ["-t,", "-k3,3", "-k2.1,2"], expected: b"\xfe,1\n,e\xfe,,\nk\xff,2,x\nb,,z,\n"},
+  ] {
+    let sorted = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args], root, {LC_ALL: "C"}, input, stdout, stderr))?
+    assert sorted.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == case.expected
+  }
+}

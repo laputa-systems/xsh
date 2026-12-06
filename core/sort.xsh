@@ -711,8 +711,7 @@ pure key_fields_raw(line: Bytes, delimiter: Bytes) -> List[Int] {
         break when at == line.len()
         while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
       } else {
-        while at + delimiter.len() <= line.len() and line[at..at + delimiter.len()] != delimiter { at += 1 }
-        if at + delimiter.len() > line.len() { at = line.len() }
+        at = line.find(delimiter, start: at) ?? line.len()
       }
       yield start
       yield at
