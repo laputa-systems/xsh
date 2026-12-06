@@ -1416,18 +1416,27 @@ A module contract describes a runtime module's exports. Each entry's kind and
 full signature, including which parameters have defaults, must match exactly;
 `optional` entries may be absent, and extra exports are allowed. An entry's effect clause matches the export's declared or
 inferred effects as a set; an entry without a clause is unrestricted and
-accepts any effects. At `.require`, a contract parameter may be wider than the
+accepts any effects. Parameter names and rest markers match too. A contract
+parameter may be wider than the
 export's only where the call checks each argument against the export's own
 parameter: `Any`, a record with fewer fields than the export's, or the base
 of a type the export narrows with a range or `NonEmpty`. Where the export's parameter is or contains a
 nominal type, a callable, a module or a stream, the export must accept every
-argument the contract's parameter admits.
-Statically imported modules satisfy contracts directly;
-`module.load` values are checked when `.require(Contract)` runs. A test
+argument the contract's parameter admits. An export's return type may be
+narrower than the contract's: a record with more fields, a validated type
+where its base is written, or a narrower error. It never returns `Int` where
+the contract returns `UInt`, at any depth.
+A statically imported module bound to a contract type is checked by these
+rules when the program is checked; a `module.load` value is checked by
+the same rules when `.require(Contract)` runs. A module-typed parameter or
+return inside a contract entry is compared by them as well. A test
 `value is Contract` confirms only the kind of each callable export, so a type
 pattern `name is Contract` cannot bind a contract with a callable export or a
 value export of a callable type (`check.callable-type`); bind the result of
-`.require(Contract)` instead. Streams are not contract members. Loading the same file again returns the same exports
+`.require(Contract)` instead. Streams are not contract members. A value
+entry that holds a stream, such as `export let s: Stream[T]`, is satisfied at
+`.require` only by a stream whose producer's item type fits `T` by the rule
+for stream types (5.2), or whose items have all been produced and fit `T`. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of
