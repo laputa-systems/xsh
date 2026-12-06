@@ -1525,7 +1525,9 @@ annotations imply the same parameter and return schemas, so an inferred return
 schema that is not vacuous does not bind, and when each named schema's
 identity, derived from the parsed declarations, equals the program's own; a
 wire enum whose values are not literals does not bind. A closure with a
-generic function or a `test` declaration does not bind. The checker publishes
+generic function does not bind, and neither does a module that declares a
+`test` itself; a `test` in an import is pruned from the image and does not
+prevent binding. The checker publishes
 no vacuous inferred return schema, so the verified program, which stores only
 schemas that constrain, determines that fact.
 
