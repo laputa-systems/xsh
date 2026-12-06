@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 277
+Next: 278
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -431,5 +431,14 @@ match total() {
 - **Problem:** With `let m = module.load(...)?` at top level, a `stream` producer whose body delegates with `yield @m.rows(n)` to the module's stream export is rejected at build time with "ground callable has no resolved lexical function identity for ExprDynamicCall". Passing the stream into the producer as a parameter works. Found by lane 70's boundary hunt on 2026-12-06; it is the same family as the curried callable in XSH-266 and has nothing to do with symbols.
 - **Recommendation:** Reproduce it in `tests/xsh/module-*.xsh` on both routes and with the prepared cache off, cold and warm. Give the delegated export call the same resolved identity an ordinary call to the export gets (or lower the delegation through the module call plan), then check the other positions where a module export is called from a nested producer or closure.
 - **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-277 · P3 · A list that changes between calls is re-validated in full, and lists of records are still walked on every reassignment
+
+- **Area:** Runtime, values, bindings
+- **Where:** `CheckedRecordArguments::accepts` in `src/runtime/eval/lowered_run.rs`; `shared_list_is_inert`, `collect_lowered_resources` in `src/runtime/eval.rs`; `needs_binding_normalization` in `src/runtime/eval/lowered_ops.rs`; `Type::may_hold_resource`
+- **Problem:** The shared list lane (`dc5bfb68d`, `b69dccb57`) remembers an accepted list argument and an inert published list by identity, so an unchanged list costs nothing per item. Two costs remain. A list that changes between calls has a new identity each time, so `total += count(xs); xs += [i]` checks every element on every call: 8,000 iterations cost 5.82 G instructions before and after, quadratic. And only lists of plain values are remembered as inert: a list of records or of nested lists is still walked on each reassignment of the binding that holds it, because the checker treats every record type as possibly holding a resource.
+- **Recommendation:** Record the proven argument type of a direct call as a verifier fact, so a call whose argument type the checker already proved skips the dynamic check without trusting the image beyond verification. For publication, derive from the static type whether a value can hold a resource or a detachable view (`may_hold_resource` on a record of plain fields is false), and skip both walks for such a binding; price both on the list rows in `.work/evidence/lane71/micro` and on both Laputa oracles.
+- **Fix with:** make-it-fast
 - **Effort:** M
 
