@@ -40058,12 +40058,16 @@ proc values(n: Int) -> Int {
     #[test]
     fn admitted_loop_bodies_open_no_statement_scope_per_iteration() {
         run_with_large_stack(|| {
-            let program = Arc::new(fixture("immediate-route.xsh", "proc sum(n: Int) -> Int {\n  var x = 0\n  for i in range(n) { x += i }\n  x\n}\n\
+            let program = Arc::new(fixture("immediate-route.xsh", &"type P = {a: Int, b: Int}\nproc sum(n: Int) -> Int {\n  var x = 0\n  for i in range(n) { x += i }\n  x\n}\n\
 proc branch(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    if i % 2 == 0 { x += 1 } else { x += 2 }\n    x += 0\n  }\n  x\n}\n\
 proc count(n: Int) -> Int {\n  var i = 0\n  while i < n { i += 1 }\n  i\n}\n\
 proc text(n: Int) -> Int {\n  var s = \"\"\n  for i in range(n) { s = s + \"a\" }\n  s.byte_len()\n}\n\
 proc pick(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    match word { \"a\" => x += 1, \"b\" => x += 2, else => x += 4 }\n    match word { \"a\" => x += 1, else => { x += 3 } }\n  }\n  x\n}\n\
-assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert text(64) == 64\nassert pick(64, \"b\") == 320\n"));
+proc items(n: Int) -> Int {\n  var xs: List[Int] = []\n  for i in range(n) { xs += [i] }\n  var x = 0\n  for v in xs { x += v }\n  x\n}\n\
+proc pairs(xs: List[P]) -> Int {\n  var x = 0\n  for {a, b} in xs { x = x + a - b }\n  x\n}\n\
+assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert text(64) == 64\nassert pick(64, \"b\") == 320\n\
+assert items(64) == 2016\n\
+assert pairs([RECORDS]) == 1952\n".replace("RECORDS", &(0..64).map(|a| format!("{{a: {a}, b: 1}}")).collect::<Vec<_>>().join(", "))));
             FullVerifier::verify(&program).unwrap();
             let steps = program.driver_step_count().unwrap();
             let mut opened = [vec![0u64; steps], vec![0u64; steps]];
@@ -40080,7 +40084,7 @@ assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert 
                 }
             }
             let asserted = (0..steps).filter(|&step| opened[1][step] >= 64).collect::<Vec<_>>();
-            assert_eq!(asserted.len(), 5, "frames opened {:?}, the immediate route {:?}; ready {ready:?}", opened[1], opened[0]);
+            assert_eq!(asserted.len(), 7, "frames opened {:?}, the immediate route {:?}; ready {ready:?}", opened[1], opened[0]);
             for step in asserted {
                 assert!(opened[0][step] <= 1, "step {step}: frames opened {:?}, the immediate route {:?}", opened[1], opened[0]);
             }

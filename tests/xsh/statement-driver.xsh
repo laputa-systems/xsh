@@ -698,3 +698,134 @@ test test_lets_of_streams_and_handles_stay_on_frames { |ctx|
 work(4)
 """, status: 0, stdout: "6\n")
 }
+
+test test_list_loop_bodies_compute_in_procedures_and_at_top_level { |ctx|
+  compare_routes(ctx, r"""type Pair = {name: Str, size: Int}
+proc work(xs: List[Int], words: List[Str], pairs: List[Pair]) [io] {
+  var total = 0
+  var text = ""
+  var big = 0
+  for x in xs { }
+  for x in xs { total += x }
+  for w in words {
+    match w { "a" => total += 100, "b" => total += 200, else => text = text + w }
+  }
+  for {name, size} in pairs {
+    let doubled = size * 2
+    if doubled > 4 { big += 1 } else { text = text + name }
+  }
+  for x in [] { total += 1000 }
+  print $total $text $big
+}
+work([1, 2, 3, 4], ["a", "q", "b", "r"], [{name: "p", size: 1}, {name: "s", size: 5}])
+var y = 0
+var names = ""
+for x in [5, 6, 7] { y = y + x }
+for {name, size} in [{name: "u", size: 1}, {name: "v", size: 2}] {
+  names = names + name
+  y += size
+}
+print $y $names
+""", status: 0, stdout: "310 qrp 1\n21 uv\n")
+}
+
+test test_list_loops_iterate_a_snapshot_of_the_list { |ctx|
+  compare_routes(ctx, r"""proc work() [io] {
+  var xs = [1, 2, 3]
+  var seen = 0
+  for x in xs {
+    xs += [x]
+    seen += 1
+  }
+  var ys = [1, 2, 3]
+  var sum = 0
+  for y in ys {
+    ys = []
+    sum += y
+  }
+  print $seen ${xs.len()} $sum ${ys.len()}
+}
+work()
+var zs = [4, 5]
+var count = 0
+for z in zs {
+  zs = zs + [z]
+  count += z
+}
+print $count ${zs.len()}
+""", status: 0, stdout: "3 6 6 0\n9 4\n")
+}
+
+test test_break_continue_and_the_loop_variable_in_list_loops { |ctx|
+  compare_routes(ctx, r"""proc work() [io] {
+  var x = 0
+  for i in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+    if i == 3 { continue }
+    if i == 7 { break }
+    x = x + i
+  }
+  var last = -1
+  for i in [10, 20, 30] {
+    last = i
+    for j in [1, 2, 3] {
+      if j == 2 { break }
+      x += j
+    }
+  }
+  print $x $last
+}
+work()
+""", status: 0, stdout: "21 30\n")
+}
+
+test test_failing_list_loop_bodies_keep_their_spans_across_routes { |ctx|
+  compare_routes(ctx, r"""proc inner(xs: List[Int]) -> Int {
+  var x = 9223372036854775800
+  for i in xs {
+    x += i
+  }
+  x
+}
+proc outer() -> Int { inner([1, 2, 3, 4]) }
+print ${outer()}
+""", status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":4:5", "x += i"])
+  compare_routes(ctx, r"""proc pick(xs: List[Str]) [io] {
+  var n = 0
+  for w in xs {
+    match w { "a" => n += 1 }
+  }
+  print $n
+}
+pick(["a", "b"])
+""", status: 3, stdout: "", stderr: [":4:5"])
+}
+
+test test_failing_list_loop_body_runs_enclosing_cleanup_once { |ctx|
+  compare_routes(ctx, r"""proc work(xs: List[Int]) [io] -> Int {
+  defer { print "cleanup" }
+  var x = 9223372036854775806
+  for i in xs { x += i }
+  x
+}
+print ${work([1, 1, 1])}
+""", status: 3, stdout: "cleanup\n", stderr: ["err: integer-overflow: integer overflow", ":4:17"])
+}
+
+test test_list_iterations_stop_at_a_signal { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc work() [io] {
+  let xs = [0, 1, 2, 3, 4, 5, 6, 7]
+  var x = 0
+  for i in range(4000000000) {
+    for v in xs { x += v }
+  }
+  print $x
+}
+run sh -c r"(sleep 0.1; kill -TERM $PPID) >/dev/null 2>&1 &"
+work()
+""",
+    status: 3,
+  )?
+  assert output.stdout == "", output.stdout
+}

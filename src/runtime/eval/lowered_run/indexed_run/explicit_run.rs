@@ -12737,6 +12737,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         body: u32,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        if self.calls[index].execution.is_immediate_block(body) && self.scalar_fast_path_ready() {
+            self.calls[index].work.push(FrameWork::ForItems { target, items, index: item_index, body, span });
+            return self.drive_for_items(index, body, span);
+        }
         self.evaluator.service_pending_signal(span)?;
         if self.evaluator.shutting_down() {
             return Ok(());
@@ -12757,6 +12761,40 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             span,
         });
         self.push_statement_block(index, body, span)
+    }
+
+    /// Runs a list loop whose admitted body the driver executes; its
+    /// `ForItems` work stays on top, below the body, like the frame route's.
+    fn drive_for_items(&mut self, index: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        loop {
+            if let Err(error) = self.evaluator.service_pending_signal(span) {
+                self.calls[index].work.pop();
+                return Err(error);
+            }
+            if self.evaluator.shutting_down() {
+                self.calls[index].work.pop();
+                return Ok(());
+            }
+            let call = &mut self.calls[index];
+            let Some(FrameWork::ForItems { target, items, index: item_index, .. }) = call.work.last_mut() else {
+                unreachable!("list loop work is on top")
+            };
+            let item = items.get(*item_index).cloned();
+            *item_index += 1;
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(call.execution.sources(), span, "loop", item.is_some()); }
+            let Some(item) = item else {
+                call.work.pop();
+                return Ok(());
+            };
+            if let Err(error) = bind_lowered_comp_target(target, item, &mut call.slots, span) {
+                call.work.pop();
+                return Err(error);
+            }
+            if !self.run_immediate_block(index, body, span)? {
+                return Ok(());
+            }
+            self.refresh_root_slots(index)?;
+        }
     }
 
     fn step_for_str_lines(
