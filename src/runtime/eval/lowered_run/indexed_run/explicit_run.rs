@@ -12798,8 +12798,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.step_for_range(index, slot, body, span)
     }
 
-    /// Advances the counted range on top of the work stack: the driver runs
-    /// an admitted body, and frames run any other.
+    /// Advances the counted range on top of the work stack and runs its
+    /// admitted body on the driver, or on frames while the driver is not
+    /// ready.
     fn step_for_range(&mut self, index: usize, slot: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
         loop {
             if let Err(error) = self.evaluator.service_pending_signal(span) {
@@ -12826,9 +12827,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 return Ok(());
             };
             call.slots[slot] = LoweredValue::Int(item);
-            if !call.execution.is_immediate_block(body) || !self.scalar_fast_path_ready() {
-                return self.push_statement_block(index, body, span);
-            }
             if !self.run_immediate_block(index, body, span)? {
                 return Ok(());
             }
