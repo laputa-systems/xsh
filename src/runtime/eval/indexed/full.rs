@@ -783,11 +783,15 @@ struct ProofMarks {
     rows: Vec<in_place::ImmediateRow>,
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
+    ranges: Vec<(u32, in_place::ImmediateRange)>,
 }
 
 impl ProofMarks {
     fn new(instructions: usize) -> Self {
-        Self { in_place: vec![false; instructions], immediate: vec![IR_NONE; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new() }
+        Self {
+            in_place: vec![false; instructions], immediate: vec![IR_NONE; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new(),
+            ranges: Vec::new(),
+        }
     }
 }
 
@@ -803,6 +807,9 @@ struct ImmediateRows {
     statements: Vec<u32>,
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
+    /// The counted range of each admitted loop body whose `for` iterates
+    /// `range` with immediate bounds, ordered by body block.
+    ranges: Vec<(u32, in_place::ImmediateRange)>,
 }
 
 impl ImmediateRows {
@@ -817,6 +824,7 @@ impl ImmediateRows {
             + self.statements.capacity() * size_of::<u32>()
             + self.branches.capacity() * size_of::<in_place::ImmediateBranch>()
             + self.arms.capacity() * size_of::<in_place::ImmediateArm>()
+            + self.ranges.capacity() * size_of::<(u32, in_place::ImmediateRange)>()
     }
 }
 
@@ -888,6 +896,11 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
     }
     if [table.rows.len(), table.branches.len(), table.arms.len()].into_iter().any(|len| u32::try_from(len).is_err()) {
         return Err(out_of_bounds());
+    }
+    table.ranges = marks.ranges.iter().copied().filter(|&(body, _)| table.blocks.get(body as usize).is_some_and(|&start| start != IR_NONE)).collect();
+    table.ranges.sort_unstable_by_key(|&(body, _)| body);
+    if table.ranges.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(IrVerifyError::new("full IR loop body has more than one counted range"));
     }
     Ok(table)
 }
@@ -8066,6 +8079,15 @@ impl<'p> FullExecution<'p> {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.statements[row as usize]
     }
 
+    /// The counted range of an admitted loop body whose `for` iterates
+    /// `range` with immediate bounds.
+    #[inline]
+    pub(in crate::runtime::eval) fn immediate_range(&self, body: u32) -> Option<in_place::ImmediateRange> {
+        let block = u32::try_from(IrBlockId::from_raw(body)?.index()).ok()?;
+        let ranges = &self.store().in_place.get()?.immediate.ranges;
+        ranges.binary_search_by_key(&block, |&(body, _)| body).ok().map(|found| ranges[found].1)
+    }
+
     /// The first row of the arm whose key is `key`, among `count` arms.
     #[inline]
     pub(in crate::runtime::eval) fn immediate_arm(&self, arms: u32, count: u32, key: &str) -> Option<u32> {
@@ -9047,10 +9069,14 @@ impl<'a> FullDecoder<'a> {
                 } else {
                     self.immediate_row(index, tag)?
                 };
+                let range = if tag == FullTag::StmtFor { self.immediate_range(index)? } else { None };
                 let mut proof = proof.borrow_mut();
                 proof.enter(index, tag.kind(), class, row.is_some(), looping);
                 if let Some((row, branches, arms)) = row {
                     proof.record_row(row, &branches, &arms);
+                }
+                if let Some((iter, body, range)) = range {
+                    proof.expect_range(iter, body, range);
                 }
             } else {
                 let immediate = proof.borrow().entering_loop_body() && !self.carries_scheme_callable_contract(index)?;
@@ -9156,6 +9182,23 @@ impl<'a> FullDecoder<'a> {
             _ => return Ok(None),
         };
         Ok(Some((row, branches, arms)))
+    }
+
+    /// The bounds of a `for` over `range(start, end)`, which the driver may
+    /// count in place once both bounds prove immediate.
+    fn immediate_range(&self, index: usize) -> Result<Option<(usize, u32, in_place::ImmediateRange)>, IrVerifyError> {
+        let schema::StmtView::For { iter, body, .. } = self.statement_view(index)? else {
+            unreachable!("for statement tag and generated view disagree")
+        };
+        let iter = iter.raw() as usize;
+        if self.store.tags.get(iter) != Some(&FullTag::ExprRange) {
+            return Ok(None);
+        }
+        let schema::ExprView::Range { start, end, span } = self.expression_view(iter)? else {
+            unreachable!("range expression tag and generated view disagree")
+        };
+        let range = in_place::ImmediateRange { start: self.immediate_operand(start.raw())?, end: self.immediate_operand(end.raw())?, span };
+        Ok(Some((iter, body.block_identity().index() as u32, range)))
     }
 
     /// Whether the slot's verified type is data that owns no stream, handle or
@@ -18749,7 +18792,7 @@ impl<'a> FullDecoder<'a> {
         let complete = self.instruction_proof.as_ref().is_none_or(|proof| {
             let proof = proof.borrow();
             proof.copy_marks_into(&mut output.in_place)
-                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms)
+                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms, &mut output.ranges)
         });
         if complete {
             Ok(())
@@ -40321,6 +40364,32 @@ proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n   
     }
 
     #[test]
+    fn counted_ranges_come_from_admitted_bodies_with_immediate_bounds() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-ranges.xsh", "\
+proc grow(n: Int) -> Int { n * 2 }\n\
+proc counted(n: Int, xs: List[Int]) [io] -> Int {\n  var x = 0\n  for i in range(n) { x += i }\n  for i in range(n, x + 1) { x += 1 }\n\
+  for i in range(grow(n)) { x += i }\n  for i in range(n) { print $i }\n  for v in xs { x += v }\n  x\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let table = &program.store.in_place.get().unwrap().immediate;
+            let loops = function_instruction_indices(&program, "counted", FullTag::StmtFor);
+            assert_eq!(loops.len(), 5);
+            let owner = program.store.functions.iter().position(|row| program.store.string(row.name).is_ok_and(|name| name == "counted")).unwrap();
+            let decoder = function_view_decoder(&program.store, owner);
+            let views = loops.iter().map(|&site| {
+                let schema::StmtView::For { iter, body, .. } = decoder.statement_view(site).unwrap() else { unreachable!() };
+                (body.block_identity().index() as u32, decoder.expression_view(iter.raw() as usize).unwrap())
+            }).collect::<Vec<_>>();
+            let counted = table.ranges.iter().map(|&(body, _)| body).collect::<Vec<_>>();
+            assert_eq!(counted, [views[0].0, views[1].0], "only the range loops with in-place bounds and an admitted body are counted");
+            for (&(_, range), (_, view)) in table.ranges.iter().zip(&views) {
+                let schema::ExprView::Range { start, end, span } = view else { panic!("a counted loop iterates a range") };
+                assert_eq!((range.start.instruction, range.end.instruction, range.span), (start.raw(), end.raw(), *span), "a counted range carries its verified bounds");
+            }
+        });
+    }
+
+    #[test]
     fn plain_data_lets_are_admitted_and_stream_lets_are_not() {
         run_with_large_stack(|| {
             let program = fixture("immediate-lets.xsh", "\
@@ -40356,7 +40425,7 @@ proc streams(n: Int) -> Int {\n  var total = 0\n  for i in range(n) {\n    let s
             let mut in_place = [false; 3];
             let mut immediate = [IR_NONE; 3];
             let mut rows = Vec::new();
-            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new()));
+            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new(), &mut Vec::new()));
             assert_eq!(in_place, [false, true, true], "a wrapper keeps the operand in place for frames");
             assert_eq!(immediate[0] != IR_NONE, !wrapped, "an operand that may carry a scheme-callable wrapper keeps its statement on frames");
         }

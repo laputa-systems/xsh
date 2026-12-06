@@ -4,7 +4,7 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
-use crate::runtime::eval::indexed::full::in_place::{ImmediateOperand, ImmediateRow, NO_ELSE};
+use crate::runtime::eval::indexed::full::in_place::{ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -2078,6 +2078,16 @@ enum FrameWork {
         body: u32,
         span: Span,
     },
+    /// A `for` over a range the verifier proved countable in place: the next
+    /// item and how many remain, as the range stream would yield them.
+    ForRange {
+        slot: usize,
+        next: i64,
+        remaining: u64,
+        descending: bool,
+        body: u32,
+        span: Span,
+    },
     ForMap {
         target: Box<LoweredCompTarget>,
         cursor: LoweredMapCursor,
@@ -3053,6 +3063,7 @@ impl ProducerFrameState {
                 }
                 FrameWork::Statements { .. }
                 | FrameWork::ForScalars { .. }
+                | FrameWork::ForRange { .. }
                 | FrameWork::While { .. }
                 | FrameWork::PatternWhile { .. }
                 | FrameWork::FinishError => {}
@@ -5465,6 +5476,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 body,
                 span,
             } => self.step_for_items(index, target, items, item_index, body, span),
+            FrameWork::ForRange { slot, next, remaining, descending, body, span } => {
+                self.calls[index].work.push(FrameWork::ForRange { slot, next, remaining, descending, body, span });
+                self.step_for_range(index, slot, body, span)
+            }
             FrameWork::ForPipeline {
                 slot,
                 pipeline,
@@ -6571,14 +6586,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 iter,
                 body,
                 span: value_span,
-            } => self.step_for_statement(
-                &execution,
-                index,
-                LoweredCompTarget::Slot(slot),
-                iter.raw(),
-                body.block_id(),
-                value_span,
-            ),
+            } => {
+                if let Some(range) = execution.immediate_range(body.block_id()) && self.scalar_fast_path_ready() {
+                    return self.start_range_loop(index, slot, range, body.block_id(), value_span);
+                }
+                self.step_for_statement(
+                    &execution,
+                    index,
+                    LoweredCompTarget::Slot(slot),
+                    iter.raw(),
+                    body.block_id(),
+                    value_span,
+                )
+            }
             StmtView::ForRecord {
                 target,
                 iter,
@@ -12763,6 +12783,59 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.push_statement_block(index, body, span)
     }
 
+    /// Evaluates the bounds of a counted range loop, as the range expression
+    /// would, and runs it with its `ForRange` work on top.
+    fn start_range_loop(&mut self, index: usize, slot: usize, range: ImmediateRange, body: u32, span: Span) -> Result<(), RuntimeError> {
+        self.declare_slot(index, slot);
+        let Some(start) = self.eval_immediate_operand(index, range.start, span)? else {
+            return Ok(());
+        };
+        let Some(end) = self.eval_immediate_operand(index, range.end, span)? else {
+            return Ok(());
+        };
+        let (start, end) = super::indexed_range_bounds(&start, &end, range.span)?;
+        self.calls[index].work.push(FrameWork::ForRange { slot, next: start, remaining: start.abs_diff(end), descending: start > end, body, span });
+        self.step_for_range(index, slot, body, span)
+    }
+
+    /// Advances the counted range on top of the work stack: the driver runs
+    /// an admitted body, and frames run any other.
+    fn step_for_range(&mut self, index: usize, slot: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        loop {
+            if let Err(error) = self.evaluator.service_pending_signal(span) {
+                self.calls[index].work.pop();
+                return Err(error);
+            }
+            if self.evaluator.shutting_down() {
+                self.calls[index].work.pop();
+                return Ok(());
+            }
+            let call = &mut self.calls[index];
+            let Some(FrameWork::ForRange { next, remaining, descending, .. }) = call.work.last_mut() else {
+                unreachable!("range loop work is on top")
+            };
+            let item = (*remaining != 0).then(|| {
+                let item = *next;
+                *remaining -= 1;
+                *next = if *descending { item.wrapping_sub(1) } else { item.wrapping_add(1) };
+                item
+            });
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(call.execution.sources(), span, "loop", item.is_some()); }
+            let Some(item) = item else {
+                call.work.pop();
+                return Ok(());
+            };
+            call.slots[slot] = LoweredValue::Int(item);
+            if !call.execution.is_immediate_block(body) || !self.scalar_fast_path_ready() {
+                return self.push_statement_block(index, body, span);
+            }
+            if !self.run_immediate_block(index, body, span)? {
+                return Ok(());
+            }
+            self.refresh_root_slots(index)?;
+        }
+    }
+
     /// Runs a list loop whose admitted body the driver executes; its
     /// `ForItems` work stays on top, below the body, like the frame route's.
     fn drive_for_items(&mut self, index: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
@@ -13145,6 +13218,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             matches!(
                 work,
                 FrameWork::ForScalars { .. }
+                    | FrameWork::ForRange { .. }
                     | FrameWork::ForMap { .. }
                     | FrameWork::ForItems { .. }
                     | FrameWork::ForStream(_)

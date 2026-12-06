@@ -41,6 +41,16 @@ pub(in crate::runtime::eval) struct ImmediateArm {
     pub(in crate::runtime::eval) body: u32,
 }
 
+/// A `for` over `range(start, end)` whose bounds are immediate operands, so
+/// the driver counts the range itself instead of pulling a stream. `span` is
+/// the range expression's, where its bound errors report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct ImmediateRange {
+    pub(in crate::runtime::eval) start: ImmediateOperand,
+    pub(in crate::runtime::eval) end: ImmediateOperand,
+    pub(in crate::runtime::eval) span: Span,
+}
+
 /// A statement of an admitted block, derived by the verifier so the driver
 /// executes it without reopening its instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +84,11 @@ pub(super) struct InstructionProof {
     row_statements: Vec<u32>,
     branches: Vec<ImmediateBranch>,
     arms: Vec<ImmediateArm>,
+    /// The range expression of the `for` statement just entered, with the
+    /// loop's body block and bounds, until that expression finishes.
+    expected_range: Option<(u32, u32, ImmediateRange)>,
+    /// Each body block whose `for` counts a range with immediate bounds.
+    ranges: Vec<(u32, ImmediateRange)>,
 }
 
 struct OpenInstruction {
@@ -84,6 +99,8 @@ struct OpenInstruction {
     statement: bool,
     /// Inside a loop's body, where the driver may run this instruction.
     looped: bool,
+    /// The range expression a `for` statement expects.
+    range: bool,
     row: u32,
 }
 
@@ -100,6 +117,8 @@ impl InstructionProof {
             row_statements: Vec::new(),
             branches: Vec::new(),
             arms: Vec::new(),
+            expected_range: None,
+            ranges: Vec::new(),
         }
     }
 
@@ -134,10 +153,21 @@ impl InstructionProof {
         self.row_statements.push(IR_NONE);
     }
 
+    /// Records that the `for` statement just entered iterates the range
+    /// expression `iter`. Its body counts the range only if the expression
+    /// finishes with both bounds immediate.
+    pub(super) fn expect_range(&mut self, iter: usize, body: u32, range: ImmediateRange) {
+        debug_assert!(self.open.last().is_some_and(|open| open.statement));
+        if let Some(local) = iter.checked_sub(self.range.start).filter(|_| self.range.contains(&iter)) {
+            self.expected_range = Some((local as u32, body, range));
+        }
+    }
+
     /// Appends this owner's rows to the program's and records, for each
     /// admitted statement, its row in the program's numbering.
     pub(super) fn copy_rows_into(
         &self, immediate: &mut [u32], rows: &mut Vec<ImmediateRow>, branches: &mut Vec<ImmediateBranch>, arms: &mut Vec<ImmediateArm>,
+        ranges: &mut Vec<(u32, ImmediateRange)>,
     ) -> bool {
         let Some(target) = immediate.get_mut(self.range.clone()) else { return false };
         if !self.complete() {
@@ -156,6 +186,7 @@ impl InstructionProof {
         }
         branches.extend_from_slice(&self.branches);
         arms.extend_from_slice(&self.arms);
+        ranges.extend_from_slice(&self.ranges);
         rows.extend(self.rows.iter().map(|&row| match row {
             ImmediateRow::If { branches, count, else_body } => ImmediateRow::If { branches: branch_base + branches, count, else_body },
             ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
@@ -176,6 +207,7 @@ impl InstructionProof {
             looped |= parent.looped;
         }
         let statement = kind == InstructionKind::Stmt;
+        let range = self.expected_range.is_some_and(|(iter, ..)| iter == local);
         self.statements[local as usize] = if statement {
             local
         } else {
@@ -185,7 +217,7 @@ impl InstructionProof {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, row: IR_NONE });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, range, row: IR_NONE });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {
@@ -201,6 +233,9 @@ impl InstructionProof {
         };
         if immediate && let Some(statement) = self.row_statements.get_mut(finished.row as usize) {
             *statement = finished.local;
+        }
+        if finished.range && let Some((_, body, range)) = self.expected_range.take() && finished.immediate {
+            self.ranges.push((body, range));
         }
 
         if let Some(parent) = self.open.last_mut() {

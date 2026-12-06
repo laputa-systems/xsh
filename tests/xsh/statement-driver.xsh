@@ -829,3 +829,61 @@ work()
   )?
   assert output.stdout == "", output.stdout
 }
+
+test test_counted_ranges_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""const MAX = 9223372036854775807
+const MIN = -9223372036854775807 - 1
+proc work(n: Int) [io] {
+  var bound = n
+  var total = 0
+  var turns = 0
+  for i in range(bound) {
+    bound += 1
+    total += i
+  }
+  var down = 0
+  for i in range(5, 2) { down = down * 10 + i }
+  var negative = 0
+  for i in range(-3) { negative = negative * 10 + i }
+  for i in range(3, 3) { turns += 1 }
+  for i in range(0) { turns += 1 }
+  var high = 0
+  for i in range(MAX - 2, MAX) { high = i }
+  var low = 0
+  for i in range(MIN + 2, MIN) { low = i }
+  var nested = 0
+  for i in range(n) {
+    if i == 1 { continue }
+    if i == 3 { break }
+    nested += i
+  }
+  print $total $bound $down $negative $turns ${high == MAX - 1} ${low == MIN + 1} $nested
+}
+work(4)
+var top = 0
+var limit = 3
+for i in range(1, limit) {
+  limit = 10
+  top += i
+}
+print $top
+""", status: 0, stdout: "6 8 543 -12 0 true true 2\n3\n")
+}
+
+test test_counted_range_bound_failures_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""const MIN = -9223372036854775807 - 1
+proc work(n: Int) [io] {
+  var total = 0
+  for i in range(MIN, n) { total += 1 }
+  print $total
+}
+work(9223372036854775807)
+""", status: 3, stdout: "", stderr: [":4:12"])
+  compare_routes(ctx, r"""proc work(n: Int) [io] {
+  var total = 0
+  for i in range(n + 9223372036854775807) { total += 1 }
+  print $total
+}
+work(1)
+""", status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":3:18"])
+}

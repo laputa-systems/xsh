@@ -998,8 +998,14 @@ pub(super) fn indexed_range_value(
     end: LoweredValue,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    let start = indexed_range_bound(&start, "start", span)?;
-    let end = indexed_range_bound(&end, "end", span)?;
+    let (start, end) = indexed_range_bounds(&start, &end, span)?;
+    Ok(LoweredValue::Stream(Box::new(StreamValue::from_int_range_live(start, end))))
+}
+
+/// The checked bounds of `range(start, end)`.
+pub(super) fn indexed_range_bounds(start: &LoweredValue, end: &LoweredValue, span: Span) -> Result<(i64, i64), RuntimeError> {
+    let start = indexed_range_bound(start, "start", span)?;
+    let end = indexed_range_bound(end, "end", span)?;
     let fits_in_list = usize::try_from(start.abs_diff(end))
         .ok()
         .and_then(|count| count.checked_mul(std::mem::size_of::<Value>()))
@@ -1007,7 +1013,7 @@ pub(super) fn indexed_range_value(
     if !fits_in_list {
         return Err(indexed_allocation_error("range", span));
     }
-    Ok(LoweredValue::Stream(Box::new(StreamValue::from_int_range_live(start, end))))
+    Ok((start, end))
 }
 
 pub(super) fn indexed_tag_value(
