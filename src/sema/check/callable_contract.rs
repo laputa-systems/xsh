@@ -741,6 +741,29 @@ impl CheckedCallableContract {
     }
 }
 
+impl CheckedCallableContract {
+    pub(crate) fn image_parts(&self) -> Option<(&Arc<TypeScheme>, &Arc<BTreeMap<TypeDefId, SchemaIdentity>>)> {
+        self.scheme_callables.is_none().then_some((&self.scheme, &self.schema_identities))
+    }
+
+    pub(crate) fn from_image_parts(
+        scheme: Arc<TypeScheme>, symbol_owner: SymbolOwner, schema_identities: Arc<BTreeMap<TypeDefId, SchemaIdentity>>,
+    ) -> Self {
+        Self { scheme, symbol_owner, schema_identities, scheme_callables: None }
+    }
+}
+
+impl PartialEq for CheckedCallableContract {
+    fn eq(&self, other: &Self) -> bool {
+        self.scheme == other.scheme && self.schema_identities == other.schema_identities
+            && match (&self.scheme_callables, &other.scheme_callables) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+    }
+}
+
 impl CheckedFunctionDeclaration {
     pub fn callable_contract(&self) -> Option<CheckedCallableContract> {
         Some(CheckedCallableContract {

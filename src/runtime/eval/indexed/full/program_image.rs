@@ -1865,7 +1865,7 @@ impl ImageCodec for crate::sema::constants::SchemaComponent {
     }
 }
 
-impl ImageCodec for crate::sema::constants::SchemaInstance<Type> {
+impl<T: ImageCodec> ImageCodec for crate::sema::constants::SchemaInstance<T> {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         self.definition.put(output)?;
         self.arguments.put(output)
@@ -1875,7 +1875,7 @@ impl ImageCodec for crate::sema::constants::SchemaInstance<Type> {
     }
 }
 
-impl ImageCodec for crate::sema::constants::SchemaExpectation<Type> {
+impl<T: ImageCodec> ImageCodec for crate::sema::constants::SchemaExpectation<T> {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         self.instances.put(output)?;
         self.children.put(output)
@@ -2072,7 +2072,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
 }
 
 pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG06";
-const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD02";
+const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD03";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
@@ -2165,6 +2165,9 @@ image_structs! {
     ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
 }
 
+mod module_tail;
+pub(in crate::runtime::eval) use module_tail::ModuleImageTail;
+
 pub(crate) struct ModuleImageLayout {
     pub(crate) sources: Vec<SourceId>,
     definitions: Vec<crate::syntax::arena::TypeDefId>,
@@ -2212,8 +2215,26 @@ pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &Imag
     }).map(|(image, _)| image)
 }
 
-pub(in crate::runtime::eval) fn encode_module_image(program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>) -> ImageResult<Vec<u8>> {
-    let (image, identities) = encode_program(program, digests, Some(layout), MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
+pub(in crate::runtime::eval) fn encode_module_image(
+    program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>, tail: Option<&ModuleImageTail>,
+) -> ImageResult<Vec<u8>> {
+    let encode = |tail: Option<&ModuleImageTail>| encode_program(program, digests, Some(Arc::clone(&layout)), MODULE_IMAGE_MAGIC, |output| {
+        let identities = module_tail::TailIdentities::of(output);
+        let start = output.position();
+        match tail {
+            None => output.u8(0),
+            Some(tail) => {
+                output.u8(1);
+                tail.put(output)?;
+            }
+        }
+        identities.unchanged(output)?;
+        Ok(vec![("module tail", output.position() - start)])
+    });
+    let (image, identities) = match encode(tail) {
+        Err(ImageError::Unsupported(_)) if tail.is_some() => encode(None)?,
+        encoded => encoded?,
+    };
     if !identities.program_owned() {
         return unsupported("the module program shares identities with its checker");
     }
@@ -2358,13 +2379,15 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
     digests: &SourceDigests,
     symbols: SymbolOwner,
     module_layout: &ModuleImageLayout,
-) -> ImageResult<FullProgram> {
-    let (program, (), identities) = decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |_| Ok(()))?;
+) -> ImageResult<(FullProgram, Option<ModuleImageTail>)> {
+    let (program, tail, identities) = decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |input| {
+        <Option<ModuleImageTail> as ImageCodec>::take(input)
+    })?;
     if !identities.program_owned() {
         return malformed("the module image shares identities with a checker");
     }
     FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded module program failed verification: {}", error.message)))?;
-    Ok(program)
+    Ok((program, tail))
 }
 
 const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN02";

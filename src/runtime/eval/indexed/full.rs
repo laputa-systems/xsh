@@ -3080,6 +3080,14 @@ impl FullProgram {
             .map(Some)
     }
 
+    pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {
+        let view = self.function_view(key, kind).ok()??;
+        let signature = self.symbols.with_current(|| {
+            verify_schemes::invocation_callable_signature(&self.store, view.index, &verify_schemes::CallSubstitution::default())
+        }).ok()?;
+        (signature.ty.kind == kind).then_some(signature.ty.sig)
+    }
+
     pub(in crate::runtime::eval) fn function_view(
         &self,
         key: LoweredFunctionKey,

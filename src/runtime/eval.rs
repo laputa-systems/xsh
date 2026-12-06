@@ -3687,7 +3687,7 @@ impl Evaluator {
 /// Signature of a function exported by a dynamically loaded module, captured
 /// from the compact declaration probe so `module.require` can validate
 /// `export proc`/`export pure` contract fields.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ModuleExportSignature {
     pub(super) kind: CallableKind,
     pub(super) sig: CallableType,
