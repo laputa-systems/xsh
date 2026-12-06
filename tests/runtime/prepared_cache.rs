@@ -1315,6 +1315,60 @@ fn prepared_cache_falls_back_from_module_images_the_verifier_refuses() {
 }
 
 #[test]
+fn prepared_cache_reuses_an_absolute_entry_from_another_working_directory() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let library = root.join("library");
+    let (first, second) = (root.join("work-a"), root.join("work-b"));
+    for directory in [&library, &first, &second] {
+        std::fs::create_dir(directory).unwrap();
+        std::fs::create_dir(directory.join("near")).unwrap();
+    }
+    std::fs::write(library.join("shared.xsh"), HELPER).unwrap();
+    std::fs::write(first.join("near/local.xsh"), HELPER).unwrap();
+    std::fs::write(second.join("near/local.xsh"), HELPER.replace("{ 1 }", "{ 2 }")).unwrap();
+    let absolute = fixture.script("absolute.xsh", "use shared\nprint (shared.value())\n");
+    let relative = fixture.script("relative.xsh", "use local\nprint (local.value())\n");
+    let cache = fixture.cache("working-directory");
+    let receipt_file = receipt_path(&cache);
+    let run = |script: &Path, cwd: &Path, roots: &std::ffi::OsStr, policy: &Path| {
+        let _ = std::fs::remove_file(&receipt_file);
+        let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(script).current_dir(cwd)
+            .env("XSH_MODULE_PATH", roots).env(CACHE_ENV, policy).env(RECEIPT_ENV, &receipt_file).stdin(Stdio::null())
+            .output().expect("run xsh");
+        let line = std::fs::read_to_string(&receipt_file).expect("read the receipt");
+        let outcome = entry_outcome(&line);
+        (output, (outcome.0.to_owned(), outcome.1.to_owned()))
+    };
+    let outcome = |lookup: &str, store: &str| (lookup.to_owned(), store.to_owned());
+    let off = Path::new("off");
+
+    let roots = library.as_os_str();
+    let (expected, _) = run(&absolute, &first, roots, off);
+    assert_eq!(expected.stdout, b"1\n", "{expected:?}");
+    let (cold, receipt) = run(&absolute, &first, roots, &cache);
+    assert_same_run("absolute cold", &expected, &cold);
+    assert_eq!(receipt, outcome("miss", "stored"));
+    let stored = stored_entries(&cache);
+    let (moved, receipt) = run(&absolute, &second, roots, &cache);
+    assert_same_run("absolute from another directory", &expected, &moved);
+    assert_eq!(receipt, outcome("hit", "none"));
+    assert_eq!(stored_entries(&cache), stored, "a hit from another directory changed the cache");
+
+    let roots = std::ffi::OsStr::new("near");
+    for (label, cwd, stdout) in [("first", &first, b"1\n"), ("second", &second, b"2\n")] {
+        let (expected, _) = run(&relative, cwd, roots, off);
+        assert_eq!(expected.stdout, stdout, "{label}: {expected:?}");
+        let (cold, receipt) = run(&relative, cwd, roots, &cache);
+        assert_same_run(label, &expected, &cold);
+        assert_eq!(receipt, outcome("miss", "stored"), "{label}");
+        let (warm, receipt) = run(&relative, cwd, roots, &cache);
+        assert_same_run(label, &expected, &warm);
+        assert_eq!(receipt, outcome("hit", "none"), "{label}");
+    }
+}
+
+#[test]
 fn prepared_cache_validates_manifest_resolution_before_reuse() {
     let fixture = Fixture::new();
     let root = fixture.root.path();

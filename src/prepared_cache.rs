@@ -98,7 +98,7 @@ impl PreparedCache {
         hash_bytes(&mut hasher, operand.path.as_os_str().as_bytes());
         hash_bytes(&mut hasher, canonical.as_os_str().as_bytes());
         hash_bytes(&mut hasher, operand.importer.as_os_str().as_bytes());
-        hash_module_roots(&mut hasher, roots)?;
+        hash_module_roots(&mut hasher, operand, roots)?;
         let projection = match requested {
             EntryScope::Complete => [0, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::DeclaredHelp) => [1, 0, 0, 0],
@@ -216,9 +216,19 @@ fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str)
     Some(CacheDirectory { path: base.join(CACHE_SUBDIRECTORY), home: Some(home) })
 }
 
-fn hash_module_roots(hasher: &mut blake3::Hasher, roots: &[PathBuf]) -> Option<()> {
-    hash_bytes(hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
-    match std::env::var_os("XSH_MODULE_PATH") {
+fn hash_module_roots(hasher: &mut blake3::Hasher, operand: &EntryOperand<'_>, roots: &[PathBuf]) -> Option<()> {
+    let search = std::env::var_os("XSH_MODULE_PATH");
+    let relative = !operand.path.is_absolute()
+        || !operand.importer.is_absolute()
+        || search.as_deref().is_some_and(|value| std::env::split_paths(value).any(|base| !base.is_absolute()))
+        || roots.iter().any(|root| !root.is_absolute());
+    if relative {
+        hasher.update(&[1]);
+        hash_bytes(hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
+    } else {
+        hasher.update(&[0]);
+    }
+    match search {
         Some(value) => { hasher.update(&[1]); hash_bytes(hasher, value.as_bytes()); }
         None => { hasher.update(&[0]); }
     }
