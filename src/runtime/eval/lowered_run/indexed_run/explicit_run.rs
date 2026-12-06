@@ -2681,6 +2681,16 @@ impl From<InlineOperand> for ImmediateStep {
 enum ImmediateStatement {
     Let { slot: usize, value: u32, bool_row: bool },
     Assign { slot: usize, op: AssignOp, value: u32, span: Span },
+    If { branches: smallvec::SmallVec<[(u32, u32); 2]>, else_body: Option<u32> },
+    Break,
+    Continue,
+}
+
+enum BlockRun {
+    Completed,
+    Continued,
+    Left,
+    Pending(smallvec::SmallVec<[(u32, usize); 2]>),
 }
 
 fn call_argument_at(
@@ -5793,6 +5803,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?;
             }
+            ImmediateStatement::If { .. } | ImmediateStatement::Break | ImmediateStatement::Continue => {
+                unreachable!("control statements run through their block")
+            }
         }
         Ok(ImmediateStep::Completed)
     }
@@ -5805,6 +5818,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             StmtView::LetBool { slot, value } => Some(ImmediateStatement::Let { slot, value: value.raw(), bool_row: true }),
             StmtView::AssignInt { slot, op, value, span } => Some(ImmediateStatement::Assign { slot, op, value: value.raw(), span }),
             StmtView::AssignBool { slot, value } => Some(ImmediateStatement::Assign { slot, op: AssignOp::Set, value: value.raw(), span }),
+            StmtView::If { branches, else_body } => Some(ImmediateStatement::If {
+                branches: branches.map(|branch| branch.map(|(condition, body)| (condition.raw(), body.block_id())))
+                    .collect::<Result<_, _>>().map_err(|error| indexed_error(error, span))?,
+                else_body: else_body.map(|body| body.block_id()),
+            }),
+            StmtView::IfBool { branches, else_body } => Some(ImmediateStatement::If {
+                branches: branches.map(|branch| branch.map(|(condition, body)| (condition.raw(), body.block_id())))
+                    .collect::<Result<_, _>>().map_err(|error| indexed_error(error, span))?,
+                else_body: else_body.map(|body| body.block_id()),
+            }),
+            StmtView::Break => Some(ImmediateStatement::Break),
+            StmtView::Continue => Some(ImmediateStatement::Continue),
             _ => None,
         })
     }
@@ -5814,34 +5839,79 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_statement_block(index, body, span)?;
             return Ok(false);
         }
-        let call_span = self.calls[index].call_span;
-        let mut cursor = StatementCursor::block(&self.calls[index].execution, body, span)?;
-        let mut completed = 0usize;
-        loop {
-            self.refresh_root_slots(index)?;
-            self.check_statement_interruptions(call_span)?;
-            let Some(instruction) = cursor.next(&self.calls[index].execution, call_span)? else {
-                return Ok(true);
-            };
-            self.evaluator.pending_traceback = None;
-            let step = match self.decode_immediate_statement(index, instruction, call_span)? {
-                Some(statement) => self.run_immediate_statement(index, statement, call_span)?,
-                None => ImmediateStep::Pending,
-            };
-            match step {
-                ImmediateStep::Completed => completed += 1,
-                ImmediateStep::Escaped => return Ok(false),
-                ImmediateStep::Pending => {
-                    self.push_statement_block(index, body, span)?;
+        match self.run_immediate_statements(index, body, span)? {
+            BlockRun::Completed | BlockRun::Continued => Ok(true),
+            BlockRun::Left => Ok(false),
+            BlockRun::Pending(blocks) => {
+                let call_span = self.calls[index].call_span;
+                for &(block, position) in blocks.iter().rev() {
+                    self.push_statement_block(index, block, span)?;
                     let call = &mut self.calls[index];
                     let Some(FrameWork::Statements { cursor, .. }) = call.work.last_mut() else {
                         unreachable!("a pushed block is on top");
                     };
-                    for _ in 0..completed {
+                    for _ in 0..position {
                         cursor.next(&call.execution, call_span)?;
                     }
-                    return Ok(false);
                 }
+                Ok(false)
+            }
+        }
+    }
+
+    fn run_immediate_statements(&mut self, index: usize, body: u32, span: Span) -> Result<BlockRun, RuntimeError> {
+        let call_span = self.calls[index].call_span;
+        let mut cursor = StatementCursor::block(&self.calls[index].execution, body, span)?;
+        let mut position = 0usize;
+        loop {
+            self.refresh_root_slots(index)?;
+            self.check_statement_interruptions(call_span)?;
+            let Some(instruction) = cursor.next(&self.calls[index].execution, call_span)? else {
+                return Ok(BlockRun::Completed);
+            };
+            self.evaluator.pending_traceback = None;
+            let step = match self.decode_immediate_statement(index, instruction, call_span)? {
+                Some(ImmediateStatement::If { branches, else_body }) => {
+                    let mut selected = else_body;
+                    let mut step = ImmediateStep::Completed;
+                    for (condition, block) in branches {
+                        match self.try_eval_fast_expr(index, condition, call_span, 6)? {
+                            InlineOperand::Value(value) => {
+                                if lowered_condition_bool(value, call_span)? {
+                                    selected = Some(block);
+                                    break;
+                                }
+                            }
+                            operand => {
+                                step = operand.into();
+                                break;
+                            }
+                        }
+                    }
+                    if step == ImmediateStep::Completed && let Some(block) = selected {
+                        match self.run_immediate_statements(index, block, span)? {
+                            BlockRun::Completed => {}
+                            BlockRun::Pending(mut blocks) => {
+                                blocks.push((body, position + 1));
+                                return Ok(BlockRun::Pending(blocks));
+                            }
+                            run => return Ok(run),
+                        }
+                    }
+                    step
+                }
+                Some(ImmediateStatement::Break) => {
+                    self.break_loop(index, None, false)?;
+                    return Ok(BlockRun::Left);
+                }
+                Some(ImmediateStatement::Continue) => return Ok(BlockRun::Continued),
+                Some(statement) => self.run_immediate_statement(index, statement, call_span)?,
+                None => ImmediateStep::Pending,
+            };
+            match step {
+                ImmediateStep::Completed => position += 1,
+                ImmediateStep::Escaped => return Ok(BlockRun::Left),
+                ImmediateStep::Pending => return Ok(BlockRun::Pending(smallvec::smallvec![(body, position)])),
             }
         }
     }
@@ -12658,21 +12728,41 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         body: u32,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        self.evaluator.service_pending_signal(span)?;
-        if self.evaluator.shutting_down() {
+        loop {
+            self.evaluator.service_pending_signal(span)?;
+            if self.evaluator.shutting_down() {
+                return Ok(());
+            }
+            if self.calls[index].execution.is_immediate_block(body) && self.scalar_fast_path_ready() {
+                match self.try_eval_fast_expr(index, condition, span, 6)? {
+                    InlineOperand::Value(value) => {
+                        if !lowered_condition_bool(value, span)? {
+                            return Ok(());
+                        }
+                        self.calls[index].work.push(FrameWork::While { condition, body, span });
+                        if !self.run_immediate_block(index, body, span)? {
+                            return Ok(());
+                        }
+                        self.calls[index].work.pop();
+                        self.refresh_root_slots(index)?;
+                        continue;
+                    }
+                    InlineOperand::Escaped => return Ok(()),
+                    InlineOperand::Pending => {}
+                }
+            }
+            self.push_expr(
+                index,
+                condition,
+                span,
+                FrameContinuation::While {
+                    condition,
+                    body,
+                    span,
+                },
+            );
             return Ok(());
         }
-        self.push_expr(
-            index,
-            condition,
-            span,
-            FrameContinuation::While {
-                condition,
-                body,
-                span,
-            },
-        );
-        Ok(())
     }
 
     fn eval_retry_delay(
