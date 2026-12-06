@@ -10,6 +10,31 @@ const ELEMENTS: List[Element] = [
   {name: "record", ty: "List[Item]", item: "{k: i, name: \"n\"}", head: "type Item = {k: Int, name: Str}\n"},
 ]
 
+const ERASED_PRELUDE = r"""proc count(xs: List[Int]) [] -> Int { xs.len() }
+let f: Proc = count
+"""
+
+const HIDDEN_ROOT = r"""type Item = {k: Int, name: Str}
+proc hold() [fs, error] -> Result[Bool] {
+  let rows: List[Item] = [{k: j, name: "n"} for j in range(100)]
+  var holder = {rows: rows, n: 0}
+  for i in range(3) { holder = {...holder, n: i} }
+  var kept_at = p"."
+  {
+    let root = fs.tempdir()?
+    kept_at = root.host_path()?
+    WIDEN
+    var local = holder.rows
+    local[3] = item
+    holder = {...holder, rows: local}
+  }
+  assert holder.rows[3].k == -1
+  Ok(kept_at.exists()?)
+}
+assert hold()?
+print "kept"
+"""
+
 proc execution_cpu(ctx: TestContext, name: Str, source: Str, size: Int) [fs, process, error] -> Result[Int] {
   let root = test.temp_dir(ctx, name: f"{name}-{size}")?
   let script = fp"{root}/main.xsh"
@@ -71,10 +96,6 @@ assert rs[SIZE - 1].k == SIZE - 1
   check_linear(ctx, "append-top", head + body + "print (rs.len())\n")
   check_linear(ctx, "append-proc", in_procedure(head, body + "rs.len()\n"))
 }
-
-const ERASED_PRELUDE = r"""proc count(xs: List[Int]) [] -> Int { xs.len() }
-let f: Proc = count
-"""
 
 proc expect_refused(ctx: TestContext, head: Str, body: Str, column: Int, end: Int) [fs, process, error] {
   let top = head + ERASED_PRELUDE + body + "print \"unreachable\"\n"
@@ -151,27 +172,6 @@ xs = lists.grow(xs)
 let n = f.call(xs)?.require(Int)? # REFUSED
 """.replace("ROOT", with: root.display()), 9, 19)
 }
-
-const HIDDEN_ROOT = r"""type Item = {k: Int, name: Str}
-proc hold() [fs, error] -> Result[Bool] {
-  let rows: List[Item] = [{k: j, name: "n"} for j in range(100)]
-  var holder = {rows: rows, n: 0}
-  for i in range(3) { holder = {...holder, n: i} }
-  var kept_at = p"."
-  {
-    let root = fs.tempdir()?
-    kept_at = root.host_path()?
-    WIDEN
-    var local = holder.rows
-    local[3] = item
-    holder = {...holder, rows: local}
-  }
-  assert holder.rows[3].k == -1
-  Ok(kept_at.exists()?)
-}
-assert hold()?
-print "kept"
-"""
 
 test test_a_record_list_keeps_a_resource_in_a_wider_record { |ctx|
   for widen in [
