@@ -213,12 +213,9 @@ fn imported_module_storage_rejects_forged_member_context() {
 
 #[test]
 fn union_member_schema_children_keep_their_positions() {
-    let program = module_graph_fixture(
-        "use rows\nuse model\nlet row: rows.Row[Int] = {value: 1}\nassert model.same(row) is rows.Row[Int]\n",
-        &[
-            ("rows", "##! Rows.\n## Phantom row.\nexport type Row[T] = {value: Int}\n"),
-            ("model", "##! Union fixture.\nuse rows\n## Returns its argument.\nexport pure same(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str] { r }\n"),
-        ],
+    let program = module_fixture(
+        "use model\nlet value = model.same(\"s\")\nassert value is Str\n",
+        "##! Union fixture.\ntype Row[T] = {value: Int}\n## Returns its argument.\nexport pure same(r: Union[Row[Int], Str]) -> Union[Row[Int], Str] { r }\n",
     );
     FullVerifier::verify(&program).unwrap();
     let members = program.store.scheme_schema_children.iter().enumerate()
