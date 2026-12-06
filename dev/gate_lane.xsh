@@ -283,6 +283,7 @@ export const lane_exclusions: List[Exclusion] = [
   ]),
   Exclusion(missing: other_platform, tests: [
     "core/tests/test-mdev.xsh::test_mdev_reports_linux_platform_requirement",
+    "tests/xsh/stdlib/fs_durability.xsh::test_fs_durability_reaches_the_requested_macos_fcntl",
     "tests/xsh/stdlib/linux_storage.xsh::test_storage_primitives_report_unsupported_off_linux",
     "tests/xsh/tooling-trace.xsh::test_trace_rejects_syscalls_outside_linux",
   ]),
