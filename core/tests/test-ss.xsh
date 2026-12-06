@@ -559,6 +559,27 @@ test test_net_sockets_resolve_cgroup_ids_through_the_unified_hierarchy {
   }
 }
 
+test test_net_sockets_cgroup_names_skip_a_directory_that_cannot_be_listed { |ctx|
+  if unix.id()?.euid == 0 {
+    test.skip("root lists a directory whatever its mode")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "cgroups")?
+  let nested = fp"{root}/open/nested"
+  let hidden = fp"{root}/locked/inner"
+  nested.mkdir(parents: true)?
+  hidden.mkdir(parents: true)?
+  let locked = fp"{root}/locked"
+  locked.chmod(0o000)?
+  defer { let _ = locked.chmod(0o700) }
+  let names = sockets.cgroup_names_under(root)
+  let shown = names.values()
+  assert shown.len() == 4, f"{shown.len()} names"
+  for name in ["/", "/locked", "/open", "/open/nested"] {
+    assert name in shown, name
+  }
+}
+
 test test_net_sockets_raw_dump_falls_back_to_procfs_only_without_a_handler { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("ss needs Linux netlink sockets")

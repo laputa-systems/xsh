@@ -415,15 +415,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-275 · P3 · `ss` fails when one cgroup directory under the cgroup2 mount is unreadable
-
-- **Area:** Core commands, ss, sockets
-- **Where:** `cgroup_names` in `core/lib/net_sockets.xsh`; `core/tests/test-ss.xsh`
-- **Problem:** `cgroup_names` walks the whole cgroup2 mount with `fs.walk(root, stat: true)` and guards only the call with `if let Ok(entries)`. The walk is a stream, so a directory the caller cannot read fails a later pull, and that failure ends the command: on a host with a root-only cgroup (`/sys/fs/cgroup/openrc.stats-recovery-vm`, seen 2026-12-06) `ss -e` and `ss -p` exit with `fs-walk: ... Permission denied` and print nothing. Three tests fail there for that reason (`test_net_sockets_resolve_cgroup_ids_through_the_unified_hierarchy`, `test_ss_extended_and_timer_text`, `test_ss_process_column_names_the_owner`), on master before and after the 2026-12-06 origin merge.
-- **Recommendation:** Resolve the cgroups the caller can read and leave the rest unnamed, as the reference tool does: walk without failing on an unreadable directory (skip it, or walk level by level and ignore `PermissionDenied`), and add a test with an unreadable directory under a fixture root. Check whether the third test's 30 s failure has the same cause.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-276 · P3 · A stream producer cannot delegate to a stream export of a module held in a top-level `let`
 
 - **Area:** Runtime, modules, IR verification
