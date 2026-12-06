@@ -51,7 +51,7 @@ fn run_fifo_case(mode: &str) {
         "replacement" => format!("{declarations}fs.mkfifo(p{fifo:?}, 0o600)\nlet first = module.load(p{module:?})?.require(Plugin)?\nprint (first.value())\nlet second = module.load(p{module:?})?.require(Plugin)?\nprint (second.value())\n"),
         "nested" => format!("{declarations}fs.mkfifo(p{fifo:?}, 0o600)\nlet old = module.load(p{module:?})?.require(Plugin)?\nprint (old.value())\nlet cached = module.load(p{module:?})?.require(Plugin)?\nprint (cached.value())\np{ready:?}.write(\"ready\")\np{inner:?}.write(\"##! Inner.\\n## Value.\\nexport pure value() -> Int {{ 3 }}\\n\")\nlet updated = module.load(p{module:?})?.require(Plugin)?\nprint (updated.value())\n"),
         "hot" => format!("{declarations}fs.mkfifo(p{fifo:?}, 0o600)\nlet old = module.load(p{module:?})?.require(Plugin)?\nprint (old.value())\nlet cached = module.load(p{module:?})?.require(Plugin)?\nprint (cached.value())\np{fifo:?}.remove()\np{fifo:?}.write(\"##! Helper.\\n## Value.\\nexport pure value() -> Int {{ 3 }}\\n\")\nlet updated = module.load(p{module:?})?.require(Plugin)?\nprint (updated.value())\n"),
-        "recreated" => format!("{declarations}fs.mkfifo(p{fifo:?}, 0o600)\nlet first = module.load(p{module:?})?.require(Plugin)?\nprint (first.value())\np{fifo:?}.remove()\nfs.mkfifo(p{fifo:?}, 0o600)\nlet second = module.load(p{module:?})?.require(Plugin)?\nprint (second.value())\n"),
+        "recreated" => format!("{declarations}fs.mkfifo(p{fifo:?}, 0o600)\nlet first = module.load(p{module:?})?.require(Plugin)?\nprint (first.value())\np{fifo:?}.remove()\np{ready:?}.write(\"ready\")\nfs.mkfifo(p{fifo:?}, 0o600)\nlet second = module.load(p{module:?})?.require(Plugin)?\nprint (second.value())\n"),
         "stale" => format!("{declarations}let old = module.load(p{first:?})?.require(Plugin)?\nprint (old.value())\np{shared:?}.write(\"##! Shared.\\n## Value.\\nexport pure value() -> Int {{ 3 }}\\n\")\nfs.mkfifo(p{fifo:?}, 0o600)\nlet value = module.load(p{second:?})?.require(Plugin)?\nprint (value.value())\n"),
         _ => unreachable!(),
     };
@@ -64,7 +64,7 @@ fn run_fifo_case(mode: &str) {
     let mut writes = 0;
     let expected_writes = if mode == "nested" || mode == "replacement" || mode == "recreated" { 2 } else { 1 };
     let status = loop {
-        if writes < expected_writes && (writes == 0 || mode == "replacement" || mode == "recreated" || ready.exists()) {
+        if writes < expected_writes && (writes == 0 || mode == "replacement" || ready.exists()) {
             match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo) {
                 Ok(mut file) => {
                     if mode == "replacement" && writes == 0 {
