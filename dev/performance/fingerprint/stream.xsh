@@ -25,9 +25,7 @@ stream fingerprint_input(root: FsRoot, rel: RelPath, label: Str, sparse: Bool) [
     }
   } else if stat.kind == "file" {
     yield bytes.from_text(f"F {label} {mode} {stat.size}\n")
-    if !sparse {
-      yield @root.read_chunks(rel)?
-    }
+    yield @root.read_chunks(rel)? unless sparse
   } else {
     yield Err(OwnershipError.Invalid(f"unverifiable special file: {label}"))?
   }

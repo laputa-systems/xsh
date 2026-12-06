@@ -53,11 +53,11 @@ proc measure_loop(script: Path, report: Path) [fs, process, error] -> Result[Loo
 }
 
 pure expected_loop_output(name: Str, size: Int) -> Str {
-  if name == "record" { return f"0 0 {size} 0 0\n" }
-  if name == "map" { return f"0 0 0 0 {size}\n" }
-  if name == "call" or name == "reader" or name == "branch" { return f"0 {size} 0 0 0\n" }
+  return f"0 0 {size} 0 0\n" when name == "record"
+  return f"0 0 0 0 {size}\n" when name == "map"
+  return f"0 {size} 0 0 0\n" when name == "call" or name == "reader" or name == "branch"
   let counts = f"{size} 0 0 0 0\n"
-  if name == "print" { return [f"{i} {i}" for i in range(size)].join("\n") + "\n" + counts }
+  return [f"{i} {i}" for i in range(size)].join("\n") + "\n" + counts when name == "print"
   counts
 }
 

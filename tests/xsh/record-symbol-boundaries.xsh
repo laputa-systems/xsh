@@ -76,7 +76,7 @@ proc run_reader(ctx: TestContext, root: Path, script: Path, args: List[Str], cac
 
 proc cached_images(cache: Path) [fs, error] -> Result[List[StoredImage]] {
   var images: List[StoredImage] = []
-  if !cache.exists() { return images }
+  return images unless cache.exists()
   for image in cache.glob("*.xshprep")? {
     let stat = fs.stat(image)?
     images += [{path: image, ino: stat.ino, mtime_ns: stat.mtime_ns}]
