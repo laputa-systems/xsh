@@ -270,3 +270,66 @@ print "finished"
   )?
   assert output.stdout == "hook\n", output.stdout
 }
+
+test test_if_and_while_bodies_select_their_arms { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc work(n: Int) [io] {
+  var x = 0
+  var small = 0
+  for i in range(n) {
+    if i < 3 {
+      small += 1
+    } else if i % 2 == 0 {
+      x = x + i
+    } else {
+      x = x + 1
+      if x > 20 { continue }
+      x = x + 100
+    }
+  }
+  var count = 0
+  while count < n {
+    count += 1
+    if count == 7 { break }
+  }
+  var steps = 0
+  while steps < 5 { steps += 1 }
+  print $x $small $count $steps
+}
+work(12)
+""",
+    status: 0,
+    stdout: ["133 3 7 5"],
+  )?
+}
+
+test test_while_iterations_stop_at_a_deadline {
+  let result = within 50ms {
+    var x = 0
+    while x >= 0 {
+      x = (x + 1) % 1000
+    }
+    x
+  }
+  assert timed_out(result)
+}
+
+test test_while_iterations_stop_at_a_signal { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc work() [io] {
+  var x = 0
+  while x >= 0 {
+    if x > 100 { x = 0 }
+    x += 1
+  }
+  print $x
+}
+run sh -c r"(sleep 0.1; kill -TERM $PPID) >/dev/null 2>&1 &"
+work()
+""",
+    status: 3,
+  )?
+  assert output.stdout == "", output.stdout
+}
