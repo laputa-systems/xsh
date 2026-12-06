@@ -240,3 +240,12 @@ test inferred_wide_record_types_obey_the_type_size_limit { |ctx|
     stderr: ["check.type-size"],
   )?
 }
+
+test nested_phantom_applications_check_in_bounded_time { |ctx|
+  test.timeout(ctx, 10s)
+  var definitions = "type P0[T] = {n: Int}\n"
+  for level in range(1, 31) {
+    definitions += f"type P{level}[T] = P{level - 1}[P{level - 1}[T]]\n"
+  }
+  test.expect(ctx, f"{definitions}pure f(x: P30[Int]) -> Int {{ x.n }}\nprint f({{n: 1}})\n", status: 0, stdout: ["1\n"])?
+}

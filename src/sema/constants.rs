@@ -612,6 +612,28 @@ impl<T: Clone> SchemaExpectation<T> {
     }
 }
 
+/// One expectation walk over an annotation. A definition applied to the same
+/// arguments and argument expectations has the same expectation, so each is
+/// expanded once: nested applications such as `P[P[T]]` would otherwise
+/// expand every level twice.
+#[derive(Default)]
+struct ExpectationWalk {
+    active: Vec<TypeDefId>,
+    known: FxHashMap<TypeDefId, Vec<(Vec<Type>, Vec<SchemaExpectation>, SchemaExpectation)>>,
+}
+
+impl ExpectationWalk {
+    fn known(&self, id: TypeDefId, arguments: &[Type], contexts: &[SchemaExpectation]) -> Option<SchemaExpectation> {
+        self.known.get(&id)?.iter()
+            .find(|(known_arguments, known_contexts, _)| known_arguments == arguments && known_contexts == contexts)
+            .map(|(_, _, expectation)| expectation.clone())
+    }
+
+    fn remember(&mut self, id: TypeDefId, arguments: &[Type], contexts: &[SchemaExpectation], expectation: &SchemaExpectation) {
+        self.known.entry(id).or_default().push((arguments.to_vec(), contexts.to_vec(), expectation.clone()));
+    }
+}
+
 /// Schema symbols are resolved in their defining lexical module. Imported
 /// aliases select an exported symbol; they never inspect a runtime record.
 #[derive(Clone, Debug, Default)]
@@ -1522,7 +1544,7 @@ impl RecordConstructors {
             namespace,
             &FxHashMap::default(),
             &FxHashMap::default(),
-            &mut Vec::new(),
+            &mut ExpectationWalk::default(),
         )
     }
 
@@ -1532,7 +1554,7 @@ impl RecordConstructors {
         definition: TypeDefId,
         arguments: &[Type],
     ) -> Result<SchemaExpectation, SchemaTypeError> {
-        self.expectation_definition(arena, definition, arguments, &[], &mut Vec::new())
+        self.expectation_definition(arena, definition, arguments, &[], &mut ExpectationWalk::default())
     }
 
     fn expectation_definition(
@@ -1541,12 +1563,15 @@ impl RecordConstructors {
         id: TypeDefId,
         arguments: &[Type],
         argument_contexts: &[SchemaExpectation],
-        active: &mut Vec<TypeDefId>,
+        walk: &mut ExpectationWalk,
     ) -> Result<SchemaExpectation, SchemaTypeError> {
+        if let Some(known) = walk.known(id, arguments, argument_contexts) {
+            return Ok(known);
+        }
         // Resolution owns validity and recursion bounds; provenance never
         // manufactures an instance from a structurally equal record shape.
         self.instantiate_checked(arena, id, arguments)?;
-        if active.contains(&id) {
+        if walk.active.contains(&id) {
             return Err(SchemaTypeError::new(
                 DiagnosticCode::CheckRecursiveType,
                 "recursive schema expectation",
@@ -1562,38 +1587,38 @@ impl RecordConstructors {
             .zip(argument_contexts.iter().cloned())
             .collect();
         let namespace = self.namespace(id);
-        active.push(id);
+        walk.active.push(id);
         let mut result = match definition.body {
             ArenaTypeDefBody::RecordSchema(fields) => {
                 let mut result = SchemaExpectation::default();
                 for field in arena.schema_fields(fields) {
                     let context = self.expectation_annotation(
-                        arena, field.ty, namespace, &bindings, &contexts, active,
+                        arena, field.ty, namespace, &bindings, &contexts, walk,
                     )?;
                     result.insert_child(SchemaComponent::Field(field.name), context);
                 }
                 result
             }
             ArenaTypeDefBody::Alias(ty) => {
-                self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, active)?
+                self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, walk)?
             }
             ArenaTypeDefBody::ModuleContract { entries, .. } => {
                 let mut result = SchemaExpectation::default();
                 for entry in arena.module_contract_entries(entries) {
                     let context = match entry.kind {
                         crate::syntax::arena::ArenaModuleContractEntryKind::Value(ty) => {
-                            self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, active)?
+                            self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, walk)?
                         }
                         crate::syntax::arena::ArenaModuleContractEntryKind::Pure { params, return_ty }
                         | crate::syntax::arena::ArenaModuleContractEntryKind::Proc { params, return_ty, .. } => {
                             let mut callable = SchemaExpectation::default();
                             for parameter in arena.params(params) {
                                 if let Some(annotation) = parameter.annotation {
-                                    let context = self.expectation_annotation(arena, annotation, namespace, &bindings, &contexts, active)?;
+                                    let context = self.expectation_annotation(arena, annotation, namespace, &bindings, &contexts, walk)?;
                                     callable.insert_child(SchemaComponent::CallableParameter(parameter.name), context);
                                 }
                             }
-                            let context = self.expectation_annotation(arena, return_ty, namespace, &bindings, &contexts, active)?;
+                            let context = self.expectation_annotation(arena, return_ty, namespace, &bindings, &contexts, walk)?;
                             callable.insert_child(SchemaComponent::CallableReturn, context);
                             callable
                         }
@@ -1604,7 +1629,7 @@ impl RecordConstructors {
             }
             _ => SchemaExpectation::default(),
         };
-        active.pop();
+        walk.active.pop();
         if matches!(
             definition.body,
             ArenaTypeDefBody::RecordSchema(_) | ArenaTypeDefBody::Alias(_)
@@ -1617,6 +1642,7 @@ impl RecordConstructors {
                 },
             );
         }
+        walk.remember(id, arguments, argument_contexts, &result);
         Ok(result)
     }
 
@@ -1627,7 +1653,7 @@ impl RecordConstructors {
         namespace: Option<Name>,
         bindings: &FxHashMap<Name, Type>,
         contexts: &FxHashMap<Name, SchemaExpectation>,
-        active: &mut Vec<TypeDefId>,
+        walk: &mut ExpectationWalk,
     ) -> Result<SchemaExpectation, SchemaTypeError> {
         let data = arena.type_expr_data[ty.index()];
         let inner = TypeExprId::from_index(data.lhs as usize);
@@ -1639,12 +1665,12 @@ impl RecordConstructors {
                     return Ok(contexts.get(&name).cloned().unwrap_or_default());
                 }
                 if let Some(id) = self.definition(namespace, name) {
-                    return self.expectation_definition(arena, id, &[], &[], active);
+                    return self.expectation_definition(arena, id, &[], &[], walk);
                 }
             }
             ArenaTypeExprTag::Qualified => {
                 if let Ok(id) = self.application_definition(arena, ty, namespace) {
-                    return self.expectation_definition(arena, id, &[], &[], active);
+                    return self.expectation_definition(arena, id, &[], &[], walk);
                 }
             }
             ArenaTypeExprTag::Applied => {
@@ -1665,11 +1691,11 @@ impl RecordConstructors {
                     .applied_type_arguments(ty)
                     .map(|argument| {
                         self.expectation_annotation(
-                            arena, argument, namespace, bindings, contexts, active,
+                            arena, argument, namespace, bindings, contexts, walk,
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                return self.expectation_definition(arena, id, &arguments, &contexts, active);
+                return self.expectation_definition(arena, id, &arguments, &contexts, walk);
             }
             ArenaTypeExprTag::List
             | ArenaTypeExprTag::Stream
@@ -1678,7 +1704,7 @@ impl RecordConstructors {
                 result.insert_child(
                     SchemaComponent::Item,
                     self.expectation_annotation(
-                        arena, inner, namespace, bindings, contexts, active,
+                        arena, inner, namespace, bindings, contexts, walk,
                     )?,
                 );
             }
@@ -1687,14 +1713,14 @@ impl RecordConstructors {
                     result.insert_child(
                         SchemaComponent::Key,
                         self.expectation_annotation(
-                            arena, key, namespace, bindings, contexts, active,
+                            arena, key, namespace, bindings, contexts, walk,
                         )?,
                     );
                 }
                 result.insert_child(
                     SchemaComponent::Value,
                     self.expectation_annotation(
-                        arena, inner, namespace, bindings, contexts, active,
+                        arena, inner, namespace, bindings, contexts, walk,
                     )?,
                 );
             }
@@ -1702,7 +1728,7 @@ impl RecordConstructors {
                 result.insert_child(
                     SchemaComponent::Optional,
                     self.expectation_annotation(
-                        arena, inner, namespace, bindings, contexts, active,
+                        arena, inner, namespace, bindings, contexts, walk,
                     )?,
                 );
             }
@@ -1710,36 +1736,36 @@ impl RecordConstructors {
                 result.insert_child(
                     SchemaComponent::Success,
                     self.expectation_annotation(
-                        arena, inner, namespace, bindings, contexts, active,
+                        arena, inner, namespace, bindings, contexts, walk,
                     )?,
                 );
                 if let Some(error) = TypeExprId::from_optional_raw(data.rhs) {
                     result.insert_child(
                         SchemaComponent::Error,
                         self.expectation_annotation(
-                            arena, error, namespace, bindings, contexts, active,
+                            arena, error, namespace, bindings, contexts, walk,
                         )?,
                     );
                 }
             }
             ArenaTypeExprTag::Module => {
-                result = self.expectation_annotation(arena, inner, namespace, bindings, contexts, active)?;
+                result = self.expectation_annotation(arena, inner, namespace, bindings, contexts, walk)?;
             }
             ArenaTypeExprTag::Callable => {
                 let callable = arena.callable_type_expr(ty);
                 for parameter in arena.params(callable.params) {
                     if let Some(annotation) = parameter.annotation {
-                        let context = self.expectation_annotation(arena, annotation, namespace, bindings, contexts, active)?;
+                        let context = self.expectation_annotation(arena, annotation, namespace, bindings, contexts, walk)?;
                         result.insert_child(SchemaComponent::CallableParameter(parameter.name), context);
                     }
                 }
-                let context = self.expectation_annotation(arena, callable.return_ty, namespace, bindings, contexts, active)?;
+                let context = self.expectation_annotation(arena, callable.return_ty, namespace, bindings, contexts, walk)?;
                 result.insert_child(SchemaComponent::CallableReturn, context);
             }
             ArenaTypeExprTag::Union => {
                 for (index, member) in arena.union_type_members(ty).enumerate() {
                     let index = u32::try_from(index).map_err(|_| SchemaTypeError::new(DiagnosticCode::CheckTypeSize, "type exceeds the supported size"))?;
-                    let context = self.expectation_annotation(arena, member, namespace, bindings, contexts, active)?;
+                    let context = self.expectation_annotation(arena, member, namespace, bindings, contexts, walk)?;
                     result.insert_child(SchemaComponent::UnionMember(index), context);
                 }
             }
