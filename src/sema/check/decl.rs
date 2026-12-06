@@ -2163,15 +2163,7 @@ impl Checker {
                                         self.type_from_arena(program, annotation)
                                     })
                                 }),
-                            schema_expectation: param.annotation.and_then(|annotation| {
-                                self.record_constructors
-                                    .annotation_expectation(
-                                        &program.arena,
-                                        annotation,
-                                        self.current_namespace,
-                                    )
-                                    .ok()
-                            }),
+                            schema_expectation: declared_parameter_schema(&self.record_constructors, &program.arena, param, self.current_namespace),
                             defaulted: param.default.is_some(),
                             rest: param.rest,
                         },
@@ -2198,17 +2190,7 @@ impl Checker {
                 } else {
                     self.type_from_arena(program, def.return_ty)
                 },
-                return_schema: (!def.return_ty_defaulted)
-                    .then(|| {
-                        self.record_constructors
-                            .annotation_expectation(
-                                &program.arena,
-                                def.return_ty,
-                                self.current_namespace,
-                            )
-                            .ok()
-                    })
-                    .flatten(),
+                return_schema: declared_return_schema(&self.record_constructors, &program.arena, def, self.current_namespace),
                 explicit_return: !def.return_ty_defaulted,
             }),
         };
@@ -2220,6 +2202,24 @@ impl Checker {
 
 }
 
+
+pub(crate) fn declared_parameter_schema(
+    constructors: &RecordConstructors,
+    arena: &crate::syntax::arena::AstArena,
+    parameter: &crate::syntax::arena::ArenaParam,
+    namespace: Option<Name>,
+) -> Option<crate::sema::constants::SchemaExpectation> {
+    parameter.annotation.and_then(|annotation| constructors.annotation_expectation(arena, annotation, namespace).ok())
+}
+
+pub(crate) fn declared_return_schema(
+    constructors: &RecordConstructors,
+    arena: &crate::syntax::arena::AstArena,
+    definition: &crate::syntax::arena::ArenaFunctionDef,
+    namespace: Option<Name>,
+) -> Option<crate::sema::constants::SchemaExpectation> {
+    (!definition.return_ty_defaulted).then(|| constructors.annotation_expectation(arena, definition.return_ty, namespace).ok()).flatten()
+}
 
 pub(super) fn callable_type_from_function_signature(
     sig: &FunctionSig,
