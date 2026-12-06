@@ -3395,6 +3395,13 @@ impl FullProgram {
     pub(in crate::runtime::eval) fn verified_script_dispatch(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<ScriptDispatch, IrVerifyError> {
         self.verify_script_driver(cli, entry)?;
         let dispatch = self.script_dispatch(cli.is_some())?;
+        if dispatch.automatic && cli.is_none() {
+            let main = self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)?
+                .ok_or_else(|| IrVerifyError::new("the automatically invoked main is not lowered"))?;
+            if self.function_requires_invocation(main.index)? {
+                return Err(IrVerifyError::new("the automatically invoked main is generic"));
+            }
+        }
         let last = self.driver_step_count()?.checked_sub(1).map(|last| self.driver_step_view(last)).transpose()?;
         match (self.script_driver.tail, last) {
             (ScriptTail::Ordinary, _) => {}

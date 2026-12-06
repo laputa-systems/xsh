@@ -846,3 +846,30 @@ fn a_guarded_contract_without_binders_has_no_ground_signature() {
         assert!(program.verified_callable_type(key, CallableKind::Pure).is_none(), "a guarded contract reports a ground signature");
     });
 }
+
+#[test]
+fn an_image_that_runs_a_generic_main_automatically_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let generic = "proc main(x)            [io] { print \"m\" }\n";
+        let declared = "proc main(x: Str = \"a\") [io] { print \"m\" }\n";
+        assert_eq!(generic.len(), declared.len());
+        assert!(forged_entry_installs(&[("entry.xsh", declared)], None, |_, _| {}));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, generic).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let entry = prepare_checked(&path, &["a"]);
+        assert!(entry.evaluator.image_run_state(&entry.plan, false).is_none(), "a generic main is stored");
+        let program = entry.evaluator.indexed_program.as_ref().unwrap();
+        let main = program.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc).unwrap().expect("main is lowered");
+        assert!(program.function_requires_invocation(main.index).unwrap(), "main is generic");
+        let state = ImageRunState { tag_variants: Vec::new(), error_families: Vec::new(), signature_cli: None, byte_arguments: false, auto_main_required: true, skip_final_main: false };
+        let image = encode_image(program, &state).unwrap().bytes;
+        let sources = Arc::new(load_entry(&path).sources);
+        let (mut program, state) = decode_image(&image, Arc::clone(&sources), &source_digests(&sources)).unwrap();
+        std::fs::write(&path, declared).unwrap();
+        program.sources = Arc::new(load_entry(&path).sources);
+        let image = encode_image(&program, &state).unwrap().bytes;
+        assert!(prepare_from_image(&path, &[], &image, ImageStage::Install).is_err(), "the generic main installs as the declared one");
+    });
+}
