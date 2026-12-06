@@ -2282,6 +2282,7 @@ impl GroundProducerIndex {
             }
         }
         let mut callback_anchors = BTreeMap::new();
+        let mut empty_stage_slots = Vec::new();
         for instruction in pattern_instructions {
             #[cfg(test)] { owner.census_instruction_visits += 1; }
             work.borrow_mut().charge(1)?;
@@ -2421,14 +2422,14 @@ impl GroundProducerIndex {
                 work.borrow_mut().charge(all.len() + reduced.len())?;
                 for is_reduced in [false, true] {
                     let roots = all.iter().copied().filter(|root| reduced.contains(root) == is_reduced).collect::<Vec<_>>();
-                    let anchor = match roots.iter().min() {
-                        Some(&anchor) => {
-                            owner.pipeline_groups.insert((instruction, position, is_reduced), anchor);
-                            for &root in &roots { callback_anchors.insert(root, anchor); }
-                            anchor
+                    let Some(&anchor) = roots.iter().min() else {
+                        for (slot, role) in FullDecoder::pipeline_stage_slots(&stage) {
+                            if matches!(role, super::super::PipelineStageSlotRole::ReducedItem { .. }) == is_reduced { empty_stage_slots.push((instruction, slot)); }
                         }
-                        None => instruction,
+                        continue;
                     };
+                    owner.pipeline_groups.insert((instruction, position, is_reduced), anchor);
+                    for &root in &roots { callback_anchors.insert(root, anchor); }
                     for (slot, role) in FullDecoder::pipeline_stage_slots(&stage) {
                         if matches!(role, super::super::PipelineStageSlotRole::ReducedItem { .. }) != is_reduced { continue; }
                         let binding = ProducerBinding::ScopedDeclaration(anchor, slot);
@@ -2455,6 +2456,10 @@ impl GroundProducerIndex {
                 if !matches!(*identity, LexicalSlotIdentity::Unique(previous) if previous == binding) { *identity = LexicalSlotIdentity::Reused; }
             }).or_insert(LexicalSlotIdentity::Unique(binding));
         }
+        for &(_, slot) in &empty_stage_slots {
+            work.borrow_mut().charge(1)?;
+            owner.lexical_slots.insert(slot, LexicalSlotIdentity::Reused);
+        }
         if super::super::driver_owner_index(decoder.owner).is_none() {
             let function = decoder.store.functions[function_index(decoder.owner)?];
             let mut header_end = function.params.len as usize;
@@ -2470,6 +2475,12 @@ impl GroundProducerIndex {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("pipeline producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
                 if owner.visible_binding(decoder.store, decoder.owner, source.pipeline, slot)?.is_some() {
+                    return Err(IrVerifyError::new("pipeline producer declaration overwrites an active lexical slot"));
+                }
+            }
+            for &(pipeline, slot) in &empty_stage_slots {
+                work.borrow_mut().charge(1)?;
+                if owner.visible_binding(decoder.store, decoder.owner, pipeline, slot)?.is_some() {
                     return Err(IrVerifyError::new("pipeline producer declaration overwrites an active lexical slot"));
                 }
             }

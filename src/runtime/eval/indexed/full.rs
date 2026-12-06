@@ -56973,6 +56973,42 @@ print keep(null)
     }
 
     #[test]
+    fn empty_pipeline_stage_cannot_overwrite_a_match_arm_binding() {
+        let program = fixture(
+            "function-arm-empty-stage.xsh",
+            r#"type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+proc boom(a_opt: A?) [error] -> Result[Int, Error] {
+  let out: List[A?] = match a_opt {
+    m => [a_opt] |> tee { |local| } |> map { |y| m }
+  }
+  guard let a = out[0] else { return Ok(9) }
+  relay(a.fail)
+}
+print f"{boom(null)?}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let decoder = return_analysis_decoder(&program, "boom");
+        let (payload, local) = empty_stage_slot_word(&program, &decoder).expect("boom runs an empty tee stage");
+        let arm = decoder.instruction_range.clone().find_map(|instruction| match decoder.expression_view(instruction) {
+            Ok(schema::ExprView::MatchExpr { mut arms, .. }) => {
+                let (pattern, _, _) = arms.next()?.ok()?;
+                decoder.pattern_capture_slots(pattern.raw() as usize).ok()?.into_iter().next()
+            }
+            _ => None,
+        }).expect("the match arm captures `m`");
+        assert_ne!(arm, local);
+        let mut forged = program.clone();
+        forged.store.extra[payload] = u32::try_from(arm).unwrap();
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("overwrites an active lexical slot"), "{}", error.message);
+    }
+
+    #[test]
     fn typed_callable_driver_temporary_module_fact_matches_its_source() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
