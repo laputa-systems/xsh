@@ -451,7 +451,10 @@ impl SchemaTypeError {
 /// A builtin error family's name denotes the family wherever a type is
 /// written, as the checker resolves it, even where a declaration reuses it.
 fn is_builtin_error_family(name: Name) -> bool {
-    xsh_registry::errors::builtin_error_families().iter().any(|family| family.name == name.as_str().as_str())
+    static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(||
+        xsh_registry::errors::builtin_error_families().into_iter().map(|family| family.name).collect());
+    let name = name.as_str();
+    NAMES.contains(&name.as_str())
 }
 
 fn bounded_type_size(ty: Type) -> Result<Type, SchemaTypeError> {
@@ -619,9 +622,9 @@ impl<T: Clone> SchemaExpectation<T> {
 }
 
 /// One expectation walk over an annotation. A definition applied to the same
-/// arguments and argument expectations has the same expectation, so each is
-/// expanded once: nested applications such as `P[P[T]]` would otherwise
-/// expand every level twice.
+/// arguments and argument expectations has the same expectation, so each
+/// application is expanded once: nested applications such as `P[P[T]]` would
+/// otherwise expand every level twice.
 #[derive(Default)]
 struct ExpectationWalk {
     active: Vec<TypeDefId>,
@@ -630,12 +633,14 @@ struct ExpectationWalk {
 
 impl ExpectationWalk {
     fn known(&self, id: TypeDefId, arguments: &[Type], contexts: &[SchemaExpectation]) -> Option<SchemaExpectation> {
+        if arguments.is_empty() { return None; }
         self.known.get(&id)?.iter()
             .find(|(known_arguments, known_contexts, _)| known_arguments == arguments && known_contexts == contexts)
             .map(|(_, _, expectation)| expectation.clone())
     }
 
     fn remember(&mut self, id: TypeDefId, arguments: &[Type], contexts: &[SchemaExpectation], expectation: &SchemaExpectation) {
+        if arguments.is_empty() { return; }
         self.known.entry(id).or_default().push((arguments.to_vec(), contexts.to_vec(), expectation.clone()));
     }
 }
@@ -1139,8 +1144,7 @@ impl RecordConstructors {
             ),
             ArenaTypeExprTag::Named => {
                 let name = Name::from_symbol(Symbol::from_raw(data.lhs));
-                if is_builtin_error_family(name) { return None; }
-                self.resolve_name(arena, namespace, name, depth)
+                self.resolve_name(arena, namespace, name, depth).filter(|_| !is_builtin_error_family(name))
             }
             ArenaTypeExprTag::Qualified => {
                 let alias = Name::from_symbol(Symbol::from_raw(data.lhs));
@@ -1669,7 +1673,7 @@ impl RecordConstructors {
                 if bindings.contains_key(&name) {
                     return Ok(contexts.get(&name).cloned().unwrap_or_default());
                 }
-                if !is_builtin_error_family(name) && let Some(id) = self.definition(namespace, name) {
+                if let Some(id) = self.definition(namespace, name) && !is_builtin_error_family(name) {
                     return self.expectation_definition(arena, id, &[], &[], walk);
                 }
             }
@@ -2063,10 +2067,10 @@ impl RecordConstructors {
                     ty
                 } else if let Some(ty) = self.error_types.get(&(namespace, name)) {
                     ty.clone()
+                } else if let Some(id) = self.definition(namespace, name) && !is_builtin_error_family(name) {
+                    self.instantiate(arena, id, &[], active)?
                 } else if is_builtin_error_family(name) {
                     Type::ErrorFamily(name)
-                } else if let Some(id) = self.definition(namespace, name) {
-                    self.instantiate(arena, id, &[], active)?
                 } else if xsh_registry::errors::ErrorFacet::from_name(&name.as_str()).is_some() {
                     Type::ErrorFacet(name)
                 } else {
