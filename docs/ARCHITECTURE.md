@@ -1469,10 +1469,12 @@ bind exported values.
 
 The prepared cache relies on the cache directory's owner and mode to keep
 images from being substituted. Verification does not detect substitution. It
-guarantees that running any image cannot break an evaluator invariant: memory
-safety, slot and value types, effect and contract checks at `.require`, and
-nominal construction. A substituted image can still run a different valid
-program than its source. A dynamic module hit parses the source for its
+guarantees that running any verified program cannot break an evaluator
+invariant: memory safety, slot and value types, effect and contract checks at
+`.require`, and nominal construction. A substituted image can still run a
+different valid program than its source. An entry image's run state and CLI
+plan (`ImageRunState`, including `signature_cli`) are not yet verified against
+the entry source or the procedures they name (XSH-243). A dynamic module hit parses the source for its
 exported names, export forms and implicit `pure` effects. It derives each
 exported function's signature from the verified program, and each callable
 `export let` from the value it evaluates to and that value's verified signature.
