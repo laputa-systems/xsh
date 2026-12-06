@@ -519,3 +519,39 @@ print ${work(20)}
   assert "method count_chars 20" in frame_sites, frame_sites.join(", ")
   assert "pure id 21" in frame_sites, frame_sites.join(", ")
 }
+
+test test_value_assignments_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) [io] {
+  var x = 0
+  var text = ""
+  var f = 0.5
+  var xs: List[Int] = []
+  var last: Str? = null
+  for i in range(n) {
+    x += i
+    text = text + "a"
+    f = f + 1.5
+    xs += [i]
+    if i % 2 == 0 { last = text } else { last = null }
+  }
+  print $x $text $f ${xs.len()} ${last ?? "none"}
+}
+work(5)
+var total = 0
+for i in range(4) { total += i }
+print $total
+""", status: 0, stdout: "10 aaaaa 8 5 aaaaa\n6\n")?
+}
+
+test test_failing_value_assignment_keeps_its_span_and_traceback { |ctx|
+  compare_routes(ctx, r"""proc inner(n: Int) -> Int {
+  var x = 9223372036854775800
+  for i in range(n) {
+    x += i
+  }
+  x
+}
+proc outer() -> Int { inner(10) }
+print ${outer()}
+""", status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":4:5", "x += i"])?
+}

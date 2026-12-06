@@ -8653,9 +8653,16 @@ impl<'a> FullDecoder<'a> {
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
                 || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
-            let immediate = matches!(tag, FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
-                | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtBreak | FullTag::StmtContinue)
-                && !self.store.resource_transfers.get(index).copied().unwrap_or(true);
+            let immediate = match tag {
+                FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
+                | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtBreak | FullTag::StmtContinue => true,
+                FullTag::StmtAssign => {
+                    let schema::StmtView::Assign { op, value, check, .. } = self.statement_view(index)? else { unreachable!() };
+                    check.is_none()
+                        && !(op == AssignOp::Set && self.store.tags.get(value.raw() as usize) == Some(&FullTag::ExprMethod))
+                }
+                _ => false,
+            } && !self.store.resource_transfers.get(index).copied().unwrap_or(true);
             proof.borrow_mut().enter(index, tag.kind(), class, immediate);
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
@@ -39441,6 +39448,13 @@ proc mixed(n: Int) [io] -> Int {
   }
   x
 }
+proc values(n: Int) -> Int {
+  var s = " a "
+  var t = ""
+  for i in range(n) { t = t + s }
+  for i in range(n) { s = s.trim() }
+  t.byte_len()
+}
 "#;
         let mut program = fixture("immediate-blocks.xsh", source);
         FullVerifier::verify(&program).unwrap();
@@ -39483,6 +39497,10 @@ proc mixed(n: Int) [io] -> Int {
         let noisy = statement_blocks_of(&program, function_instruction_indices(&program, "noisy", FullTag::StmtPrint)[0]);
         assert_eq!(noisy.len(), 1);
         assert!(!marks.immediate_blocks[noisy[0]]);
+        let mut values = function_instruction_indices(&program, "values", FullTag::StmtAssign).into_iter()
+            .map(|site| marks.immediate_blocks[statement_blocks_of(&program, site)[0]]).collect::<Vec<_>>();
+        values.sort();
+        assert_eq!(values, [false, true], "a value assignment is admitted and a method that may consume its target is not");
         program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = true;
         assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
         program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = false;
@@ -39514,24 +39532,30 @@ proc mixed(n: Int) [io] -> Int {
     fn admitted_loop_bodies_open_no_statement_scope_per_iteration() {
         run_with_large_stack(|| {
             let program = Arc::new(fixture("immediate-route.xsh", "proc sum(n: Int) -> Int {\n  var x = 0\n  for i in range(n) { x += i }\n  x\n}\n\
-proc branch(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    if i % 2 == 0 { x += 1 }\n  }\n  x\n}\n\
+proc branch(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    if i % 2 == 0 { x += 1 } else { x += 2 }\n    x += 0\n  }\n  x\n}\n\
 proc count(n: Int) -> Int {\n  var i = 0\n  while i < n { i += 1 }\n  i\n}\n\
-assert sum(64) == 2016\nassert branch(64) == 32\nassert count(64) == 64\n"));
+proc text(n: Int) -> Int {\n  var s = \"\"\n  for i in range(n) { s = s + \"a\" }\n  s.byte_len()\n}\n\
+assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert text(64) == 64\n"));
             FullVerifier::verify(&program).unwrap();
-            let mut opened = [0u64; 2];
+            let steps = program.driver_step_count().unwrap();
+            let mut opened = [vec![0u64; steps], vec![0u64; steps]];
             let mut ready = [false; 2];
             for (route, force_frames) in [false, true].into_iter().enumerate() {
                 let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
                 evaluator.force_frames = force_frames;
                 evaluator.indexed_program = Some(Arc::clone(&program));
                 ready[route] = evaluator.scalar_fast_path_ready();
-                let before = evaluator.next_runtime_scope_id;
-                for step in 0..program.driver_step_count().unwrap() {
+                for step in 0..steps {
+                    let before = evaluator.next_runtime_scope_id;
                     evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
+                    opened[route][step] = evaluator.next_runtime_scope_id - before;
                 }
-                opened[route] = evaluator.next_runtime_scope_id - before;
             }
-            assert!(opened[1] >= opened[0] + 128, "frames opened {} scopes, the immediate route {}; ready {ready:?}", opened[1], opened[0]);
+            let asserted = (0..steps).filter(|&step| opened[1][step] >= 64).collect::<Vec<_>>();
+            assert_eq!(asserted.len(), 4, "frames opened {:?}, the immediate route {:?}; ready {ready:?}", opened[1], opened[0]);
+            for step in asserted {
+                assert!(opened[0][step] <= 1, "step {step}: frames opened {:?}, the immediate route {:?}", opened[1], opened[0]);
+            }
         });
     }
 

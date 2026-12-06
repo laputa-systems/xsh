@@ -2682,6 +2682,7 @@ impl From<InlineOperand> for ImmediateStep {
 enum ImmediateStatement {
     Let { slot: usize, value: u32, bool_row: bool },
     Assign { slot: usize, op: AssignOp, value: u32, span: Span },
+    AssignValue { slot: usize, op: AssignOp, value: u32, span: Span },
     If { branches: smallvec::SmallVec<[(u32, u32); 2]>, else_body: Option<u32> },
     Break,
     Continue,
@@ -5819,11 +5820,82 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?;
             }
+            ImmediateStatement::AssignValue { slot, op, value, span } => {
+                let execution = self.calls[index].execution.thread_local();
+                return self.assign_slot_in_place(index, &execution, slot, op, value, span);
+            }
             ImmediateStatement::If { .. } | ImmediateStatement::Break | ImmediateStatement::Continue => {
                 unreachable!("control statements run through their block")
             }
         }
         Ok(ImmediateStep::Completed)
+    }
+
+    #[inline(never)]
+    fn assign_slot_in_place(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'p>,
+        slot: usize,
+        op: AssignOp,
+        value_raw: u32,
+        value_span: Span,
+    ) -> Result<ImmediateStep, RuntimeError> {
+        let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+        if vtag == FullTag::ExprDirectPureCall
+            && !execution.program().has_scheme_callable_values()
+            && let Some(plan) = execution.scalar_call(value_raw)
+            && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, execution, plan)
+        {
+            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+            return Ok(ImmediateStep::Completed);
+        }
+        if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
+            && !execution.program().has_scheme_callable_values()
+            && let Some(site) = execution.fast_callable_site(value_raw)
+            && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, execution, site)
+        {
+            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+            return Ok(ImmediateStep::Completed);
+        }
+        if op == AssignOp::Set
+            && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, execution, value_raw, slot, value_span)?
+        {
+            let left = self.calls[index].slots[slot].clone();
+            match self.try_eval_fast_expr(index, right, sum_span, 6)? {
+                InlineOperand::Value(addend) => {
+                    let mut prefix = None;
+                    let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
+                    let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
+                    self.check_context_assignment(index, slot, &sum, value_span)?;
+                    let assignment = match prefix {
+                        Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
+                        Some(_) => unreachable!("a list sum retains a list prefix"),
+                        None => SlotAssignment::Pending(sum),
+                    };
+                    self.store_assignment(index, slot, assignment, value_span)?;
+                    return Ok(ImmediateStep::Completed);
+                }
+                InlineOperand::Escaped => return Ok(ImmediateStep::Escaped),
+                InlineOperand::Pending => {}
+            }
+        }
+        if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
+            let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
+                (value_raw, false)
+            } else {
+                indexed_assignment_operand(execution, value_raw, op, value_span)?
+            };
+            match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
+                InlineOperand::Value(evaluated) => {
+                    self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
+                    return Ok(ImmediateStep::Completed);
+                }
+                InlineOperand::Escaped => return Ok(ImmediateStep::Escaped),
+                InlineOperand::Pending => {}
+            }
+        }
+        Ok(ImmediateStep::Pending)
     }
 
     fn decode_immediate_statement(&self, index: usize, instruction: u32, span: Span) -> Result<Option<ImmediateStatement>, RuntimeError> {
@@ -5834,6 +5906,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             StmtView::LetBool { slot, value } => Some(ImmediateStatement::Let { slot, value: value.raw(), bool_row: true }),
             StmtView::AssignInt { slot, op, value, span } => Some(ImmediateStatement::Assign { slot, op, value: value.raw(), span }),
             StmtView::AssignBool { slot, value } => Some(ImmediateStatement::Assign { slot, op: AssignOp::Set, value: value.raw(), span }),
+            StmtView::Assign { slot, op, value, check: None, span } => Some(ImmediateStatement::AssignValue { slot, op, value: value.raw(), span }),
             StmtView::If { branches, else_body } => Some(ImmediateStatement::If {
                 branches: branches.map(|branch| branch.map(|(condition, body)| (condition.raw(), body.block_id())))
                     .collect::<Result<_, _>>().map_err(|error| indexed_error(error, span))?,
@@ -6141,62 +6214,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if !transfers_resource
                     && check.is_none()
                     && self.scalar_fast_path_ready()
+                    && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)? != ImmediateStep::Pending
                 {
-                    let value_raw = value.raw();
-                    let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
-                    if vtag == FullTag::ExprDirectPureCall
-                        && !execution.program().has_scheme_callable_values()
-                        && let Some(plan) = execution.scalar_call(value_raw)
-                        && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
-                    {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                        return Ok(());
-                    }
-                    if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
-                        && !execution.program().has_scheme_callable_values()
-                        && let Some(site) = execution.fast_callable_site(value_raw)
-                        && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, &execution, site)
-                    {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                        return Ok(());
-                    }
-                    if op == AssignOp::Set
-                        && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, &execution, value_raw, slot, value_span)?
-                    {
-                        let left = self.calls[index].slots[slot].clone();
-                        match self.try_eval_fast_expr(index, right, sum_span, 6)? {
-                            InlineOperand::Value(addend) => {
-                                let mut prefix = None;
-                                let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
-                                let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
-                                self.check_context_assignment(index, slot, &sum, value_span)?;
-                                let assignment = match prefix {
-                                    Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
-                                    Some(_) => unreachable!("a list sum retains a list prefix"),
-                                    None => SlotAssignment::Pending(sum),
-                                };
-                                self.store_assignment(index, slot, assignment, value_span)?;
-                                return Ok(());
-                            }
-                            InlineOperand::Escaped => return Ok(()),
-                            InlineOperand::Pending => {}
-                        }
-                    }
-                    if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
-                        let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
-                            (value_raw, false)
-                        } else {
-                            indexed_assignment_operand(&execution, value_raw, op, value_span)?
-                        };
-                        match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
-                            InlineOperand::Value(evaluated) => {
-                                self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
-                                return Ok(());
-                            }
-                            InlineOperand::Escaped => return Ok(()),
-                            InlineOperand::Pending => {}
-                        }
-                    }
+                    return Ok(());
                 }
                 let check = check
                     .map(|check| {
