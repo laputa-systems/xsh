@@ -47,3 +47,75 @@ test test_generalized_export_rejects_a_contract_it_cannot_instantiate { |ctx|
   let output = test.expect(ctx, MISMATCH, status: 0, args: [f"{wrapper}"], env: {XSH_MODULE_PATH: root})?
   assert "mismatched export `wrap`" in output.stdout, output.stdout
 }
+
+const ROWS = "##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n"
+const OTHER = "##! Other schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n"
+
+const SCHEMA_EXPORTS = """##! Schema exports.
+use rows
+## Returns its argument.
+export pure wrap(x) { x }
+## Returns its payload.
+export pure select(payload, items: List[rows.Row[Int]]) {
+  let _ = items
+  payload
+}
+## Returns its row.
+export pure same(row: rows.Row[Int]) -> rows.Row[Int] { row }
+"""
+
+test test_generalized_export_keeps_a_retained_schema_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-generalized-schema")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(SCHEMA_EXPORTS)
+  let output = test.expect(ctx, """use rows
+use other
+type Select = module { export pure select(payload: Str, items: List[rows.Row[Int]]) -> Str }
+type Same = module { export pure same(row: rows.Row[Int]) -> rows.Row[Int] }
+type Forged = module { export pure wrap(x: rows.Row[Int]) -> other.Row[Str] }
+type ForgedSame = module { export pure same(row: rows.Row[Int]) -> other.Row[Int] }
+let raw = module.load(Path(args[0]))?
+let items: List[rows.Row[Int]] = [{value: 3}]
+let row: rows.Row[Int] = {value: 5}
+match raw.require(Select) { Ok(selected) => print selected.select("kept", items); Err(error) => print f"select {error.message}" }
+match raw.require(Same) { Ok(same) => print f"{same.same(row).value}"; Err(error) => print f"same {error.message}" }
+match raw.require(Forged) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged generalized" }
+match raw.require(ForgedSame) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged monomorphic" }
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "kept\n5\n", output.stdout
+}
+
+const STATES = "##! States.\n## State.\nexport enum State { On, Off }\n"
+const OTHER_STATES = "##! Other states.\n## State.\nexport enum State { On, Off }\n"
+
+const ALIAS_EXPORTS = """##! Alias exports.
+use states
+use other_states
+## Row.
+export type P = {a: Int, s: states.State}
+## Row with another enum.
+export type Q = {a: Int, s: other_states.State}
+## Returns a row.
+export pure f() -> P { {a: 1, s: states.On} }
+## Returns a row with another enum.
+export pure g() -> Q { {a: 2, s: other_states.On} }
+"""
+
+test test_callable_export_accepts_a_record_alias_with_an_enum_field { |ctx|
+  let root = test.temp_dir(ctx, name: "module-alias-enum")?
+  fp"{root}/states.xsh".write(STATES)
+  fp"{root}/other_states.xsh".write(OTHER_STATES)
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(ALIAS_EXPORTS)
+  let output = test.expect(ctx, """use states
+type P = {a: Int, s: states.State}
+type Direct = module { export pure f() -> P }
+type Forged = module { export pure g() -> P }
+let raw = module.load(Path(args[0]))?
+match raw.require(Direct) { Ok(m) => print f"{m.f().a}"; Err(error) => print f"direct {error.message}" }
+match raw.require(Forged) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged enum" }
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "1\n", output.stdout
+}

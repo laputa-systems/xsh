@@ -1578,10 +1578,25 @@ impl RecordConstructors {
             ArenaTypeDefBody::ModuleContract { entries, .. } => {
                 let mut result = SchemaExpectation::default();
                 for entry in arena.module_contract_entries(entries) {
-                    if let crate::syntax::arena::ArenaModuleContractEntryKind::Value(ty) = entry.kind {
-                        let context = self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, active)?;
-                        result.insert_child(SchemaComponent::Field(entry.name), context);
-                    }
+                    let context = match entry.kind {
+                        crate::syntax::arena::ArenaModuleContractEntryKind::Value(ty) => {
+                            self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, active)?
+                        }
+                        crate::syntax::arena::ArenaModuleContractEntryKind::Pure { params, return_ty }
+                        | crate::syntax::arena::ArenaModuleContractEntryKind::Proc { params, return_ty, .. } => {
+                            let mut callable = SchemaExpectation::default();
+                            for parameter in arena.params(params) {
+                                if let Some(annotation) = parameter.annotation {
+                                    let context = self.expectation_annotation(arena, annotation, namespace, &bindings, &contexts, active)?;
+                                    callable.insert_child(SchemaComponent::CallableParameter(parameter.name), context);
+                                }
+                            }
+                            let context = self.expectation_annotation(arena, return_ty, namespace, &bindings, &contexts, active)?;
+                            callable.insert_child(SchemaComponent::CallableReturn, context);
+                            callable
+                        }
+                    };
+                    result.insert_child(SchemaComponent::Field(entry.name), context);
                 }
                 result
             }

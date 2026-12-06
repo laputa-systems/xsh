@@ -133,7 +133,17 @@ fn export_mismatch(
             }
         }
         (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(_)) => {
-            callable_export_mismatch(evaluator, value, *kind, sig, span)?
+            let component = crate::sema::constants::SchemaComponent::Field(name);
+            if contracts.get([component].as_slice()).is_some_and(|requirement| requirement.names_schema_instance_arguments()) {
+                let ty = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }));
+                if evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), &ty, contracts, &mut smallvec![component], span)? {
+                    None
+                } else {
+                    Some("the export does not satisfy the contract's schema declarations".to_string())
+                }
+            } else {
+                callable_export_mismatch(evaluator, value, *kind, sig, span)?
+            }
         }
         (ModuleExportType::Callable { .. }, _) => {
             Some("the contract declares a callable, the module exports a value".to_string())

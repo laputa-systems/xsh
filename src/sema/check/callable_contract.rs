@@ -295,7 +295,11 @@ pub(crate) fn module_requirement_schema_identities(
     program: &ArenaProgram, constructors: &crate::sema::constants::RecordConstructors,
     wire_enums: &PreparedWireEnums, ty: &Type, context: &SchemaExpectation,
 ) -> Option<Arc<BTreeMap<TypeDefId, SchemaIdentity>>> {
-    if !matches!(ty, Type::Module(exports) if exports.values().any(|export| matches!(export, crate::sema::types::ModuleExportType::Value { ty, .. } if ty.contains_typed_callable()))) {
+    if !matches!(ty, Type::Module(exports) if exports.values().any(|export| match export {
+        crate::sema::types::ModuleExportType::Value { ty, .. } => ty.contains_typed_callable(),
+        crate::sema::types::ModuleExportType::Callable { .. } => true,
+        crate::sema::types::ModuleExportType::GenericCallable { .. } => false,
+    })) {
         return None;
     }
     let mut definitions = BTreeSet::new();
@@ -322,12 +326,19 @@ pub(crate) fn module_requirement_contracts(
         let child = |component| context.and_then(|context| context.children.get(&component));
         match ty {
             Type::Module(module) => for (name, entry) in module.iter() {
-                if let crate::sema::types::ModuleExportType::Value { ty, .. } = entry {
-                    let component = SchemaComponent::Field(*name);
-                    path.push(component);
-                    visit(ty, child(component), path, identities, symbols, result);
-                    path.pop();
-                }
+                let callable;
+                let ty = match entry {
+                    crate::sema::types::ModuleExportType::Value { ty, .. } => ty,
+                    crate::sema::types::ModuleExportType::Callable { kind, sig, .. } => {
+                        callable = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }));
+                        &callable
+                    }
+                    crate::sema::types::ModuleExportType::GenericCallable { .. } => continue,
+                };
+                let component = SchemaComponent::Field(*name);
+                path.push(component);
+                visit(ty, child(component), path, identities, symbols, result);
+                path.pop();
             },
             Type::Record(fields) => for (name, ty) in fields.iter() {
                 let component = SchemaComponent::Field(*name);
@@ -541,6 +552,14 @@ impl CheckedCallableContract {
         })) || self.scheme.return_schema().is_some_and(|schema| {
             !schema.is_vacuous() && self.scheme.return_type().closed_ground_type().is_none_or(|ty| !structural_schema_is_redundant(schema, &ty, &self.schema_identities))
         })
+    }
+
+    pub(crate) fn names_schema_instance_arguments(&self) -> bool {
+        fn visit(schema: &SchemaExpectation<SchemeType>) -> bool {
+            schema.instances.iter().any(|instance| !instance.arguments.is_empty()) || schema.children.values().any(visit)
+        }
+        self.scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(visit))
+            || self.scheme.return_schema().is_some_and(visit)
     }
 
     pub(crate) fn schema_identities_match(&self, owned: &BTreeMap<TypeDefId, SchemaIdentity>) -> bool {
