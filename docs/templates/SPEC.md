@@ -377,9 +377,10 @@ others, or linked under more than one name is ignored and the script is
 prepared again.
 
 A module loaded at run time with `module.load` is
-still read and checked on each load, so a module that fails to load reports the
-same error at the same point; the lowered program of a module that loads is
-reused from the same cache under the same conditions.
+still read and parsed on each load. The lowered program of a module that loads
+is reused from the same cache under the same conditions, and a reused module may
+skip checking. A module that fails to load is never cached, so it reports the
+same error at the same point.
 
 The cache directory is `XSH_PREPARED_CACHE` when it holds an absolute path,
 otherwise `xsh/prepared` under `XDG_CACHE_HOME` (when absolute) or under

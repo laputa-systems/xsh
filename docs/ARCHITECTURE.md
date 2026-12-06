@@ -1467,6 +1467,24 @@ After verification, dynamic module preparation releases its compact checker body
 tables. The module cache keeps the signatures, schemes and contracts needed to
 bind exported values.
 
+The prepared cache relies on the cache directory's owner and mode to keep
+images from being substituted. Verification does not detect substitution. It
+guarantees that running any image cannot break an evaluator invariant: memory
+safety, slot and value types, effect and contract checks at `.require`, and
+nominal construction. A substituted image can still run a different valid
+program than its source. A dynamic module hit parses the source for its
+exported names, export forms and implicit `pure` effects. It derives each
+exported function's signature from the verified program, and each callable
+`export let` from the value it evaluates to and that value's verified signature.
+A hit without a bound tail runs the checker. It is a miss unless each exported
+function's checked signature equals the verified one, or the function is
+generic; the verified program checks each generic instance when it is bound.
+The image tail carries only facts the verified program cannot express.
+Checked contracts and qualified schemes bind only when they are in canonical
+order, ground and schema-free, and agree with the verified signature and the
+parsed definition. Tag variants and error families bind by order only, because
+execution never reads them.
+
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules
 required by source use and sends them through ordinary checking and lowering.
