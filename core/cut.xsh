@@ -130,6 +130,7 @@ proc main(...argv: List[Bytes]) {
   let joiner = if let value = opts.output { if value == "" { b"\0" } else { text.argument_bytes(arguments, value) } } else if ! opts.merged.is_empty() { b" " } else { delimiter_bytes }
   let mark = if opts.zero { b"\0" } else { b"\n" }
   let unicode = encoding != SingleByte
+  let byte_fields = fields and ! whitespace and (encoding == SingleByte or (encoding == Utf8 and delimiter < 128))
   let character_positions = ! opts.characters.is_empty() and unicode
   let multibyte = (opts.no_split or character_positions) and unicode
   var failed = false
@@ -158,28 +159,35 @@ proc main(...argv: List[Bytes]) {
       var chunks = []
       if fields {
         var parts = []
-        var start = 0
-        var at = 0
-        while at < line.len() {
-          let separator = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
-          if separator > 0 {
-            parts += [line[start..at]]
-            at += separator
-            if whitespace or ! opts.merged.is_empty() {
-              while at < line.len() {
-                let size = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
-                break when size == 0
-                at += size
+        if byte_fields {
+          parts = line.split(delimiter_bytes)
+          if ! opts.merged.is_empty() and parts.len() > 2 {
+            parts = [parts[0], @[part for part in parts[1..parts.len() - 1] if ! part.is_empty()], parts[-1]]
+          }
+        } else {
+          var start = 0
+          var at = 0
+          while at < line.len() {
+            let separator = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
+            if separator > 0 {
+              parts += [line[start..at]]
+              at += separator
+              if whitespace or ! opts.merged.is_empty() {
+                while at < line.len() {
+                  let size = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
+                  break when size == 0
+                  at += size
+                }
               }
-            }
-            start = at
-          } else { at += if unicode { char_width(line, at, encoding) } else { 1 } }
+              start = at
+            } else { at += if unicode { char_width(line, at, encoding) } else { 1 } }
+          }
+          parts += [line[start..]]
         }
-        if parts.is_empty() and ! final_delimiter {
+        if parts.len() == 1 and ! final_delimiter {
           if ! opts.separated { gnu.write_bytes(bytes.concat([line, mark])) }
           continue
         }
-        parts += [line[start..]]
         for item in parts |> enumerate() {
           if selected(item.index + 1, spans, opts.complement) {
             if ! chunks.is_empty() { chunks += [joiner] }
