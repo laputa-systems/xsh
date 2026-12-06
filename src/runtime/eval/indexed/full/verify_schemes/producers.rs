@@ -1793,7 +1793,10 @@ impl ProducerOwner {
                     let local = root.checked_sub(self.range.start).filter(|&local| local < self.range.len())
                         .ok_or_else(|| IrVerifyError::new("producer lexical query belongs to another owner"))?;
                     let Some(statement) = self.statement(local) else { break 'resolve self.header_binding(store, owner, slot)? };
-                    if !self.statement_positions.contains_key(&statement) { return Err(IrVerifyError::new("producer lexical anchor is not an owned statement")); }
+                    if !self.statement_positions.contains_key(&statement) {
+                        if super::super::driver_owner_index(owner).is_some() && self.parent(statement - self.range.start).is_none() { break 'resolve self.header_binding(store, owner, slot)? }
+                        return Err(IrVerifyError::new("producer lexical anchor is not an owned statement"));
+                    }
                     root = statement;
                 }
                 #[cfg(test)] { let (queries, parents, comparisons) = self.binding_work.get(); self.binding_work.set((queries, parents + 1, comparisons)); }
@@ -2460,13 +2463,18 @@ impl GroundProducerIndex {
             work.borrow_mut().charge(1)?;
             owner.lexical_slots.insert(slot, LexicalSlotIdentity::Reused);
         }
-        if super::super::driver_owner_index(decoder.owner).is_none() {
-            let function = decoder.store.functions[function_index(decoder.owner)?];
-            let mut header_end = function.params.len as usize;
-            for capture in bounded(function.captures, &decoder.store.captures, "lexical preflight capture range is invalid")? {
-                work.borrow_mut().charge(1)?;
-                header_end = header_end.max(((capture.slot_and_flags & !(1 << 31)) as usize).saturating_add(1));
+        {
+            let driver = super::super::driver_owner_index(decoder.owner).is_some();
+            let mut header_end = 0;
+            if !driver {
+                let function = decoder.store.functions[function_index(decoder.owner)?];
+                header_end = function.params.len as usize;
+                for capture in bounded(function.captures, &decoder.store.captures, "lexical preflight capture range is invalid")? {
+                    work.borrow_mut().charge(1)?;
+                    header_end = header_end.max(((capture.slot_and_flags & !(1 << 31)) as usize).saturating_add(1));
+                }
             }
+            let active = |binding: Option<ProducerBinding>| binding.is_some_and(|binding| !driver || !matches!(binding, ProducerBinding::DriverBinding(_)));
             let negative_preflight = |binding, slot| -> Result<bool, IrVerifyError> {
                 work.borrow_mut().charge(1)?;
                 Ok(slot >= header_end && matches!(owner.lexical_slots.get(&slot), Some(LexicalSlotIdentity::Unique(unique)) if *unique == binding))
@@ -2474,34 +2482,34 @@ impl GroundProducerIndex {
             for (&binding, source) in &owner.pipeline_sources {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("pipeline producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
-                if owner.visible_binding(decoder.store, decoder.owner, source.pipeline, slot)?.is_some() {
+                if active(owner.visible_binding(decoder.store, decoder.owner, source.pipeline, slot)?) {
                     return Err(IrVerifyError::new("pipeline producer declaration overwrites an active lexical slot"));
                 }
             }
             for &(pipeline, slot) in &empty_stage_slots {
                 work.borrow_mut().charge(1)?;
-                if owner.visible_binding(decoder.store, decoder.owner, pipeline, slot)?.is_some() {
+                if active(owner.visible_binding(decoder.store, decoder.owner, pipeline, slot)?) {
                     return Err(IrVerifyError::new("pipeline producer declaration overwrites an active lexical slot"));
                 }
             }
             for (&binding, source) in &owner.pattern_sources {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("pattern producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
-                if let Some(active) = owner.visible_binding(decoder.store, decoder.owner, source.source, slot)? {
-                    return Err(IrVerifyError::new(format!("pattern producer {binding:?} overwrites active lexical slot {active:?}")));
+                if let Some(visible) = owner.visible_binding(decoder.store, decoder.owner, source.source, slot)? && active(Some(visible)) {
+                    return Err(IrVerifyError::new(format!("pattern producer {binding:?} overwrites active lexical slot {visible:?}")));
                 }
             }
             for (&binding, &(_, iter)) in &owner.comprehension_sources {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("comprehension producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
-                if owner.visible_binding(decoder.store, decoder.owner, iter, slot)?.is_some() {
+                if active(owner.visible_binding(decoder.store, decoder.owner, iter, slot)?) {
                     return Err(IrVerifyError::new("comprehension producer declaration overwrites an active lexical slot"));
                 }
             }
             for (&declaration, slots) in &owner.declarations {
                 for &slot in slots {
                     if negative_preflight(ProducerBinding::ScopedDeclaration(declaration, slot), slot)? { continue; }
-                    if owner.visible_binding(decoder.store, decoder.owner, declaration, slot)?.is_some() {
+                    if active(owner.visible_binding(decoder.store, decoder.owner, declaration, slot)?) {
                         return Err(IrVerifyError::new("scoped producer declaration overwrites an active lexical slot"));
                     }
                 }

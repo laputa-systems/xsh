@@ -38565,7 +38565,7 @@ for _ in range(2) {
         assert!(
             error
                 .message
-                .contains("temporary driver slot has a writer besides its structural initializer"),
+                .contains("overwrites active lexical slot"),
             "{}",
             error.message
         );
@@ -56993,7 +56993,7 @@ match raw.require(M) {
         let words = program.store.pattern_data[pattern].range().bounds(program.store.extra.len()).unwrap();
         replace_payload_word(&mut forged, words, bound as u32, source as u32);
         let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(error.message.contains("temporary module pattern subjects form a cycle"), "{}", error.message);
+        assert!(error.message.contains("overwrites active lexical slot"), "{}", error.message);
     }
 
     #[test]
@@ -57370,6 +57370,84 @@ print f"{boom(null)?}"
         forged.store.extra[payload] = u32::try_from(arm).unwrap();
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert!(error.message.contains("overwrites an active lexical slot"), "{}", error.message);
+    }
+
+    fn driver_local_overwrite_fixture(name: &str, holder: &str, writer: &str) -> FullProgram {
+        fixture(
+            name,
+            &format!(r#"type A = module {{
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}}
+type X = module {{
+  export proc fail(code: Int) [error] -> Result[Str, Error]
+}}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] {{ f(0) }}
+let a = module.load(Path(args[0]))?.require(A)?
+let xm = module.load(Path(args[1]))?.require(X)?
+if args.len() == 2 {{
+  let box = {holder}
+  {writer}
+  print f"{{relay(box.m.fail)?}}"
+}}
+"#),
+        )
+    }
+
+    fn driver_local_overwrite_words(program: &FullProgram) -> Vec<(usize, usize, usize)> {
+        (0..program.store.driver_steps.len()).flat_map(|step| {
+            let decoder = driver_decoder(program, step);
+            let range = program.store.driver_instruction_range(step).unwrap();
+            let held = range.clone().find_map(|instruction| match decoder.statement_view(instruction) {
+                Ok(schema::StmtView::Let { slot, .. }) if program.store.tags[instruction] == FullTag::StmtLet => Some(slot),
+                _ => None,
+            });
+            let mut words = Vec::new();
+            let Some(held) = held else { return words };
+            for instruction in range {
+                match decoder.statement_view(instruction) {
+                    Ok(schema::StmtView::For { slot, .. }) if program.store.tags[instruction] == FullTag::StmtFor => {
+                        let payload = payload_start(program, instruction);
+                        assert_eq!(program.store.extra[payload] as usize, slot);
+                        words.push((payload, slot, held));
+                    }
+                    Ok(schema::StmtView::Match { mut arms, .. }) => {
+                        while let Some(arm) = arms.next() {
+                            let (pattern, _, _) = arm.unwrap();
+                            if let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) {
+                                let payload = program.store.pattern_data[pattern.raw() as usize].range().start as usize;
+                                assert_eq!(program.store.extra[payload] as usize, slot);
+                                words.push((payload, slot, held));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((payload, slot)) = empty_stage_slot_word(program, &decoder) { words.push((payload, slot, held)); }
+            words
+        }).collect()
+    }
+
+    #[test]
+    fn driver_step_local_writers_cannot_overwrite_an_active_local_slot() {
+        for (name, holder, writer) in [
+            ("driver-local-for.xsh", "{m: a}", "for local in [{m: xm}] {}"),
+            ("driver-local-match.xsh", "{m: a}", "match {m: xm} { local => {} }"),
+            ("driver-local-each.xsh", "{m: a}", "[{m: xm}] |> each { |local| }"),
+            ("driver-local-tee.xsh", "{m: a}", "let _ = [{m: xm}] |> tee { |local| }"),
+        ] {
+            let program = driver_local_overwrite_fixture(name, holder, writer);
+            FullVerifier::verify(&program).unwrap();
+            let words = driver_local_overwrite_words(&program);
+            assert_eq!(words.len(), 1, "{name}: one local writer beside `box`");
+            let (payload, local, held) = words[0];
+            assert_ne!(local, held, "{name}");
+            let mut forged = program.clone();
+            forged.store.extra[payload] = u32::try_from(held).unwrap();
+            let error = FullVerifier::verify(&forged).expect_err(name);
+            assert!(error.message.contains("overwrites") && error.message.contains("active lexical slot"), "{name}: {}", error.message);
+        }
     }
 
     #[test]
