@@ -228,7 +228,9 @@ pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) 
                 found.name, expected.name
             ));
         }
-        if !found.ty.matches_expected(&expected.ty) {
+        if !(expected.ty.matches_expected(&found.ty)
+            || found.ty.matches_expected(&expected.ty) && argument_checked_at_call(&found.ty))
+        {
             return Some(format!(
                 "parameter {position} has type {}, the contract declares {}",
                 found.ty, expected.ty
@@ -262,6 +264,23 @@ pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) 
         ));
     }
     None
+}
+
+fn argument_checked_at_call(ty: &Type) -> bool {
+    match ty {
+        Type::Callable(_) | Type::SchemeCallable(_) | Type::Module(_) | Type::Stream(_) => false,
+        Type::Validated(validated) => {
+            !matches!(validated.validation(), crate::sema::validated::Validation::Nominal(_))
+                && argument_checked_at_call(validated.base())
+        }
+        Type::List(inner) | Type::Optional(inner) | Type::Set(inner) => argument_checked_at_call(inner),
+        Type::Map(key, value) | Type::Result(key, value) => {
+            argument_checked_at_call(key) && argument_checked_at_call(value)
+        }
+        Type::Record(fields) => fields.values().all(argument_checked_at_call),
+        Type::Union(members) => members.iter().all(argument_checked_at_call),
+        _ => true,
+    }
 }
 
 fn parameter_count(count: usize) -> String {

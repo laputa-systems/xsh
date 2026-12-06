@@ -1,0 +1,122 @@
+const TOKENS = "##! Tokens.\n## Token.\nexport nominal type Token = {id: Int}\n"
+
+const CONTRACTS = """##! Contracts.
+## Increments.
+export type Inc = module { export pure inc(x: Int) -> Int }
+"""
+
+const PLUGIN = """##! Plugin.
+use tokens
+use contracts
+## Keeps a token.
+export pure keep(t: tokens.Token) -> tokens.Token { t }
+## Runs a callback.
+export pure run_cb(f: pure(x: Int) -> Int) -> Int { f(1) }
+## Uses a module.
+export pure use_mod(m: contracts.Inc) -> Int { m.inc(1) }
+## Pair.
+export type Pair = {a: Int, b: Int}
+## Reads a field.
+export pure pick(r: Pair) -> Int { r.b }
+"""
+
+const INC = "##! Increment.\n## Increments.\nexport pure inc(x: Int) -> Int { x + 1 }\n"
+
+proc plugin_root(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
+  let root = test.temp_dir(ctx, name:)?
+  fp"{root}/tokens.xsh".write(TOKENS)
+  fp"{root}/contracts.xsh".write(CONTRACTS)
+  fp"{root}/inc_mod.xsh".write(INC)
+  fp"{root}/plugin.xsh".write(PLUGIN)
+  Ok(root)
+}
+
+test test_contract_parameters_as_declared_are_accepted { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-exact")?
+  let output = test.expect(ctx, """use tokens
+use contracts
+use inc_mod
+type Pair = {a: Int, b: Int}
+type Exact = module {
+  export pure keep(t: tokens.Token) -> tokens.Token
+  export pure run_cb(f: pure(x: Int) -> Int) -> Int
+  export pure use_mod(m: contracts.Inc) -> Int
+  export pure pick(r: Pair) -> Int
+}
+let m = module.load(Path(args[0]))?.require(Exact)?
+pure inc(x: Int) -> Int { x + 1 }
+print f"{m.keep(tokens.Token(id: 4)).id} {m.run_cb(inc)} {m.use_mod(inc_mod)} {m.pick({a: 1, b: 2})}"
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "4 2 2 2\n", output.stdout
+}
+
+test test_contract_cannot_widen_a_nominal_parameter { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-nominal")?
+  let output = test.expect(ctx, """use tokens
+type Id = {id: Int}
+type Forged = module { export pure keep(t: Id) -> tokens.Token }
+match module.load(Path(args[0]))?.require(Forged) {
+  Ok(m) => {
+    let fake: tokens.Token = m.keep({id: 42})
+    print f"forged {fake.id}"
+  }
+  Err(error) => {
+    assert error is MismatchedExport
+    print $error.message
+  }
+}
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert "mismatched export `keep`" in output.stdout, output.stdout
+}
+
+test test_contract_cannot_widen_a_callable_parameter { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-callable")?
+  let output = test.expect(ctx, """type Kind = module { export pure run_cb(f: Pure) -> Int }
+type Anything = module { export pure run_cb(f: Any) -> Int }
+pure shout(x: Str) -> Str { x }
+let raw = module.load(Path(args[0]))?
+match raw.require(Kind) {
+  Ok(m) => print f"kind {m.run_cb(shout)}"
+  Err(error) => { assert error is MismatchedExport; print "kind refused" }
+}
+match raw.require(Anything) {
+  Ok(m) => print f"any {m.run_cb(shout)}"
+  Err(error) => { assert error is MismatchedExport; print "any refused" }
+}
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "kind refused\nany refused\n", output.stdout
+}
+
+test test_contract_cannot_widen_a_module_parameter { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-module")?
+  let output = test.expect(ctx, """type Wider = module { export pure inc(x: Int) -> Any }
+type Open = module { export pure use_mod(m: Wider) -> Int }
+type Anything = module { export pure use_mod(m: Any) -> Int }
+let raw = module.load(Path(args[0]))?
+match raw.require(Open) {
+  Ok(_) => print "open accepted"
+  Err(error) => { assert error is MismatchedExport; print "open refused" }
+}
+match raw.require(Anything) {
+  Ok(_) => print "any accepted"
+  Err(error) => { assert error is MismatchedExport; print "any refused" }
+}
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "open refused\nany refused\n", output.stdout
+}
+
+# A record parameter is checked field by field when the call runs, so a
+# contract may still declare fewer fields than the export reads; the call
+# with too few fields fails there.
+test test_contract_may_widen_a_record_parameter_checked_at_the_call { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-record")?
+  let output = test.expect(ctx, """type One = {a: Int}
+type Narrow = module { export pure pick(r: One) -> Int }
+let m = module.load(Path(args[0]))?.require(Narrow)?
+print "accepted"
+let r: One = {a: 1}
+print m.pick(r)
+""", status: 3, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "accepted\n", output.stdout
+  assert "type-error" in output.stderr, output.stderr
+}
