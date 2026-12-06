@@ -802,3 +802,22 @@ print rows(false)?.len()
     }
   }
 }
+
+test test_a_bound_constructor_keeps_its_own_inferred_type { |ctx|
+  for body in [
+    "let r = Ok([7])\n  r",
+    "let v = { Ok([7]) }\n  v",
+    "Ok([7]).context(\"x\")",
+  ] {
+    test.expect(ctx, f"proc f() -> Result[List[Any]] {{\n  {body}\n}}\nprint f()?.len()\n", status: 2, stderr: ["check.type-mismatch", "List[Int]"])?
+  }
+  for body in [
+    "Ok([7])",
+    "let r: Result[List[Any]] = Ok([7])\n  r",
+    "let v: Result[List[Any]] = { Ok([7]) }\n  v",
+    "let items: List[Any] = [7]\n  Ok(items).context(\"x\")",
+  ] {
+    let output = test.expect(ctx, f"proc f() -> Result[List[Any]] {{\n  {body}\n}}\nprint f()?.len()\n", status: 0)?
+    assert output.stdout == "1\n", f"{body}: {output.stdout}"
+  }
+}

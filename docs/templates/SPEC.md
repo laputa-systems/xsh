@@ -1777,6 +1777,15 @@ comprehensions, pipeline sources, method calls, spread operands, `?`,
 `attempt`, and `wait` require validation first. A `List[Any]` or `Map[Any]`
 is a concrete container whose elements remain opaque.
 
+An expected type reaches only a constructor written in the position that has
+it; a binding infers its own type from its initializer. In
+`proc f() -> Result[List[Any]]`, the tail `Ok([7])` is accepted, but
+`let r = Ok([7]); r`, `let v = { Ok([7]) }; v` and `Ok([7]).context("x")`
+are `check.type-mismatch`: each infers `Result[List[Int]]` first, and a list
+type is exact. Annotating the binding gives the constructor the expected type:
+`let r: Result[List[Any]] = Ok([7])` is accepted, as is `Ok(items)` for
+`items: List[Any]`.
+
 Matching an `Any` value against `Err(error)` leaves its payload as `Any`.
 Validate that payload before propagating it into a concrete error boundary;
 matching the tag alone does not establish an `Error` contract.
