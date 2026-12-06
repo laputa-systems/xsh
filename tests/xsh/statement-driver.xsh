@@ -562,7 +562,7 @@ var top: List[Int] = []
 let alias = top
 for i in range(3) { top = top + [i] }
 print ${top.len()} ${alias.len()} ${top[2]}
-""", status: 0, stdout: "8 5 1 1\n3 0 2\n")?
+""", status: 0, stdout: "8 5 1 1\n3 0 2\n")
 }
 
 test test_failing_value_assignment_keeps_its_span_and_traceback { |ctx|
@@ -605,7 +605,7 @@ work(4, Fast, " a ")
 work(5, Slow, "b")
 work(3, Off, "a")
 work(2, Fast, "zzz")
-""", status: 0, stdout: "8 40\n5 63\n0 0\n4 2\n")?
+""", status: 0, stdout: "8 40\n5 63\n0 0\n4 2\n")
 }
 
 test test_failure_in_a_match_arm_keeps_its_span_across_routes { |ctx|
@@ -621,5 +621,5 @@ proc inner(n: Int, mode: Mode) -> Int {
   x
 }
 print ${inner(4, Fast)}
-""", status: 3, stdout: "", stderr: ["division-by-zero", ":6:20"])?
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":6:20"])
 }
