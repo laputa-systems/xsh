@@ -42031,9 +42031,9 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             let default = builder.encode_value_id(&LoweredValue::RecordVec(Arc::new(vec![(Name::intern("value"), LoweredValue::Int(7))]))).unwrap();
             builder.store.param_cold[cold].default = default;
             let mut valid = program.clone();
+            valid.store = builder.store;
             valid.store.in_place.take();
             assert!(valid.store.in_place.get().is_none());
-            valid.store = builder.store;
             FullVerifier::verify(&valid).unwrap();
             assert_ordinary_ground_program(Arc::new(valid.clone()));
             let mut builder = FullBuilder::new(valid.store.source_id);
