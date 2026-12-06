@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 311
+Next: 313
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -172,15 +172,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-263 · P2 · A second SIGTERM about 1 ms after the first can hang a stalled `net.download`
-
-- **Area:** Runtime, signals, cancellation; `net.download`
-- **Where:** the cancellation path that SIGTERM takes while `net.download` waits on a stalled HTTPS body
-- **Problem:** An xsh process running `net.download` against an HTTPS server that sends headers and 1000 of 100000 body bytes, then stalls, normally exits 3 (`canceled ... by signal 15`) on SIGTERM. When a second SIGTERM follows the first by about 1 ms, it hung for over 40 s in 3 of 40 runs; gaps of 0 and 10 ms exited 3 in 40 of 40 each. Measured on linux/arm64 Alpine with the `tip-master` test build at `91046e622`, `timeout: 120s`, `body_idle_timeout: 30s`. Delivering TERM to a process group whose parent also forwards TERM to xsh produces this pair, which is how usr's `bootstrap/xsh-library-run` hit it; usr now sends HUP before TERM to avoid it.
-- **Recommendation:** Reproduce with a loopback HTTPS server that stalls the body and a driver that sends SIGTERM twice with a 1 ms gap, 40 times; find where the second signal is lost or deadlocks against the cancellation already in progress, and add that driver as a runtime test that requires exit 3 within the cancellation bound.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
 
 - **Area:** Runtime, evaluator, observation
@@ -323,15 +314,6 @@ match total() {
 - **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. The seal is an unkeyed BLAKE3 checksum, so it stops damage but not a writer with access to the directory. Before `FullVerifier` runs: `PayloadScan` follows shared blocks with no visited set or step budget, so a small image whose rows all name the same nested blocks costs the product of their lengths; `Vec::take` reserves `len` elements when `len` is bounded only by the remaining byte count, so a 64 MiB entry can request gigabytes and abort; every prepared regex is compiled with no aggregate cap. Reaching this needs write access to the private directory (see XSH-242), so it is defense in depth for the claim that a cached image is untrusted.
 - **Recommendation:** Give the scan a visited set or a budget proportional to the image size, bound each reservation by the bytes that remain divided by the element's minimum encoded size, and cap total regex compilation. Each rejection falls back to preparation. Test with resealed images built to hit each bound.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-246 · P3 · Prepared-cache tests claim more than they check
-
-- **Area:** Runner, tests
-- **Where:** `tests/runtime/prepared_cache.rs`; the memo unit test in `src/prepared_cache.rs`
-- **Problem:** From an independent review (2026-12-05), each read against the code but not yet run as a counterexample. The "declared help" and "selected" cases use a fixture with top-level statements and no CLI metadata, so `project_cli_entry` returns `None` and every case runs `EntryScope::Complete`; the shared-directory case asserts only that the directory is non-empty, which is already true after the first command. The group-writable-directory case removes the path before running, so it never tests a read. Every resealed-damage case fails inside `decode_image`; none reaches the verifier, `install_prepared_image`, the CLI index or eviction. The relative-setting case does not set the working directory it then inspects. The memo test changes the file's length, never a same-size replacement.
-- **Recommendation:** Give the CLI cases a fixture that really projects, and assert the entry kind each run stored and reused (XSH-238's receipt makes that direct). Add a resealed image that decodes and then fails verification, one that verifies and then fails installation, a damaged CLI index, an eviction past the limit, a read through an existing group-writable directory, and a same-size executable replacement. Fold these into the transition journey of the roadmap's operational supplement.
-- **Fix with:** test-audit
 - **Effort:** S
 
 ### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
@@ -514,24 +496,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
-
-- **Area:** Tests, process
-- **Where:** `tests/xsh/run.xsh`; `process.spawn` error mapping in `src/runtime/process.rs`
-- **Problem:** Unproven cause. In two full native sweeps on a loaded host (2026-12-06, default route, different binaries) the spawn of a script written a moment earlier with a missing interpreter did not fail with `NotFound` (`assertion failed: failure is NotFound`); eight reruns after the first and five after the second passed, on the same binaries and on master. A just-written executable can report `ETXTBSY` when another test thread forks while the file is still open for writing, which would map to a different error kind.
-- **Recommendation:** Print the failure's kind and message in the assertion so the next occurrence names the errno. If it is `ETXTBSY`, retry the exec for that errno in the spawn path as other runtimes do, or close the race in the test by writing the script before any sibling test can fork.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-280 · P4 · The root-lane identity test fails in a setgid checkout
-
-- **Area:** Dev tooling, tests
-- **Where:** `dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_use_the_host_identity_and_home`; the scratch directory the root lane creates
-- **Problem:** `cargo dev gate --case lane/root-native` passes 27 of 28 tests in a checkout whose directories carry the setgid bit (mode 2755): the test asserts `fs.stat(scratch)?.mode.bit_and(0o2777) == 0o700`, and a directory created under a setgid parent inherits the bit on Linux, so the mode is 2700. Observed 2026-12-06 at `6327463e8`; the other root-lane tests and the namespace lane pass.
-- **Recommendation:** Decide whether the scratch directory must be free of setgid. If so, clear the bit after creating it and keep the assertion; if not, compare the permission bits with `0o777`.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -549,24 +513,6 @@ match total() {
 - **Recommendation:** Route value callables through `module_export_schema_requirement` like callable exports, and record the checked contract for aliases. Failing test per case first.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
-
-### XSH-295 · P4 · `lint.prefer-implicit-message` on one corpus file disappeared under the layout perturbation
-
-- **Area:** Tooling, lint
-- **Where:** `crates/xsht/tests/lint_format_invariance.rs::layout_perturbation_preserves_lints_on_the_repository_corpus`; the `lint.prefer-implicit-message` rule
-- **Problem:** CI run 47639641803 at `a7c0f6b0b` failed that test: `tests/xsh/stdlib/hash_stream.xsh:1:25` (`error Producer = Stopped(message: Str)`) was reported before the perturbation and not after it. The finding has since been fixed in the file, so the corpus no longer exercises it. A leading blank line and wrapping the declaration do not reproduce it by hand; the perturbation that hides it is unknown.
-- **Recommendation:** Run `perturb_layout` on `git show a7c0f6b0b:tests/xsh/stdlib/hash_stream.xsh`, diff the output, and reduce to the edit that hides the finding. Then make the rule independent of it and keep the reduction as a fixture.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-296 · P4 · `formatting_preserves_lints_on_laputa_corpus` fails locally on an import it cannot resolve
-
-- **Area:** Tooling, tests
-- **Where:** `crates/xsht/tests/lint_format_invariance.rs::formatting_preserves_lints_on_laputa_corpus`
-- **Problem:** With a Laputa checkout beside this one, the test fails in `xsht fmt` of the copied corpus: `guest/asterinas/clock/entry.xsh` imports `lib.nettools_fixture`, which lives in this repository at `core/lib/nettools_fixture.xsh` and is found by Laputa through `XSH_MODULE_PATH`. The test does not set a module path for the copy (`check.unknown-module`, then `check.unresolved-name` for `fixture`). CI filters the test out, so only local runs see it. Observed at `92044479f` against Laputa `b0258d17`.
-- **Recommendation:** Give the copied corpus the module path Laputa runs with (this checkout's `core`), or skip entries whose imports resolve outside the corpus.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-300 · P4 · A static module contract mismatch does not say what differs
 
@@ -599,8 +545,26 @@ match total() {
 
 - **Area:** Prepared cache, profile
 - **Where:** `profile_accepted_prepare_phase` and `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; `ProfileState::record_completed` in `src/runtime/profile.rs`; the entry hit in `src/runtime/eval/prepared_image.rs`
-- **Problem:** (1) When a module image decodes and verifies but its exports do not agree with the checked signatures, the load falls back to a fresh preparation, yet the profile has already recorded the decode as a completed `PrepareLower` phase, so `xsht profile` shows two lower phases for one module load. A phase is recorded when its operation returns, and the export comparison needs the check that runs after it. (2) An entry hit parses the entry source to derive the script driver and compare each step with its statement. That parse is the largest remaining cost of an entry hit and has not been measured on its own.
+- **Problem:** (1) When a module image decodes and verifies but its exports do not agree with the checked signatures, the load falls back to a fresh preparation, yet the profile has already recorded the decode as a completed `PrepareLower` phase, so `xsht profile` shows two lower phases for one module load. A phase is recorded when its operation returns, and the export comparison needs the check that runs after it. (2) An entry hit parses the entry source to derive the script driver and compare each step with its statement. That parse is the largest remaining cost of an entry hit and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest.
 - **Recommendation:** Give the profile phase an explicit end that names its outcome, and record a refused hit as such. Measure the entry parse on the warm Laputa rows before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-311 · P4 · A `selected-cli` run prepares twice and its cache receipt reports only the second
+
+- **Area:** Prepared cache, receipt
+- **Where:** `src/prepared_cache/receipt.rs`; the two preparations of a `# xsh: selected-cli` entry in `src/runner.rs`
+- **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.py` and `worker_dag.py` label a selected-command row from the second preparation alone.
+- **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-312 · P4 · The gate's native-user scratch keeps the setgid bit of its parent
+
+- **Area:** Development tooling
+- **Where:** `native_user` in `dev/gates.xsh` (the `mkdir -m 700` of the scratch, `home` and `tmp` directories)
+- **Problem:** The gate creates the native test scratch directories with `mkdir -m 700` under a parent that may be setgid, and the container's `mkdir` and `chmod` keep the setgid bit across a numeric mode, so the directories come out as mode 2700. `dev/test_workflows.xsh` had the same defect and now uses a symbolic mode (XSH-280). No test asserts the gate's mode, so nothing fails today.
+- **Recommendation:** Use the symbolic mode `u=rwx,go=,g-s` there as well, and assert the mode in the workflow test that already checks the root lane.
 - **Fix with:** none
 - **Effort:** S
 
