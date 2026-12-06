@@ -1363,3 +1363,26 @@ fn prepared_cache_binds_script_main_to_its_declaration() {
         bytes
     });
 }
+
+#[test]
+fn prepared_cache_derives_a_skipped_final_step_from_the_entry_source() {
+    const ORDINARY: u8 = 0;
+    const MAIN_CALL: u8 = 1;
+    const FORWARD: u8 = 2;
+    let fixture = Fixture::new();
+    let flags = |tail: u8, automatic: u8, skip: u8| move |bytes: &[u8]| {
+        let end = envelope(bytes).payload.end;
+        let mut bytes = bytes.to_vec();
+        let at = script_tail_offset(&bytes);
+        bytes[at] = tail;
+        bytes[end - 2] = automatic;
+        bytes[end - 1] = skip;
+        bytes
+    };
+    let forward = fixture.script("forward.xsh", "proc main(...xs: List[Str]) [io] { print xs.join(\",\") }\nmain(@args)\n");
+    assert_forged_entry_misses("forwarded arguments claimed a main call", &forward, &fixture.cache("forward"), flags(MAIN_CALL, 1, 0));
+    assert_forged_entry_misses("forwarded arguments claimed ordinary", &forward, &fixture.cache("forward-ordinary"), flags(ORDINARY, 1, 0));
+    let declared = fixture.script("declared.xsh", "print \"tail\"\nproc main(...xs: List[Str]) [io] { print \"main\" }\n");
+    assert_forged_entry_misses("final declaration claimed a main call", &declared, &fixture.cache("declared"), flags(MAIN_CALL, 1, 0));
+    assert_forged_entry_misses("final declaration claimed forwarding", &declared, &fixture.cache("declared-forward"), flags(FORWARD, 1, 1));
+}
