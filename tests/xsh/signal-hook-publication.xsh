@@ -6,6 +6,16 @@
 # both must print the same. Programs that signal themselves from a background
 # shell print only facts that hold wherever the signal lands.
 
+const CONSISTENT = r"""defer {
+  let last = xs.len() - 1
+  print f"defer {xs.len() > 0} {xs[last] == last} {n == xs.len() or n + 1 == xs.len()}"
+}
+on USR1 [io] {
+  print f"hook {xs.len()} {n}"
+}
+run sh -c r"(sleep 0.2; kill -USR1 $PPID) >/dev/null 2>&1 &"
+"""
+
 proc compare_routes(ctx: TestContext, source: Str, status: Int, stdout: Str, stderr = "") [fs, process, error] {
   let xsh = ctx.xsh_bin
   let script = test.temp_file(ctx, name: "hooked.xsh", contents: bytes.from_text(source))?
@@ -166,16 +176,6 @@ for v in nums() { xs += [v] }
 print "unreachable"
 """, usr1_status()?, "hook 1\ndefer 50 49\n")
 }
-
-const CONSISTENT = r"""defer {
-  let last = xs.len() - 1
-  print f"defer {xs.len() > 0} {xs[last] == last} {n == xs.len() or n + 1 == xs.len()}"
-}
-on USR1 [io] {
-  print f"hook {xs.len()} {n}"
-}
-run sh -c r"(sleep 0.2; kill -USR1 $PPID) >/dev/null 2>&1 &"
-"""
 
 test test_a_hook_delivered_during_an_immediate_loop_body { |ctx|
   compare_routes(ctx, r"""var xs: List[Int] = [0]

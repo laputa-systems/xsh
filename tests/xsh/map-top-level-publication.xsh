@@ -5,6 +5,14 @@
 type ExecutionStats = {alloc_bytes: Int, peak_bytes: Int}
 type RuntimeReport = {execution: ExecutionStats}
 
+const GROWTH_PRELUDE = r"""enum Kind { Small, Large }
+pure label(n: Int) -> Str { f"  key {n}  " }
+pure kind(n: Int) -> Kind { if n % 2 == 0 { .Small } else { .Large } }
+var table: Map[Str, Int] = {}
+var seen: Set[Str] = set.empty()
+var hits = 0
+"""
+
 test test_top_level_map_growth_reaches_every_reader_and_keeps_copies { |ctx|
   for form in ["table = table.set(f\"k{index}\", index)", "table[f\"k{index}\"] = index"] {
     let output = test.expect(
@@ -276,14 +284,6 @@ proc measure_growth(ctx: TestContext, name: Str, source: Str) [fs, process, erro
   }
   assert allocated[1] < allocated[0] * 8, f"{name}: 4x the iterations allocated {allocated[1]} vs {allocated[0]} bytes"
 }
-
-const GROWTH_PRELUDE = r"""enum Kind { Small, Large }
-pure label(n: Int) -> Str { f"  key {n}  " }
-pure kind(n: Int) -> Kind { if n % 2 == 0 { .Small } else { .Large } }
-var table: Map[Str, Int] = {}
-var seen: Set[Str] = set.empty()
-var hits = 0
-"""
 
 test test_top_level_map_and_set_growth_is_linear { |ctx|
   for form in [
