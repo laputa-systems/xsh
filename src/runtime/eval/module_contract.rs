@@ -170,11 +170,7 @@ fn callable_export_mismatch(
     };
     let found = function.kind();
     if kind != found {
-        return Ok(Some(match (kind, found) {
-            (crate::sema::types::CallableKind::Proc, crate::sema::types::CallableKind::Pure) => "the contract declares a proc, the module exports a pure function".to_string(),
-            (crate::sema::types::CallableKind::Pure, crate::sema::types::CallableKind::Proc) => "the contract declares a pure function, the module exports a proc".to_string(),
-            _ => format!("the contract declares {}, the module exports {}", kind.value_type_name(), found.value_type_name()),
-        }));
+        return Ok(Some(crate::sema::types::callable_kind_mismatch(kind, found)));
     }
     if function.instance().is_none()
         && let Some(captured) = evaluator.lookup_module_export_signature(function.identity())

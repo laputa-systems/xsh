@@ -241,9 +241,18 @@ type Req = module { export pure step(x: Int, by: Int = 1) -> Int }
 type AlsoOpt = module { export optional pure step(x: Int, by: Int = 1) -> Int }
 let raw = module.load(Path(args[0]))?.require(Opt)?
 """
-  let stderr = ["check.type-mismatch", "mismatched export `step`"]
+  let stderr = ["check.type-mismatch", "mismatched export `step`: the value's type marks it optional, the contract requires it"]
   test.expect(ctx, f"{contracts}let required: Req = raw\n", status: 2, stderr:, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
   test.expect(ctx, f"{contracts}proc need(m: Req) -> Int {{ m.step(1) }}\nprint need(raw)\n", status: 2, stderr:, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
   let kept = test.expect(ctx, f"{contracts}let optional: AlsoOpt = raw\nprint \"kept\"\n", status: 0, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
   assert kept.stdout == "kept\n", kept.stdout
+}
+
+test test_static_contract_note_says_what_differs_as_require_does { |ctx|
+  let root = module_contract_root(ctx, "static-contract-reason")?
+  let contract = "type C = module { export pure step(x: Int, by: Int) -> Int }"
+  let reason = "parameter 2 has a default in the export, the contract declares none"
+  test.expect(ctx, f"use keeper\n{contract}\nlet m: C = keeper\n", status: 2, stderr: ["check.type-mismatch", f"mismatched export `step`: {reason}"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  let loaded = test.expect(ctx, f"{contract}\nmatch module.load(Path(args[0]))?.require(C) {{ Err(error) => print $error.message; Ok(_) => print \"accepted\" }}\n", status: 0, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  assert f"({reason})" in loaded.stdout, loaded.stdout
 }

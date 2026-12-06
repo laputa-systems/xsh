@@ -578,10 +578,11 @@ impl ModuleType {
             match actual.get(name) {
                 None if expected.optional() => {}
                 None => reasons.push(format!("missing export `{name}`")),
-                Some(found) if module_export_matches_expected(found, expected) => {}
-                Some(_) => reasons.push(format!(
-                    "mismatched export `{name}`: its kind or signature differs from the contract"
-                )),
+                Some(found) => {
+                    if let Some(reason) = module_export_mismatch(found, expected) {
+                        reasons.push(format!("mismatched export `{name}`: {reason}"));
+                    }
+                }
             }
         }
         if self.exact {
@@ -1907,23 +1908,46 @@ fn module_export_any_flows_to_concrete(
     }
 }
 
-/// An entry the actual type marks optional may be absent, so it never
-/// satisfies a required entry.
 fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleExportType) -> bool {
+    module_export_mismatch(actual, expected).is_none()
+}
+
+/// Why an export of type `actual` does not satisfy the contract entry
+/// `expected`, or `None` when it does. An entry the actual type marks
+/// optional may be absent, so it never satisfies a required entry.
+fn module_export_mismatch(actual: &ModuleExportType, expected: &ModuleExportType) -> Option<String> {
     if actual.optional() && !expected.optional() {
-        return false;
+        return Some("the value's type marks it optional, the contract requires it".to_string());
     }
     match (actual, expected) {
+        (ModuleExportType::Value { ty: actual, .. }, ModuleExportType::Value { ty: expected, .. }) => {
+            (!actual.matches_expected(expected)).then(|| format!("the value type is {actual}, the contract declares {expected}"))
+        }
+        (ModuleExportType::Value { .. }, _) => Some("the contract declares a callable, the module exports a value".to_string()),
+        (_, ModuleExportType::Value { .. }) => Some("the contract declares a value, the module exports a callable".to_string()),
         (
-            ModuleExportType::Value { ty: actual, .. },
-            ModuleExportType::Value { ty: expected, .. },
-        ) => actual.matches_expected(expected),
-        (
-            ModuleExportType::Callable { kind: actual_kind, sig: actual, .. },
-            ModuleExportType::Callable { kind: expected_kind, sig: expected, .. },
-        ) if actual_kind == expected_kind => contract_signature_mismatch(actual, expected).is_none(),
-        (ModuleExportType::GenericCallable { kind: actual, .. }, ModuleExportType::GenericCallable { kind: expected, .. }) => actual == expected,
-        _ => false,
+            ModuleExportType::Callable { kind: actual, .. } | ModuleExportType::GenericCallable { kind: actual, .. },
+            ModuleExportType::Callable { kind: expected, .. } | ModuleExportType::GenericCallable { kind: expected, .. },
+        ) if actual != expected => Some(callable_kind_mismatch(*expected, *actual)),
+        (ModuleExportType::Callable { sig: actual, .. }, ModuleExportType::Callable { sig: expected, .. }) => {
+            contract_signature_mismatch(actual, expected)
+        }
+        (ModuleExportType::GenericCallable { .. }, ModuleExportType::GenericCallable { .. }) => None,
+        (ModuleExportType::GenericCallable { .. }, ModuleExportType::Callable { .. }) => {
+            Some("the export is generalized and the contract names a signature".to_string())
+        }
+        (ModuleExportType::Callable { .. }, ModuleExportType::GenericCallable { .. }) => {
+            Some("the contract declares a generic callable, the module exports a different value kind".to_string())
+        }
+    }
+}
+
+/// Why an export of kind `found` does not satisfy a contract entry of kind `expected`.
+pub(crate) fn callable_kind_mismatch(expected: CallableKind, found: CallableKind) -> String {
+    match (expected, found) {
+        (CallableKind::Proc, CallableKind::Pure) => "the contract declares a proc, the module exports a pure function".to_string(),
+        (CallableKind::Pure, CallableKind::Proc) => "the contract declares a pure function, the module exports a proc".to_string(),
+        _ => format!("the contract declares {}, the module exports {}", expected.value_type_name(), found.value_type_name()),
     }
 }
 
