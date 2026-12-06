@@ -7357,6 +7357,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(None);
         }
+        let header = &plan.header;
+        if args.len() != header.param_kinds.len()
+            || !args.iter().zip(&header.param_kinds).enumerate()
+                .all(|(position, (value, &kind))| crate::runtime::eval::lowered_run::lowered_value_matches_param(header, position, kind, value))
+        {
+            return Ok(None);
+        }
         let evaluated = if self.evaluator.observes_scalar_calls() {
             let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
                 .expect("callable identity is interned");

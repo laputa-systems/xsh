@@ -120,3 +120,47 @@ print m.pick(r)
   assert output.stdout == "accepted\n", output.stdout
   assert "type-error" in output.stderr, output.stderr
 }
+
+const SCALARS = """##! Scalars.
+## Pair.
+export type Pair = {a: Int, b: Int}
+## Reads the field the narrow record has.
+export pure first(r: Pair) -> Int { r.a }
+## Ignores its record.
+export pure seven(r: Pair) -> Int { 7 }
+## Ignores its text.
+export pure eight(s: Str) -> Int { 8 }
+## Ignores its number.
+export pure nine(n: Int) -> Str { "nine" }
+"""
+
+const NARROW_SCALARS = """use scalars
+type One = {a: Int}
+type Narrow = module {
+  export pure first(r: One) -> Int
+  export pure seven(r: Any) -> Int
+  export pure eight(s: Any) -> Int
+  export pure nine(n: Any) -> Str
+}
+let m = scalars.require(Narrow)?
+print "accepted"
+"""
+
+# A module of the same program takes the same call check as a loaded one:
+# a body that reads only some of its parameter, or none of it, still refuses
+# an argument its declared parameter does not admit.
+test test_widened_parameters_of_a_used_module_are_checked_at_the_call { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-scalars")?
+  fp"{root}/scalars.xsh".write(SCALARS)
+  let calls = [
+    "let r: One = {a: 1}\nprint m.first(r)",
+    "print m.seven(\"text\")",
+    "print m.eight(1)",
+    "print m.nine(\"text\")",
+  ]
+  for call in calls {
+    let output = test.expect(ctx, NARROW_SCALARS + call + "\n", status: 3, env: {XSH_MODULE_PATH: root})?
+    assert output.stdout == "accepted\n", f"{call}: {output.stdout}"
+    assert "type-error" in output.stderr, f"{call}: {output.stderr}"
+  }
+}
