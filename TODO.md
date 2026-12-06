@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 314
+Next: 315
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -487,6 +487,15 @@ match total() {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
+### XSH-314 · P3 · Destructuring targets are not counted against the nesting limit, and a deep one overflows the stack
+
+- **Area:** Parser
+- **Where:** `parse_destructure_target_arena_only` in the statement parser; `MAX_NESTING_DEPTH` in the arena
+- **Problem:** Expressions, types and blocks stop at 128 levels with a diagnostic. A record destructuring target recurses without opening a nesting level, so `let {a: {a: ... x}} = r` with 200,000 levels ends the process with a segmentation fault (run on master `d67ee72e6`, cache off; 300 levels parse and reach the checker). The image payload scan refuses shapes nested past 256 on the premise that the parser stops at 128, so an honest program with 255 or more target levels is also never stored.
+- **Recommendation:** Count each target level against the nesting limit and report the same diagnostic other nesting reports. Test 128 and 129 levels, and the 200,000-level source.
+- **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -547,15 +556,6 @@ match total() {
 - **Where:** `src/prepared_cache/receipt.rs`; the two preparations of a `# xsh: selected-cli` entry in `src/runner.rs`
 - **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.py` and `worker_dag.py` label a selected-command row from the second preparation alone.
 - **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-312 · P4 · The gate's native-user scratch keeps the setgid bit of its parent
-
-- **Area:** Development tooling
-- **Where:** `native_user` in `dev/gates.xsh` (the `mkdir -m 700` of the scratch, `home` and `tmp` directories)
-- **Problem:** The gate creates the native test scratch directories with `mkdir -m 700` under a parent that may be setgid, and the container's `mkdir` and `chmod` keep the setgid bit across a numeric mode, so the directories come out as mode 2700. `dev/test_workflows.xsh` had the same defect and now uses a symbolic mode (XSH-280). No test asserts the gate's mode, so nothing fails today.
-- **Recommendation:** Use the symbolic mode `u=rwx,go=,g-s` there as well, and assert the mode in the workflow test that already checks the root lane.
 - **Fix with:** none
 - **Effort:** S
 
