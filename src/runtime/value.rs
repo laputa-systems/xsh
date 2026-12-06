@@ -61,7 +61,8 @@ impl RecordShape {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {
-            data: intern_record_shape(names),
+            data: intern_record_shape(names)
+                .unwrap_or_else(|names| make_record_shape(names, SymbolOwner::current())),
         }
     }
 }
@@ -80,10 +81,12 @@ fn make_record_shape(fields: Box<[Name]>, symbols: Option<SymbolOwner>) -> Arc<R
     })
 }
 
+/// Returns the names unchanged when the active symbol owner does not hold
+/// every dynamic one.
 #[inline]
-fn intern_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
+fn intern_record_shape(fields: Box<[Name]>) -> Result<Arc<RecordShapeData>, Box<[Name]>> {
     if fields.iter().all(|name| name.is_preloaded()) {
-        return intern_preloaded_record_shape(fields);
+        return Ok(intern_preloaded_record_shape(fields));
     }
     intern_dynamic_record_shape(fields)
 }
@@ -114,10 +117,10 @@ fn intern_preloaded_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
     shape
 }
 
-fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
-    let symbols =
-        SymbolOwner::current().expect("dynamic record shape requires an active symbol owner");
-    assert!(symbols.owns_names(&fields), "dynamic record shape requires the producer's symbol owner");
+fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Result<Arc<RecordShapeData>, Box<[Name]>> {
+    let Some(symbols) = SymbolOwner::current().filter(|symbols| symbols.owns_names(&fields)) else {
+        return Err(fields);
+    };
     let shapes = runtime_record_shapes();
     if let Some(shape) = shapes
         .read()
@@ -127,14 +130,14 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
         .and_then(Weak::upgrade)
     {
         RUNTIME_SHAPE_HITS.fetch_add(1, Ordering::Relaxed);
-        return shape;
+        return Ok(shape);
     }
     let mut shapes = shapes
         .write()
         .expect("runtime record shape interner poisoned");
     if let Some(shape) = shapes.dynamic.get(fields.as_ref()).and_then(Weak::upgrade) {
         RUNTIME_SHAPE_HITS.fetch_add(1, Ordering::Relaxed);
-        return shape;
+        return Ok(shape);
     }
     RUNTIME_SHAPE_MISSES.fetch_add(1, Ordering::Relaxed);
     shapes.dynamic.remove(fields.as_ref());
@@ -145,7 +148,25 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Arc<RecordShapeData> {
     if shapes.dynamic.len() < MAX_DYNAMIC_RECORD_SHAPES {
         shapes.dynamic.insert(fields, Arc::downgrade(&shape));
     }
-    shape
+    Ok(shape)
+}
+
+#[inline]
+fn unique_sorted_fields(mut fields: Vec<(Name, Value)>) -> (Box<[Name]>, Vec<Value>) {
+    fields.sort_by_key(|(name, _)| *name);
+    let mut names = Vec::with_capacity(fields.len());
+    let mut values = Vec::with_capacity(fields.len());
+    for (name, value) in fields {
+        if names.last() == Some(&name) {
+            *values
+                .last_mut()
+                .expect("record value exists for duplicate name") = value;
+        } else {
+            names.push(name);
+            values.push(value);
+        }
+    }
+    (names.into_boxed_slice(), values)
 }
 
 pub fn runtime_shape_stats() -> RuntimeShapeStats {
@@ -367,26 +388,50 @@ impl RecordMap {
         }
     }
 
-    /// Dynamic fields must still belong to the active producer's symbol owner.
+    /// A record whose dynamic names the active symbol owner does not hold is
+    /// keyed by spelling. A name that may no longer mean its producer's
+    /// spelling gets a key no field name can spell.
     #[inline]
-    pub fn from_name_values(mut fields: Vec<(Name, Value)>) -> Self {
-        fields.sort_by_key(|(name, _)| *name);
-        let mut names = Vec::with_capacity(fields.len());
-        let mut values = Vec::with_capacity(fields.len());
-        for (name, value) in fields {
-            if names.last() == Some(&name) {
-                *values
-                    .last_mut()
-                    .expect("record value exists for duplicate name") = value;
-            } else {
-                names.push(name);
-                values.push(value);
-            }
+    pub fn from_name_values(fields: Vec<(Name, Value)>) -> Self {
+        let (names, values) = unique_sorted_fields(fields);
+        Self::shaped_or_spelled(names, values)
+    }
+
+    /// Like [`Self::from_name_values`], but returns a name that has no
+    /// trustworthy spelling instead of marking it.
+    pub fn try_from_name_values(fields: Vec<(Name, Value)>) -> Result<Self, Name> {
+        let (names, values) = unique_sorted_fields(fields);
+        match intern_record_shape(names) {
+            Ok(shape) => Ok(Self::Shaped { shape, values: Arc::from(values) }),
+            Err(names) => Self::spelled(&names, values),
         }
-        Self::Shaped {
-            shape: intern_record_shape(names.into_boxed_slice()),
-            values: Arc::from(values),
+    }
+
+    #[inline]
+    fn shaped_or_spelled(names: Box<[Name]>, values: Vec<Value>) -> Self {
+        match intern_record_shape(names) {
+            Ok(shape) => Self::Shaped { shape, values: Arc::from(values) },
+            Err(names) => Self::spelled_or_marked(&names, values),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spelled_or_marked(names: &[Name], values: Vec<Value>) -> Self {
+        let spellings = crate::symbol::foreign_spellings(SymbolOwner::current().as_ref(), names);
+        Self::Dynamic(names.iter().zip(spellings).zip(values).map(|((name, spelling), value)| {
+            let key = spelling.unwrap_or_else(|| Arc::from(format!("<invalid-symbol:{}>", name.symbol().raw())));
+            (key, value)
+        }).collect())
+    }
+
+    fn spelled(names: &[Name], values: Vec<Value>) -> Result<Self, Name> {
+        let spellings = crate::symbol::foreign_spellings(SymbolOwner::current().as_ref(), names);
+        let mut fields = BTreeMap::new();
+        for ((name, spelling), value) in names.iter().zip(spellings).zip(values) {
+            fields.insert(spelling.ok_or(*name)?, value);
+        }
+        Ok(Self::Dynamic(fields))
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -517,10 +562,7 @@ impl From<BTreeMap<Arc<str>, Value>> for RecordMap {
             names.push(Name::intern(key.as_ref()));
             values.push(value);
         }
-        Self::Shaped {
-            shape: intern_record_shape(names.into_boxed_slice()),
-            values: Arc::from(values),
-        }
+        Self::shaped_or_spelled(names.into_boxed_slice(), values)
     }
 }
 

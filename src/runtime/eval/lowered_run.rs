@@ -2199,12 +2199,15 @@ fn lowered_record_arg(
                     .collect(),
             ))
         }
-        Some(LoweredValue::RecordVec(fields)) => Ok(RecordMap::from_name_values(
+        Some(LoweredValue::RecordVec(fields)) => RecordMap::try_from_name_values(
             take_shared(fields)
                 .into_iter()
                 .map(|(key, value)| (key, value.into_value()))
                 .collect(),
-        )),
+        ).map_err(|name| RuntimeError::new(
+            "indexed-ir",
+            format!("record field symbol {} outlived the program that named it", name.symbol().raw()),
+        ).with_span(span)),
         Some(LoweredValue::Stats {
             blanks,
             code,

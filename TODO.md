@@ -361,12 +361,12 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-265 · P3 · A record shape built under the wrong symbol owner aborts the process
+### XSH-265 · P3 · A record whose field symbol was recycled before a missed boundary loses that field's name
 
 - **Area:** Runtime, symbols
-- **Where:** `intern_dynamic_record_shape` in `src/runtime/value.rs` (the assertion "dynamic record shape requires the producer's symbol owner"); the boundary conversions in `explicit_run.rs`, `producer.rs`, `lowered_run.rs` and the worker entry in `pipeline.rs` and `work_list.rs`
-- **Problem:** A vector-backed record whose dynamic field names belong to another program must be re-keyed by spelling while its producer is live. The binding repair does that at every boundary found so far (return, argument, stream yield, child publication) and the field lookup lane fixed two entries that ran under the wrong owner (`par-map` workers inside a loaded module, a module's exported `let` record), each of which aborted the process before the fix. The invariant is enforced by an assertion, so any boundary still missed is a crash on a valid program, and nothing proves the list complete. Review: `.work/evidence/review-lane63b-gemini.md`.
-- **Recommendation:** Make the owner a property the type carries (a record with dynamic names holds its owner, or the conversion takes the producer's owner as an argument that only a boundary can supply), so a missed boundary fails to compile; until then return an internal runtime error instead of aborting. Keep `shaped_record_cannot_claim_a_released_key` meaningful: a reused slot must not take a new spelling silently.
+- **Where:** `RecordMap::from_name_values` and `try_from_name_values` in `src/runtime/value.rs`, `foreign_spellings` in `src/symbol.rs`; the boundary conversions (`own_cross_program_record_keys`) in `explicit_run.rs`, `producer.rs`, `lowered_run.rs` and `module_utils.rs`
+- **Problem:** A vector-backed record whose dynamic field names belong to another program is re-keyed by spelling at each program boundary. A boundary that is missed no longer aborts the process: when the active owner does not hold a name, the record is keyed by spelling if the name's slot is live and has never held another symbol. A name whose slot is vacant or was recycled may have meant another spelling, so `LoweredValue::into_value` keys that field `<invalid-symbol:ID>` (a read reports a missing field, never another field's value) and `lowered_record_arg` returns an `indexed-ir` error. Reaching that case still needs a missed boundary and a reload that recycles the slot; the lane 70 hunt (the crossing cases in `tests/xsh/record-symbol-boundaries.xsh`) found no missed boundary. The owner is still not part of the type, so nothing proves the boundary list complete, and the infallible conversion cannot report the recycled case as an error.
+- **Recommendation:** Make `LoweredValue::RecordVec` carry its producer's owner (or an owner-checked field list built only from a frame's program), so conversion never depends on the active owner and a missed boundary cannot drop a name. Price the owner clone per record against the record rows and both Laputa oracles first.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
