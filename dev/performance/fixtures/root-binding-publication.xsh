@@ -31,7 +31,7 @@ if form == "trim" {
     if index % 2 == 0 {
       nums = nums.push(double(index))
     } else {
-      nums = nums + [index]
+      nums = [@nums, index]
     }
     index += 1
   }

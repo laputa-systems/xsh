@@ -65,7 +65,7 @@ proc run_reader(ctx: TestContext, root: Path, script: Path, args: List[Str], cac
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let marker = if frames { ["XSH_INTERNAL_TEST_FORCE_FRAMES=1"] } else { ["-u", "XSH_INTERNAL_TEST_FORCE_FRAMES"] }
-  let argv = ["/usr/bin/env"] + marker + [ctx.xsh_bin.display(), script.display()] + args
+  let argv = ["/usr/bin/env", @marker, ctx.xsh_bin.display(), script.display(), @args]
   let status = process.run(process.command_argv(
     p"/usr/bin/env", argv, root,
     env: {XSH_MODULE_PATH: root.display(), XSH_PREPARED_CACHE: cache}, stdout:, stderr:, timeout: 120s,
