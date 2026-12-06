@@ -173,14 +173,29 @@ pure pick_a(r: A) -> Int { r.a }
 export pure pick(r: A) -> Int { r.a }
 ## Reads a field, exported as a value.
 export let f = pick_a
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+pure tune_settings(s: Settings) -> Settings { s }
+## Tunes settings.
+export pure tune(s: Settings) -> Settings { s }
+## Tunes settings, exported as a value.
+export let tuned = tune_settings
 """
 
 # A value export of a callable takes the parameter rule of a callable
-# export: a contract may name a narrower record or `Any` for either.
+# export: a contract may name a narrower record or `Any` for either. A value
+# export still refuses a contract that names another retained schema.
 test test_value_callable_export_takes_the_rule_of_a_callable_export { |ctx|
   let root = test.temp_dir(ctx, name: "contract-parameters-value-callable")?
   fp"{root}/value_pick.xsh".write(VALUE_PICK)
-  let output = test.expect(ctx, """type One = {a: Int, b: Int}
+  let output = test.expect(ctx, """use value_pick
+type One = {a: Int, b: Int}
+type Other = {name: Str, level: Int = 1}
+type WrongValue = module { export let tuned: pure(s: Other) -> Other }
+type Tunes = module {
+  export pure tune(s: value_pick.Settings) -> value_pick.Settings
+  export let tuned: pure(s: value_pick.Settings) -> value_pick.Settings
+}
 type Contracts = module {
   export pure pick(r: One) -> Int
   export let f: pure(r: One) -> Int
@@ -194,6 +209,9 @@ let m = raw.require(Contracts)?
 let r: One = {a: 1, b: 2}
 print f"{m.pick(r)} {m.f(r)}"
 match raw.require(Dynamic) { Ok(_) => print "dynamic accepted"; Err(error) => print f"dynamic {error.message}" }
+let tunes = raw.require(Tunes)?
+print f"{tunes.tune(value_pick.Settings(name: "a")).level} {tunes.tuned(value_pick.Settings(name: "b")).level}"
+match raw.require(WrongValue) { Ok(_) => print "value accepted"; Err(error) => assert error is MismatchedExport }
 """, status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
-  assert output.stdout == "1 1\ndynamic accepted\n", output.stdout
+  assert output.stdout == "1 1\ndynamic accepted\n1 1\n", output.stdout
 }

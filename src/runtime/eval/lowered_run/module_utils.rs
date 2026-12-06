@@ -440,6 +440,16 @@ impl Evaluator {
         Ok(specialization_retains_schema(requirement, scheme).then_some(requirement))
     }
 
+    /// A callable held in a value keeps every requirement a callable export
+    /// keeps, and also one that names a retained schema; a requirement whose
+    /// schemas its ground types already imply is checked by type alone.
+    pub(in crate::runtime::eval) fn value_callable_schema_requirement<'r>(
+        &self, context: Option<&FullProgram>, value: ValueView<'_>, requirement: Option<&'r crate::sema::check::CheckedCallableContract>, span: Span,
+    ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
+        Ok(self.module_export_schema_requirement(context, value, requirement, span)?
+            .or_else(|| requirement.filter(|requirement| requirement.requires_retained_schema())))
+    }
+
     pub(in crate::runtime::eval) fn retained_callable_type(
         &self, context: Option<&FullProgram>, value: super::ValueView<'_>, span: Span,
     ) -> Result<Option<crate::sema::types::TypedCallable>, RuntimeError> {
@@ -711,7 +721,7 @@ impl Evaluator {
                 }
                 None => (expected, None),
             },
-            CallableContractView::Value(_) => (expected, self.module_export_schema_requirement(context, value, requirement, span)?),
+            CallableContractView::Value(_) => (expected, self.value_callable_schema_requirement(context, value, requirement, span)?),
         };
         match self.actual_callable_target(context, value, span) {
             Ok(Some(target)) => {
