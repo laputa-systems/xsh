@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 301
+Next: 303
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -496,6 +496,15 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
+### XSH-301 · P3 · Lowering records no contextual type for a `Result` constructor that contains `Any`
+
+- **Area:** Runtime, lowering, IR verifier
+- **Where:** `records_contract` in `src/runtime/eval/lower.rs` (skips any constructor with `ty.contains_any()` because `authenticates_result_constructor` refuses `Any` in that record); `derived_only_from_uncontracted_success` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** For `proc f() -> Result[List[Any]] { Ok([7]) }` the lowering stores no checked type for the `Ok`, so the verifier derives one from the payload alone and used to refuse the program (CI run 47650124606, the fuzz soundness test). Lane 80 (`bf383e998`) makes the verifier accept a value whose every branch tail is an `Ok` with no checked type, relying on each payload being checked against the declared success type on its own. That helper must walk the same block tails and branch arms as the code that derives the type (`derive_checked_block_tail_expression`, `checked_branch_value_instruction`); if one walk changes, the other must.
+- **Recommendation:** Record a separate contextual type for such constructors that the verifier checks with `ensure_closed_type`, then delete the fallback helper. Keep lane 80's forged-store tests in `consumer_defect_tests.rs` passing.
+- **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** M
+
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
 
 - **Area:** Tests, process
@@ -565,6 +574,15 @@ match total() {
 - **Where:** `ModuleType::unmet_by` in `src/sema/types.rs`
 - **Problem:** `let m: C = mod` reports only "its kind or signature differs from the contract", while `.require` names the parameter, effects or return that differs. Both use `contract_signature_mismatch` since lane 78.
 - **Recommendation:** Include the reason from `contract_signature_mismatch` in the static note.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-302 · P4 · A bound `Ok` of a fresh literal is refused at a dynamic success type
+
+- **Area:** Sema
+- **Where:** the exact list-type rule in `src/sema/check` for a `let`-bound or block-bound `Result`
+- **Problem:** Each of these is `check.type-mismatch`: `proc f() -> Result[List[Any]] { let r = Ok([7]); r }`, `{ let v = { Ok([7]) }; v }` in the same position, and `Ok([7]).context("x")`. The binding infers `Result[List[Int]]`, which the exact list rule then refuses, while the direct `Ok([7])` is accepted. Found by lane 80 on 2026-12-06.
+- **Recommendation:** Decide whether the difference is intended. If it is, state it in the SPEC under dynamic boundaries with these programs; if not, let the expected type reach the bound constructor.
 - **Fix with:** root-cause
 - **Effort:** S
 
