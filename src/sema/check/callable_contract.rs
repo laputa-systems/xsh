@@ -189,6 +189,34 @@ impl Checker {
     pub(super) fn callable_schema_identities(&self, program: &ArenaProgram, scheme: &TypeScheme) -> Arc<BTreeMap<TypeDefId, SchemaIdentity>> {
         schema_identities(program, &self.record_constructors, &self.wire_enums, scheme_schema_definitions(scheme))
     }
+
+    /// A statically imported module bound to a contract keeps each callable
+    /// export to the contract's schema declarations by the comparison
+    /// `.require` makes.
+    pub(super) fn check_static_module_schemas(&mut self, program: &ArenaProgram, expected: &Type, context: &SchemaExpectation,
+        namespace: crate::symbol::Name, span: crate::source::Span)
+    {
+        let Type::Module(contract) = expected else { return };
+        let Some(identities) = module_requirement_schema_identities(program, &self.record_constructors, &self.wire_enums, expected, context) else { return };
+        let contracts = module_requirement_contracts(expected, context, &identities, program.symbol_owner());
+        let mut reasons = Vec::new();
+        for (name, entry) in contract.iter() {
+            if !matches!(entry, crate::sema::types::ModuleExportType::Callable { .. }) { continue; }
+            let Some(requirement) = contracts.get([SchemaComponent::Field(*name)].as_slice()) else { continue };
+            let qualified = crate::symbol::QualifiedName::new(namespace, *name);
+            let Some(signature) = self.qualified_pures.get(&qualified).or_else(|| self.qualified_procs.get(&qualified)) else { continue };
+            let declaration = self.scheme_value_contract(program, signature);
+            if requirement.keeps_schemas_of(Some(&declaration)) && !requirement.module_generalized_by(&declaration).unwrap_or(false) {
+                reasons.push(format!("mismatched export `{name}`: the export does not satisfy the contract's schema declarations"));
+            }
+        }
+        if reasons.is_empty() { return; }
+        let mut diagnostic = crate::diagnostic::Diagnostic::error("type mismatch")
+            .with_code(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
+            .with_label(crate::diagnostic::Label::primary(span, format!("expected {expected}, found module `{namespace}`")));
+        for reason in reasons { diagnostic = diagnostic.with_note(reason); }
+        self.diagnostics.push(diagnostic);
+    }
 }
 
 pub(crate) fn scheme_schema_definitions(scheme: &TypeScheme) -> BTreeSet<TypeDefId> {

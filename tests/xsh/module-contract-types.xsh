@@ -299,3 +299,35 @@ test test_static_contract_note_says_what_differs_as_require_does { |ctx|
   let loaded = test.expect(ctx, f"{contract}\nmatch module.load(Path(args[0]))?.require(C) {{ Err(error) => print $error.message; Ok(_) => print \"accepted\" }}\n", status: 0, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
   assert f"({reason})" in loaded.stdout, loaded.stdout
 }
+
+const SCHEMA_SETTINGS = """##! Settings.
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+## The same content under another name.
+export type Same = {name: Str, level: Int = 1}
+## No default.
+export type Bare = {name: Str, level: Int}
+"""
+
+const SCHEMA_TUNER = """##! Tuner.
+use settings
+## Tunes settings.
+export pure tune(s: settings.Settings) -> settings.Settings { s }
+"""
+
+# A statically imported module bound to a contract is held to the
+# contract's schema declarations by the comparison `.require` makes, so the
+# two agree on each program.
+test test_static_contract_compares_retained_schemas_as_require_does { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-schemas")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  let same = "use settings\nuse tuner\ntype C = module { export pure tune(s: settings.Same) -> settings.Same }\n"
+  let bare = "use settings\nuse tuner\ntype C = module { export pure tune(s: settings.Bare) -> settings.Bare }\n"
+  let output = test.expect(ctx, same + "let m: C = tuner\nprint m.tune(settings.Same(name: \"a\")).level\n", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "1\n", output.stdout
+  let refused = ["check.type-mismatch", "mismatched export `tune`: the export does not satisfy the contract's schema declarations"]
+  test.expect(ctx, bare + "let m: C = tuner\n", status: 2, stderr: refused, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  let loaded = test.expect(ctx, bare + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(error) => { assert error is MismatchedExport; print \"refused\" } }\n", status: 0, args: [f"{root}/tuner.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert loaded.stdout == "refused\n", loaded.stdout
+}
