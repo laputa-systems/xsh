@@ -776,9 +776,33 @@ struct FullPatternVariantSchema {
     fields: Vec<FullPatternFieldType>,
 }
 
+struct ProofMarks {
+    in_place: Vec<bool>,
+    immediate: Vec<bool>,
+}
+
+fn immediate_blocks(store: &FullStore, immediate: &[bool]) -> Result<Vec<bool>, IrVerifyError> {
+    store.blocks.iter().map(|block| {
+        if block.flags & BLOCK_SEQUENCE_KIND_MASK != BLOCK_STATEMENTS {
+            return Ok(false);
+        }
+        let payload = store.payload(block.instructions)?;
+        let (&count, statements) = payload.split_first()
+            .ok_or_else(|| IrVerifyError::new("full IR statement block has no length"))?;
+        let statements = statements.get(..count as usize)
+            .ok_or_else(|| IrVerifyError::new("full IR statement block length is out of bounds"))?;
+        statements.iter().try_fold(true, |admitted, &statement| {
+            immediate.get(statement as usize).copied()
+                .map(|marked| admitted && marked)
+                .ok_or_else(|| IrVerifyError::new("full IR statement block entry is out of bounds"))
+        })
+    }).collect()
+}
+
 #[derive(Debug)]
 struct InstructionMarks {
     in_place: Vec<bool>,
+    immediate_blocks: Vec<bool>,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
     field_spellings: Arc<PreparedFieldSpellings>,
@@ -801,11 +825,11 @@ impl PreparedFieldSpellings {
 }
 
 impl InstructionMarks {
-    fn new(in_place: Vec<bool>, field_spellings: Arc<PreparedFieldSpellings>) -> Self {
+    fn new(in_place: Vec<bool>, immediate_blocks: Vec<bool>, field_spellings: Arc<PreparedFieldSpellings>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
         let inline_exprs = (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { in_place, plain_factories, inline_exprs, field_spellings }
+        Self { in_place, immediate_blocks, plain_factories, inline_exprs, field_spellings }
     }
 
     #[inline]
@@ -825,6 +849,7 @@ impl InstructionMarks {
 
     fn retained_bytes(&self) -> usize {
         self.in_place.capacity() * size_of::<bool>()
+            + self.immediate_blocks.capacity() * size_of::<bool>()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
             + self.inline_exprs.len() * size_of::<std::sync::atomic::AtomicU8>()
             + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
@@ -833,7 +858,7 @@ impl InstructionMarks {
 
 impl Clone for InstructionMarks {
     fn clone(&self) -> Self {
-        Self::new(self.in_place.clone(), Arc::clone(&self.field_spellings))
+        Self::new(self.in_place.clone(), self.immediate_blocks.clone(), Arc::clone(&self.field_spellings))
     }
 }
 
@@ -3190,7 +3215,7 @@ impl FullProgram {
     fn verify_driver<'a>(
         &'a self,
         owned_blocks: &FxHashMap<u32, usize>,
-        in_place_marks: &mut [bool],
+        in_place_marks: &mut ProofMarks,
         function_signature_index: Rc<FunctionSignatureIndex>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
         tables: &'a VerificationTables<'a>,
@@ -3357,7 +3382,7 @@ impl FullProgram {
         writer_states: &mut [u8],
         identity_writers: &mut [Option<(usize, usize, u32)>],
         owned_blocks: &FxHashMap<u32, usize>,
-        in_place_marks: &mut [bool],
+        in_place_marks: &mut ProofMarks,
         function_signature_index: &Rc<FunctionSignatureIndex>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
         tables: &'a VerificationTables<'a>,
@@ -3458,7 +3483,7 @@ impl FullProgram {
         writer_states: &mut [u8],
         identity_writers: &mut [Option<(usize, usize, u32)>],
         owned_blocks: &FxHashMap<u32, usize>,
-        in_place_marks: &mut [bool],
+        in_place_marks: &mut ProofMarks,
         function_signature_index: &Rc<FunctionSignatureIndex>,
         program_owner: u32,
         visible_bindings: &FxHashMap<u32, u32>,
@@ -7664,6 +7689,13 @@ impl<'p> FullExecution<'p> {
             .expect("verified instruction ID is in bounds")
     }
 
+    #[inline]
+    pub(in crate::runtime::eval) fn is_immediate_block(&self, raw: u32) -> bool {
+        IrBlockId::from_raw(raw).is_some_and(|block| {
+            self.store().in_place.get().is_some_and(|marks| marks.immediate_blocks.get(block.index()).copied().unwrap_or(false))
+        })
+    }
+
     #[inline(always)]
     pub(in crate::runtime::eval) fn transfers_resource(&self, instruction: u32) -> bool {
         *self
@@ -8621,7 +8653,9 @@ impl<'a> FullDecoder<'a> {
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
                 || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
-            proof.borrow_mut().enter(index, tag.kind(), class);
+            let immediate = matches!(tag, FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool)
+                && !self.store.resource_transfers.get(index).copied().unwrap_or(true);
+            proof.borrow_mut().enter(index, tag.kind(), class, immediate);
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
     }
@@ -18179,11 +18213,11 @@ impl<'a> FullDecoder<'a> {
         }
     }
 
-    fn copy_in_place_marks_into(&self, output: &mut [bool]) -> Result<(), IrVerifyError> {
-        let complete = self
-            .instruction_proof
-            .as_ref()
-            .is_none_or(|proof| proof.borrow().copy_marks_into(output));
+    fn copy_in_place_marks_into(&self, output: &mut ProofMarks) -> Result<(), IrVerifyError> {
+        let complete = self.instruction_proof.as_ref().is_none_or(|proof| {
+            let proof = proof.borrow();
+            proof.copy_marks_into(&mut output.in_place) && proof.copy_immediate_into(&mut output.immediate)
+        });
         if complete {
             Ok(())
         } else {
@@ -21047,7 +21081,7 @@ impl FullVerifier {
             }
             previous_cold_param = Some(cold.param);
         }
-        let mut in_place_marks = vec![false; store.tags.len()];
+        let mut in_place_marks = ProofMarks { in_place: vec![false; store.tags.len()], immediate: vec![false; store.tags.len()] };
         let owned_blocks = owned_block_counts(store);
         let mut previous_slot_type_fact_end = 0usize;
         for (index, function) in store.functions.iter().enumerate() {
@@ -21653,10 +21687,11 @@ impl FullVerifier {
         }
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
+        let immediate_blocks = immediate_blocks(store, &in_place_marks.immediate)?;
         let marks = store.in_place.get_or_init(|| {
-            InstructionMarks::new(in_place_marks.clone(), Arc::new(PreparedFieldSpellings::collect(store)))
+            InstructionMarks::new(in_place_marks.in_place.clone(), immediate_blocks.clone(), Arc::new(PreparedFieldSpellings::collect(store)))
         });
-        if marks.in_place != in_place_marks {
+        if marks.in_place != in_place_marks.in_place || marks.immediate_blocks != immediate_blocks {
             return Err(IrVerifyError::new(
                 "full IR in-place mark cache does not match verifier proof",
             ));
@@ -39349,6 +39384,70 @@ pure via_callback(items: List[Int], callback: pure(x: Int) -> Int) -> Result[Int
             assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
             program.store.in_place.get_mut().unwrap().in_place[site] = false;
         }
+    }
+
+    fn statement_blocks_of(program: &FullProgram, statement: usize) -> Vec<usize> {
+        program.store.blocks.iter().enumerate().filter_map(|(index, block)| {
+            let payload = program.store.payload(block.instructions).ok()?;
+            let (&count, statements) = payload.split_first()?;
+            (block.flags & BLOCK_SEQUENCE_KIND_MASK == BLOCK_STATEMENTS
+                && statements.get(..count as usize)?.contains(&(statement as u32))).then_some(index)
+        }).collect()
+    }
+
+    #[test]
+    fn immediate_blocks_admit_scalar_statements_over_in_place_operands() {
+        let source = r#"
+proc scalar(n: Int) -> Int {
+  var x = 0
+  var flag = false
+  for i in range(n) {
+    let t = i + 1
+    let odd = i % 2 == 1
+    x = x + t
+    flag = true
+  }
+  x
+}
+proc empty(n: Int) -> Int {
+  for i in range(n) { }
+  n
+}
+proc mixed(n: Int) [io] -> Int {
+  var x = 0
+  for i in range(n) {
+    x += i
+    print $x
+  }
+  x
+}
+"#;
+        let mut program = fixture("immediate-blocks.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let marks = program.store.in_place.get().unwrap();
+        let assigned = function_instruction_indices(&program, "scalar", FullTag::StmtAssignInt);
+        assert_eq!(assigned.len(), 1);
+        let admitted = statement_blocks_of(&program, assigned[0]);
+        assert_eq!(admitted.len(), 1);
+        assert!(marks.immediate_blocks[admitted[0]]);
+        assert!(!function_instruction_indices(&program, "scalar", FullTag::StmtAssignBool).is_empty());
+        let body = statement_blocks_of(&program, function_instruction_indices(&program, "scalar", FullTag::StmtLetInt)[0]);
+        assert!(body.iter().all(|block| !marks.immediate_blocks[*block] || *block == admitted[0]));
+        let empty = program.store.blocks.iter().enumerate()
+            .filter(|(_, block)| block.flags & BLOCK_SEQUENCE_KIND_MASK == BLOCK_STATEMENTS
+                && program.store.payload(block.instructions).unwrap().first() == Some(&0))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        assert_eq!(empty.len(), 1);
+        assert!(marks.immediate_blocks[empty[0]]);
+        let mixed = statement_blocks_of(&program, function_instruction_indices(&program, "mixed", FullTag::StmtPrint)[0]);
+        assert_eq!(mixed.len(), 1);
+        assert!(!marks.immediate_blocks[mixed[0]]);
+
+        program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = true;
+        assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
+        program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = false;
+        FullVerifier::verify(&program).unwrap();
     }
 
     #[test]
