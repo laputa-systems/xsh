@@ -199,7 +199,7 @@ impl RawFullProgram {
     pub(super) fn capture(program: &FullProgram) -> Self {
         Self {
             rows: RawFullRows::capture(program),
-            script_driver: program.script_driver,
+            script_driver: *program.script_driver,
             sources: Arc::clone(&program.sources),
             binding_namespace: program.binding_namespace,
             dynamic_module: program.dynamic_identities.is_some(),
@@ -214,7 +214,7 @@ impl RawFullProgram {
         let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         let statement_match_indexes = statement_matches::StatementMatchIndexes::from_tags(&store.tags);
         FullProgram {
-            script_driver: self.script_driver,
+            script_driver: Box::new(self.script_driver),
             store,
             statement_match_indexes,
             statement_spans: self.statement_spans,
@@ -2310,7 +2310,7 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
     let (mut program, (driver, state), _) = decode_program(bytes, sources, digests, SymbolOwner::new(), None, IMAGE_MAGIC, |input| {
         Ok((ScriptDriver::take(input)?, ImageRunState::take(input)?))
     })?;
-    program.script_driver = driver;
+    *program.script_driver = driver;
     Ok((program, state))
 }
 

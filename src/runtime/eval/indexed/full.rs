@@ -1769,7 +1769,9 @@ pub(in crate::runtime::eval) struct ScriptDispatch {
 
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
-    script_driver: ScriptDriver,
+    // Boxed because rustc places a niche-bearing inline field at offset 0,
+    // which moves `store` and lengthens the hot decode paths that index it.
+    script_driver: Box<ScriptDriver>,
     store: FullStore,
     statement_match_indexes: statement_matches::StatementMatchIndexes,
     statement_spans: Arc<[Option<Span>]>,
@@ -2207,7 +2209,7 @@ impl FullProgram {
             substitution
         };
         let temporary = FullProgram {
-            script_driver: self.script_driver,
+            script_driver: self.script_driver.clone(),
             statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             store: builder.store,
             statement_spans: Arc::clone(&self.statement_spans),
@@ -3246,7 +3248,7 @@ impl FullProgram {
     }
 
     pub(in crate::runtime::eval) fn lower_script_driver(&mut self, arena: &ArenaProgram, root: &[StmtId]) {
-        self.script_driver = script_driver(arena, root);
+        *self.script_driver = script_driver(arena, root);
     }
 
     fn verify_script_driver(&self, signature_cli: bool, entry: SourceId) -> Result<(), IrVerifyError> {
@@ -3278,7 +3280,7 @@ impl FullProgram {
                 .and_then(|index| super::super::compact_root_proc_main_span(&parsed, root[index]));
             (derived, declaration)
         });
-        if derived != self.script_driver {
+        if derived != *self.script_driver {
             return Err(IrVerifyError::new("script driver disagrees with the entry source"));
         }
         let Some(declaration) = declaration else {
@@ -5136,7 +5138,7 @@ impl FullBuilder {
         let mut statement_spans = self.statement_spans;
         statement_spans.resize(self.store.tags.len(), None);
         let mut program = FullProgram {
-            script_driver: ScriptDriver::default(),
+            script_driver: Box::default(),
             store: self.store,
             statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             statement_spans: statement_spans.into(),
@@ -60590,7 +60592,7 @@ let rejected = captured(stopped)
         assert_eq!(builder.store.location_sources, vec![root_id, module_id]);
 
         let program = FullProgram {
-            script_driver: ScriptDriver::default(),
+            script_driver: Box::default(),
             store: builder.store,
             statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             statement_spans: Arc::from([]),
