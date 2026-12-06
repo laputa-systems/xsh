@@ -1416,7 +1416,13 @@ A module contract describes a runtime module's exports. Each entry's kind and
 full signature, including which parameters have defaults, must match exactly;
 `optional` entries may be absent, and extra exports are allowed. An entry's effect clause matches the export's declared or
 inferred effects as a set; an entry without a clause is unrestricted and
-accepts any effects. Statically imported modules satisfy contracts directly;
+accepts any effects. At `.require`, a contract parameter may be wider than the
+export's only where the call checks each argument against the export's own
+parameter: `Any`, a record with fewer fields than the export's, or the base
+of a type the export narrows with a range or `NonEmpty`. Where the export's parameter is or contains a
+nominal type, a callable, a module or a stream, the export must accept every
+argument the contract's parameter admits.
+Statically imported modules satisfy contracts directly;
 `module.load` values are checked when `.require(Contract)` runs. A test
 `value is Contract` confirms only the kind of each callable export, so a type
 pattern `name is Contract` cannot bind a contract with a callable export or a
