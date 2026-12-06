@@ -160,3 +160,57 @@ test test_generalized_export_names_a_plain_schema_of_another_module { |ctx|
     assert output.stdout == "kept 3\n", f"{case.name}: {output.stdout}"
   }
 }
+
+const INNER = """##! Inner.
+use rows
+## Returns its row.
+export pure same(row: rows.Row[Int]) -> rows.Row[Int] { row }
+"""
+
+const OUTER = """##! Outer.
+## The inner module.
+export let sub = module.load(Path("INNER"))?
+"""
+
+test test_nested_module_contract_keeps_a_retained_schema_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-nested-schema")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/inner.xsh".write(INNER)
+  let outer = fp"{root}/outer.xsh"
+  outer.write(OUTER.replace("INNER", with: f"{root}/inner.xsh"))
+  let output = test.expect(ctx, """use rows
+use other
+type Inner = module { export pure same(row: rows.Row[Int]) -> rows.Row[Int] }
+type Outer = module { export let sub: Inner }
+type ForgedInner = module { export pure same(row: rows.Row[Int]) -> other.Row[Int] }
+type ForgedOuter = module { export let sub: ForgedInner }
+let raw = module.load(Path(args[0]))?
+let row: rows.Row[Int] = {value: 5}
+match raw.require(Outer) { Ok(m) => print f"{m.sub.same(row).value}"; Err(error) => print f"outer {error.message}" }
+match raw.require(ForgedOuter) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged nested" }
+""", status: 0, args: [f"{outer}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "5\n", output.stdout
+}
+
+const WRAPPED_EXPORTS = """##! Wrapped callable exports.
+use rows
+pure same(x: rows.Row[Int]) -> rows.Row[Int] { x }
+## Callbacks.
+export let cbs: NonEmpty[pure(x: rows.Row[Int]) -> rows.Row[Int]] = [same]
+"""
+
+test test_validated_value_export_keeps_a_retained_schema_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-validated-schema")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(WRAPPED_EXPORTS)
+  let output = test.expect(ctx, """use rows
+use other
+type Forged = module { export let cbs: NonEmpty[pure(x: rows.Row[Int]) -> other.Row[Str]] }
+let raw = module.load(Path(args[0]))?
+match raw.require(Forged) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged validated" }
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "", output.stdout
+}

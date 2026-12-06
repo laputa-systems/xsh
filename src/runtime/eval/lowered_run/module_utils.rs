@@ -591,6 +591,7 @@ impl Evaluator {
                 path.pop();
                 LoweredValue::ResultErr(Box::new(result.into_value()))
             }
+            (value, Type::Validated(validated)) => self.specialize_module_value(value, validated.base(), instances, contracts, path, span)?,
             (value, _) => value,
         })
     }
@@ -654,6 +655,17 @@ impl Evaluator {
         &self, context: Option<&FullProgram>, value: ValueView<'_>, expected: CallableContractView<'_>,
         requirement: Option<&crate::sema::check::CheckedCallableContract>, span: Span,
     ) -> Result<bool, RuntimeError> {
+        let export;
+        let (expected, requirement) = match expected {
+            CallableContractView::Export { kind, sig } => match self.module_export_schema_requirement(context, value, requirement, span)? {
+                Some(requirement) => {
+                    export = crate::sema::types::TypedCallable { kind, sig: sig.clone() };
+                    (CallableContractView::Value(&export), Some(requirement))
+                }
+                None => (expected, None),
+            },
+            CallableContractView::Value(_) => (expected, requirement),
+        };
         match self.actual_callable_target(context, value, span) {
             Ok(Some(target)) => {
                 match target.program.function_requires_invocation(target.function) {

@@ -477,7 +477,12 @@ pub(super) fn value_matches_type_with_contract_paths(
                     present += 1;
                     match export {
                         ModuleExportType::Value { ty, .. } => child(field, ty, path, SchemaComponent::Field(*name), accepts_contract),
-                        ModuleExportType::Callable { kind, sig, .. } => accepts_contract(field, RetainedValueContract::Callable(CallableContractView::Export { kind: *kind, sig }), path),
+                        ModuleExportType::Callable { kind, sig, .. } => {
+                            path.push(SchemaComponent::Field(*name));
+                            let result = accepts_contract(field, RetainedValueContract::Callable(CallableContractView::Export { kind: *kind, sig }), path);
+                            path.pop();
+                            result
+                        }
                         ModuleExportType::GenericCallable { kind, .. } => accepts_contract(field, RetainedValueContract::GenericCallable(*kind), path),
                     }
                 }

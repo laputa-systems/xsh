@@ -296,7 +296,7 @@ pub(crate) fn module_requirement_schema_identities(
     wire_enums: &PreparedWireEnums, ty: &Type, context: &SchemaExpectation,
 ) -> Option<Arc<BTreeMap<TypeDefId, SchemaIdentity>>> {
     if !matches!(ty, Type::Module(exports) if exports.values().any(|export| match export {
-        crate::sema::types::ModuleExportType::Value { ty, .. } => ty.contains_typed_callable(),
+        crate::sema::types::ModuleExportType::Value { ty, .. } => ty.contains_typed_callable() || ty.reaches_module_callable_export(),
         crate::sema::types::ModuleExportType::Callable { .. } => true,
         crate::sema::types::ModuleExportType::GenericCallable { .. } => false,
     })) {
@@ -358,6 +358,7 @@ pub(crate) fn module_requirement_contracts(
                 visit(item, child(component), path, identities, symbols, result);
                 path.pop();
             }
+            Type::Validated(validated) => visit(validated.base(), context, path, identities, symbols, result),
             Type::Result(success, error) => {
                 for (component, item) in [(SchemaComponent::Success, success), (SchemaComponent::Error, error)] {
                     path.push(component);
