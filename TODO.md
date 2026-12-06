@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 313
+Next: 314
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -198,15 +198,6 @@ match total() {
 - **Recommendation:** Add a union-member schema component, record an expectation for each member, and match members in the requirement and invocation checks. Add the test to `tests/xsh/module-generalized-exports.xsh`.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
-
-### XSH-290 · P2 · A same-program scalar call may skip the parameter checks a widened contract relies on
-
-- **Area:** Runtime, scalar routes
-- **Where:** `try_eval_callable_scalar_direct` in `explicit_run.rs`; `ScalarBodyPlan::header_eligible` and `load_value_args` in `scalar_calls.rs`
-- **Problem:** From review, not reproduced. With `use plugin; let m = plugin.require(Narrow)?` where `Narrow` widens `pick_a(r: Pair)` to `r: {a: Int}` and `ignore_pair(r: Pair)` to `r: Any`, `m.pick_a({a: 1})` is reported to return 1 and `m.ignore_pair("not a record")` 7, because the scalar plan checks only the fields the body reads. SPEC 4.9 lets `require` accept a wider parameter only because the call checks the argument. Program in `.work/evidence/review-lane68c-gemini.md`, finding 5.
-- **Recommendation:** Reproduce on both routes; the frame route is the oracle. If the scalar route differs, make plan eligibility refuse a callable whose header carries parameter checks the plan does not run.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-305 · P2 · A warm module hit holds private copies of imported schemes and contracts per plugin
 
@@ -428,19 +419,10 @@ match total() {
 
 - **Area:** Runtime, IR verifier
 - **Where:** `immediate_row` in `src/runtime/eval/indexed/full.rs` (`singleton`); `apply_fast_slot_assignment` and the `IntBinary` right operand in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** From the review of the driver rows (`.work/evidence/review-lane76-gemini.md`, findings 3 and 4), read against the code, not run; neither is reachable from checked XSH and both are older than the rows. (1) A forged `StmtAssign` with `op: Add` on an `Int` slot whose value is `ExprList([ExprInt(2)])` verifies; the row carries `singleton: true`, `apply_fast_slot_assignment` adds the integers and stores 3, and the frame route re-wraps the item as a list and raises a type error. (2) A forged `IntBinary` whose right operand is an `IntSlot` holding a non-`Int` reports its error at the statement span on the in-place route and at the operator span on frames. Under the cache trust boundary a forged image that runs a different valid program is out of scope, so these are equivalence debts, not safety defects.
-- **Recommendation:** Write each as a forged-store test that compares routes. For (1) either have the verifier refuse `Add` of a list literal onto a slot whose fact is not a list, or guard the integer arm with `!singleton`. For (2) pass the operator span to the right operand read.
+- **Problem:** From the review of the driver rows (`.work/evidence/review-lane76-gemini.md`, findings 3 and 4), read against the code, not run; neither is reachable from checked XSH and both are older than the rows. (1) A forged `StmtAssign` with `op: Add` on an `Int` slot whose value is `ExprList([ExprInt(2)])` verifies; the row carries `singleton: true`, `apply_fast_slot_assignment` adds the integers and stores 3, and the frame route re-wraps the item as a list and raises a type error. (2) A forged `IntBinary` whose right operand is an `IntSlot` holding a non-`Int` reports its error at the statement span on the in-place route and at the operator span on frames. Under the cache trust boundary a forged image that runs a different valid program is out of scope, so these are equivalence debts, not safety defects. Lane 86 pinned that both images as written here are refused by the producer proof (`a_forged_singleton_list_sum_onto_an_int_slot_is_refused`, `a_forged_int_binary_operand_reading_a_str_slot_is_refused` in `full/arith_route_tests.rs`). Its review (`.work/evidence/review-lane86-gemini.md`, finding 2; read, not run) reports that the proof follows demanded values only: with the return changed so that nothing reads `x`, or in a function that demands no producers, both images verify and the routes still differ.
+- **Recommendation:** First reproduce the undemanded variants as forged-store tests that compare routes. Then guard the integer arm of `apply_fast_slot_assignment` with `!singleton` and pass the operator span to the right operand read; the verifier-side fix belongs to XSH-313.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-298 · P3 · Deriving driver rows costs 0.2% of a Laputa run, and a wide `match` scans its arms
-
-- **Area:** Runtime, performance
-- **Where:** `immediate_rows` and `FullDecoder::immediate_row` in `src/runtime/eval/indexed/full.rs`; `FullExecution::immediate_arm`
-- **Problem:** The rows the immediate driver runs are rebuilt at every verification, cached or not. Against `344c09682` the lane cost +0.22% on the Laputa catalog and +0.15% on the world plan (verification build, `instructions:u`, three pairs), and +0.25% to +0.28% on `core-wc` and `startup-template`, where little of the program runs in admitted loops; the abstraction rows it targets fell 14% to 26%. The derivation sorts every candidate row, binary-searches each statement and boxes every `match` arm key. Separately, an admitted string or tag `match` finds its arm by scanning the arm list, where the frame route looks up a hash map: unmeasured, and only a risk for a `match` with many arms inside a hot loop.
-- **Recommendation:** Measure first with `xsht profile` on the Laputa catalog. Then derive rows only for blocks a loop or an admitted branch refers to, place rows in walk order so no sort or search is needed, and refer to arm keys by string ID instead of owning them. For the scan, compare a 64-arm `match` in a loop on both routes before changing anything.
-- **Fix with:** make-it-fast
-- **Effort:** M
 
 ### XSH-299 · P3 · A loaded module's stream value export passes `require` but cannot be consumed
 
@@ -495,6 +477,15 @@ match total() {
 - **Recommendation:** Require every exported generic function to be present in the decoded program with a quantified scheme, and compare an alias's contract with the decoded target's verified signature before installing it. Add a resealed-image test for each.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-313 · P3 · Slot type facts of ground functions and driver temporaries are not checked against their writers
+
+- **Area:** Runtime, IR verifier
+- **Where:** `slot_type_fact`, `verify_callable_slot_initializer`, `verify_temporary_driver_slot_types` and `verify_local_let_annotation` in `src/runtime/eval/indexed/full.rs`; `GroundProducerIndex::new_with_types` and `verify` in `full/producers.rs`; `slot_holds_plain_data` and `declare_slot` readers
+- **Problem:** From the review of lane 86 (`.work/evidence/review-lane86-gemini.md`, findings 1 and 3), read against the code, not run; not reachable from checked XSH. In a generic function every slot type fact is checked against its verified writer. In a ground function or a driver step a fact that names no typed callable is not: the callable and annotation checks return early, and the producer proof is skipped when nothing demands producers and otherwise follows only demanded values. The verifier now reads the fact to admit a plain-data `let` to the driver, so a forged fact admits a `let` of a stream or callable, and a forged assignment to a slot outside its scope finds a different owner scope on the driver than on frames (a lock released at function exit instead of loop exit). The second case also holds for the scalar `let` rows that came before. No operand a row evaluates can create an owned host resource, and a forged image that runs a different valid program is outside the cache trust boundary, so these are equivalence and hygiene debts, not safety defects.
+- **Recommendation:** Check every non-callable slot fact of a ground function and of a temporary driver slot against the verified type of each writer, as `verify_schemes` does for generic functions, and refuse a write to a slot outside its declaring block. Measure the verification cost on the Laputa rows; if it is not free, derive `let` admission from the verified type of the value operand instead of the fact.
+- **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** M
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
