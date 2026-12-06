@@ -121,10 +121,10 @@ fn export_mismatch(
             let component = crate::sema::constants::SchemaComponent::Field(name);
             let has_schema_contract = contracts.keys().any(|path| path.first() == Some(&component));
             match (ty, value) {
-                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut smallvec![component], span)? => None,
-                (Type::Callable(expected), LoweredValue::Callable(_)) if !has_schema_contract => {
-                    callable_export_mismatch(evaluator, value, expected.kind, &expected.sig, span)?
+                (Type::Callable(expected), LoweredValue::Callable(_)) => {
+                    callable_entry_mismatch(evaluator, value, expected.kind, &expected.sig, name, contracts, span)?
                 }
+                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut smallvec![component], span)? => None,
                 _ if !has_schema_contract && evaluator.module_value_matches(ValueView::Lowered(value), ty, span)? => None,
                 _ if matches!(value, LoweredValue::Callable(_)) => {
                     Some("the contract declares a value, the module exports a callable".to_string())
@@ -133,17 +133,7 @@ fn export_mismatch(
             }
         }
         (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(_)) => {
-            let component = crate::sema::constants::SchemaComponent::Field(name);
-            if evaluator.module_export_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?.is_some() {
-                let ty = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }));
-                if evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), &ty, contracts, &mut smallvec![component], span)? {
-                    None
-                } else {
-                    Some("the export does not satisfy the contract's schema declarations".to_string())
-                }
-            } else {
-                callable_export_mismatch(evaluator, value, *kind, sig, span)?
-            }
+            callable_entry_mismatch(evaluator, value, *kind, sig, name, contracts, span)?
         }
         (ModuleExportType::Callable { .. }, _) => {
             Some("the contract declares a callable, the module exports a value".to_string())
@@ -156,6 +146,27 @@ fn export_mismatch(
             }
         }
     })
+}
+
+/// A callable entry, exported as a function or as a value, is held to the
+/// contract's schema declarations when the contract names a retained schema
+/// the export must keep, and otherwise to [`callable_export_mismatch`].
+fn callable_entry_mismatch(
+    evaluator: &Evaluator,
+    value: &LoweredValue,
+    kind: crate::sema::types::CallableKind,
+    sig: &CallableType,
+    name: Name,
+    contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+    span: Span,
+) -> Result<Option<String>, RuntimeError> {
+    let component = crate::sema::constants::SchemaComponent::Field(name);
+    if evaluator.module_export_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?.is_none() {
+        return callable_export_mismatch(evaluator, value, kind, sig, span);
+    }
+    let ty = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind, sig: sig.clone() }));
+    Ok((!evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), &ty, contracts, &mut smallvec![component], span)?)
+        .then(|| "the export does not satisfy the contract's schema declarations".to_string()))
 }
 
 fn callable_export_mismatch(

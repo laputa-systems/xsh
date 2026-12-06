@@ -164,3 +164,36 @@ test test_widened_parameters_of_a_used_module_are_checked_at_the_call { |ctx|
     assert "type-error" in output.stderr, f"{call}: {output.stderr}"
   }
 }
+
+const VALUE_PICK = """##! A callable exported as a value.
+## A record.
+export type A = {a: Int}
+pure pick_a(r: A) -> Int { r.a }
+## Reads a field.
+export pure pick(r: A) -> Int { r.a }
+## Reads a field, exported as a value.
+export let f = pick_a
+"""
+
+# A value export of a callable takes the parameter rule of a callable
+# export: a contract may name a narrower record or `Any` for either.
+test test_value_callable_export_takes_the_rule_of_a_callable_export { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-value-callable")?
+  fp"{root}/value_pick.xsh".write(VALUE_PICK)
+  let output = test.expect(ctx, """type One = {a: Int, b: Int}
+type Contracts = module {
+  export pure pick(r: One) -> Int
+  export let f: pure(r: One) -> Int
+}
+type Dynamic = module {
+  export pure pick(r: Any) -> Int
+  export let f: pure(r: Any) -> Int
+}
+let raw = module.load(Path(args[0]))?
+let m = raw.require(Contracts)?
+let r: One = {a: 1, b: 2}
+print f"{m.pick(r)} {m.f(r)}"
+match raw.require(Dynamic) { Ok(_) => print "dynamic accepted"; Err(error) => print f"dynamic {error.message}" }
+""", status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "1 1\ndynamic accepted\n", output.stdout
+}

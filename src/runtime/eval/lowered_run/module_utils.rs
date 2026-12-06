@@ -689,7 +689,7 @@ impl Evaluator {
                 }
                 None => (expected, None),
             },
-            CallableContractView::Value(_) => (expected, requirement),
+            CallableContractView::Value(_) => (expected, self.module_export_schema_requirement(context, value, requirement, span)?),
         };
         match self.actual_callable_target(context, value, span) {
             Ok(Some(target)) => {
