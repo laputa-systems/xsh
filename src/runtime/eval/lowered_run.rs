@@ -1922,10 +1922,7 @@ fn module_tail_binding(
     if program.has_scheme_contracts() {
         return ModuleTailBinding::Unbound;
     }
-    let verified = identities.iter().map(|&(key, kind)| program.verified_callable_type(key, kind).map(|signature| ((key, kind), signature)))
-        .collect::<Option<FxHashMap<_, _>>>();
-    let Some(verified) = verified else { return ModuleTailBinding::Unbound };
-    let exports_lowered = exported_functions.iter().all(|&(name, kind)| verified.contains_key(&(LoweredFunctionKey::Name(name), kind)));
+    let verified = |key: LoweredFunctionKey, kind: CallableKind| program.verified_callable_type(key, kind);
     let declared = identities.iter().filter_map(|&(key, kind)| {
         let (namespace, name) = match key {
             LoweredFunctionKey::Name(name) => (None, name),
@@ -1940,8 +1937,8 @@ fn module_tail_binding(
         };
         program.declares_function_schemas(key, kind) == Some(false)
             && source_function_definition(source, namespace, name, kind)
-                .zip(verified.get(&(key, kind)))
-                .is_some_and(|((definition, _), verified)| ground_scheme_agrees(scheme, kind, definition, verified))
+                .zip(verified(key, kind))
+                .is_some_and(|((definition, _), verified)| ground_scheme_agrees(scheme, kind, definition, &verified))
     };
     let contracts_bound = tail.checked_contracts.len() == declared.len()
         && tail.checked_contracts.iter().all(|((namespace, name, kind), contract)| {
@@ -1949,12 +1946,15 @@ fn module_tail_binding(
                 && contract.image_parts().is_some_and(|(scheme, identities)| identities.is_empty() && ground(*namespace, *name, *kind, scheme))
         });
     let exported_qualified = declared.iter().filter(|((namespace, _, _), exported)| namespace.is_some() && **exported).count();
-    let qualified_bound = tail.qualified_schemes.len() == exported_qualified
+    let qualified_bound = || tail.qualified_schemes.len() == exported_qualified
         && tail.qualified_schemes.iter().all(|(name, scheme)| {
             declared.get(&(Some(name.namespace), name.member, scheme.kind())).is_some_and(|exported| *exported)
                 && ground(Some(name.namespace), name.member, scheme.kind(), scheme)
         });
-    if exports_lowered && contracts_bound && qualified_bound {
+    if contracts_bound && qualified_bound()
+        && exported_functions.iter().all(|&(name, kind)| identities.contains(&(LoweredFunctionKey::Name(name), kind)))
+        && identities.iter().all(|&(key, kind)| verified(key, kind).is_some())
+    {
         ModuleTailBinding::Bound
     } else {
         ModuleTailBinding::Unbound
