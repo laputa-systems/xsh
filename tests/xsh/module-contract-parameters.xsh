@@ -22,6 +22,31 @@ export pure pick(r: Pair) -> Int { r.b }
 
 const INC = "##! Increment.\n## Increments.\nexport pure inc(x: Int) -> Int { x + 1 }\n"
 
+const SCALARS = """##! Scalars.
+## Pair.
+export type Pair = {a: Int, b: Int}
+## Reads the field the narrow record has.
+export pure first(r: Pair) -> Int { r.a }
+## Ignores its record.
+export pure seven(r: Pair) -> Int { 7 }
+## Ignores its text.
+export pure eight(s: Str) -> Int { 8 }
+## Ignores its number.
+export pure nine(n: Int) -> Str { "nine" }
+"""
+
+const NARROW_SCALARS = """use scalars
+type One = {a: Int}
+type Narrow = module {
+  export pure first(r: One) -> Int
+  export pure seven(r: Any) -> Int
+  export pure eight(s: Any) -> Int
+  export pure nine(n: Any) -> Str
+}
+let m = scalars.require(Narrow)?
+print "accepted"
+"""
+
 proc plugin_root(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
   let root = test.temp_dir(ctx, name:)?
   fp"{root}/tokens.xsh".write(TOKENS)
@@ -120,31 +145,6 @@ print m.pick(r)
   assert output.stdout == "accepted\n", output.stdout
   assert "type-error" in output.stderr, output.stderr
 }
-
-const SCALARS = """##! Scalars.
-## Pair.
-export type Pair = {a: Int, b: Int}
-## Reads the field the narrow record has.
-export pure first(r: Pair) -> Int { r.a }
-## Ignores its record.
-export pure seven(r: Pair) -> Int { 7 }
-## Ignores its text.
-export pure eight(s: Str) -> Int { 8 }
-## Ignores its number.
-export pure nine(n: Int) -> Str { "nine" }
-"""
-
-const NARROW_SCALARS = """use scalars
-type One = {a: Int}
-type Narrow = module {
-  export pure first(r: One) -> Int
-  export pure seven(r: Any) -> Int
-  export pure eight(s: Any) -> Int
-  export pure nine(n: Any) -> Str
-}
-let m = scalars.require(Narrow)?
-print "accepted"
-"""
 
 # A module of the same program takes the same call check as a loaded one:
 # a body that reads only some of its parameter, or none of it, still refuses
