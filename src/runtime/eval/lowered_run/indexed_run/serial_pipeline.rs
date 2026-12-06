@@ -751,12 +751,13 @@ impl IndexedMaterializedStage {
                     .and_then(|mut statements| statements.next(execution))
                     .map_err(|error| indexed_error(error, span))?
                     .is_none();
-                let scalar = if body_is_empty && evaluator.coverage.is_none() {
+                let scalar = if body_is_empty {
                     Evaluator::indexed_scalar_expr(
                         execution,
                         value.raw(),
                         &[acc_slot, item_slot],
                         span,
+                        evaluator.coverage.is_some(),
                     )?
                 } else {
                     None
@@ -2853,8 +2854,8 @@ fn decode_serial_stages(
                     coverage,
                 )?
                 .map(Arc::new);
-                if where_predicate.is_none() && !coverage {
-                    scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span)?
+                if where_predicate.is_none() {
+                    scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span, coverage)?
                         .filter(IndexedScalarExpr::returns_bool)
                         .map(Arc::new);
                 }
@@ -2871,10 +2872,8 @@ fn decode_serial_stages(
                     span,
                 )?;
                 if map_projection.is_none() {
-                    if !coverage {
-                        scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span)?
-                            .map(Arc::new);
-                    }
+                    scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span, coverage)?
+                        .map(Arc::new);
                     callback = Some((slot, value.raw()));
                 }
                 IndexedSerialState::Stateless

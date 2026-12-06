@@ -173,13 +173,17 @@ impl IndexedScalarExpr {
 }
 
 impl Evaluator {
+    /// A scalar for an integer expression. Under coverage it is built only
+    /// for an expression whose evaluation emits no coverage event, so a
+    /// value block, whose statement the frame route counts, is refused.
     pub(super) fn indexed_scalar_expr(
         execution: &FullExecution<'_>,
         instruction: u32,
         slots: &[usize],
         span: Span,
+        coverage: bool,
     ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
-        Self::indexed_scalar_node(execution, instruction, slots, span, 0)
+        Self::indexed_scalar_node(execution, instruction, slots, span, coverage, 0)
     }
 
     fn indexed_scalar_node(
@@ -187,6 +191,7 @@ impl Evaluator {
         instruction: u32,
         slots: &[usize],
         span: Span,
+        coverage: bool,
         depth: usize,
     ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
         if depth >= SCALAR_EXPR_DEPTH_LIMIT {
@@ -203,7 +208,7 @@ impl Evaluator {
                         Ok(IndexedIntExpr::binding(slots, slot).map(IndexedScalarExpr::Int))
                     }
                     IntView::Binary { op, left, right, span } => {
-                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, coverage, depth)
                     }
                     _ => Ok(None),
                 };
@@ -213,12 +218,12 @@ impl Evaluator {
                     .map_err(|error| indexed_error(error, span))?
                 {
                     BoolView::IntCompare { op, left, right } => {
-                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, coverage, depth)
                     }
                     _ => Ok(None),
                 };
             }
-            FullTag::ExprValueBlock => {
+            FullTag::ExprValueBlock if !coverage => {
                 let ExprView::ValueBlock { body, span: block_span } =
                     ExprView::decode(execution, tag, payload)
                         .map_err(|error| indexed_error(error, span))?
@@ -228,7 +233,7 @@ impl Evaluator {
                 let Some(value) = single_value_block_tail(execution, body, block_span)? else {
                     return Ok(None);
                 };
-                return Self::indexed_scalar_node(execution, value, slots, span, depth + 1);
+                return Self::indexed_scalar_node(execution, value, slots, span, coverage, depth + 1);
             }
             FullTag::ExprInt | FullTag::ExprParam | FullTag::ExprBinary => {}
             _ => return Ok(None),
@@ -239,7 +244,7 @@ impl Evaluator {
                 Ok(IndexedIntExpr::binding(slots, slot).map(IndexedScalarExpr::Int))
             }
             ExprView::Binary { op, left, right, span } => {
-                Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, coverage, depth)
             }
             _ => Ok(None),
         }
@@ -252,6 +257,7 @@ impl Evaluator {
         right: u32,
         slots: &[usize],
         span: Span,
+        coverage: bool,
         depth: usize,
     ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
         if !matches!(
@@ -270,10 +276,10 @@ impl Evaluator {
         ) {
             return Ok(None);
         }
-        let Some(IndexedScalarExpr::Int(left)) = Self::indexed_scalar_node(execution, left, slots, span, depth + 1)? else {
+        let Some(IndexedScalarExpr::Int(left)) = Self::indexed_scalar_node(execution, left, slots, span, coverage, depth + 1)? else {
             return Ok(None);
         };
-        let Some(IndexedScalarExpr::Int(right)) = Self::indexed_scalar_node(execution, right, slots, span, depth + 1)? else {
+        let Some(IndexedScalarExpr::Int(right)) = Self::indexed_scalar_node(execution, right, slots, span, coverage, depth + 1)? else {
             return Ok(None);
         };
         Ok(Some(match op {
