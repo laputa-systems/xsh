@@ -2661,6 +2661,28 @@ enum InlineOperand {
     Escaped,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ImmediateStep {
+    Completed,
+    Escaped,
+    Pending,
+}
+
+impl From<InlineOperand> for ImmediateStep {
+    fn from(operand: InlineOperand) -> Self {
+        match operand {
+            InlineOperand::Value(_) => unreachable!("an evaluated operand is stored before its step completes"),
+            InlineOperand::Escaped => Self::Escaped,
+            InlineOperand::Pending => Self::Pending,
+        }
+    }
+}
+
+enum ImmediateStatement {
+    Let { slot: usize, value: u32, bool_row: bool },
+    Assign { slot: usize, op: AssignOp, value: u32, span: Span },
+}
+
 fn call_argument_at(
     execution: &FullExecution<'_>,
     instruction: u32,
@@ -5280,6 +5302,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Err(root.fault(call.call_span).expect("damaged root carries a refresh fault"))
     }
 
+    #[inline]
+    fn refresh_root_slots(&mut self, index: usize) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending {
+            let call = &mut self.calls[index];
+            self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            self.check_damaged_frame(index)?;
+        }
+        Ok(())
+    }
+
     fn step(&mut self, index: usize) -> Result<(), RuntimeError> {
         if self.evaluator.root_refresh_pending {
             let call = &mut self.calls[index];
@@ -5733,6 +5765,85 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.evaluator.publish_indexed_root_assignment(&mut call.slots, slot, config.span)?;
         }
         Ok(())
+    }
+
+    fn run_immediate_statement(
+        &mut self,
+        index: usize,
+        statement: ImmediateStatement,
+        span: Span,
+    ) -> Result<ImmediateStep, RuntimeError> {
+        match statement {
+            ImmediateStatement::Let { slot, value, bool_row } => {
+                let operand = if bool_row {
+                    self.try_eval_fast_expr(index, value, span, 6)?
+                } else {
+                    self.try_eval_fast_value(index, value, span)?
+                };
+                let InlineOperand::Value(evaluated) = operand else {
+                    return Ok(operand.into());
+                };
+                self.calls[index].slots[slot] = evaluated;
+                self.declare_slot(index, slot);
+            }
+            ImmediateStatement::Assign { slot, op, value, span } => {
+                let operand = self.try_eval_fast_expr(index, value, span, 6)?;
+                let InlineOperand::Value(evaluated) = operand else {
+                    return Ok(operand.into());
+                };
+                self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?;
+            }
+        }
+        Ok(ImmediateStep::Completed)
+    }
+
+    fn decode_immediate_statement(&self, index: usize, instruction: u32, span: Span) -> Result<Option<ImmediateStatement>, RuntimeError> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        Ok(match StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            StmtView::LetInt { slot, value } => Some(ImmediateStatement::Let { slot, value: value.raw(), bool_row: false }),
+            StmtView::LetBool { slot, value } => Some(ImmediateStatement::Let { slot, value: value.raw(), bool_row: true }),
+            StmtView::AssignInt { slot, op, value, span } => Some(ImmediateStatement::Assign { slot, op, value: value.raw(), span }),
+            StmtView::AssignBool { slot, value } => Some(ImmediateStatement::Assign { slot, op: AssignOp::Set, value: value.raw(), span }),
+            _ => None,
+        })
+    }
+
+    fn run_immediate_block(&mut self, index: usize, body: u32, span: Span) -> Result<bool, RuntimeError> {
+        if !self.scalar_fast_path_ready() || index == 0 && self.cli_entry.is_some() {
+            self.push_statement_block(index, body, span)?;
+            return Ok(false);
+        }
+        let call_span = self.calls[index].call_span;
+        let mut cursor = StatementCursor::block(&self.calls[index].execution, body, span)?;
+        let mut completed = 0usize;
+        loop {
+            self.refresh_root_slots(index)?;
+            self.check_statement_interruptions(call_span)?;
+            let Some(instruction) = cursor.next(&self.calls[index].execution, call_span)? else {
+                return Ok(true);
+            };
+            self.evaluator.pending_traceback = None;
+            let step = match self.decode_immediate_statement(index, instruction, call_span)? {
+                Some(statement) => self.run_immediate_statement(index, statement, call_span)?,
+                None => ImmediateStep::Pending,
+            };
+            match step {
+                ImmediateStep::Completed => completed += 1,
+                ImmediateStep::Escaped => return Ok(false),
+                ImmediateStep::Pending => {
+                    self.push_statement_block(index, body, span)?;
+                    let call = &mut self.calls[index];
+                    let Some(FrameWork::Statements { cursor, .. }) = call.work.last_mut() else {
+                        unreachable!("a pushed block is on top");
+                    };
+                    for _ in 0..completed {
+                        cursor.next(&call.execution, call_span)?;
+                    }
+                    return Ok(false);
+                }
+            }
+        }
     }
 
     fn eval_statement(&mut self, index: usize, instruction: u32) -> Result<(), RuntimeError> {
@@ -12880,99 +12991,107 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn step_for_stream(&mut self, index: usize) -> Result<(), RuntimeError> {
-        let span = match self.calls[index].work.last() {
-            Some(FrameWork::ForStream(state)) => state.span,
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if let Err(error) = self.evaluator.service_pending_signal(span) {
-            self.pop_for_stream(index);
-            return Err(error);
-        }
-        if self.evaluator.shutting_down() {
-            let mut state = self.pop_for_stream(index);
-            self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
-            return Ok(());
-        }
-        let publish = match self.calls[index].work.last() {
-            Some(FrameWork::ForStream(state)) => {
-                self.evaluator.stream_pull_observes_bindings(&state.stream)
-            }
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if publish && let Err(error) = self.publish_caller_bindings(index, span) {
-            self.pop_for_stream(index);
-            return Err(error);
-        }
-        let fast_pattern_eligible = match self.calls[index].work.last() {
-            Some(FrameWork::ForStream(state)) => state.fast_pattern_eligible,
-            _ => false,
-        };
-        if fast_pattern_eligible
-            && !publish
-            && !self.evaluator.force_frames
-            && self.evaluator.route_witness_sink.is_none()
-            && self.evaluator.coverage.is_none()
-            && !self.evaluator.trace_enabled
-            && self.evaluator.pending_value_block_flow.is_none()
-        {
-            if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {
-                return Ok(done);
-            }
-            if let Some(FrameWork::ForStream(state)) = self.calls[index].work.last_mut() {
-                state.fast_pattern_eligible = false;
-            }
-        }
-        let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
-        let next = match self.calls[index].work.last_mut() {
-            Some(FrameWork::ForStream(state)) => StreamConsumerGuard::new(self.evaluator, program).stream_next(&mut state.stream, span),
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
-            self.pop_for_stream(index);
-            return Err(error);
-        }
-        let next = match next {
-            Ok(next) => next,
-            Err(error) => {
+        loop {
+            let span = match self.calls[index].work.last() {
+                Some(FrameWork::ForStream(state)) => state.span,
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if let Err(error) = self.evaluator.service_pending_signal(span) {
                 self.pop_for_stream(index);
                 return Err(error);
             }
-        };
-        if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", next.is_some()); }
-        let Some(value) = next else {
-            self.pop_for_stream(index);
-            return Ok(());
-        };
-        let item = match value {
-            Value::Str(text) => LoweredValue::Str(text),
-            other => {
-                let Some(item) = lowered_value_from_runtime_any(&other) else {
-                    self.pop_for_stream(index);
-                    return Err(RuntimeError::new(
-                        "type-error",
-                        format!("stream produced unsupported {}", other.type_name()),
-                    )
-                    .with_span(span));
-                };
-                item
+            if self.evaluator.shutting_down() {
+                let mut state = self.pop_for_stream(index);
+                self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
+                return Ok(());
             }
-        };
-        let call = &mut self.calls[index];
-        let (bound, body) = match call.work.last() {
-            Some(FrameWork::ForStream(state)) => (
-                bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
-                state.body,
-            ),
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if let Err(error) = bound {
-            let mut state = self.pop_for_stream(index);
-            self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
-            return Err(error);
+            let publish = match self.calls[index].work.last() {
+                Some(FrameWork::ForStream(state)) => {
+                    self.evaluator.stream_pull_observes_bindings(&state.stream)
+                }
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if publish && let Err(error) = self.publish_caller_bindings(index, span) {
+                self.pop_for_stream(index);
+                return Err(error);
+            }
+            let fast_pattern_eligible = match self.calls[index].work.last() {
+                Some(FrameWork::ForStream(state)) => state.fast_pattern_eligible,
+                _ => false,
+            };
+            if fast_pattern_eligible
+                && !publish
+                && !self.evaluator.force_frames
+                && self.evaluator.route_witness_sink.is_none()
+                && self.evaluator.coverage.is_none()
+                && !self.evaluator.trace_enabled
+                && self.evaluator.pending_value_block_flow.is_none()
+            {
+                if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {
+                    return Ok(done);
+                }
+                if let Some(FrameWork::ForStream(state)) = self.calls[index].work.last_mut() {
+                    state.fast_pattern_eligible = false;
+                }
+            }
+            let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
+            let next = match self.calls[index].work.last_mut() {
+                Some(FrameWork::ForStream(state)) => StreamConsumerGuard::new(self.evaluator, program).stream_next(&mut state.stream, span),
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
+                self.pop_for_stream(index);
+                return Err(error);
+            }
+            let next = match next {
+                Ok(next) => next,
+                Err(error) => {
+                    self.pop_for_stream(index);
+                    return Err(error);
+                }
+            };
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", next.is_some()); }
+            let Some(value) = next else {
+                self.pop_for_stream(index);
+                return Ok(());
+            };
+            let item = match value {
+                Value::Str(text) => LoweredValue::Str(text),
+                other => {
+                    let Some(item) = lowered_value_from_runtime_any(&other) else {
+                        self.pop_for_stream(index);
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            format!("stream produced unsupported {}", other.type_name()),
+                        )
+                        .with_span(span));
+                    };
+                    item
+                }
+            };
+            let call = &mut self.calls[index];
+            let (bound, body) = match call.work.last() {
+                Some(FrameWork::ForStream(state)) => (
+                    bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
+                    state.body,
+                ),
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if let Err(error) = bound {
+                let mut state = self.pop_for_stream(index);
+                self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
+                return Err(error);
+            }
+            // The loop work stays below the body, so a `continue` reaches the
+            // next item and a `break` discards this item and stops the producer.
+            if !self.calls[index].execution.is_immediate_block(body) {
+                return self.push_statement_block(index, body, span);
+            }
+            if !self.run_immediate_block(index, body, span)? {
+                return Ok(());
+            }
+            self.refresh_root_slots(index)?;
         }
-        // The loop work stays below the body, so a `continue` reaches the
-        // next item and a `break` discards this item and stops the producer.
-        self.push_statement_block(index, body, span)
     }
 
     fn start_work_list(
