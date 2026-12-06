@@ -19,6 +19,7 @@ fn argument(ty: &Type) -> &'static str {
         Type::Int => "1",
         Type::Bool => "true",
         Type::List(item) if **item == Type::Str => "[\"x\"]",
+        Type::Enum("fs.Durability") => ".Barrier",
         other => panic!("no literal for a `Path` method parameter of type {other:?}"),
     }
 }
