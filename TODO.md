@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 297
+Next: 299
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -451,15 +451,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-278 · P3 · Two crafted-image differences in the immediate statement driver are unproven and unfixed
-
-- **Area:** Runtime, IR verifier, evaluator routes
-- **Where:** `run_immediate_statements` and `run_immediate_block` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `InstructionProof` in `src/runtime/eval/indexed/full/in_place.rs`; `FullDecoder::instruction` and `expr_wrappers`
-- **Problem:** Unproven; from the read-only review of the driver (`.work/evidence/review-lane67-gemini.md`, findings 1 and 3). (1) A multi-branch `if` in an immediate loop body whose later condition returns `Pending` hands the whole statement back to frames, which evaluates the earlier conditions a second time. Source programs cannot reach it; the review's shape is a crafted image whose condition is a variable read carrying a generic callable contract, which `expr_wrappers` answers with `Pending`. Two forgeries with such a contract on other condition shapes were refused by the verifier (`immediate_conditions_cannot_carry_forged_scheme_callable_contracts`), and so is the variable-read shape, with and without the contract's function reference (`immediate_later_conditions_cannot_carry_forged_scheme_callable_contracts`, `33643bc83`). The hand-off itself remains, because admission only requires an operand to be marked in place and does not itself exclude an operand that carries a scheme-callable or stream-factory wrapper; other verifier checks do, and four shapes of them are tested. (2) An immediate `let` inside `env` or `cd` records the enclosing context scope as the slot's scope, so a crafted image that reuses the slot for a live resource after the loop could pass where frames raise `context-scope-escape`. Two forgeries were refused (`immediate_let_slots_cannot_be_forged_into_producer_slots`). Fixes for both were written and not committed because nothing reproduced: `.work/evidence/lane67/prepared-fixes-findings-1-3.diff`.
-- **Recommendation:** For (1), make admission itself reject an operand that can carry either wrapper, then delete the `Pending` hand-off from the driver so the rewinding path does not exist (roadmap item 17, lane 76). For (2), either reproduce it or record the verifier rule that makes slot reuse across the loop impossible as a test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-282 · P3 · The IR verifier refuses a callable result whose type names its own callee's enum
 
 - **Area:** Runtime, IR verifier
@@ -503,6 +494,24 @@ match total() {
 - **Problem:** `export pure wrap(x) { x }` required as `wrap(x: Count) -> Count` with `type Count = {n: UInt}` is refused with `MismatchedExport`; so are `{port: Int = 80}`, `{xs: NonEmpty[Int]}` and `tokens.Token`. `{n: Int}` is accepted. Not a regression: master fails all five with `generic callable has no checked invocation instance`.
 - **Recommendation:** Make `external_schema_invocation` instantiate retained schemas from the requirement alone when the export's own scheme names none.
 - **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-297 · P3 · Two forged-image differences between the immediate rows and the frame route
+
+- **Area:** Runtime, IR verifier
+- **Where:** `immediate_row` in `src/runtime/eval/indexed/full.rs` (`singleton`); `apply_fast_slot_assignment` and the `IntBinary` right operand in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** From the review of the driver rows (`.work/evidence/review-lane76-gemini.md`, findings 3 and 4), read against the code, not run; neither is reachable from checked XSH and both are older than the rows. (1) A forged `StmtAssign` with `op: Add` on an `Int` slot whose value is `ExprList([ExprInt(2)])` verifies; the row carries `singleton: true`, `apply_fast_slot_assignment` adds the integers and stores 3, and the frame route re-wraps the item as a list and raises a type error. (2) A forged `IntBinary` whose right operand is an `IntSlot` holding a non-`Int` reports its error at the statement span on the in-place route and at the operator span on frames. Under the cache trust boundary a forged image that runs a different valid program is out of scope, so these are equivalence debts, not safety defects.
+- **Recommendation:** Write each as a forged-store test that compares routes. For (1) either have the verifier refuse `Add` of a list literal onto a slot whose fact is not a list, or guard the integer arm with `!singleton`. For (2) pass the operator span to the right operand read.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-298 · P3 · Deriving driver rows costs 0.2% of a Laputa run, and a wide `match` scans its arms
+
+- **Area:** Runtime, performance
+- **Where:** `immediate_rows` and `FullDecoder::immediate_row` in `src/runtime/eval/indexed/full.rs`; `FullExecution::immediate_arm`
+- **Problem:** The rows the immediate driver runs are rebuilt at every verification, cached or not. Against `344c09682` the lane cost +0.22% on the Laputa catalog and +0.15% on the world plan (verification build, `instructions:u`, three pairs), and +0.25% to +0.28% on `core-wc` and `startup-template`, where little of the program runs in admitted loops; the abstraction rows it targets fell 14% to 26%. The derivation sorts every candidate row, binary-searches each statement and boxes every `match` arm key. Separately, an admitted string or tag `match` finds its arm by scanning the arm list, where the frame route looks up a hash map: unmeasured, and only a risk for a `match` with many arms inside a hot loop.
+- **Recommendation:** Measure first with `xsht profile` on the Laputa catalog. Then derive rows only for blocks a loop or an admitted branch refers to, place rows in walk order so no sort or search is needed, and refer to arm keys by string ID instead of owning them. For the scan, compare a 64-arm `match` in a loop on both routes before changing anything.
+- **Fix with:** make-it-fast
 - **Effort:** M
 
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
