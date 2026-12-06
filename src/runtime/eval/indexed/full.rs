@@ -3155,6 +3155,17 @@ impl FullProgram {
     }
 
     #[cfg(test)]
+    pub(in crate::runtime::eval) fn forge_first_parameter_flags(&mut self, rest: bool, defaulted: bool) {
+        for function in &self.store.functions {
+            let FullCallableContract::Ground(signature) = function.contract else { continue };
+            let params = function.params.bounds(self.store.params.len()).unwrap();
+            if params.is_empty() { continue; }
+            self.store.params[params.start].flags = u8::from(rest) | (u8::from(defaulted) << 1);
+            self.store.semantic.set_signature_param_flags_for_test(signature, 0, u32::from(defaulted) | (u32::from(rest) << 1));
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::runtime::eval) fn owned_schema_identities_mut(&mut self) -> &mut BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity> {
         &mut self.store.schema_identities
     }
@@ -22004,6 +22015,30 @@ impl FullVerifier {
                             "expression defaults cannot also carry a prepared literal",
                         ));
                     }
+                } else if param.flags & 2 != 0
+                    && store
+                        .param_cold
+                        .binary_search_by_key(&((params.start + slot) as u32), |cold| cold.param)
+                        .ok()
+                        .is_none_or(|index| store.param_cold[index].default == IR_NONE)
+                {
+                    return Err(IrVerifyError::new(
+                        "defaulted parameter has neither an expression default nor a prepared literal",
+                    ));
+                }
+                if param.flags & 1 != 0
+                    && (slot + 1 != params.len()
+                        || param.flags & 2 != 0
+                        || match function.contract {
+                            FullCallableContract::Ground(signature) => store.semantic
+                                .list_item_type_id(store.semantic.signature_param(signature, slot)?.1)?
+                                .is_none(),
+                            FullCallableContract::Scheme(_) => false,
+                        })
+                {
+                    return Err(IrVerifyError::new(
+                        "rest parameter must be the last, non-defaulted List parameter",
+                    ));
                 }
             }
             let return_is_stream = store.function_metadata[index].callable_kind == CallableKind::Stream
@@ -25506,6 +25541,24 @@ run true
 
     fn fixture(name: &str, source: &str) -> FullProgram {
         fixture_result(name, source).unwrap()
+    }
+
+    #[test]
+    fn ground_parameter_flags_require_a_default_and_a_final_list_rest() {
+        run_with_large_stack(|| {
+            let program = fixture("parameter-flags.xsh", "pure greet(name: Str) -> Str { name }\nprint greet(\"a\")\n");
+            FullVerifier::verify(&program).unwrap();
+            for (rest, defaulted, expected) in [
+                (false, true, "defaulted parameter has neither an expression default nor a prepared literal"),
+                (true, false, "rest parameter must be the last, non-defaulted List parameter"),
+            ] {
+                let mut forged = program.clone();
+                forged.store.in_place.take();
+                forged.forge_first_parameter_flags(rest, defaulted);
+                let error = FullVerifier::verify(&forged).expect_err(expected);
+                assert_eq!(error.message, expected, "{error:?}");
+            }
+        });
     }
 
     #[test]

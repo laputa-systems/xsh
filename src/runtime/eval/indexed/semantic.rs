@@ -370,6 +370,13 @@ impl SemanticPools {
     }
 
     #[cfg(test)]
+    pub(super) fn set_signature_param_flags_for_test(&mut self, id: SignatureId, index: usize, flags: u32) {
+        let range = self.signature_data[id.index()].range().bounds(self.signature_extra.len()).unwrap();
+        let effects = signature_effect_count(&self.signature_extra[range.clone()]).unwrap();
+        self.signature_extra[range.start + 3 + effects + index * 3 + 2] = flags;
+    }
+
+    #[cfg(test)]
     pub(super) fn set_module_export_payload_for_test(
         &mut self,
         module: TypeId,
