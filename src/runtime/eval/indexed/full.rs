@@ -3264,24 +3264,27 @@ impl FullProgram {
         self.script_driver = script_driver(arena, root);
     }
 
-    fn verify_script_driver(&self, signature_cli: bool) -> Result<(), IrVerifyError> {
+    fn verify_script_driver(&self, signature_cli: bool, entry: SourceId) -> Result<(), IrVerifyError> {
         let steps = self.driver_step_count()?;
-        if steps == 0 {
-            return (self.script_driver == ScriptDriver::default()).then_some(())
-                .ok_or_else(|| IrVerifyError::new("an empty script declares a script driver"));
-        }
-        let entry = self.driver_step_view(0)?.source_span()?.source_id;
         let source = self.sources.get(entry).ok_or_else(|| IrVerifyError::new("the script entry has no source"))?;
-        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(entry, source.text()).arena;
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(entry, source.text());
+        if !parsed.diagnostics.is_empty() {
+            return Err(IrVerifyError::new("the entry source does not parse"));
+        }
+        let parsed = parsed.arena;
         let mut statements = parsed.statement_ids();
         let mut root = Vec::with_capacity(steps);
         for step in 0..steps {
             let span = self.driver_step_view(step)?.source_span()?;
+            if span.source_id != entry {
+                return Err(IrVerifyError::new("a driver step names a source other than the entry"));
+            }
             let statement = statements.find(|&statement| parsed.arena.stmt(statement).span == span)
                 .ok_or_else(|| IrVerifyError::new("a driver step disagrees with the entry source statements"))?;
             root.push(statement);
         }
-        if !signature_cli && parsed.statement_ids().count() != steps {
+        let entry_statements = parsed.statement_ids().count();
+        if (steps == 0 || !signature_cli) && entry_statements != steps {
             return Err(IrVerifyError::new("driver steps omit an entry source statement"));
         }
         let (derived, declaration) = parsed.symbol_owner().with_current(|| {
@@ -3297,10 +3300,9 @@ impl FullProgram {
             return Ok(());
         };
         match self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)? {
-            Some(main) if main.definition_span()? != declaration => {
-                Err(IrVerifyError::new("the lowered main procedure is not the declared script main"))
-            }
-            _ => Ok(()),
+            Some(main) if main.definition_span()? == declaration => Ok(()),
+            Some(_) => Err(IrVerifyError::new("the lowered main procedure is not the declared script main")),
+            None => Err(IrVerifyError::new("the declared script main is not lowered")),
         }
     }
 
@@ -3318,15 +3320,20 @@ impl FullProgram {
         Ok(ScriptDispatch { automatic, forward_arguments })
     }
 
-    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool) -> Result<ScriptDispatch, IrVerifyError> {
-        self.verify_script_driver(signature_cli)?;
+    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool, entry: SourceId) -> Result<ScriptDispatch, IrVerifyError> {
+        self.verify_script_driver(signature_cli, entry)?;
         let dispatch = self.script_dispatch(signature_cli)?;
         let last = self.driver_step_count()?.checked_sub(1).map(|last| self.driver_step_view(last)).transpose()?;
         match (self.script_driver.tail, last) {
             (ScriptTail::Ordinary, _) => {}
             (_, None) => return Err(IrVerifyError::new("script main call has no driver step")),
             (_, Some(step)) => {
-                if step.tag() != FullDriverTag::Skip && (step.tag() != FullDriverTag::Expr || dispatch.forward_arguments) {
+                let executable = match step.tag() {
+                    FullDriverTag::Skip => dispatch.forward_arguments,
+                    FullDriverTag::Expr => !dispatch.forward_arguments,
+                    _ => false,
+                };
+                if !executable {
                     return Err(IrVerifyError::new("script dispatch disagrees with the executable final step"));
                 }
             }

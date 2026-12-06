@@ -79,7 +79,7 @@ fn prepare_from_image(
     image: &[u8],
     through: ImageStage,
 ) -> ImageResult<Option<(Evaluator, CompactIndexedRunPlan)>> {
-    let LoadedEntry { sources, arena, source_id: _, module_roots } = load_entry(path);
+    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(path);
     if through == ImageStage::Load {
         return Ok(None);
     }
@@ -93,7 +93,7 @@ fn prepare_from_image(
         return Ok(None);
     }
     let mut evaluator = script_evaluator(path, args, sources, module_roots);
-    let plan = evaluator.install_prepared_image(PreparedImage { program, state })
+    let plan = evaluator.install_prepared_image(PreparedImage { program, state }, source_id)
         .map_or_else(|| malformed("the decoded program does not install over the loaded source"), Ok)?;
     drop(arena);
     Ok(Some((evaluator, plan)))
@@ -529,4 +529,75 @@ fn awk_program_image_cached_decode() {
 #[ignore = "loads, decodes and verifies the AWK image for the program image phase measurement"]
 fn awk_program_image_cached_verify() {
     cached_start(ImageStage::Verify);
+}
+
+fn forged_entry_installs(files: &[(&str, &str)], entry: Option<&str>, forge: impl FnOnce(&mut FullProgram, &mut ImageRunState)) -> bool {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        std::fs::write(directory.path().join(name), text).unwrap();
+    }
+    let path = directory.path().join(files[0].0).to_string_lossy().into_owned();
+    let image = encode_checked(&prepare_checked(&path, &[])).bytes;
+    let sources = Arc::new(load_entry(&path).sources);
+    let (mut program, mut state) = decode_image(&image, Arc::clone(&sources), &source_digests(&sources)).unwrap();
+    if let Some(entry) = entry {
+        std::fs::write(&path, entry).unwrap();
+        program.sources = Arc::new(load_entry(&path).sources);
+    }
+    forge(&mut program, &mut state);
+    FullVerifier::verify(&program).expect("the forged program is well formed");
+    let forged = encode_image(&program, &state).unwrap().bytes;
+    prepare_from_image(&path, &[], &forged, ImageStage::Install).is_ok()
+}
+
+fn root_steps(program: &FullProgram) -> std::ops::Range<usize> {
+    program.driver_root_steps().unwrap()
+}
+
+#[test]
+fn an_image_whose_driver_runs_no_entry_statement_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        assert!(forged_entry_installs(&[("entry.xsh", "")], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", "")], Some("print \"x\"\n"), |_, _| {}));
+    });
+}
+
+#[test]
+fn an_image_whose_driver_step_names_another_source_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let files = [("entry.xsh", "#23456789012\nuse helper_mod_x\n"), ("helper_mod_x.xsh", "##! H.\n## Q.\nexport let q = 1\n")];
+        assert!(!forged_entry_installs(&files, None, |program, _| {
+            let step = program.store.driver_steps[root_steps(program).start];
+            let helper = program.sources.files().iter().position(|file| file.name().ends_with("helper_mod_x.xsh")).expect("the helper source");
+            program.store.location_sources[IrLocationId::from_raw(step.location).expect("a step location").index()] = SourceId::new(helper);
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_explicit_main_call_is_forged_to_skip_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let forwarding = "proc main(...a: List[Str]) [io] { print a.join(\",\") }\nmain(@args)\n";
+        let explicit = "proc main(...a: List[Str]) [io] { print a.join(\",\") }\nmain( args)\n";
+        assert!(forged_entry_installs(&[("entry.xsh", forwarding)], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", forwarding)], Some(explicit), |program, state| {
+            assert_eq!(program.store.driver_steps[root_steps(program).end - 1].tag, FullDriverTag::Skip);
+            program.script_driver.tail = ScriptTail::MainCall;
+            state.skip_final_main = false;
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_declared_main_is_not_lowered_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let script = "proc helper() [io] { print \"h\" }\nproc main(a: List[Str] = [\"x\"]) [io] { print a.join(\",\") }\nmain(args)\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", script)], None, |program, _| {
+            let _symbols = program.symbols.enter();
+            let index = |program: &FullProgram, name: &str| (0..program.store.functions.len())
+                .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == name).unwrap();
+            let (helper, main) = (index(program, "helper"), index(program, "main"));
+            program.store.functions[main].name = program.store.functions[helper].name;
+        }));
+    });
 }

@@ -853,7 +853,7 @@ fn prepared_from_cache(
             (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator))?
         }
     };
-    let plan = evaluator.install_prepared_image(image)?;
+    let plan = evaluator.install_prepared_image(image, source_id)?;
     Some(PreparedRun {
         evaluator,
         plan,
