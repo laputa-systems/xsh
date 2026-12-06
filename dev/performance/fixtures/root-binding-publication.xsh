@@ -18,7 +18,7 @@ if form == "trim" {
 } else if form == "match" {
   while index < size {
     let label = match index % 3 { 0 => "zero", 1 => "one", else => "two" }
-    items = items.push(label)
+    items += [label]
     index += 1
   }
 } else if form == "call" {
@@ -38,7 +38,7 @@ if form == "trim" {
 } else if form == "interp" {
   while index < size {
     let text = f"item {index} of {size}"
-    items = items.push(text)
+    items += [text]
     if index % 4096 == 0 {
       print f"at {index} {items.len()}"
     }
@@ -62,9 +62,9 @@ if form == "trim" {
 } else if form == "matchstmt" {
   while index < size {
     match index % 3 {
-      0 => { items = items.push("zero") }
-      1 => { items = items.push("one") }
-      else => { items = items.push("two") }
+      0 => { items += ["zero"] }
+      1 => { items += ["one"] }
+      else => { items += ["two"] }
     }
     index += 1
   }

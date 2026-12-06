@@ -25,7 +25,7 @@ let _ = trigger([])?
     "let x = {first: xs.get(0)? + 1, later: process.current_pid()?}; x.first",
   ] {
     let output = test.expect(ctx, source.replace("BODY", with: body), status: 3, stderr: ["cleanup failed", "err: validation: primary"])?
-    if "(ctx: leaked-ctx)" in output.stderr { failures = failures.push(body) }
+    if "(ctx: leaked-ctx)" in output.stderr { failures += [body] }
   }
   assert failures == [], failures.join("\n")
 }

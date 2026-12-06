@@ -79,7 +79,7 @@ proc cached_images(cache: Path) [fs, error] -> Result[List[StoredImage]] {
   if !cache.exists() { return images }
   for image in cache.glob("*.xshprep")? {
     let stat = fs.stat(image)?
-    images = images.push({path: image, ino: stat.ino, mtime_ns: stat.mtime_ns})
+    images += [{path: image, ino: stat.ino, mtime_ns: stat.mtime_ns}]
   }
   images
 }
