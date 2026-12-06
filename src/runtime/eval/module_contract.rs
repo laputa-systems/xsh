@@ -174,6 +174,9 @@ fn callable_export_mismatch(
         }
         return Ok(callable_signature_mismatch(&captured.sig, sig, kind));
     }
+    if evaluator.retained_callable_lacks_instance(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)? {
+        return Ok(Some("the export is generalized and has no instance for the contract's signature".to_string()));
+    }
     let actual = evaluator.retained_callable_type(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)?
         .ok_or_else(|| RuntimeError::new("indexed-ir", "callable export has no retained signature").with_span(span))?;
     Ok(callable_signature_mismatch(&actual.sig, sig, kind))

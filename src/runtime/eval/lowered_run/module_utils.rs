@@ -419,6 +419,14 @@ impl Evaluator {
         Ok(Some(ActualCallableTarget { program, function, invocation }))
     }
 
+    pub(in crate::runtime::eval) fn retained_callable_lacks_instance(
+        &self, context: Option<&FullProgram>, value: super::ValueView<'_>, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let Some(target) = self.actual_callable_target(context, value, span)? else { return Ok(false) };
+        if target.invocation.is_some() { return Ok(false); }
+        target.program.function_requires_invocation(target.function).map_err(|error| super::indexed_run::indexed_error(error, span))
+    }
+
     pub(in crate::runtime::eval) fn retained_callable_type(
         &self, context: Option<&FullProgram>, value: super::ValueView<'_>, span: Span,
     ) -> Result<Option<crate::sema::types::TypedCallable>, RuntimeError> {
@@ -584,6 +592,14 @@ impl Evaluator {
             if let crate::sema::types::ModuleExportType::Value { ty, .. } = expected
                 && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
             { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut smallvec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
+            if let crate::sema::types::ModuleExportType::Callable { kind, sig, .. } = expected
+                && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
+                && let LoweredValue::Callable(callable) = value
+            {
+                let expected = crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() };
+                let requirement = contracts.get([crate::sema::constants::SchemaComponent::Field(*name)].as_slice());
+                *callable = self.specialize_module_callable(callable.clone(), &expected, requirement, &mut instances, span)?;
+            }
         }
         Ok(LoweredValue::Module(Arc::new(module)))
     }

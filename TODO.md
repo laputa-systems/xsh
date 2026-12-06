@@ -397,15 +397,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-272 · P3 · A generalized module export fails `require` against a concrete callable contract
-
-- **Area:** Checker, modules, callables
-- **Where:** `.require` contract checking for exports with inferred type parameters; found while testing `fix/lane55-module-values`
-- **Problem:** `export pure wrap(f) { f }` required through a contract that gives `wrap` a concrete callable signature fails at run time with "generic callable has no checked invocation instance". Reported 2026-12-05 by the lane author on the campaign base and on the branch; not yet reduced to a committed test.
-- **Recommendation:** Reduce to a native test. Decide whether a contract may instantiate a generalized export (then `.require` must record the instance it checked) or whether the checker should reject the contract with a diagnostic that names the generalized parameter.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-276 · P3 · A stream producer cannot delegate to a stream export of a module held in a top-level `let`
 
 - **Area:** Runtime, modules, IR verification
