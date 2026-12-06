@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 283
+Next: 296
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -217,6 +217,60 @@ match total() {
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
+### XSH-283 · P2 · Union members lose their schema requirement in module contracts
+
+- **Area:** Modules, sema
+- **Where:** `RecordConstructors::expectation_annotation` (the `ArenaTypeExprTag::Union` arm is empty); `SchemaComponent` has no union member
+- **Problem:** With `export pure same(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str]`, the contract `same(r: Union[rows.Row[Int], Str]) -> Union[other.Row[Str], Str]` is accepted at `require`. Reproduced on the lane 68 branch; the failing test was removed because the fix needs a new schema component.
+- **Recommendation:** Add a union-member schema component, record an expectation for each member, and match members in the requirement and invocation checks. Add the test to `tests/xsh/module-generalized-exports.xsh`.
+- **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** M
+
+### XSH-285 · P2 · Module types compare callable parameters in one direction only
+
+- **Area:** Sema, modules
+- **Where:** `callable_matches_expected` and `module_export_matches_expected` in `src/sema/types.rs`; `signature_mismatch` in `src/runtime/eval/module_contract.rs` delegates `Type::Module` parameters and returns to them
+- **Problem:** A module whose export takes a wider parameter fits a module type whose entry takes a narrower one, and parameter names and defaults are not compared. Shown on the lane 68 binary for a static import: `use plugin; let m: Forged = plugin; m.keep({id: 42})` yields a forged `tokens.Token`. A review (not reproduced) reports the same through a module-typed parameter or return of a loaded export (`forge(k: Narrow)` required where the export takes `k: Wide`), which also lets a `pure(x: Str) -> Str` run where `pure(x: Int) -> Int` was promised. Programs are in `.work/evidence/review-lane68c-gemini.md`, finding 2.
+- **Recommendation:** Give `callable_matches_expected` the parameter rule the runtime `signature_mismatch` applies, so static and loaded modules agree (see `test_static_and_loaded_modules_reject_the_same_contract_mismatches`). Prove each program with a failing test first, then check Laputa still type-checks. A stricter static rule is a contract change.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-288 · P2 · The IR verifier does not protect driver-step local slots from a later declaration
+
+- **Area:** Runtime, IR verifier
+- **Where:** `negative_preflight` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` (the active-slot overwrite checks run only when `driver_owner_index(decoder.owner).is_none()`; the driver rule covers root binding slots only); `checked_type_contains_typed_callable` in `full.rs` looks only at a top-level `Type::Module`
+- **Problem:** From review, not reproduced; forged IR only. In a top-level `if` body, `let box = {m: a}; for local in [{m: xm}] {}; relay(box.m.fail)`: patching `StmtFor.slot` from `local` to `box`'s slot is reported to verify, after which `box.m.fail` runs module `X`'s `fail` under module `A`'s signature. The same is reported for `StmtMatch` binds and empty pipeline stages. Lane 68 closed the root-binding-slot and function variants. The program is in `.work/evidence/review-lane68c-gemini.md`, finding 3.
+- **Recommendation:** Write the forged-store test first. If it verifies, run the active-slot overwrite check for driver-step locals as well, and make the typed-callable containment test look through records and optionals.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-289 · P2 · A `Stream[T]` value export is not checked against its contract
+
+- **Area:** Modules
+- **Where:** `module_value_matches_with_contracts` in `src/runtime/eval/lowered_run/module_utils.rs` (`RetainedValueContract::Stream(_) => Ok(value.stream().is_some())`); `module_requirement_contracts` in `src/sema/check/callable_contract.rs` and `specialize_module_value` have no `Type::Stream` arm
+- **Problem:** From review, not reproduced. `export let s = raw_ids()` (a `Stream[{id: Int}]`) is reported to satisfy `module { export let s: Stream[tokens.Token] }`, forging the nominal type on `collect`, and a stream of callables is accepted at any item signature. Older than lane 68. Programs are in `.work/evidence/review-lane68c-gemini.md`, finding 4.
+- **Recommendation:** Failing test first. Then either compare the stream's own item contract with the required item type and schema requirement at `require`, or refuse `Stream` value entries in module contracts as `export stream` already is.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-290 · P2 · A same-program scalar call may skip the parameter checks a widened contract relies on
+
+- **Area:** Runtime, scalar routes
+- **Where:** `try_eval_callable_scalar_direct` in `explicit_run.rs`; `ScalarBodyPlan::header_eligible` and `load_value_args` in `scalar_calls.rs`
+- **Problem:** From review, not reproduced. With `use plugin; let m = plugin.require(Narrow)?` where `Narrow` widens `pick_a(r: Pair)` to `r: {a: Int}` and `ignore_pair(r: Pair)` to `r: Any`, `m.pick_a({a: 1})` is reported to return 1 and `m.ignore_pair("not a record")` 7, because the scalar plan checks only the fields the body reads. SPEC 4.9 lets `require` accept a wider parameter only because the call checks the argument. Program in `.work/evidence/review-lane68c-gemini.md`, finding 5.
+- **Recommendation:** Reproduce on both routes; the frame route is the oracle. If the scalar route differs, make plan eligibility refuse a callable whose header carries parameter checks the plan does not run.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-291 · P2 · `require` accepts an `Int` return where the contract returns `UInt`
+
+- **Area:** Modules
+- **Where:** `signature_mismatch` in `src/runtime/eval/module_contract.rs` (`found.return_ty.matches_expected(&expected.return_ty)`); `Type::matches_expected` treats `(Int, UInt)` as a fit
+- **Problem:** Reproduced on the lane 68 branch and older than it: `export pure neg() -> Int { -1 }` satisfies `module { export pure neg() -> UInt }`, and `print m.neg()` prints `-1`. The same holds inside `Result`, records and unions. Switching the return check to `callable_return_fits` fixed it but broke `tests/xsh/system-report.xsh` (`parse_proc_stat` returns a `Result[Record, Error]` with a narrower record), so that fix was reverted.
+- **Recommendation:** Refuse `Int` where a contract returns `UInt`, at any depth, with a dedicated check that keeps record width subtyping, rather than reusing `matches_stored`.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -424,6 +478,42 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
+### XSH-284 · P3 · `guard let m = raw.require(A)` on an `Any` source fails to build
+
+- **Area:** Runtime, IR verifier
+- **Where:** `binding_producer` adds `ResultPayload(true)`; the `ExprView::Require` arm in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` matches only `[Field(_)]`
+- **Problem:** `let raw: Any = 0; guard let m = raw.require(A) else { exit 9 }; print f"{relay(m.fail)?}"`, and the same inside `proc go(raw: Any)`, fails with `compact.indexed-build ... ground callable has no resolved lexical function identity for ExprInt`. The existing test passes only because its source is a `ModuleCall`.
+- **Recommendation:** Make the `Require` arm accept the result-payload projection, then add both programs to `tests/xsh/module-returned-callables.xsh`.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-286 · P3 · An optional contract entry counts as fitting a required one
+
+- **Area:** Sema, modules
+- **Where:** `module_export_matches_expected` in `src/sema/types.rs`
+- **Problem:** `module { export optional pure inc(x: Int) -> Int }` matches `module { export pure inc(x: Int) -> Int }`, so a value that may lack `inc` fits a type that needs it.
+- **Recommendation:** Refuse an optional actual entry where the expected entry is required. Failing test first.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-287 · P3 · Nested module values break `require`: forwarded static namespaces and generalized exports
+
+- **Area:** Modules
+- **Where:** `specialize_module_value` in `src/runtime/eval/lowered_run/module_utils.rs` (no `Type::Module` arm); `has_module_collection_callables` and `bind_module_collection_callables` in `src/runtime/eval/lowered_run.rs`
+- **Problem:** Two valid programs are refused. (1) Older than lane 68, confirmed on master: `use inner; export let sub = inner` required as `module { export let sub: Inner }` fails with `callable signature target is absent`; the `module.load` form works. (2) From review, not reproduced: a generalized export inside a nested module (`inner.xsh`: `export pure wrap(x) { x }`, `outer.xsh`: `export let sub = module.load(...)`) required as `sub: module { export pure wrap(x: Int) -> Int }` fails with `MismatchedExport`, because the check descends into the nested module and specialization does not.
+- **Recommendation:** Resolve the callable target of a forwarded static namespace the way `module.load` values are resolved, and make `specialize_module_value` descend into `Type::Module` wherever the check does.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-292 · P3 · A generalized export is refused when the contract names a retained schema it does not name
+
+- **Area:** Modules
+- **Where:** `module_export_schema_requirement` and `specialization_retains_schema` in `src/runtime/eval/lowered_run/module_utils.rs`; `external_schema_invocation`
+- **Problem:** `export pure wrap(x) { x }` required as `wrap(x: Count) -> Count` with `type Count = {n: UInt}` is refused with `MismatchedExport`; so are `{port: Int = 80}`, `{xs: NonEmpty[Int]}` and `tokens.Token`. `{n: Int}` is accepted. Not a regression: master fails all five with `generic callable has no checked invocation instance`.
+- **Recommendation:** Make `external_schema_invocation` instantiate retained schemas from the requirement alone when the export's own scheme names none.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
 
 - **Area:** Tests, process
@@ -449,5 +539,32 @@ match total() {
 - **Problem:** SPEC 12.2 says a hook sees top-level values captured when it is armed. It does not say what happens to a top-level binding the hook assigns. The implementation runs the hook against its captured copy, so the write is visible to the rest of the hook and its helper calls and never reaches the script's own bindings or its `defer` actions. That behaviour is pinned by a test since `9dc9d3456` but is not a stated contract.
 - **Recommendation:** State the rule in SPEC 12.2 (edit the template, then `make docs`), or decide that such an assignment should be a check error and say that instead.
 - **Fix with:** technical-writing
+- **Effort:** S
+
+### XSH-293 · P4 · Value callables and mixed generic exports take different contract paths from callable exports
+
+- **Area:** Modules
+- **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
+- **Problem:** From review, not reproduced; three completeness gaps. (1) `export let f = pick` is accepted at `pure(r: Any) -> Int` but refused at `pure(r: One) -> Int` for a named narrower record, where `export pure pick` accepts both. (2) An export mixing a generic schema parameter with a plain record parameter loses SPEC 4.9 parameter widening on the plain one. (3) An unannotated alias `export let f = same` records no checked contract, so even its exact signature is refused.
+- **Recommendation:** Route value callables through `module_export_schema_requirement` like callable exports, and record the checked contract for aliases. Failing test per case first.
+- **Fix with:** single-source-of-truth
+- **Effort:** M
+
+### XSH-294 · P4 · The IR verifier refuses two valid programs with empty bodies
+
+- **Area:** Runtime, IR verifier
+- **Where:** `StmtMatch` and `ExprPipeline` arms in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `pure f(x: Int) -> Int { x }; let ys = [f] |> tee { |x| }` fails with `pipeline callback has no lexical region` on master and on lane 68, on both routes; the function form `proc go(g) { [g] |> each { |x| } }` passes. A review also reports `match m.f { g if g(1) > 0 => {} }` failing with `ground producer use has no visible lexical declaration`; the probe written for it did not type-check, so that half is unproven.
+- **Recommendation:** Make the producer proof accept an empty-body stage in an untyped top-level pipeline over callables, and record a guard's binding when the arm body is empty.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-295 · P4 · `lint.prefer-implicit-message` on one corpus file disappeared under the layout perturbation
+
+- **Area:** Tooling, lint
+- **Where:** `crates/xsht/tests/lint_format_invariance.rs::layout_perturbation_preserves_lints_on_the_repository_corpus`; the `lint.prefer-implicit-message` rule
+- **Problem:** CI run 47639641803 at `a7c0f6b0b` failed that test: `tests/xsh/stdlib/hash_stream.xsh:1:25` (`error Producer = Stopped(message: Str)`) was reported before the perturbation and not after it. The finding has since been fixed in the file, so the corpus no longer exercises it. A leading blank line and wrapping the declaration do not reproduce it by hand; the perturbation that hides it is unknown.
+- **Recommendation:** Run `perturb_layout` on `git show a7c0f6b0b:tests/xsh/stdlib/hash_stream.xsh`, diff the output, and reduce to the edit that hides the finding. Then make the rule independent of it and keep the reduction as a fixture.
+- **Fix with:** root-cause
 - **Effort:** S
 
