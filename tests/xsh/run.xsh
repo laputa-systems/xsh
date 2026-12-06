@@ -210,7 +210,7 @@ test test_spawn_identifies_the_target_when_its_interpreter_is_missing { |ctx|
   let target = fp"{root}/script"
   target.write(f"#!{root}/missing\n", mode: 0o755)
   if let Err(failure) = process.spawn(process.command_argv(target, [target])) {
-    assert failure is NotFound
+    assert failure is NotFound, f"spawn failed with {failure.message}"
     assert "script" in failure.message
   } else {
     test.fail("started a script with a missing interpreter")
