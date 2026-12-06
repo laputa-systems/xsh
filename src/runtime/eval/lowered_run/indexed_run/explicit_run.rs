@@ -4,7 +4,7 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
-use crate::runtime::eval::indexed::full::in_place::{ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, NO_LAZY};
+use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, OperandMode};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -97,11 +97,13 @@ fn frame_strategy_error(tag: FullTag, span: Span) -> RuntimeError {
     .with_span(span)
 }
 
-/// The next statement in a preflighted block, single statement, or empty body.
+/// The next statement in a preflighted block, single statement, or empty body,
+/// or the next row of an admitted block the driver resumes.
 pub(super) enum StatementCursor {
     Block(StatementListPosition),
     Single(Option<u32>),
     Empty,
+    Rows(u32),
 }
 
 impl StatementCursor {
@@ -138,6 +140,7 @@ impl StatementCursor {
             Self::Block(position) => position.next(execution).map_err(|error| indexed_error(error, span)),
             Self::Single(statement) => Ok(statement.take()),
             Self::Empty => Ok(None),
+            Self::Rows(_) => unreachable!("the driver resumes a block of rows"),
         }
     }
 }
@@ -2373,6 +2376,13 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     open_context_boundaries: usize,
     pipeline_frame_bound: usize,
     identities: FunctionIdentities,
+    /// While a block the driver runs hands a statement to frames: the
+    /// statement, then the row each open block resumes at, innermost first.
+    hand_off: smallvec::SmallVec<[u32; 4]>,
+    /// The statement being handed off is a `Call` row the driver already
+    /// started: it recorded the statement's coverage and found its in-place
+    /// evaluation pending, so frames continue on the frame route directly.
+    in_place_pending: bool,
 }
 
 struct ResolvedCall<'p> {
@@ -2673,10 +2683,20 @@ enum InlineOperand {
     Escaped,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SlotStore {
+    Stored,
+    Escaped,
+    Pending,
+}
+
 enum BlockRun {
     Completed,
     Continued,
     Left,
+    /// A `Frames` row stopped the run before its statement; `hand_off` holds
+    /// the statement and the rows to resume.
+    HandOff,
 }
 
 fn call_argument_at(
@@ -3287,6 +3307,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             block_flow: None,
             open_context_boundaries: 0,
             pipeline_frame_bound: 0,
+            hand_off: smallvec::SmallVec::new(),
+            in_place_pending: false,
             identities: FunctionIdentities::default(),
         }
     }
@@ -5571,6 +5593,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.cli_entry = None;
             }
         }
+        if let Some(FrameWork::Statements { cursor: StatementCursor::Rows(row), .. }) = self.calls[index].work.last() {
+            return self.step_statement_rows(index, *row);
+        }
         self.check_statement_interruptions(self.calls[index].call_span)?;
         let statement = {
             let call = &mut self.calls[index];
@@ -5580,30 +5605,36 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             cursor.next(&call.execution, call.call_span)?
         };
         let Some(statement) = statement else {
-            let Some(FrameWork::Statements {
-                complete_call,
-                scope_id,
-                ..
-            }) = self.calls[index].work.pop()
-            else {
-                unreachable!("step_statements runs a statement list");
-            };
-            return if complete_call {
-                self.complete_call(index, StmtFlow::None)
-            } else {
-                if let Some(scope_id) = scope_id {
-                    self.exit_block_scope(
-                        index,
-                        scope_id,
-                        false,
-                        true,
-                        CleanupFailureResources::Retain,
-                    )?;
-                }
-                Ok(())
-            };
+            return self.finish_block_record(index);
         };
         self.eval_statement(index, statement)
+    }
+
+    /// Takes an exhausted statement list off the work stack, closing its
+    /// scope or completing its call.
+    fn finish_block_record(&mut self, index: usize) -> Result<(), RuntimeError> {
+        let Some(FrameWork::Statements {
+            complete_call,
+            scope_id,
+            ..
+        }) = self.calls[index].work.pop()
+        else {
+            unreachable!("step_statements runs a statement list");
+        };
+        if complete_call {
+            self.complete_call(index, StmtFlow::None)
+        } else {
+            if let Some(scope_id) = scope_id {
+                self.exit_block_scope(
+                    index,
+                    scope_id,
+                    false,
+                    true,
+                    CleanupFailureResources::Retain,
+                )?;
+            }
+            Ok(())
+        }
     }
 
     fn check_statement_interruptions(&mut self, span: Span) -> Result<(), RuntimeError> {
@@ -5799,11 +5830,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// in place and free of the wrappers that would hand it to frames.
     #[inline(always)]
     fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
-        if operand.lazy != NO_LAZY {
-            return self.eval_immediate_lazy(index, operand.lazy);
-        }
         let call = &mut self.calls[index];
-        if operand.atom {
+        if operand.mode != OperandMode::InPlace {
+            if operand.mode == OperandMode::Lazy {
+                return self.eval_immediate_lazy(index, operand.instruction);
+            }
             let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
             let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
             if tag == FullTag::ExprParam {
@@ -5828,7 +5859,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let lazy = self.calls[index].execution.immediate_lazy(lazy);
         let spans = if let Some(coverage) = &self.evaluator.coverage {
             let execution = &self.calls[index].execution;
-            let spans = (execution.statement_span(lazy.left.instruction), execution.statement_span(lazy.right.instruction));
+            let spans = (execution.statement_span(lazy.sites.0), execution.statement_span(lazy.sites.1));
             for source_span in [spans.0, spans.1].into_iter().flatten() {
                 for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
                     coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
@@ -5858,7 +5889,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(Some(LoweredValue::Bool(right)))
     }
 
-    /// The frame route's in-place slot assignment; `false` hands the
+    /// The frame route's in-place slot assignment; `Pending` hands the
     /// statement to frames before anything is evaluated.
     #[inline(always)]
     fn assign_slot_in_place(
@@ -5869,7 +5900,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         op: AssignOp,
         value_raw: u32,
         value_span: Span,
-    ) -> Result<bool, RuntimeError> {
+    ) -> Result<SlotStore, RuntimeError> {
         let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
         if vtag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
@@ -5877,7 +5908,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, execution, plan)
         {
             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-            return Ok(true);
+            return Ok(SlotStore::Stored);
         }
         if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
@@ -5885,7 +5916,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, execution, site)
         {
             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-            return Ok(true);
+            return Ok(SlotStore::Stored);
         }
         if op == AssignOp::Set
             && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, execution, value_raw, slot, value_span)?
@@ -5894,9 +5925,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             match self.try_eval_fast_expr(index, right, sum_span, 6)? {
                 InlineOperand::Value(addend) => {
                     self.assign_list_sum(index, slot, left, addend, sum_span, value_span)?;
-                    return Ok(true);
+                    return Ok(SlotStore::Stored);
                 }
-                InlineOperand::Escaped => return Ok(true),
+                InlineOperand::Escaped => return Ok(SlotStore::Escaped),
                 InlineOperand::Pending => {}
             }
         }
@@ -5909,13 +5940,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
                 InlineOperand::Value(evaluated) => {
                     self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
-                    return Ok(true);
+                    return Ok(SlotStore::Stored);
                 }
-                InlineOperand::Escaped => return Ok(true),
+                InlineOperand::Escaped => return Ok(SlotStore::Escaped),
                 InlineOperand::Pending => {}
             }
         }
-        Ok(false)
+        Ok(SlotStore::Pending)
     }
 
     /// Stores `left + addend` into `slot`, which held the list `left` and was
@@ -5949,7 +5980,73 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(match run {
             BlockRun::Completed | BlockRun::Continued => true,
             BlockRun::Left => false,
+            BlockRun::HandOff => {
+                self.hand_off_statement(index, 0)?;
+                false
+            }
         })
+    }
+
+    /// Opens a block record for each block the driver left at a `Frames`
+    /// row, outermost first, each resuming at its next row, and starts the
+    /// statement on frames above them. The first `kept` blocks already have
+    /// their records. A block opens its scope here, after the rows it ran,
+    /// which bind only plain data and register no cleanup.
+    #[cold]
+    fn hand_off_statement(&mut self, index: usize, kept: usize) -> Result<(), RuntimeError> {
+        let rows = std::mem::take(&mut self.hand_off);
+        let (&statement, resume) = rows.split_first().expect("a hand-off names its statement");
+        for &row in resume.iter().rev().skip(kept) {
+            self.push_block_record(index, StatementCursor::Rows(row));
+        }
+        self.hand_off = rows;
+        self.hand_off.clear();
+        self.eval_statement(index, statement)
+    }
+
+    /// Resumes an admitted block at `row` from its record on top of the work
+    /// stack; the record comes off once the block ends.
+    fn step_statement_rows(&mut self, index: usize, row: u32) -> Result<(), RuntimeError> {
+        if !self.scalar_fast_path_ready() {
+            self.check_statement_interruptions(self.calls[index].call_span)?;
+            if self.calls[index].execution.immediate_row(row) == ImmediateRow::End {
+                return self.finish_block_record(index);
+            }
+            self.set_resume_row(index, row + 1);
+            return self.eval_statement(index, self.calls[index].execution.immediate_statement(row));
+        }
+        let run = if self.evaluator.coverage.is_some() {
+            self.run_immediate_rows::<true>(index, row)?
+        } else {
+            self.run_immediate_rows::<false>(index, row)?
+        };
+        match run {
+            BlockRun::Completed => self.finish_block_record(index),
+            BlockRun::Continued => self.continue_loop(index),
+            BlockRun::Left => Ok(()),
+            BlockRun::HandOff => {
+                let outer = *self.hand_off.last().expect("a hand-off resumes its own block");
+                self.set_resume_row(index, outer);
+                self.hand_off_statement(index, 1)
+            }
+        }
+    }
+
+    fn set_resume_row(&mut self, index: usize, row: u32) {
+        let Some(FrameWork::Statements { cursor, .. }) = self.calls[index].work.last_mut() else {
+            unreachable!("a resumed block keeps its record on top")
+        };
+        *cursor = StatementCursor::Rows(row);
+    }
+
+    /// The driver's `Frames` row: the run stops before the statement, which
+    /// the caller starts on frames once each open block has its record.
+    #[cold]
+    fn stop_at_frames_row(&mut self, index: usize, row: u32) -> BlockRun {
+        self.hand_off.clear();
+        self.hand_off.push(self.calls[index].execution.immediate_statement(row));
+        self.hand_off.push(row + 1);
+        BlockRun::HandOff
     }
 
     /// Runs a block's rows; `COVERED` emits the coverage events the frame
@@ -5960,9 +6057,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.refresh_root_slots(index)?;
             self.check_statement_interruptions(call_span)?;
             let statement = self.calls[index].execution.immediate_row(row);
+            if COVERED && matches!(statement, ImmediateRow::Frames) {
+                return Ok(self.stop_at_frames_row(index, row));
+            }
             let covered = COVERED.then(|| self.calls[index].execution.immediate_statement(row));
             row += 1;
-            if statement == ImmediateRow::End {
+            if matches!(statement, ImmediateRow::End) {
                 return Ok(BlockRun::Completed);
             }
             if let Some(instruction) = covered && let Some(span) = self.calls[index].execution.statement_span(instruction) {
@@ -6022,6 +6122,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if selected != NO_ELSE {
                         match self.run_immediate_rows::<COVERED>(index, selected)? {
                             BlockRun::Completed => {}
+                            BlockRun::HandOff => {
+                                self.hand_off.push(row);
+                                return Ok(BlockRun::HandOff);
+                            }
                             run => return Ok(run),
                         }
                     }
@@ -6040,6 +6144,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                     match self.run_immediate_rows::<COVERED>(index, selected)? {
                         BlockRun::Completed => {}
+                        BlockRun::HandOff => {
+                            self.hand_off.push(row);
+                            return Ok(BlockRun::HandOff);
+                        }
                         run => return Ok(run),
                     }
                 }
@@ -6058,13 +6166,55 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return Ok(BlockRun::Left);
                 }
                 ImmediateRow::Continue => return Ok(BlockRun::Continued),
+                ImmediateRow::Frames => return Ok(self.stop_at_frames_row(index, row - 1)),
+                ImmediateRow::Call { store, slot, op, value, span } => {
+                    let stored = self.run_call_row(index, store, slot as usize, op, value, span.unwrap_or(call_span))?;
+                    match stored {
+                        SlotStore::Stored => {}
+                        SlotStore::Escaped => return Ok(BlockRun::Left),
+                        SlotStore::Pending => {
+                            self.in_place_pending = true;
+                            return Ok(self.stop_at_frames_row(index, row - 1));
+                        }
+                    }
+                }
                 ImmediateRow::End => unreachable!("a block's end row returns above"),
             }
         }
     }
 
+    /// Runs a `Call` row with the frame route's in-place evaluation of the
+    /// same statement; `Pending` leaves the statement unstarted for frames.
+    #[inline(never)]
+    fn run_call_row(&mut self, index: usize, store: CallStore, slot: usize, op: AssignOp, value: u32, span: Span) -> Result<SlotStore, RuntimeError> {
+        Ok(match store {
+            CallStore::Assign => {
+                let execution = self.calls[index].execution.thread_local();
+                self.assign_slot_in_place(index, &execution, slot, op, value, span)?
+            }
+            CallStore::AssignInt => match self.try_eval_fast_expr(index, value, span, 6)? {
+                InlineOperand::Value(evaluated) => {
+                    self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?;
+                    SlotStore::Stored
+                }
+                InlineOperand::Escaped => SlotStore::Escaped,
+                InlineOperand::Pending => SlotStore::Pending,
+            },
+            CallStore::Let => match self.try_eval_fast_value(index, value, span)? {
+                InlineOperand::Value(evaluated) => {
+                    self.calls[index].slots[slot] = evaluated;
+                    self.declare_slot(index, slot);
+                    SlotStore::Stored
+                }
+                InlineOperand::Escaped => SlotStore::Escaped,
+                InlineOperand::Pending => SlotStore::Pending,
+            },
+        })
+    }
+
     fn eval_statement(&mut self, index: usize, instruction: u32) -> Result<(), RuntimeError> {
         if self.evaluator.coverage.is_some()
+            && !self.in_place_pending
             && let Some(span) = self.calls[index].execution.statement_span(instruction)
         {
             self.evaluator.coverage_hit(self.calls[index].execution.sources(), span, None);
@@ -6172,7 +6322,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::Let { slot, value, .. } => {
-                if self.scalar_fast_path_ready() {
+                if !std::mem::take(&mut self.in_place_pending) && self.scalar_fast_path_ready() {
                     match self.try_eval_fast_value(index, value.raw(), span)? {
                         InlineOperand::Value(evaluated) => {
                             self.calls[index].slots[slot] = evaluated;
@@ -6233,7 +6383,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
 
             StmtView::LetInt { slot, value } => {
-                if self.scalar_fast_path_ready() {
+                if !std::mem::take(&mut self.in_place_pending) && self.scalar_fast_path_ready() {
                     match self.try_eval_fast_value(index, value.raw(), span)? {
                         InlineOperand::Value(evaluated) => {
                             self.calls[index].slots[slot] = evaluated;
@@ -6269,10 +6419,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 check,
                 span: value_span,
             } => {
-                if !transfers_resource
+                if !std::mem::take(&mut self.in_place_pending)
+                    && !transfers_resource
                     && check.is_none()
                     && self.scalar_fast_path_ready()
-                    && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)?
+                    && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)? != SlotStore::Pending
                 {
                     return Ok(());
                 }
@@ -6373,7 +6524,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
-                if !transfers_resource && self.scalar_fast_path_ready() {
+                if !std::mem::take(&mut self.in_place_pending) && !transfers_resource && self.scalar_fast_path_ready() {
                     match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
                         InlineOperand::Value(evaluated) => {
                             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
@@ -14501,6 +14652,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         let cursor = StatementCursor::block(&self.calls[index].execution, body, span)?;
+        self.push_block_record(index, cursor);
+        Ok(())
+    }
+
+    /// Opens a block scope with its defer boundary and pushes the block's
+    /// statement record.
+    fn push_block_record(&mut self, index: usize, cursor: StatementCursor) {
         let scope_id = self.evaluator.enter_owned_host_scope();
         let defer_offset = self.calls[index].defers.len();
         if self.calls[index].block_scopes.capacity() == 0 {
@@ -14515,7 +14673,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             complete_call: false,
             scope_id: Some(scope_id),
         });
-        Ok(())
     }
 
     /// Closes a block scope and runs the deferred actions it registered.

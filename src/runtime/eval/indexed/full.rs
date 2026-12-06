@@ -9104,14 +9104,17 @@ impl<'a> FullDecoder<'a> {
             let looping = matches!(tag, FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile | FullTag::StmtFor
                 | FullTag::StmtForRecord | FullTag::StmtForStrLines | FullTag::StmtScanLines | FullTag::StmtScanBytes | FullTag::StmtLoop);
             if tag.kind() == schema::InstructionKind::Stmt {
-                let row = if !proof.borrow().entering_loop_body() || self.store.resource_transfers.get(index).copied().unwrap_or(true) {
+                let row = if !proof.borrow().entering_loop_body() {
                     None
+                } else if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
+                    Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new()))
                 } else {
-                    self.immediate_row(index, tag)?
+                    Some(self.immediate_row(index, tag)?.unwrap_or((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new())))
                 };
                 let range = if tag == FullTag::StmtFor { self.immediate_range(index)? } else { None };
                 let mut proof = proof.borrow_mut();
-                proof.enter(index, tag.kind(), class, row.is_some(), looping, false);
+                let immediate = row.as_ref().is_some_and(|(row, ..)| *row != in_place::ImmediateRow::Frames);
+                proof.enter(index, tag.kind(), class, immediate, looping, false);
                 if let Some((row, branches, arms)) = row {
                     proof.record_row(row, &branches, &arms);
                 }
@@ -9134,7 +9137,7 @@ impl<'a> FullDecoder<'a> {
         index: usize,
         tag: FullTag,
     ) -> Result<Option<(in_place::ImmediateRow, SmallVec<[in_place::ImmediateBranch; 2]>, SmallVec<[in_place::ImmediateArm; 4]>)>, IrVerifyError> {
-        use in_place::{ImmediateArm, ImmediateBranch, ImmediateRow};
+        use in_place::{CallStore, ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
         let mut branches = SmallVec::new();
         let mut arms = SmallVec::new();
@@ -9146,9 +9149,19 @@ impl<'a> FullDecoder<'a> {
                     if !self.slot_holds_plain_data(target)? {
                         return Ok(None);
                     }
-                    ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
+                    if self.calls_in_statement(value.raw(), true) {
+                        ImmediateRow::Call { store: CallStore::Let, slot: slot(target)?, op: AssignOp::Set, value: value.raw(), span: None }
+                    } else {
+                        ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
+                    }
+                }
+                schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw(), true) => {
+                    ImmediateRow::Call { store: CallStore::Let, slot: slot(target)?, op: AssignOp::Set, value: value.raw(), span: None }
                 }
                 schema::StmtView::LetInt { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
+                schema::StmtView::AssignInt { slot: target, op, value, span } if self.calls_in_statement(value.raw(), false) => {
+                    ImmediateRow::Call { store: CallStore::AssignInt, slot: slot(target)?, op, value: value.raw(), span: Some(span) }
+                }
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::AssignInt { slot: target, op, value, span } => ImmediateRow::Assign {
                     slot: slot(target)?, op, value: self.immediate_operand(value.raw())?, singleton: false, span: Some(span),
@@ -9157,6 +9170,9 @@ impl<'a> FullDecoder<'a> {
                     slot: slot(target)?, op: AssignOp::Set, value: self.immediate_operand(value.raw())?, singleton: false, span: None,
                 },
                 schema::StmtView::Assign { check: Some(_), .. } => return Ok(None),
+                schema::StmtView::Assign { slot: target, op, value, check: None, span } if self.calls_in_statement(value.raw(), false) => {
+                    ImmediateRow::Call { store: CallStore::Assign, slot: slot(target)?, op, value: value.raw(), span: Some(span) }
+                }
                 schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
                     let value = value.raw();
                     match (op, self.store.tags.get(value as usize).copied()) {
@@ -9225,6 +9241,16 @@ impl<'a> FullDecoder<'a> {
         Ok(Some((row, branches, arms)))
     }
 
+    /// Whether a `let` (`try_value`) or assignment stores a call, which a
+    /// `Call` row first tries in place as the frame route does.
+    fn calls_in_statement(&self, value: u32, try_value: bool) -> bool {
+        match self.store.tags.get(value as usize) {
+            Some(FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) => true,
+            Some(FullTag::ExprTry) => try_value,
+            _ => false,
+        }
+    }
+
     /// The bounds of a `for` over `range(start, end)`, which the driver may
     /// count in place once both bounds prove immediate.
     fn immediate_range(&self, index: usize) -> Result<Option<(usize, u32, in_place::ImmediateRange)>, IrVerifyError> {
@@ -9274,7 +9300,6 @@ impl<'a> FullDecoder<'a> {
     fn immediate_operand_within(&self, instruction: u32, height: u16) -> Result<in_place::ImmediateOperand, IrVerifyError> {
         let tag = *self.store.tags.get(instruction as usize)
             .ok_or_else(|| IrVerifyError::new("immediate statement operand is out of bounds"))?;
-        let mut lazy = in_place::NO_LAZY;
         if tag == FullTag::ExprBinary
             && height > 0
             && let schema::ExprView::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, span } = self.expression_view(instruction as usize)?
@@ -9284,11 +9309,14 @@ impl<'a> FullDecoder<'a> {
                 and: op == BinaryOp::And,
                 left: self.immediate_operand_within(left.raw(), height - 1)?,
                 right: self.immediate_operand_within(right.raw(), height - 1)?,
+                sites: (left.raw(), right.raw()),
                 span,
             };
-            lazy = proof.borrow_mut().record_lazy(row);
+            let lazy = proof.borrow_mut().record_lazy(row);
+            return Ok(in_place::ImmediateOperand { instruction: lazy, mode: in_place::OperandMode::Lazy });
         }
-        Ok(in_place::ImmediateOperand { instruction, atom: tag.is_eager_atom(), lazy })
+        let mode = if tag.is_eager_atom() { in_place::OperandMode::Atom } else { in_place::OperandMode::InPlace };
+        Ok(in_place::ImmediateOperand { instruction, mode })
     }
 
     /// Whether the frame route would wrap this instruction's value as a scheme
@@ -40151,9 +40179,15 @@ proc values(n: Int) -> Int {
             .collect::<Vec<_>>();
         assert_eq!(empty.len(), 1);
         assert!(marks.immediate.admits(empty[0]));
-        let mixed = statement_blocks_of(&program, function_instruction_indices(&program, "mixed", FullTag::StmtPrint)[0]);
+        let row_of = |statement: usize| {
+            let row = marks.immediate.statements.iter().position(|&site| site == statement as u32).expect("a loop body statement has a row");
+            marks.immediate.rows[row]
+        };
+        let print = function_instruction_indices(&program, "mixed", FullTag::StmtPrint)[0];
+        let mixed = statement_blocks_of(&program, print);
         assert_eq!(mixed.len(), 1);
-        assert!(!marks.immediate.admits(mixed[0]));
+        assert!(marks.immediate.admits(mixed[0]), "a loop body with a print enters the driver");
+        assert_eq!(row_of(print), in_place::ImmediateRow::Frames, "the print runs on frames");
 
         let branchy = statement_blocks_of(&program, function_instruction_indices(&program, "branchy", FullTag::StmtContinue)[0]);
         assert_eq!(branchy.len(), 1);
@@ -40170,17 +40204,22 @@ proc values(n: Int) -> Int {
             .chain(function_instruction_indices(&program, "noisy", FullTag::StmtIf)).collect::<Vec<_>>();
         assert_eq!(noisy_if.len(), 1);
         let noisy_body = statement_blocks_of(&program, noisy_if[0]);
-        assert!(!marks.immediate.admits(noisy_body[0]));
-        let noisy = statement_blocks_of(&program, function_instruction_indices(&program, "noisy", FullTag::StmtPrint)[0]);
+        assert!(marks.immediate.admits(noisy_body[0]));
+        assert!(matches!(row_of(noisy_if[0]), in_place::ImmediateRow::If { .. }), "an if over a print stays a driver row");
+        let noisy_print = function_instruction_indices(&program, "noisy", FullTag::StmtPrint)[0];
+        let noisy = statement_blocks_of(&program, noisy_print);
         assert_eq!(noisy.len(), 1);
-        assert!(!marks.immediate.admits(noisy[0]));
+        assert!(marks.immediate.admits(noisy[0]));
+        assert_eq!(row_of(noisy_print), in_place::ImmediateRow::Frames);
         let mut values = function_instruction_indices(&program, "values", FullTag::StmtAssign).into_iter()
-            .map(|site| marks.immediate.admits(statement_blocks_of(&program, site)[0])).collect::<Vec<_>>();
+            .map(|site| row_of(site) == in_place::ImmediateRow::Frames).collect::<Vec<_>>();
         values.sort();
-        assert_eq!(values, [false, true], "a value assignment is admitted and a method that may consume its target is not");
-        program.store.in_place.get_mut().unwrap().immediate.blocks[mixed[0]] = 0;
-        assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
+        assert_eq!(values, [false, true], "a value assignment runs on the driver and a method that may consume its target runs on frames");
+        let admitted = program.store.in_place.get().unwrap().immediate.blocks[mixed[0]];
+        assert_ne!(admitted, IR_NONE);
         program.store.in_place.get_mut().unwrap().immediate.blocks[mixed[0]] = IR_NONE;
+        assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
+        program.store.in_place.get_mut().unwrap().immediate.blocks[mixed[0]] = admitted;
         FullVerifier::verify(&program).unwrap();
     }
 
@@ -40488,8 +40527,8 @@ proc counted(n: Int, xs: List[Int]) [io] -> Int {\n  var x = 0\n  for i in range
                 (body.block_identity().index() as u32, decoder.expression_view(iter.raw() as usize).unwrap())
             }).collect::<Vec<_>>();
             let counted = table.ranges.iter().map(|&(body, _)| body).collect::<Vec<_>>();
-            assert_eq!(counted, [views[0].0, views[1].0], "only the range loops with in-place bounds and an admitted body are counted");
-            for (&(_, range), (_, view)) in table.ranges.iter().zip(&views) {
+            assert_eq!(counted, [views[0].0, views[1].0, views[3].0], "only the range loops with in-place bounds are counted");
+            for (&(_, range), (_, view)) in table.ranges.iter().zip([&views[0], &views[1], &views[3]]) {
                 let schema::ExprView::Range { start, end, span } = view else { panic!("a counted loop iterates a range") };
                 assert_eq!((range.start.instruction, range.end.instruction, range.span), (start.raw(), end.raw(), *span), "a counted range carries its verified bounds");
             }
@@ -40497,7 +40536,7 @@ proc counted(n: Int, xs: List[Int]) [io] -> Int {\n  var x = 0\n  for i in range
     }
 
     #[test]
-    fn plain_data_lets_are_admitted_and_stream_lets_are_not() {
+    fn plain_data_lets_are_admitted_and_stream_lets_go_to_frames() {
         run_with_large_stack(|| {
             let program = fixture("immediate-lets.xsh", "\
 type Pair = {left: Int, right: Int}\n\
@@ -40512,7 +40551,8 @@ proc streams(n: Int) -> Int {\n  var total = 0\n  for i in range(n) {\n    let s
                 assert!(blocks.iter().any(|&block| table.admits(block)), "a plain data let is admitted");
             }
             for site in lets("streams") {
-                assert!(statement_blocks_of(&program, site).iter().all(|&block| !table.admits(block)), "a stream let keeps its body on frames");
+                let row = table.statements.iter().position(|&statement| statement == site as u32).expect("a loop body statement has a row");
+                assert_eq!(table.rows[row], in_place::ImmediateRow::Frames, "a stream let runs on frames");
             }
         });
     }
@@ -40534,7 +40574,9 @@ proc streams(n: Int) -> Int {\n  var total = 0\n  for i in range(n) {\n    let s
             let mut rows = Vec::new();
             assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), &mut Vec::new()));
             assert_eq!(in_place, [false, true, true], "a wrapper keeps the operand in place for frames");
-            assert_eq!(immediate[0] != IR_NONE, !wrapped, "an operand that may carry a scheme-callable wrapper keeps its statement on frames");
+            assert_eq!(immediate[0], 0, "a loop body statement has a row");
+            let expected = if wrapped { in_place::ImmediateRow::Frames } else { in_place::ImmediateRow::Break };
+            assert_eq!(rows[0], expected, "an operand that may carry a scheme-callable wrapper keeps its statement on frames");
         }
     }
 
@@ -40661,7 +40703,8 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             FullVerifier::verify(&program).unwrap();
             let marks = program.store.in_place.get().unwrap();
             assert!(marks.immediate.admits(inner_body));
-            assert!(!marks.immediate.admits(loop_body), "immediate nesting is bounded like expression height");
+            assert!(marks.immediate.admits(loop_body), "the loop body enters the driver");
+            assert!(marks.immediate.rows.contains(&in_place::ImmediateRow::Frames), "immediate nesting is bounded like expression height");
             let program = Arc::new(program);
             for (flag, expected) in [(true, 3), (false, 0)] {
                 let outcomes = run_both_routes(&program, "deep", CallableKind::Proc, &[Value::Int(3), Value::Bool(flag)]);

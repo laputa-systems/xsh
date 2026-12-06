@@ -15,34 +15,43 @@ pub(super) fn instruction_from_offset(start: usize, offset: u32) -> Option<usize
 /// The `else_body` of an `if` row without an else arm.
 pub(in crate::runtime::eval) const NO_ELSE: u32 = IR_NONE;
 
-/// `lazy` of an operand that is not a lazy `and` or `or`.
-pub(in crate::runtime::eval) const NO_LAZY: u32 = IR_NONE;
+/// How the driver evaluates an immediate operand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) enum OperandMode {
+    /// The in-place evaluation of the instruction.
+    InPlace,
+    /// The eager-atom evaluation the frame route gives the instruction.
+    Atom,
+    /// A lazy `and` or `or`, whose lazy row the operand's `instruction`
+    /// field indexes.
+    Lazy,
+}
 
 /// An operand of an immediate statement: an in-place expression with no
 /// stream-factory or scheme-callable wrapper, or a lazy `and` or `or` of such
-/// operands. `atom` selects the eager-atom evaluation the frame route gives
-/// the same instruction; `lazy` is `NO_LAZY` or the operand's lazy row.
+/// operands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct ImmediateOperand {
     pub(in crate::runtime::eval) instruction: u32,
-    pub(in crate::runtime::eval) atom: bool,
-    pub(in crate::runtime::eval) lazy: u32,
+    pub(in crate::runtime::eval) mode: OperandMode,
 }
 
 /// A lazy `and` (`and == true`) or `or` whose right operand runs only when
 /// the left one does not decide it. `span` is the operator's, where the frame
-/// route evaluates both operands and converts them to `Bool`.
+/// route evaluates both operands and converts them to `Bool`; `sites` are the
+/// operands' instructions, whose spans coverage reports.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct ImmediateLazy {
     pub(in crate::runtime::eval) and: bool,
     pub(in crate::runtime::eval) left: ImmediateOperand,
     pub(in crate::runtime::eval) right: ImmediateOperand,
+    pub(in crate::runtime::eval) sites: (u32, u32),
     pub(in crate::runtime::eval) span: Span,
 }
 
 impl ImmediateOperand {
     fn rebased(self, base: u32) -> Self {
-        if self.lazy == NO_LAZY { self } else { Self { lazy: base + self.lazy, ..self } }
+        if self.mode == OperandMode::Lazy { Self { instruction: base + self.instruction, ..self } } else { self }
     }
 }
 
@@ -73,6 +82,15 @@ pub(in crate::runtime::eval) struct ImmediateRange {
     pub(in crate::runtime::eval) span: Span,
 }
 
+/// How a `Call` row stores the value of its operand, as the frame route's
+/// statement of the same kind does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) enum CallStore {
+    Let,
+    Assign,
+    AssignInt,
+}
+
 /// A statement of an admitted block, derived by the verifier so the driver
 /// executes it without reopening its instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +112,15 @@ pub(in crate::runtime::eval) enum ImmediateRow {
     Return { value: ImmediateOperand },
     Break,
     Continue,
+    /// A statement the driver hands to the frame route, with the rest of its
+    /// block, which the driver resumes at the next row once the statement
+    /// completes.
+    Frames,
+    /// A `let` or assignment of a call: the driver tries the frame route's
+    /// in-place evaluation of the statement and hands it to frames like a
+    /// `Frames` row when that evaluation is pending. `span` is absent for a
+    /// `let`, which evaluates at the call.
+    Call { store: CallStore, slot: u32, op: AssignOp, value: u32, span: Option<Span> },
 }
 
 pub(super) struct InstructionProof {
@@ -158,9 +185,9 @@ impl InstructionProof {
         self.open.last().is_some_and(|parent| parent.looped)
     }
 
-    /// Records the row of the statement just entered as an immediate
-    /// candidate. It is installed only if its block is admitted once the whole
-    /// program verifies.
+    /// Records the row of the statement just entered, a loop body statement.
+    /// It becomes a `Frames` row unless the statement proves immediate, and is
+    /// installed with its block once the whole program verifies.
     pub(super) fn record_row(&mut self, row: ImmediateRow, branches: &[ImmediateBranch], arms: &[ImmediateArm]) {
         let row = match row {
             ImmediateRow::If { else_body, .. } => {
@@ -217,7 +244,7 @@ impl InstructionProof {
         };
         if [rows.len() + self.rows.len(), branches.len() + self.branches.len(), arms.len() + self.arms.len(), lazies.len() + self.lazies.len()]
             .into_iter()
-            .any(|len| u32::try_from(len).is_err() || len == NO_LAZY as usize)
+            .any(|len| u32::try_from(len).is_err())
         {
             return false;
         }
@@ -245,7 +272,7 @@ impl InstructionProof {
                 ImmediateRow::Select { tag, value: value.rebased(lazy_base), arms: arm_base + arms, count, fallback, span }
             }
             ImmediateRow::Return { value } => ImmediateRow::Return { value: value.rebased(lazy_base) },
-            row @ (ImmediateRow::End | ImmediateRow::Break | ImmediateRow::Continue) => row,
+            row @ (ImmediateRow::End | ImmediateRow::Break | ImmediateRow::Continue | ImmediateRow::Frames | ImmediateRow::Call { .. }) => row,
         }));
         true
     }
@@ -280,13 +307,20 @@ impl InstructionProof {
         debug_assert_eq!(finished.local as usize, local, "generated verification is properly nested");
         let height = finished.height;
         self.marks[local] = (1..=HEIGHT_LIMIT).contains(&height);
-        let (immediate, depth) = if finished.statement || finished.lazy {
+        let (mut immediate, mut depth) = if finished.statement || finished.lazy {
             (finished.immediate && finished.depth <= HEIGHT_LIMIT, finished.depth)
         } else {
             (self.marks[local] && finished.immediate, height)
         };
-        if immediate && let Some(statement) = self.row_statements.get_mut(finished.row as usize) {
+        if let Some(statement) = self.row_statements.get_mut(finished.row as usize) {
             *statement = finished.local;
+            if !immediate && !matches!(self.rows[finished.row as usize], ImmediateRow::Call { .. }) {
+                self.rows[finished.row as usize] = ImmediateRow::Frames;
+            }
+            if matches!(self.rows[finished.row as usize], ImmediateRow::Frames | ImmediateRow::Call { .. }) {
+                depth = 1;
+            }
+            immediate = true;
         }
         if finished.range && let Some((_, body, range)) = self.expected_range.take() && finished.immediate {
             self.ranges.push((body, range));

@@ -972,3 +972,198 @@ print ${work(["1", "7", "3"])?}
 print ${work(["1", "x"]) is Err(_)}
 """, status: 0, stdout: "111\ntrue\n")
 }
+
+test test_calls_hand_their_statements_to_frames_and_resume_the_driver { |ctx|
+  compare_routes(ctx, r"""pure double(v: Int) -> Int { v * 2 }
+proc noisy(v: Int) [io] -> Int {
+  print "noisy" $v
+  v + 1
+}
+proc work(xs: List[Int]) [io] {
+  var total = 0
+  var seen: Set[Int] = set.empty()
+  let bump: pure(v: Int) -> Int = double
+  for x in xs {
+    let a = x + 1
+    let d = double(a)
+    total += d
+    let n = noisy(x)
+    seen = seen.add(n % 3)
+    total = total + bump(n)
+    if d > 4 { total += noisy(d) }
+    print "row" $x $total
+  }
+  print $total ${seen.len()}
+}
+work([1, 2, 3])
+var top = 0
+for i in range(3) {
+  top += double(i)
+  top = top + noisy(i)
+}
+print $top
+""", status: 0, stdout: "noisy 1\nrow 1 8\nnoisy 2\nnoisy 6\nrow 2 27\nnoisy 3\nnoisy 8\nrow 3 52\n52 3\nnoisy 0\nnoisy 1\nnoisy 2\n12\n")
+}
+
+test test_escapes_from_handed_off_calls_run_cleanup_across_routes { |ctx|
+  compare_routes(ctx, r"""error StepError = Failed(message: Str)
+proc check(v: Int) [error] -> Result[Int, StepError] {
+  if v == 3 { return Err(StepError.Failed(message: "three")) }
+  Ok(v)
+}
+proc work(xs: List[Int]) [io, error] -> Result[Int, StepError] {
+  defer { print "cleanup" }
+  errdefer { print "failed" }
+  var total = 0
+  for x in xs {
+    total += 1
+    let v = check(x)?
+    total += v
+    print "after" $x
+  }
+  Ok(total)
+}
+print ${work([1, 2])?}
+match work([1, 3, 4]) {
+  Ok(v) => print $v
+  Err(failure) => print "failed" $failure.message
+}
+""", status: 0, stdout: "after 1\nafter 2\ncleanup\n5\nafter 1\nfailed\ncleanup\nfailed three\n")
+}
+
+test test_control_flow_after_handed_off_calls_agrees_across_routes { |ctx|
+  compare_routes(ctx, r"""pure inc(v: Int) -> Int { v + 1 }
+proc work(xs: List[Int]) [io] -> Int {
+  var total = 0
+  for x in xs {
+    let y = inc(x)
+    if y == 3 { continue }
+    if y == 6 { break }
+    total += y
+    if y > 100 { return y }
+    let z = inc(y)
+    if z == 5 { return total * 100 }
+    total += z
+  }
+  total
+}
+print ${work([1, 2, 5, 9])} ${work([0, 1, 2, 3])} ${work([150])}
+var acc = 0
+while acc < 20 {
+  acc = inc(acc)
+  if acc % 5 == 0 { acc = inc(acc) }
+}
+print $acc
+""", status: 0, stdout: "5 1200 151\n21\n")
+}
+
+test test_handed_off_defers_run_at_the_end_of_each_iteration { |ctx|
+  compare_routes(ctx, r"""proc noisy(v: Int) [io] -> Int {
+  print "noisy" $v
+  v
+}
+proc work(xs: List[Int]) [io] {
+  for x in xs {
+    let a = x * 2
+    defer { print "defer" $x $a }
+    let b = noisy(a)
+    print "body" $b
+  }
+  print "done"
+}
+work([1, 2])
+""", status: 0, stdout: "noisy 2\nbody 2\ndefer 1 2\nnoisy 4\nbody 4\ndefer 2 4\ndone\n")
+}
+
+test test_failure_in_a_handed_off_call_keeps_its_traceback { |ctx|
+  compare_routes(ctx, r"""proc inner(v: Int) -> Int {
+  let parts = [1, 2, 3]
+  parts[v]
+}
+proc work(xs: List[Int]) [io] -> Int {
+  var total = 0
+  for x in xs {
+    total += 1
+    total += inner(x)
+  }
+  total
+}
+print ${work([0, 1, 5])}
+""", status: 3, stdout: "", stderr: ["index-out-of-range", ":3:3-3:11"])
+}
+
+test test_yields_after_calls_resume_the_producer_body { |ctx|
+  compare_routes(ctx, r"""pure square(v: Int) -> Int { v * v }
+stream squares(limit: Int) -> Stream[Int] {
+  for i in range(limit) {
+    let s = square(i)
+    if s % 2 == 0 { yield s }
+    let t = square(s)
+    yield t
+  }
+}
+var total = 0
+for v in squares(5) {
+  total += v
+  total = total + square(v) % 7
+}
+print $total
+""", status: 0, stdout: "389\n")
+}
+
+test test_handed_off_iterations_stop_at_a_signal { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure step(v: Int) -> Int { v % 3 }
+proc work() [io] {
+  var x = 0
+  for i in range(4000000000) {
+    x += step(i)
+    let t = i % 5
+    x += t
+  }
+  print $x
+}
+run sh -c r"(sleep 0.1; kill -TERM $PPID) >/dev/null 2>&1 &"
+work()
+""",
+    status: 3,
+  )?
+  assert output.stdout == "", output.stdout
+}
+
+test test_call_rows_store_escape_and_fail_like_frames { |ctx|
+  compare_routes(ctx, r"""pure divide(v: Int) -> Int { 10 / (3 - v) }
+error HalfError = Odd(value: Int)
+pure half(v: Int) -> Result[Int, HalfError] {
+  if v % 2 == 0 { return Ok(v / 2) }
+  Err(HalfError.Odd(value: v))
+}
+proc halves(xs: List[Int]) [io, error] -> Result[Int, HalfError] {
+  defer { print "halves done" }
+  var total = 0
+  for x in xs {
+    let h = half(x)?
+    total += h
+    total = total + divide(x % 3)
+  }
+  Ok(total)
+}
+print ${halves([2, 4, 8])?}
+print ${halves([2, 3]) is Err(_)}
+var x = 0
+for i in range(5) { x = divide(i) }
+print $x
+""", status: 3, stdout: "halves done\n32\nhalves done\ntrue\n", stderr: ["division-by-zero", ":1:30-1:42"])
+  compare_routes(ctx, r"""pure divide(v: Int) -> Int { 10 / (3 - v) }
+proc work(n: Int) -> Int {
+  var x = 0
+  for i in range(n) {
+    x += 1
+    x = divide(i)
+  }
+  x
+}
+print ${work(5)}
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":1:30-1:42"])
+}
