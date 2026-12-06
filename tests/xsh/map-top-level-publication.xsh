@@ -262,7 +262,7 @@ print f"{seen.len()} {count()} {before.len()} {"only-before" in seen} {"w25" in 
 
 proc measure_growth(ctx: TestContext, name: Str, source: Str) [fs, process, error] {
   let root = test.temp_dir(ctx, name: name)?
-  var allocated: List[Int] = []
+  var allocated = []
   for size in [1000, 4000] {
     let script = fp"{root}/loop.xsh"
     script.write(source.replace("SIZE", with: f"{size}"))

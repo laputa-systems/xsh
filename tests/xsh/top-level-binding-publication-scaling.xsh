@@ -168,7 +168,7 @@ proc invoke(f: Proc, size: Int) -> Int { return f.call(size)?.require(Int)? + of
 ## Return the leased callback.
 export pure factory() -> Proc { return invoke }
 """)
-  var costs: List[Int] = []
+  var costs = []
   for size in [1000, 4000] {
     let script = fp"{root}/loop.xsh"
     script.write(r"""type Plugin = module { export pure factory() -> Proc }
@@ -195,7 +195,7 @@ print $count
 
 proc check_publication_growth(ctx: TestContext, source: Str) [fs, process, error] {
   let root = test.temp_dir(ctx, name: "publication-growth")?
-  var allocated: List[Int] = []
+  var allocated = []
   for size in [1000, 4000] {
     let script = fp"{root}/loop.xsh"
     script.write(source.replace("SIZE", with: f"{size}"))
@@ -319,7 +319,7 @@ for head in heads { assert head == b"0123456789abcdef" }
 }
 
 test test_published_byte_split_pieces_copy_linearly { |ctx|
-  var costs: List[Int] = []
+  var costs = []
   for size in [16384, 65536] {
     let dir = test.temp_dir(ctx, name: f"split-{size}")?
     let script = fp"{dir}/pieces.xsh"

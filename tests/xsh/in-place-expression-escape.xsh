@@ -11,7 +11,7 @@ test test_completed_escape_leaves_the_context_once { |ctx|
 }
 let _ = trigger([])?
 """
-  var failures: List[Str] = []
+  var failures = []
   for body in [
     "let x = xs.get(0)? + 1; x",
     "let x: Int = xs.get(0)? + 1; x",

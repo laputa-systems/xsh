@@ -105,7 +105,7 @@ pure fixture(body: Str) -> Str {
 
 test test_hooked_signal_at_each_pipeline_poll_ends_the_run_once { |ctx|
   let usr1 = 128 + process.signal("USR1")?.number
-  var failures: List[Str] = []
+  var failures = []
   for pipeline in PIPELINES {
     for at in ["0", "1", "499", "999"] {
       let output = test.run_script(ctx, fixture(pipeline.body), args: [at])?

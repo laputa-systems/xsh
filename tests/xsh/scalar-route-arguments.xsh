@@ -71,8 +71,8 @@ test generated_scalar_argument_grid { |ctx|
             "forward" => 3
             else => 0
           }
-          var params: List[Str] = []
-          var args_text: List[Str] = []
+          var params = []
+          var args_text = []
           for i in range(count) {
             let ty = if mixed { kinds[(kind + i + count * 4 - used) % 4] } else { kinds[kind] }
             params += [f"p{i}: {ty}"]

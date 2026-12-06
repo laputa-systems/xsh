@@ -55,7 +55,7 @@ test test_bytes_split_matches_text_split_and_keeps_every_byte {
   assert b"a\0b\0".split(b"\0") == [b"a", b"b", b""]
   assert b"\xc3\xa9\xc3".split(b"\xc3") == [b"", b"\xa9", b""]
   assert b"x,y,z"[2..].split(b",") == [b"y", b"z"]
-  let rows: List[Bytes] = b"k\tv\n".split(b"\t")
+  let rows = b"k\tv\n".split(b"\t")
   assert rows.len() == 2
 }
 
