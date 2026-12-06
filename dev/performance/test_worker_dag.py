@@ -149,6 +149,40 @@ class CacheEvidenceTest(unittest.TestCase):
             cache_evidence('empty', {}, {**primed, '.x.1.2.tmp': (1, 4, 4)}, {})
 
 
+    @staticmethod
+    def receipt(policy='directory', lookup='hit', store='none'):
+        return {'receipt': 'xsh-prepared-cache', 'version': 1, 'pid': 1, 'policy': policy,
+                'entry': {'lookup': lookup, 'store': store}, 'modules': {}}
+
+    def test_receipts_join_the_directory_evidence(self):
+        primed = dict([self.driver, self.worker])
+        hits = [self.receipt()] * 3
+        evidence = cache_evidence('primed', primed, dict(primed), {}, hits, 3)
+        self.assertEqual(evidence['runtime_receipt'], {'processes': 3, 'entries': {'hit/none': 3}})
+        self.assertEqual(evidence['evidence'], 'directory and runtime receipts')
+        stores = [self.receipt(lookup='miss', store='stored')] * 2 + [self.receipt()]
+        self.assertEqual(cache_evidence('empty', {}, primed, {}, stores, 3)['runtime_receipt']['entries'],
+                         {'hit/none': 1, 'miss/stored': 2})
+        off = cache_evidence('off', {}, {}, {}, [self.receipt('off', 'disabled')] * 2, 2)
+        self.assertEqual(off['runtime_receipt']['entries'], {'disabled/none': 2})
+        self.assertIn('directory only', cache_evidence('off', {}, {}, {})['evidence'])
+
+    def test_rejects_receipts_that_contradict_the_label(self):
+        primed = dict([self.driver, self.worker])
+        with self.assertRaisesRegex(ValueError, 'contradict the primed cache'):
+            cache_evidence('primed', primed, dict(primed), {}, [self.receipt(lookup='miss', store='stored')], 1)
+        with self.assertRaisesRegex(ValueError, 'contradict the empty cache'):
+            cache_evidence('empty', {}, primed, {}, [self.receipt()], 1)
+        with self.assertRaisesRegex(ValueError, 'policy directory under the off cache'):
+            cache_evidence('off', {}, {}, {}, [self.receipt(lookup='disabled')], 1)
+        with self.assertRaisesRegex(ValueError, 'reports rejected'):
+            cache_evidence('empty', {}, primed, {}, [self.receipt(lookup='rejected', store='stored')], 1)
+        with self.assertRaisesRegex(ValueError, 'store_failed'):
+            cache_evidence('empty', {}, primed, {}, [self.receipt(lookup='miss', store='store_failed')], 1)
+        with self.assertRaisesRegex(ValueError, '2 runtime receipts for 3'):
+            cache_evidence('primed', primed, dict(primed), {}, [self.receipt()] * 2, 3)
+
+
 class LaunchTest(unittest.TestCase):
     def test_publishes_counts_completed_renames_per_image(self):
         with tempfile.TemporaryDirectory() as directory:

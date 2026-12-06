@@ -159,6 +159,40 @@ class CacheState(unittest.TestCase):
             rows.effective_state('hit', rows.State.REUSED, rows.State.STORED)
         self.assertIs(rows.effective_state('hit', rows.State.REUSED, rows.State.REUSED), rows.State.REUSED)
 
+    def test_receipt_states_follow_the_runtime_outcomes(self):
+        def receipt(policy='directory', lookup='hit', store='none', **modules):
+            counts = dict.fromkeys(('disabled', 'hit', 'hit_checked', 'miss', 'rejected', 'none', 'stored',
+                                    'store_failed', 'store_declined'), 0)
+            counts.update(modules)
+            return {'receipt': 'xsh-prepared-cache', 'version': 1, 'pid': 7, 'policy': policy,
+                    'entry': {'lookup': lookup, 'store': store}, 'modules': counts}
+        self.assertIs(rows.receipt_state('off', receipt('off', 'disabled', disabled=3, none=3)), rows.State.DISABLED)
+        self.assertIs(rows.receipt_state('miss', receipt(lookup='miss', store='stored')), rows.State.STORED)
+        self.assertIs(rows.receipt_state('hit', receipt(hit=2, hit_checked=1, none=3)), rows.State.REUSED)
+        self.assertIs(rows.receipt_state('edited', receipt(miss=1, stored=1, hit=2, none=2)), rows.State.STORED)
+        self.assertIs(rows.receipt_state('hit', receipt(miss=1, store_declined=1)), rows.State.UNSTORED)
+        self.assertIs(rows.receipt_state('miss', receipt(lookup='miss', store='store_declined')), rows.State.UNSTORED)
+        with self.assertRaisesRegex(rows.SampleRejected, 'policy off, expected directory'):
+            rows.receipt_state('hit', receipt('off', 'disabled'))
+        with self.assertRaisesRegex(rows.SampleRejected, 'rejected prepared entry'):
+            rows.receipt_state('edited', receipt(lookup='rejected', store='stored'))
+        with self.assertRaisesRegex(rows.SampleRejected, 'rejected prepared entry'):
+            rows.receipt_state('hit', receipt(rejected=1, stored=1))
+        with self.assertRaisesRegex(rows.SampleRejected, 'failed store'):
+            rows.receipt_state('miss', receipt(lookup='miss', store='store_failed'))
+        with self.assertRaisesRegex(rows.SampleRejected, 'receipt reused contradicts the cache directory \\(stored\\)'):
+            rows.effective_state('miss', rows.State.STORED, rows.receipt_state('miss', receipt()))
+
+    def test_receipt_file_is_one_line_or_absent(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'receipt.jsonl'
+            self.assertIsNone(rows.read_receipt(path))
+            path.write_text('{"version": 1}\n')
+            self.assertEqual(rows.read_receipt(path), {'version': 1})
+            path.write_text('{}\n{}\n')
+            with self.assertRaisesRegex(rows.SampleRejected, 'found 2'):
+                rows.read_receipt(path)
+
     def test_snapshot_reads_identity_from_the_directory(self):
         with tempfile.TemporaryDirectory() as root:
             entry = Path(root) / ENTRY
