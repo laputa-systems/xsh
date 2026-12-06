@@ -2059,9 +2059,14 @@ fn prepared_cache_receipt_reports_each_entry_outcome() {
     let unwritable = fixture.cache("unwritable");
     std::fs::create_dir_all(&unwritable).expect("create cache directory");
     std::fs::set_permissions(&unwritable, std::fs::Permissions::from_mode(0o500)).expect("make cache read-only");
-    run("unwritable", Some(&unwritable), "miss", "store_failed");
+    let refused = refuses_writes(&unwritable);
+    if refused {
+        run("unwritable", Some(&unwritable), "miss", "store_failed");
+    }
     std::fs::set_permissions(&unwritable, std::fs::Permissions::from_mode(0o700)).expect("restore cache directory");
-    assert!(stored_entries(&unwritable).is_empty());
+    if refused {
+        assert!(stored_entries(&unwritable).is_empty());
+    }
 
     let rejected = fixture.script("rejected.xsh", "let count: Int = \"many\"\nprint count\n");
     let (output, line) = xsh_with_receipt(&rejected, &[], Some(&cache), &receipt_path);
