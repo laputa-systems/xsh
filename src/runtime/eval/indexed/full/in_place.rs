@@ -32,6 +32,14 @@ pub(in crate::runtime::eval) struct ImmediateBranch {
     pub(in crate::runtime::eval) body: u32,
 }
 
+/// One string or tag `match` arm; `body` is a block or first row like a
+/// branch body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct ImmediateArm {
+    pub(in crate::runtime::eval) key: Box<str>,
+    pub(in crate::runtime::eval) body: u32,
+}
+
 /// A statement of an admitted block, derived by the verifier so the driver
 /// executes it without reopening its instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +54,9 @@ pub(in crate::runtime::eval) enum ImmediateRow {
     /// `else_body` is `NO_ELSE` without an else arm; otherwise a block while
     /// walking and a first row once installed, like a branch body.
     If { branches: u32, count: u32, else_body: u32 },
+    /// A `match` on a string (`tag == false`) or an enum tag; `fallback` is
+    /// `NO_ELSE` or a body like `else_body`.
+    Select { tag: bool, value: ImmediateOperand, arms: u32, count: u32, fallback: u32, span: Span },
     Break,
     Continue,
 }
@@ -59,6 +70,7 @@ pub(super) struct InstructionProof {
     open: Vec<OpenInstruction>,
     rows: Vec<(u32, ImmediateRow)>,
     branches: Vec<ImmediateBranch>,
+    arms: Vec<ImmediateArm>,
 }
 
 struct OpenInstruction {
@@ -81,31 +93,44 @@ impl InstructionProof {
             open: Vec::new(),
             rows: Vec::new(),
             branches: Vec::new(),
+            arms: Vec::new(),
         }
     }
 
     /// Records the row of a statement entered as an immediate candidate. It is
     /// installed only if its block is admitted once the whole program verifies.
-    pub(super) fn record_row(&mut self, instruction: usize, row: ImmediateRow, branches: &[ImmediateBranch]) {
+    pub(super) fn record_row(&mut self, instruction: usize, row: ImmediateRow, branches: &[ImmediateBranch], arms: Vec<ImmediateArm>) {
         let row = match row {
             ImmediateRow::If { else_body, .. } => {
                 let start = u32::try_from(self.branches.len()).expect("branch rows fit a u32 index");
                 self.branches.extend_from_slice(branches);
                 ImmediateRow::If { branches: start, count: branches.len() as u32, else_body }
             }
+            ImmediateRow::Select { tag, value, fallback, span, .. } => {
+                let start = u32::try_from(self.arms.len()).expect("arm rows fit a u32 index");
+                let count = arms.len() as u32;
+                self.arms.extend(arms);
+                ImmediateRow::Select { tag, value, arms: start, count, fallback, span }
+            }
             row => row,
         };
         self.rows.push((instruction as u32, row));
     }
 
-    pub(super) fn copy_rows_into(&self, rows: &mut Vec<(u32, ImmediateRow)>, branches: &mut Vec<ImmediateBranch>) -> bool {
+    pub(super) fn copy_rows_into(
+        &self, rows: &mut Vec<(u32, ImmediateRow)>, branches: &mut Vec<ImmediateBranch>, arms: &mut Vec<ImmediateArm>,
+    ) -> bool {
         if !self.complete() {
             return false;
         }
-        let Ok(base) = u32::try_from(branches.len()) else { return false };
+        let (Ok(branch_base), Ok(arm_base)) = (u32::try_from(branches.len()), u32::try_from(arms.len())) else { return false };
         branches.extend_from_slice(&self.branches);
+        arms.extend_from_slice(&self.arms);
         rows.extend(self.rows.iter().map(|&(instruction, row)| match row {
-            ImmediateRow::If { branches, count, else_body } => (instruction, ImmediateRow::If { branches: base + branches, count, else_body }),
+            ImmediateRow::If { branches, count, else_body } => (instruction, ImmediateRow::If { branches: branch_base + branches, count, else_body }),
+            ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
+                (instruction, ImmediateRow::Select { tag, value, arms: arm_base + arms, count, fallback, span })
+            }
             row => (instruction, row),
         }));
         true

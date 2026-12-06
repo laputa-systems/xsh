@@ -5942,6 +5942,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         }
                     }
                 }
+                ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
+                    let Some(value) = self.eval_immediate_operand(index, value, span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    let key = if tag { lowered_tag_key(&value) } else { lowered_str_key(&value) };
+                    let selected = key.and_then(|key| self.calls[index].execution.immediate_arm(arms, count, key)).unwrap_or(fallback);
+                    if selected == NO_ELSE {
+                        return Err(lowered_match_no_arm(span));
+                    }
+                    match self.run_immediate_rows(index, selected)? {
+                        BlockRun::Completed => {}
+                        run => return Ok(run),
+                    }
+                }
                 ImmediateRow::Break => {
                     self.break_loop(index, None, false)?;
                     return Ok(BlockRun::Left);

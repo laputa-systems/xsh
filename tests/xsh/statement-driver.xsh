@@ -577,3 +577,49 @@ proc outer() -> Int { inner(10) }
 print ${outer()}
 """, status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":4:5", "x += i"])
 }
+
+test test_string_and_tag_matches_select_their_arms_across_routes { |ctx|
+  compare_routes(ctx, r"""enum Mode { Fast, Slow, Off }
+proc work(n: Int, mode: Mode, word: Str) [io] {
+  var x = 0
+  var y = 0
+  for i in range(n) {
+    match mode {
+      Fast => x += 2
+      Slow => {
+        x += 1
+        if x > 3 { continue }
+        y += 1
+      }
+      Off => break
+    }
+    match word.trim() {
+      "a" => y += 10
+      "b" => { y += 20 }
+      else => y += 1
+    }
+  }
+  print $x $y
+}
+work(4, Fast, " a ")
+work(5, Slow, "b")
+work(3, Off, "a")
+work(2, Fast, "zzz")
+""", status: 0, stdout: "8 40\n5 63\n0 0\n4 2\n")?
+}
+
+test test_failure_in_a_match_arm_keeps_its_span_across_routes { |ctx|
+  compare_routes(ctx, r"""enum Mode { Fast, Slow }
+proc inner(n: Int, mode: Mode) -> Int {
+  var x = 0
+  for i in range(n) {
+    match mode {
+      Fast => x += 10 / (2 - i)
+      Slow => x += 1
+    }
+  }
+  x
+}
+print ${inner(4, Fast)}
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":6:20"])?
+}

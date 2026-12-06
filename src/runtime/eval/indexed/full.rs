@@ -781,11 +781,12 @@ struct ProofMarks {
     immediate: Vec<bool>,
     rows: Vec<(u32, in_place::ImmediateRow)>,
     branches: Vec<in_place::ImmediateBranch>,
+    arms: Vec<in_place::ImmediateArm>,
 }
 
 impl ProofMarks {
     fn new(instructions: usize) -> Self {
-        Self { in_place: vec![false; instructions], immediate: vec![false; instructions], rows: Vec::new(), branches: Vec::new() }
+        Self { in_place: vec![false; instructions], immediate: vec![false; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new() }
     }
 }
 
@@ -797,6 +798,7 @@ struct ImmediateRows {
     blocks: Vec<u32>,
     rows: Vec<in_place::ImmediateRow>,
     branches: Vec<in_place::ImmediateBranch>,
+    arms: Vec<in_place::ImmediateArm>,
 }
 
 impl ImmediateRows {
@@ -809,6 +811,8 @@ impl ImmediateRows {
         self.blocks.capacity() * size_of::<u32>()
             + self.rows.capacity() * size_of::<in_place::ImmediateRow>()
             + self.branches.capacity() * size_of::<in_place::ImmediateBranch>()
+            + self.arms.iter().map(|arm| arm.key.len()).sum::<usize>()
+            + self.arms.capacity() * size_of::<in_place::ImmediateArm>()
     }
 }
 
@@ -855,6 +859,18 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
         }
         let else_body = if else_body == IR_NONE { IR_NONE } else { first_row(&table.blocks, else_body)? };
         table.rows[row] = ImmediateRow::If { branches: start, count, else_body };
+    }
+    for row in 0..table.rows.len() {
+        let ImmediateRow::Select { tag, value, arms, count, fallback, span } = table.rows[row] else { continue };
+        let candidates = marks.arms.get(arms as usize..(arms as usize).saturating_add(count as usize))
+            .ok_or_else(|| IrVerifyError::new("full IR immediate match arm is out of bounds"))?;
+        let start = u32::try_from(table.arms.len()).map_err(|_| out_of_bounds())?;
+        for arm in candidates {
+            let body = first_row(&table.blocks, arm.body)?;
+            table.arms.push(in_place::ImmediateArm { key: arm.key.clone(), body });
+        }
+        let fallback = if fallback == IR_NONE { IR_NONE } else { first_row(&table.blocks, fallback)? };
+        table.rows[row] = ImmediateRow::Select { tag, value, arms: start, count, fallback, span };
     }
     Ok(table)
 }
@@ -7759,6 +7775,13 @@ impl<'p> FullExecution<'p> {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.rows[row as usize]
     }
 
+    /// The first row of the arm whose key is `key`, among `count` arms.
+    #[inline]
+    pub(in crate::runtime::eval) fn immediate_arm(&self, arms: u32, count: u32, key: &str) -> Option<u32> {
+        let table = &self.store().in_place.get().expect("an admitted block has installed rows").immediate;
+        table.arms[arms as usize..(arms + count) as usize].iter().find(|arm| &*arm.key == key).map(|arm| arm.body)
+    }
+
     #[inline]
     pub(in crate::runtime::eval) fn immediate_branch(&self, branch: u32) -> in_place::ImmediateBranch {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.branches[branch as usize]
@@ -8728,8 +8751,8 @@ impl<'a> FullDecoder<'a> {
                     self.immediate_row(index, tag)?
                 };
                 let immediate = row.is_some();
-                if let Some((row, branches)) = row {
-                    proof.borrow_mut().record_row(index, row, &branches);
+                if let Some((row, branches, arms)) = row {
+                    proof.borrow_mut().record_row(index, row, &branches, arms);
                 }
                 immediate
             } else {
@@ -8747,13 +8770,15 @@ impl<'a> FullDecoder<'a> {
         &self,
         index: usize,
         tag: FullTag,
-    ) -> Result<Option<(in_place::ImmediateRow, SmallVec<[in_place::ImmediateBranch; 2]>)>, IrVerifyError> {
-        use in_place::{ImmediateBranch, ImmediateRow};
+    ) -> Result<Option<(in_place::ImmediateRow, SmallVec<[in_place::ImmediateBranch; 2]>, Vec<in_place::ImmediateArm>)>, IrVerifyError> {
+        use in_place::{ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
         let mut branches = SmallVec::new();
+        let mut arms = Vec::new();
         let row = match tag {
             FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
-            | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool => match self.statement_view(index)? {
+            | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtStrMatch | FullTag::StmtTagMatch => {
+                match self.statement_view(index)? {
                 schema::StmtView::LetInt { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::AssignInt { slot: target, op, value, span } => ImmediateRow::Assign {
@@ -8807,13 +8832,25 @@ impl<'a> FullDecoder<'a> {
                     let else_body = else_body.map_or(IR_NONE, |body| body.block_identity().index() as u32);
                     ImmediateRow::If { branches: 0, count: 0, else_body }
                 }
+                schema::StmtView::StrMatch { value, arms: mut candidates, fallback, span }
+                | schema::StmtView::TagMatch { value, arms: mut candidates, fallback, span } => {
+                    for candidate in &mut candidates {
+                        let (key, body) = candidate?;
+                        arms.push(ImmediateArm { key: Box::from(key), body: body.block_identity().index() as u32 });
+                    }
+                    let fallback = fallback.map_or(IR_NONE, |body| body.block_identity().index() as u32);
+                    ImmediateRow::Select {
+                        tag: tag == FullTag::StmtTagMatch, value: self.immediate_operand(value.raw())?, arms: 0, count: 0, fallback, span,
+                    }
+                }
                 _ => unreachable!("immediate statement tag and generated view disagree"),
-            },
+                }
+            }
             FullTag::StmtBreak => ImmediateRow::Break,
             FullTag::StmtContinue => ImmediateRow::Continue,
             _ => return Ok(None),
         };
-        Ok(Some((row, branches)))
+        Ok(Some((row, branches, arms)))
     }
 
     fn immediate_operand(&self, instruction: u32) -> Result<in_place::ImmediateOperand, IrVerifyError> {
@@ -18388,7 +18425,7 @@ impl<'a> FullDecoder<'a> {
         let complete = self.instruction_proof.as_ref().is_none_or(|proof| {
             let proof = proof.borrow();
             proof.copy_marks_into(&mut output.in_place) && proof.copy_immediate_into(&mut output.immediate)
-                && proof.copy_rows_into(&mut output.rows, &mut output.branches)
+                && proof.copy_rows_into(&mut output.rows, &mut output.branches, &mut output.arms)
         });
         if complete {
             Ok(())
@@ -39699,7 +39736,8 @@ proc values(n: Int) -> Int {
 proc branch(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    if i % 2 == 0 { x += 1 } else { x += 2 }\n    x += 0\n  }\n  x\n}\n\
 proc count(n: Int) -> Int {\n  var i = 0\n  while i < n { i += 1 }\n  i\n}\n\
 proc text(n: Int) -> Int {\n  var s = \"\"\n  for i in range(n) { s = s + \"a\" }\n  s.byte_len()\n}\n\
-assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert text(64) == 64\n"));
+proc pick(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    match word { \"a\" => x += 1, \"b\" => x += 2, else => x += 4 }\n    match word { \"a\" => x += 1, else => { x += 3 } }\n  }\n  x\n}\n\
+assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert text(64) == 64\nassert pick(64, \"b\") == 320\n"));
             FullVerifier::verify(&program).unwrap();
             let steps = program.driver_step_count().unwrap();
             let mut opened = [vec![0u64; steps], vec![0u64; steps]];
@@ -39716,7 +39754,7 @@ assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert 
                 }
             }
             let asserted = (0..steps).filter(|&step| opened[1][step] >= 64).collect::<Vec<_>>();
-            assert_eq!(asserted.len(), 4, "frames opened {:?}, the immediate route {:?}; ready {ready:?}", opened[1], opened[0]);
+            assert_eq!(asserted.len(), 5, "frames opened {:?}, the immediate route {:?}; ready {ready:?}", opened[1], opened[0]);
             for step in asserted {
                 assert!(opened[0][step] <= 1, "step {step}: frames opened {:?}, the immediate route {:?}", opened[1], opened[0]);
             }
