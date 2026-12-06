@@ -8653,7 +8653,8 @@ impl<'a> FullDecoder<'a> {
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
                 || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
-            let immediate = matches!(tag, FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool)
+            let immediate = matches!(tag, FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
+                | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtBreak | FullTag::StmtContinue)
                 && !self.store.resource_transfers.get(index).copied().unwrap_or(true);
             proof.borrow_mut().enter(index, tag.kind(), class, immediate);
         }
@@ -39413,6 +39414,25 @@ proc empty(n: Int) -> Int {
   for i in range(n) { }
   n
 }
+proc branchy(n: Int) -> Int {
+  var x = 0
+  for i in range(n) {
+    if i == 3 { continue }
+    if i > 7 { break }
+  }
+  for i in range(n) {
+    if i < n { x += 1 }
+  }
+  x
+}
+proc noisy(n: Int) [io] -> Int {
+  var x = 0
+  for i in range(n) {
+    if i > 2 { print $i }
+    x += i
+  }
+  x
+}
 proc mixed(n: Int) [io] -> Int {
   var x = 0
   for i in range(n) {
@@ -39444,6 +39464,25 @@ proc mixed(n: Int) [io] -> Int {
         assert_eq!(mixed.len(), 1);
         assert!(!marks.immediate_blocks[mixed[0]]);
 
+        let branchy = statement_blocks_of(&program, function_instruction_indices(&program, "branchy", FullTag::StmtContinue)[0]);
+        assert_eq!(branchy.len(), 1);
+        assert!(marks.immediate_blocks[branchy[0]]);
+        let mut branchy_ifs = function_instruction_indices(&program, "branchy", FullTag::StmtIfBool);
+        branchy_ifs.extend(function_instruction_indices(&program, "branchy", FullTag::StmtIf));
+        assert_eq!(branchy_ifs.len(), 3);
+        for site in branchy_ifs {
+            let branchy_body = statement_blocks_of(&program, site);
+            assert_eq!(branchy_body.len(), 1);
+            assert!(marks.immediate_blocks[branchy_body[0]]);
+        }
+        let noisy_if = function_instruction_indices(&program, "noisy", FullTag::StmtIfBool).into_iter()
+            .chain(function_instruction_indices(&program, "noisy", FullTag::StmtIf)).collect::<Vec<_>>();
+        assert_eq!(noisy_if.len(), 1);
+        let noisy_body = statement_blocks_of(&program, noisy_if[0]);
+        assert!(!marks.immediate_blocks[noisy_body[0]]);
+        let noisy = statement_blocks_of(&program, function_instruction_indices(&program, "noisy", FullTag::StmtPrint)[0]);
+        assert_eq!(noisy.len(), 1);
+        assert!(!marks.immediate_blocks[noisy[0]]);
         program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = true;
         assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
         program.store.in_place.get_mut().unwrap().immediate_blocks[mixed[0]] = false;
