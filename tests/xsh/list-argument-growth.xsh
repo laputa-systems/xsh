@@ -46,9 +46,14 @@ proc execution_cpu(ctx: TestContext, name: Str, source: Str, size: Int) [fs, pro
   Ok(json.decode(report.read_text()?)?.require(GrowthReport)?.cpu_time_ns.execution_exclusive)
 }
 
+proc fastest_cpu(ctx: TestContext, name: Str, source: Str, size: Int) [fs, process, error] -> Result[Int] {
+  let runs = [execution_cpu(ctx, f"{name}-{attempt}", source, size)? for attempt in range(3)]
+  Ok((runs |> min()) ?? 0)
+}
+
 proc check_linear(ctx: TestContext, name: Str, source: Str) [fs, process, error] {
-  let small = execution_cpu(ctx, name, source, 1500)?
-  let large = execution_cpu(ctx, name, source, 6000)?
+  let small = fastest_cpu(ctx, name, source, 1500)?
+  let large = fastest_cpu(ctx, name, source, 6000)?
   assert large < small * 8, f"{name}: 4x the iterations took {large} ns against {small} ns"
 }
 
