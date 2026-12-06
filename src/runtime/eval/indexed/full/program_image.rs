@@ -2072,7 +2072,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
 }
 
 pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG06";
-const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD03";
+const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD04";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {

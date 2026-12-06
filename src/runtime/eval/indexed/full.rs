@@ -3105,29 +3105,14 @@ impl FullProgram {
         self.store.functions.iter().any(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
     }
 
-    pub(in crate::runtime::eval) fn let_function_reference(&self, name: Name) -> Result<Option<(LoweredFunctionKey, CallableKind)>, IrVerifyError> {
-        let mut reference = None;
-        for step in 0..self.driver_step_count()? {
-            let view = self.driver_step_view(step)?;
-            if view.tag() != FullDriverTag::Let {
-                continue;
-            }
-            let execution = view.execution()?;
-            let schema::DriverPayloadView::Let { target, value, .. } = view.decode_payload(&execution, view.payload()?)? else {
-                return Err(IrVerifyError::new("a let step has no let payload"));
-            };
-            if target != name {
-                continue;
-            }
-            reference = match execution.decoder().expression_view(value.raw() as usize)? {
-                schema::ExprView::FunctionRef { function, kind } => Some((match function {
-                    decode::FunctionNameView::Name(name) => LoweredFunctionKey::Name(name),
-                    decode::FunctionNameView::Qualified(name) => LoweredFunctionKey::Qualified(name),
-                }, kind)),
-                _ => None,
-            };
-        }
-        Ok(reference)
+    pub(in crate::runtime::eval) fn declares_function_schemas(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<bool> {
+        let index = self.function_view(key, kind).ok()??.index;
+        let substitution = verify_schemes::CallSubstitution::default();
+        self.symbols.with_current(|| {
+            let parameters = verify_schemes::invocation_parameter_schemas(&self.store, index, &substitution).ok()?;
+            let result = verify_schemes::invocation_return_schema(&self.store, index, &substitution).ok()?;
+            Some(result.is_some() || parameters.iter().any(Option::is_some))
+        })
     }
 
     pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {

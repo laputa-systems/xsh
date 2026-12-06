@@ -1,7 +1,7 @@
 use super::*;
 use crate::sema::check::SchemaIdentity;
 use crate::syntax::arena::TypeDefId;
-use crate::sema::check::{CheckedCallableContract, StaticCallableAlias};
+use crate::sema::check::CheckedCallableContract;
 use crate::sema::effects::{CheckedEffects, EffectContract, EffectExpr, EffectSet};
 use crate::sema::schemes::{
     CallableMonotype, CallableRequirements, CallableScheme, SchemeEffectParameterId, SchemeParameter, SchemeRowParameter,
@@ -10,11 +10,6 @@ use crate::sema::schemes::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::runtime::eval) struct ModuleImageTail {
-    pub(in crate::runtime::eval) exported_functions: Vec<(Name, CallableKind)>,
-    pub(in crate::runtime::eval) exported_let_names: Vec<Name>,
-    pub(in crate::runtime::eval) export_signatures: Vec<(Name, crate::runtime::eval::ModuleExportSignature)>,
-    pub(in crate::runtime::eval) export_callable_aliases: Vec<(Name, StaticCallableAlias)>,
-    pub(in crate::runtime::eval) local_schemes: Vec<((Name, CallableKind), Arc<TypeScheme>)>,
     pub(in crate::runtime::eval) qualified_schemes: Vec<(QualifiedName, Arc<TypeScheme>)>,
     pub(in crate::runtime::eval) checked_contracts: Vec<((Option<Name>, Name, CallableKind), CheckedCallableContract)>,
     pub(in crate::runtime::eval) tag_variants: Vec<(Name, usize)>,
@@ -52,7 +47,6 @@ impl ImageCodec for ModuleImageTail {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         let mut schemes = SharedTable::new();
         let mut identities = SharedTable::<BTreeMap<TypeDefId, SchemaIdentity>>::new();
-        let local = self.local_schemes.iter().map(|(key, scheme)| Ok((*key, schemes.index(scheme)?))).collect::<ImageResult<Vec<_>>>()?;
         let qualified = self.qualified_schemes.iter().map(|(name, scheme)| Ok((*name, schemes.index(scheme)?))).collect::<ImageResult<Vec<_>>>()?;
         let contracts = self.checked_contracts.iter().map(|(key, contract)| {
             let Some((scheme, schema)) = contract.image_parts() else {
@@ -60,10 +54,6 @@ impl ImageCodec for ModuleImageTail {
             };
             Ok((*key, (schemes.index(scheme)?, identities.index(schema)?)))
         }).collect::<ImageResult<Vec<_>>>()?;
-        self.exported_functions.put(output)?;
-        self.exported_let_names.put(output)?;
-        self.export_signatures.put(output)?;
-        self.export_callable_aliases.put(output)?;
         u32::try_from(schemes.entries.len()).map_or_else(|_| unsupported("a module tail table exceeds its index space"), Ok)?.put(output)?;
         for scheme in &schemes.entries {
             scheme.put(output)?;
@@ -72,7 +62,6 @@ impl ImageCodec for ModuleImageTail {
         for schema in &identities.entries {
             schema.put(output)?;
         }
-        local.put(output)?;
         qualified.put(output)?;
         contracts.put(output)?;
         self.tag_variants.put(output)?;
@@ -80,31 +69,20 @@ impl ImageCodec for ModuleImageTail {
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        let exported_functions = ImageCodec::take(input)?;
-        let exported_let_names = ImageCodec::take(input)?;
-        let export_signatures = ImageCodec::take(input)?;
-        let export_callable_aliases = ImageCodec::take(input)?;
         let schemes = (0..u32::take(input)?).map(|_| TypeScheme::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
         let identities: Vec<SchemaIdentities> = (0..u32::take(input)?)
             .map(|_| BTreeMap::<TypeDefId, SchemaIdentity>::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
-        let local_schemes = Vec::<((Name, CallableKind), u32)>::take(input)?.into_iter()
-            .map(|(key, index)| Ok((key, shared(&schemes, index)?))).collect::<ImageResult<Vec<_>>>()?;
         let qualified_schemes = Vec::<(QualifiedName, u32)>::take(input)?.into_iter()
             .map(|(name, index)| Ok((name, shared(&schemes, index)?))).collect::<ImageResult<Vec<_>>>()?;
         let owner = SymbolOwner::current().map_or_else(|| malformed("module tail contracts decode without a symbol owner"), Ok)?;
         let checked_contracts = Vec::<((Option<Name>, Name, CallableKind), (u32, u32))>::take(input)?.into_iter()
             .map(|(key, (scheme, schema))| Ok((key, CheckedCallableContract::from_image_parts(shared(&schemes, scheme)?, owner.clone(), shared(&identities, schema)?))))
             .collect::<ImageResult<Vec<_>>>()?;
-        Ok(Self {
-            exported_functions, exported_let_names, export_signatures, export_callable_aliases, local_schemes,
-            qualified_schemes, checked_contracts, tag_variants: ImageCodec::take(input)?, error_families: ImageCodec::take(input)?,
-        })
+        Ok(Self { qualified_schemes, checked_contracts, tag_variants: ImageCodec::take(input)?, error_families: ImageCodec::take(input)? })
     }
 }
 
 image_structs! {
-    crate::runtime::eval::ModuleExportSignature { kind, sig }
-    StaticCallableAlias { name, method_call, signature, kind, definition }
     SchemeRowParameter { id, lacks }
     SchemeParameter { name, ty, schema_expectation, defaulted, rest }
 }
