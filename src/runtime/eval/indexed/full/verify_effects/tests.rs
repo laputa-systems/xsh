@@ -2538,6 +2538,34 @@ fn driver_projection_slot(program: &FullProgram, decoder: &FullDecoder<'_>, name
 }
 
 #[test]
+fn driver_definition_type_forgeries_are_refused_outside_record_writers() {
+    on_large_stack(|| {
+        let cases = [
+            ("plain", "var state = {kind: \"stable\"}\nlet flag = true\nlet kind = state.kind\nassert flag\nassert kind == \"stable\"\n"),
+            ("guard", "let flag = true\nlet maybe: Str? = \"stable\"\nguard let kind = maybe else { exit 3 }\nassert flag\nassert kind == \"stable\"\n"),
+            ("guard-record", "let flag = true\nguard let {kind} = Ok({kind: \"stable\"}) else { exit 3 }\nassert flag\nassert kind == \"stable\"\n"),
+            ("any-record", "type K = {kind: Str}\nlet flag = true\nlet raw: Any = {kind: \"stable\"}\nlet {kind} = raw.require(K)?\nassert flag\nassert kind == \"stable\"\n"),
+        ];
+        for (label, source) in cases {
+            let program = fixture(source);
+            FullVerifier::verify(&program).unwrap();
+            let rows = |name: &str| program.store.driver_slots.iter().enumerate()
+                .filter(|(_, slot)| program.store.string(slot.name).unwrap() == name)
+                .map(|(index, slot)| (index, slot.flags & DRIVER_SLOT_DEFINITION != 0)).collect::<Vec<_>>();
+            let flag = rows("flag").first().unwrap_or_else(|| panic!("{label}: flag row")).0;
+            let kinds = rows("kind");
+            assert!(!kinds.is_empty(), "{label}: kind rows");
+            for (kind, definition) in kinds {
+                let mut forged = program.clone();
+                forged.store.driver_slots[kind].type_id = program.store.driver_slots[flag].type_id;
+                let error = FullVerifier::verify(&forged).expect_err(label);
+                eprintln!("{label} row {kind} definition {definition}: {}", error.message);
+            }
+        }
+    });
+}
+
+#[test]
 fn driver_projections_authenticate_common_value_roots_and_all_writers() {
     on_large_stack(|| {
         let source = r#"
@@ -2568,7 +2596,7 @@ assert kind == state.kind
         let mut wrong_unused = program.clone();
         wrong_unused.store.driver_slots[definition("unused")].type_id = program.store.driver_slots[definition("enabled")].type_id;
         let error = FullVerifier::verify(&wrong_unused).unwrap_err();
-        assert_eq!(error.message, "storage declaration disagrees with its read contract", "{error:?}");
+        assert_eq!(error.message, "driver definition type differs from its source field", "{error:?}");
         let alias_identity = program.store.binding_identities.iter().position(|identity| program.store.string(identity.name).unwrap() == "alias").unwrap() as u32;
         let alias_step = program.store.driver_steps.iter().find(|step| {
             let range = step.writers.bounds(program.store.driver_writers.len()).unwrap();
