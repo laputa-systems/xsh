@@ -42,9 +42,24 @@ pub(in crate::runtime::eval) struct ScalarCallSite {
     pub(in crate::runtime::eval) call_span: Span,
 }
 
+/// A method a scalar plan runs as its own operation, attributed to the site
+/// the frame route dispatches it from.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime::eval) struct ScalarMethodSite {
+    pub(in crate::runtime::eval) receiver: &'static str,
+    pub(in crate::runtime::eval) name: &'static str,
+    pub(in crate::runtime::eval) span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime::eval) enum ScalarSite {
+    Call(ScalarCallSite),
+    Method(ScalarMethodSite),
+}
+
 pub(in crate::runtime::eval) trait ScalarCallObserver {
     const OBSERVING: bool;
-    fn enter(&mut self, site: ScalarCallSite);
+    fn enter(&mut self, site: ScalarSite);
     fn exit(&mut self);
 }
 
@@ -54,7 +69,7 @@ impl ScalarCallObserver for Unobserved {
     const OBSERVING: bool = false;
 
     #[inline(always)]
-    fn enter(&mut self, _: ScalarCallSite) {}
+    fn enter(&mut self, _: ScalarSite) {}
 
     #[inline(always)]
     fn exit(&mut self) {}
@@ -80,12 +95,12 @@ impl ScalarCallTarget {
 #[derive(Debug)]
 struct ObservedBody {
     body: ScalarBodyKind,
-    sites: Box<[ScalarCallSite]>,
+    sites: Box<[ScalarSite]>,
     forward_call: Option<Span>,
 }
 
 impl ObservedBody {
-    fn split(body: ScalarBodyKind, sites: Vec<ScalarCallSite>, forward_call: Option<Span>) -> (ScalarBodyKind, Option<Box<Self>>) {
+    fn split(body: ScalarBodyKind, sites: Vec<ScalarSite>, forward_call: Option<Span>) -> (ScalarBodyKind, Option<Box<Self>>) {
         if sites.is_empty() && forward_call.is_none() {
             return (body, None);
         }
@@ -94,14 +109,14 @@ impl ObservedBody {
     }
 
     fn retained_bytes(&self) -> usize {
-        size_of::<Self>() + self.body.retained_bytes() + self.sites.len() * size_of::<ScalarCallSite>()
+        size_of::<Self>() + self.body.retained_bytes() + self.sites.len() * size_of::<ScalarSite>()
     }
 }
 
 #[derive(Clone, Copy)]
 struct BodyView<'a> {
     kind: &'a ScalarBodyKind,
-    sites: &'a [ScalarCallSite],
+    sites: &'a [ScalarSite],
     forward_call: Option<Span>,
 }
 
@@ -112,6 +127,16 @@ impl<'a> BodyView<'a> {
             Some(observed) if O::OBSERVING => Self { kind: &observed.body, sites: &observed.sites, forward_call: observed.forward_call },
             _ => Self { kind: primary, sites: &[], forward_call: None },
         }
+    }
+
+    /// Runs a body that is one method call, entering its method site when observed.
+    #[inline(always)]
+    fn observe_method<O: ScalarCallObserver, T>(self, observer: &mut O, method: impl FnOnce() -> T) -> T {
+        let [site] = self.sites else { return method() };
+        observer.enter(*site);
+        let value = method();
+        observer.exit();
+        value
     }
 
     #[inline(always)]
@@ -131,7 +156,7 @@ impl<'a> BodyView<'a> {
         let Some(call_span) = self.forward_call.filter(|_| O::OBSERVING) else {
             return plan.eval_accepted_int_args_observed(args, observer);
         };
-        observer.enter(ScalarCallSite { function: target.function, definition_span: plan.definition_span, call_span });
+        observer.enter(ScalarSite::Call(ScalarCallSite { function: target.function, definition_span: plan.definition_span, call_span }));
         let value = plan.eval_accepted_int_args_observed(args, observer)?;
         observer.exit();
         Ok(value)
@@ -569,13 +594,15 @@ impl ScalarBodyPlan {
             ScalarBodyKind::StrTrim { param_slot } => {
                 let Some(value) = args.get(*param_slot as usize) else { return Ok(None); };
                 let Some(text) = lowered_str_value(value) else { return Ok(None); };
-                let trimmed = text.trim();
-                if trimmed.len() == text.len()
-                    && let LoweredValue::Str(arc) = value
-                {
-                    return Ok(Some(LoweredValue::Str(Arc::clone(arc))));
-                }
-                Ok(Some(LoweredValue::Str(Arc::from(trimmed))))
+                Ok(Some(view.observe_method(observer, || {
+                    let trimmed = text.trim();
+                    if trimmed.len() == text.len()
+                        && let LoweredValue::Str(arc) = value
+                    {
+                        return LoweredValue::Str(Arc::clone(arc));
+                    }
+                    LoweredValue::Str(Arc::from(trimmed))
+                })))
             }
             ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
                 let mut locals = [0i64; MAX_LOCALS];
@@ -832,7 +859,7 @@ fn eval_int_bool_ops(ops: &[IntBoolOp], locals: &mut [i64]) -> Result<i64, Runti
 fn eval_observed_ops<O: ScalarCallObserver>(
     ops: &[IntBoolOp],
     locals: &mut [i64],
-    sites: &[ScalarCallSite],
+    sites: &[ScalarSite],
     observer: &mut O,
 ) -> Result<i64, RuntimeError> {
     let mut stack = [0i64; MAX_STEPS + 1];
@@ -919,7 +946,7 @@ fn eval_record_return<O: ScalarCallObserver>(
     fields: &[(Name, Box<[IntBoolOp]>)],
     sorted_order: &[u8],
     locals: &mut [i64],
-    sites: &[ScalarCallSite],
+    sites: &[ScalarSite],
     observer: &mut O,
 ) -> Result<LoweredValue, RuntimeError> {
     if !prefix_ops.is_empty() {
@@ -942,7 +969,7 @@ struct CompiledBody {
     statement_spans: Vec<Span>,
     needs_frame_for_observation: bool,
     kind: ScalarBodyKind,
-    call_sites: Vec<ScalarCallSite>,
+    call_sites: Vec<ScalarSite>,
     forward_call: Option<Span>,
 }
 
@@ -961,7 +988,7 @@ struct BodyCompiler<'a> {
     slot_map: Vec<(usize, u8, ExprKind)>,
     next_local: u8,
     needs_frame_for_observation: bool,
-    call_sites: Vec<ScalarCallSite>,
+    call_sites: Vec<ScalarSite>,
     is_scheme: bool,
     depth: usize,
 }
@@ -1202,11 +1229,11 @@ impl<'a> BodyCompiler<'a> {
                 ops.push(IntBoolOp::LoadLocal(local));
                 Some(ExprKind::Int)
             }
-            ExprView::Method { receiver, name, mut args, .. } => {
-                let bit_op = match name {
-                    "bit_or" => BitOp::Or,
-                    "bit_and" => BitOp::And,
-                    "bit_xor" => BitOp::Xor,
+            ExprView::Method { receiver, name, mut args, span } => {
+                let (bit_op, name) = match name {
+                    "bit_or" => (BitOp::Or, "bit_or"),
+                    "bit_and" => (BitOp::And, "bit_and"),
+                    "bit_xor" => (BitOp::Xor, "bit_xor"),
                     _ => return None,
                 };
                 if args.len() != 1 {
@@ -1219,7 +1246,11 @@ impl<'a> BodyCompiler<'a> {
                 if self.compile_expr(execution, arg, ops, remaining)? != ExprKind::Int {
                     return None;
                 }
+                let site = u8::try_from(self.call_sites.len()).ok()?;
+                self.call_sites.push(ScalarSite::Method(ScalarMethodSite { receiver: "Int", name, span }));
+                ops.push(IntBoolOp::Enter(site));
                 ops.push(IntBoolOp::BitOp(bit_op));
+                ops.push(IntBoolOp::Exit);
                 Some(ExprKind::Int)
             }
             ExprView::ValueBlock { mut body, .. } => {
@@ -1306,7 +1337,7 @@ impl<'a> BodyCompiler<'a> {
                 let callee_exec = target_view.execution().ok()?;
                 let (callee_body, _) = target_view.body(&callee_exec).ok()?;
                 let site = u8::try_from(self.call_sites.len()).ok()?;
-                self.call_sites.push(ScalarCallSite { function: target_key, definition_span: target_view.definition_span().ok()?, call_span });
+                self.call_sites.push(ScalarSite::Call(ScalarCallSite { function: target_key, definition_span: target_view.definition_span().ok()?, call_span }));
                 ops.push(IntBoolOp::Enter(site));
                 let saved_map = std::mem::replace(&mut self.slot_map, callee_slots.into_vec());
                 self.depth += 1;
@@ -1571,7 +1602,7 @@ fn compile_body(
         && return_kind == LoweredReturnKind::Plain(LoweredType::Str)
     {
         let (vtag, vpayload) = callee.instruction_id(value).ok()?;
-        if let ExprView::Method { receiver, name: "trim", args, .. } = ExprView::decode(callee, vtag, vpayload).ok()?
+        if let ExprView::Method { receiver, name: "trim", args, span } = ExprView::decode(callee, vtag, vpayload).ok()?
             && args.len() == 0
         {
             let (rtag, rpayload) = callee.instruction_id(receiver.raw()).ok()?;
@@ -1583,7 +1614,7 @@ fn compile_body(
                     statement_spans,
                     needs_frame_for_observation: false,
                     kind: ScalarBodyKind::StrTrim { param_slot: slot as u8 },
-                    call_sites: Vec::new(),
+                    call_sites: vec![ScalarSite::Method(ScalarMethodSite { receiver: "Str", name: "trim", span })],
                     forward_call: None,
                 });
             }
@@ -2031,7 +2062,7 @@ impl ScalarCall {
         return_bool: bool,
         slots: &[LoweredValue],
         locals: &mut [i64],
-        sites: &[ScalarCallSite],
+        sites: &[ScalarSite],
         observer: &mut O,
     ) -> Result<Option<LoweredValue>, RuntimeError> {
         for binding in arg_sources.iter() {
@@ -2282,14 +2313,16 @@ impl ScalarCall {
             }
             ScalarBodyKind::StrTrim { .. } => {
                 let value = trim_receiver.expect("prepared scalar string argument");
-                let text = lowered_str_value(&value).expect("prepared scalar string layout");
-                let trimmed = text.trim();
-                if trimmed.len() == text.len()
-                    && let LoweredValue::Str(arc) = value
-                {
-                    return Ok(LoweredValue::Str(arc));
-                }
-                Ok(LoweredValue::Str(Arc::from(trimmed)))
+                Ok(view.observe_method(observer, move || {
+                    let text = lowered_str_value(&value).expect("prepared scalar string layout");
+                    let trimmed = text.trim();
+                    if trimmed.len() == text.len()
+                        && let LoweredValue::Str(arc) = value
+                    {
+                        return LoweredValue::Str(arc);
+                    }
+                    LoweredValue::Str(Arc::from(trimmed))
+                }))
             }
             ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, local_count, .. } => {
                 let target = forward_target.expect("prepared scalar callable argument");

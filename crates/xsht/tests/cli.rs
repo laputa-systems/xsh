@@ -2168,36 +2168,61 @@ fn profile_keeps_scalar_routes_for_inlined_forwarded_and_pipeline_calls() {
     }
 }
 
-#[test]
-fn trace_keeps_scalar_routes_and_reports_the_frame_events() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/scalar-routes.xsh");
+#[derive(Debug, PartialEq, deser::Deserialize)]
+struct TraceTestLocation { start_offset: usize, end_offset: usize }
+
+#[derive(Debug, PartialEq, deser::Deserialize)]
+struct TraceTestEvent {
+    event_id: u64,
+    parent_event_id: Option<u64>,
+    depth: u64,
+    kind: String,
+    name: Option<String>,
+    source_span: Option<TraceTestLocation>,
+    definition_span: Option<TraceTestLocation>,
+}
+
+/// The trace events and profile attribution of a profile fixture on the
+/// default route or on forced frames, without timings.
+fn observed_fixture(name: &str, forced: bool) -> (Vec<TraceTestEvent>, Vec<(String, String, Option<(usize, usize)>, u64)>, Vec<(usize, usize, u64)>, Vec<u8>) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile").join(name);
     let temp = cli_tempdir();
-    #[derive(Debug, PartialEq, deser::Deserialize)]
-    struct Location { start_offset: usize, end_offset: usize }
-    #[derive(Debug, PartialEq, deser::Deserialize)]
-    struct Event {
-        event_id: u64,
-        parent_event_id: Option<u64>,
-        depth: u64,
-        kind: String,
-        name: Option<String>,
-        source_span: Option<Location>,
-        definition_span: Option<Location>,
-    }
-    let events = |forced: bool| {
-        let file = temp.path().join(if forced { "frames.jsonl" } else { "scalar.jsonl" });
+    let command = || {
         let mut command = Command::new(test_bin!("xsht"));
         if forced { command.env("XSH_INTERNAL_TEST_FORCE_FRAMES", "1"); }
-        let output = command.args(["trace", "--raw", "--trace-format", "jsonl", "--trace-file"])
-            .arg(&file).arg(&fixture).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(output.stdout, b"338450\n40475\n");
-        fs::read_to_string(&file).unwrap().lines().map(|line| deser_json::from_str::<Event>(line).unwrap()).collect::<Vec<_>>()
+        command
     };
-    let scalar = events(false);
-    assert_eq!(scalar, events(true));
-    let enters = scalar.iter().filter(|event| event.kind == "pure.enter").count();
-    assert_eq!(enters, 600);
+    let events = temp.path().join("events.jsonl");
+    let traced = command().args(["trace", "--raw", "--trace-format", "jsonl", "--trace-file"]).arg(&events).arg(&fixture).output().unwrap();
+    assert!(traced.status.success(), "{}", String::from_utf8_lossy(&traced.stderr));
+    let events = fs::read_to_string(&events).unwrap().lines().map(|line| deser_json::from_str::<TraceTestEvent>(line).unwrap()).collect();
+    let json = temp.path().join("profile.json");
+    let profiled = command().args(["profile", "--quiet", "--json"]).arg(&json).arg(&fixture).output().unwrap();
+    assert!(profiled.status.success(), "{}", String::from_utf8_lossy(&profiled.stderr));
+    assert_eq!(profiled.stdout, traced.stdout);
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    let key = |site: &ProfileTestSite| (site.kind.clone(), site.name.clone(), site.call_site_span.as_ref().map(|span| (span.start, span.end)), site.calls);
+    let mut sites = report.sites.iter().map(key).collect::<Vec<_>>();
+    sites.sort();
+    let mut edges = report.edges.iter().map(|edge| {
+        let position = |site: usize| sites.iter().position(|other| *other == key(&report.sites[site])).unwrap();
+        (position(edge.caller), position(edge.callee), edge.calls)
+    }).collect::<Vec<_>>();
+    edges.sort();
+    (events, sites, edges, traced.stdout)
+}
+
+#[test]
+fn trace_and_profile_keep_scalar_routes_and_report_the_frame_events() {
+    for (fixture, stdout, pure, methods) in [("scalar-routes.xsh", "338450\n40475\n", 600, 0), ("scalar-methods.xsh", "3952\n", 150, 250)] {
+        let scalar = observed_fixture(fixture, false);
+        assert_eq!(scalar, observed_fixture(fixture, true), "{fixture}");
+        let (events, sites, _, output) = scalar;
+        assert_eq!(String::from_utf8(output).unwrap(), stdout);
+        let count = |kind: &str| events.iter().filter(|event| event.kind == kind).count();
+        assert_eq!((count("pure.enter"), count("method.call")), (pure, methods), "{fixture}");
+        assert_eq!(sites.iter().filter(|site| site.0 == "method").map(|site| site.3).sum::<u64>(), methods as u64, "{fixture}");
+    }
 }
 
 #[test]

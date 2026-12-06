@@ -4480,15 +4480,28 @@ impl Evaluator {
             for (site, at) in recorder.calls() {
                 match site {
                     Some(site) => {
-                        let name = site.function.display_name();
-                        self.trace_enter_at(TraceKind::PureEnter, Some(site.call_span), Some(site.definition_span), Some(&name), at);
+                        match site {
+                            indexed::full::scalar_calls::ScalarSite::Call(call) => {
+                                let name = call.function.display_name();
+                                self.trace_enter_at(TraceKind::PureEnter, Some(call.call_span), Some(call.definition_span), Some(&name), at);
+                            }
+                            indexed::full::scalar_calls::ScalarSite::Method(method) => {
+                                let name = format!("{}.{}", method.receiver, method.name);
+                                self.trace_enter_at(TraceKind::MethodCall, Some(method.span), None, Some(&name), at);
+                            }
+                        }
                         open.push(site);
                     }
-                    None => {
-                        let site = open.pop().expect("a recorded exit closes a recorded call");
-                        let name = site.function.display_name();
-                        self.trace_exit_at(TraceKind::PureExit, Some(site.call_span), Some(&name), at);
-                    }
+                    None => match open.pop().expect("a recorded exit closes a recorded call") {
+                        indexed::full::scalar_calls::ScalarSite::Call(call) => {
+                            let name = call.function.display_name();
+                            self.trace_exit_at(TraceKind::PureExit, Some(call.call_span), Some(&name), at);
+                        }
+                        indexed::full::scalar_calls::ScalarSite::Method(method) => {
+                            let name = format!("{}.{}", method.receiver, method.name);
+                            self.trace_exit_at(TraceKind::MethodResult, Some(method.span), Some(&name), at);
+                        }
+                    },
                 }
             }
         }

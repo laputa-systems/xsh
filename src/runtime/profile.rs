@@ -1,5 +1,5 @@
 use super::LoweredFunctionKey;
-use super::indexed::full::scalar_calls::{ScalarCallObserver, ScalarCallSite};
+use super::indexed::full::scalar_calls::{ScalarCallObserver, ScalarCallSite, ScalarSite};
 use crate::source::{SourceMap, Span};
 use rustc_hash::FxHashMap;
 use std::time::Instant;
@@ -122,7 +122,7 @@ fn declared_function_name(sources: &SourceMap, function: LoweredFunctionKey, def
 
 #[derive(Clone, Debug)]
 struct ScalarCallEvent {
-    site: Option<ScalarCallSite>,
+    site: Option<ScalarSite>,
     at: Instant,
     alloc_count: usize,
     alloc_bytes: usize,
@@ -135,7 +135,7 @@ pub(in crate::runtime::eval) struct ScalarCallRecorder {
 }
 
 impl ScalarCallRecorder {
-    fn record(&mut self, site: Option<ScalarCallSite>) {
+    fn record(&mut self, site: Option<ScalarSite>) {
         let alloc = crate::mem_track::snapshot();
         self.events.push(ScalarCallEvent { site, at: Instant::now(), alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes });
     }
@@ -148,7 +148,7 @@ impl ScalarCallRecorder {
 
     pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
         self.events.reserve(16);
-        self.enter(site);
+        self.enter(ScalarSite::Call(site));
         let result = evaluate(self);
         if matches!(result, Ok(Some(_))) {
             self.exit();
@@ -165,7 +165,7 @@ impl ScalarCallRecorder {
         result
     }
 
-    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarCallSite>, Instant)> + '_ {
+    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarSite>, Instant)> + '_ {
         self.events.iter().map(|event| (event.site, event.at))
     }
 
@@ -178,7 +178,7 @@ impl ScalarCallRecorder {
 impl ScalarCallObserver for ScalarCallRecorder {
     const OBSERVING: bool = true;
 
-    fn enter(&mut self, site: ScalarCallSite) {
+    fn enter(&mut self, site: ScalarSite) {
         self.open += 1;
         self.record(Some(site));
     }
@@ -413,9 +413,13 @@ impl ProfileState {
     pub(in crate::runtime::eval) fn replay_scalar_calls(&mut self, recorder: &ScalarCallRecorder, sources: &SourceMap) {
         for event in &recorder.events {
             match event.site {
-                Some(site) => {
+                Some(ScalarSite::Call(site)) => {
                     let id = self.call_site_id(SiteKind::Pure, site.function, site.definition_span, site.call_span, sources);
                     self.push_frame(id, CallRoute::ScalarPlan, || (event.at, event.alloc_count, event.alloc_bytes));
+                }
+                Some(ScalarSite::Method(method)) => {
+                    let id = self.site_id(SiteKey { kind: SiteKind::named_method(method.name), definition: None, call_site: Some(method.span), module: None, function_name: None });
+                    self.push_frame(id, CallRoute::Frame, || (event.at, event.alloc_count, event.alloc_bytes));
                 }
                 None => self.pop_frame(event.at, event.alloc_count, event.alloc_bytes),
             }

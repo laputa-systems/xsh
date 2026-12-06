@@ -39591,9 +39591,11 @@ assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert 
             }).collect::<Vec<_>>();
             let loops = (0..steps).filter(|&step| frames[step] >= 64).collect::<Vec<_>>();
             assert_eq!(loops.len(), 4, "frames opened {frames:?}");
-            for step in &loops {
+            let (calls, immediate) = loops.split_last().unwrap();
+            for step in immediate {
                 assert!(plain[*step] <= 1, "step {step}: frames opened {frames:?}, the immediate route {plain:?}");
             }
+            assert!(plain[*calls] < frames[*calls], "the call loop runs its calls on their scalar plan: {plain:?}");
             for (observer, observe) in [("profile", Evaluator::with_profiling as fn(Evaluator) -> Evaluator), ("trace", Evaluator::with_tracing)] {
                 assert_eq!(run(observe), plain, "{observer} takes the unobserved route");
             }
