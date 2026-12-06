@@ -388,15 +388,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-271 · P3 · An export read through a guarded optional module held in a top-level `var` fails verification
-
-- **Area:** Runtime, IR verifier, modules
-- **Where:** driver slot typing in `src/runtime/eval/indexed/full.rs`; reproducer `.work/evidence/module-ice/optional_module_guard.xsh`
-- **Problem:** With `var a_opt` of optional module type at top level and `guard let a = a_opt`, reading an export as a value (`a.fail`) fails with "checked field receiver has no source type". The verifier does not prove the types of mutable driver slots, so the receiver has no derived type. Fails on the campaign base and after the XSH-248 to XSH-250 fixes.
-- **Recommendation:** Decide how mutable top-level bindings get a verified type: prove every writer of the slot against its declared type (as the pattern-bound module slot rule now does for temporaries), or carry the declared type as a checked fact with a run-time check at each write. Then extend the module receiver derivation to such slots.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-276 · P3 · A stream producer cannot delegate to a stream export of a module held in a top-level `let`
 
 - **Area:** Runtime, modules, IR verification

@@ -2909,7 +2909,7 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
     for &(owner, instruction, ty) in &index.storage_reads {
         let ty = proof.contract_type(ty)?;
         proof.budget.charge_clone(&ty)?;
-        if ty.contains_typed_callable() { proof.expression(owner, instruction, ty, false); }
+        if ty.contains_typed_callable() || ty.reaches_module_callable_export() { proof.expression(owner, instruction, ty, false); }
     }
     for &(instruction, role) in &index.conditions {
         let owner = index.instruction_owner(instruction)?;
@@ -4769,6 +4769,27 @@ impl<'a> ProducerProof<'a> {
             if selected.next().is_some() { return Err(IrVerifyError::new("callable import projection has duplicate value bindings")); }
             return Ok((owner, CallableProducer::Binding(export)));
         }
+        if row.tag == super::super::FullDriverTag::LetRecord {
+            let writers = bounded(row.writers, &self.store.driver_writers, "callable destructuring writer range is invalid")?;
+            self.budget.charge(writers.len())?;
+            let slot = writers.iter().find(|writer| writer.binding_identity == binding).map(|writer| writer.slot as usize)
+                .ok_or_else(|| IrVerifyError::new("callable destructuring binding has no writer slot"))?;
+            let mut cursor = super::super::FullCursor::new(self.store.payload(row.data.range())?);
+            let value = cursor.raw()? as usize;
+            let context = super::super::DecodeContext::from_decoder(&decoder);
+            Vec::<(Name, usize)>::borrow(context, &mut cursor)?;
+            let target = super::super::LoweredCompTarget::borrow(context, &mut cursor)?;
+            let mutable: bool = super::super::FullCodec::decode(&decoder, &mut cursor)?;
+            if mutable && matches!(purpose, ProducerTargetPurpose::Callable | ProducerTargetPurpose::LiteralPayload) { return Err(IrVerifyError::new("callable capture has mutable lexical storage")); }
+            let (target, source, result) = if matches!(target, super::super::decode::CompTargetView::Discard) {
+                let (target, operand, optional) = decoder.driver_guard_source(value)?;
+                (target, operand, !optional)
+            } else { (target, value, false) };
+            let fields = FullDecoder::checked_target_field_path(&target.materialize()?, slot).ok_or_else(|| IrVerifyError::new("callable destructuring binder has no field projection"))?;
+            path.extend(fields.into_iter().rev().map(FunctionProjection::Field));
+            if result { path.push(FunctionProjection::ResultPayload(true)); }
+            return Ok((owner, CallableProducer::Expression(source)));
+        }
         if row.tag != super::super::FullDriverTag::Let { return Err(IrVerifyError::new("callable capture initializer is not a value declaration")); }
         let mut cursor = super::super::FullCursor::new(self.store.payload(row.data.range())?);
         let _: Name = super::super::FullCodec::decode(&decoder, &mut cursor)?;
@@ -4817,7 +4838,7 @@ impl<'a> ProducerProof<'a> {
         let Some(source) = self.index.owners[&owner].storage_bindings.get(&binding).copied().filter(|source| source.mutable) else { return Ok(false) };
         let ty = self.contract_type(source.ty)?;
         self.budget.charge_clone(&ty)?;
-        if !ty.contains_typed_callable() { return Ok(false); }
+        if !ty.contains_typed_callable() && !ty.reaches_module_callable_export() { return Ok(false); }
         self.binding_writer(source.identity, ty)?;
         Ok(true)
     }

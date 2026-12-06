@@ -115,6 +115,26 @@ print (b.classify(a.fail, 0)?)
 print f"relay {relay(a.fail)?}"
 """
 
+const GUARDED = """type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+type B = module {
+  export proc classify(f: proc(code: Int) [error] -> Result[Int, Error], code: Int) [error] -> Result[Str, Error]
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+var a_opt: A? = null
+var b_opt: B? = null
+if args.len() == 2 {
+  a_opt = module.load(Path(args[0]))?.require(A)?
+  b_opt = module.load(Path(args[1]))?.require(B)?
+}
+guard let a = a_opt else { exit 9 }
+guard let b = b_opt else { exit 9 }
+print (b.classify(a.fail, 3)?)
+print f"relay {relay(a.fail)?}"
+"""
+
 test test_callable_returned_by_a_module_export_is_called { |ctx|
   let root = test.temp_dir(ctx, name: "module-returned-callable")?
   let makers = fp"{root}/makers.xsh"
@@ -179,4 +199,15 @@ let g: pure(c: Int) -> Str = f(2)
 print g(3)
 """
   test.expect(ctx, source, status: 2, args: ["unused"], stderr: ["err[check.type-mismatch]"])?
+}
+
+test test_export_read_through_a_guarded_optional_module_variable { |ctx|
+  let root = test.temp_dir(ctx, name: "module-guarded-optional")?
+  let producer = fp"{root}/producer.xsh"
+  let consumer = fp"{root}/consumer.xsh"
+  producer.write(PRODUCER)
+  consumer.write(CONSUMER)
+  let output = test.expect(ctx, GUARDED, status: 0, args: [f"{producer}", f"{consumer}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "err bad 3\nrelay 0\n", output.stdout
+  test.expect(ctx, GUARDED, status: 9, args: [f"{producer}"], env: {XSH_MODULE_PATH: root})?
 }

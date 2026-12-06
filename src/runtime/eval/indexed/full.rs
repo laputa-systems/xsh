@@ -9317,7 +9317,7 @@ impl<'a> FullDecoder<'a> {
             decoded_views: DecodedViews::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
-            producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+            producer_demand: self.producer_demand,
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
@@ -56760,6 +56760,81 @@ print f"{go(m.curried(1))}"
         forged.store.checked_expr_types.retain(|fact| fact.instruction as usize != parameter);
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert!(error.message.contains("typed call signature differs from its callee slot's callable type"), "{}", error.message);
+    }
+
+    #[test]
+    fn guarded_optional_module_variable_proves_every_writer() {
+        let program = fixture(
+            "guarded-optional-module-writer.xsh",
+            r#"type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+type X = module {
+  export pure boxed(n: Int) -> Any
+  export pure fail(code: Int) -> Int
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+let xm = module.load(p"x.xsh")?.require(X)?
+var a_opt: A? = null
+if args.len() == 1 {
+  a_opt = module.load(p"a.xsh")?.require(A)?
+}
+guard let a = a_opt else { exit 9 }
+print f"{relay(a.fail)?} {xm.fail(1)}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let is_contract = |ty: &Type, kind: CallableKind| matches!(ty, Type::Module(module)
+            if matches!(module.exports.get(&Name::intern("fail")), Some(ModuleExportType::Callable { kind: actual, .. }) if *actual == kind));
+        let requires = (0..program.store.driver_steps.len())
+            .flat_map(|step| program.store.driver_instruction_range(step).unwrap().map(move |instruction| (step, instruction)))
+            .filter(|&(_, instruction)| program.store.tags[instruction] == FullTag::ExprRequire)
+            .map(|(step, instruction)| {
+                let schema::ExprView::Require { check, .. } = driver_decoder(&program, step).expression_view(instruction).unwrap() else { unreachable!() };
+                (step, instruction, check.ty.id, check.ty.materialize().unwrap())
+            })
+            .collect::<Vec<_>>();
+        let &(step, writer, wanted, ref wanted_type) = requires.iter().find(|(_, _, _, ty)| is_contract(ty, CallableKind::Proc)).expect("the variable writer requires A");
+        let &(_, _, other, ref other_type) = requires.iter().find(|(_, _, _, ty)| is_contract(ty, CallableKind::Pure)).expect("the program requires X");
+        fn replace_contract(ty: Type, from: &Type, to: &Type) -> Type {
+            if &ty == from { return to.clone(); }
+            match ty {
+                Type::Result(success, error) => Type::Result(Box::new(replace_contract(*success, from, to)), Box::new(replace_contract(*error, from, to))),
+                Type::Optional(inner) => Type::Optional(Box::new(replace_contract(*inner, from, to))),
+                ty => ty,
+            }
+        }
+        let mut forged = program.clone();
+        let payload = payload_start(&program, writer);
+        assert_eq!(program.store.extra[payload + 1], wanted.raw());
+        assert_eq!(program.store.extra[payload + 3], 1);
+        let schema = program.store.extra[payload + 4] as usize;
+        forged.store.extra[payload + 1] = other.raw();
+        forged.store.prepared_schemas[schema] = Arc::new(super::super::super::require::PreparedSchema::Validate(other_type.clone()));
+        let range = program.store.driver_instruction_range(step).unwrap();
+        let mut semantic = SemanticPoolBuilder::default();
+        for fact in &mut forged.store.checked_expr_types {
+            if !range.contains(&(fact.instruction as usize)) { continue; }
+            let old = program.store.semantic.to_type(fact.type_id).unwrap();
+            let changed = replace_contract(old.clone(), wanted_type, other_type);
+            if changed != old { fact.type_id = semantic.intern_type(&mut forged.store.semantic, &changed).unwrap(); }
+        }
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("ground producer value disagrees with its checked contract"), "{}", error.message);
+        let mut forged = program.clone();
+        let mut renamed = 0;
+        for row in &mut forged.store.driver_slots {
+            if row.flags & (DRIVER_SLOT_DEFINITION | DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_MUTABLE) == 0
+                && program.store.semantic.to_type(row.type_id).is_ok_and(|ty| &ty == wanted_type)
+            {
+                row.type_id = other;
+                renamed += 1;
+            }
+        }
+        assert!(renamed > 0, "a later step reads the guarded module binding");
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("driver sync rows are not exact"), "{}", error.message);
     }
 
     #[test]
