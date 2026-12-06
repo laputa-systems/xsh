@@ -1875,18 +1875,22 @@ fn verify_schema_expectation(
         if child.reserved != [0; 3] {
             return Err(IrVerifyError::new("scheme schema child has reserved bits set"));
         }
-        let name = match child.component {
+        let (name, member) = match child.component {
             super::schema::FullSchemeSchemaComponentTag::Field | super::schema::FullSchemeSchemaComponentTag::CallableParameter => {
                 let text = store.string(child.name)?;
                 if text.is_empty() {
                     return Err(IrVerifyError::new("scheme schema field is empty"));
                 }
-                Some(Name::intern(text))
+                (Some(Name::intern(text)), 0)
             }
-            _ if child.name == IR_NONE => None,
+            super::schema::FullSchemeSchemaComponentTag::UnionMember if child.name == IR_NONE => {
+                return Err(IrVerifyError::new("scheme schema union member has no position"));
+            }
+            super::schema::FullSchemeSchemaComponentTag::UnionMember => (None, child.name),
+            _ if child.name == IR_NONE => (None, 0),
             _ => return Err(IrVerifyError::new("scheme schema child name is invalid")),
         };
-        let component = (child.component as u8, name);
+        let component = (child.component as u8, name, member);
         if !components.insert(component)
             || previous.is_some_and(|previous| previous >= component)
         {
@@ -4507,6 +4511,7 @@ fn decode_schema_with(
             FullSchemeSchemaComponentTag::Error => SchemaComponent::Error,
             FullSchemeSchemaComponentTag::CallableParameter => SchemaComponent::CallableParameter(Name::intern(store.string(child.name)?)),
             FullSchemeSchemaComponentTag::CallableReturn => SchemaComponent::CallableReturn,
+            FullSchemeSchemaComponentTag::UnionMember => SchemaComponent::UnionMember(child.name),
         };
         let value = decode_schema_with(store, child.expectation, budget, depth + 1, argument)?;
         if children.insert(component, value).is_some() { return Err(IrVerifyError::new("scheme callable schema repeats a child")); }

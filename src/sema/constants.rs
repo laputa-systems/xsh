@@ -477,6 +477,8 @@ pub enum SchemaComponent {
     Error,
     CallableParameter(Name),
     CallableReturn,
+    /// A union member, by its position in the union as written.
+    UnionMember(u32),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1720,8 +1722,6 @@ impl RecordConstructors {
                     );
                 }
             }
-            // A union gives its value no expectation: the value is typed on
-            // its own and then has to fit a member.
             ArenaTypeExprTag::Module => {
                 result = self.expectation_annotation(arena, inner, namespace, bindings, contexts, active)?;
             }
@@ -1736,7 +1736,13 @@ impl RecordConstructors {
                 let context = self.expectation_annotation(arena, callable.return_ty, namespace, bindings, contexts, active)?;
                 result.insert_child(SchemaComponent::CallableReturn, context);
             }
-            ArenaTypeExprTag::Union => {}
+            ArenaTypeExprTag::Union => {
+                for (index, member) in arena.union_type_members(ty).enumerate() {
+                    let index = u32::try_from(index).map_err(|_| SchemaTypeError::new(DiagnosticCode::CheckTypeSize, "type exceeds the supported size"))?;
+                    let context = self.expectation_annotation(arena, member, namespace, bindings, contexts, active)?;
+                    result.insert_child(SchemaComponent::UnionMember(index), context);
+                }
+            }
         }
         Ok(result)
     }

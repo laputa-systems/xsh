@@ -841,7 +841,7 @@ image_unit_enums! {
         Ground, SchemeCallable, Parameter, Callable, List, Map, Stream, Set, Result, Optional, Record, Union, Validated,
     }
     crate::runtime::eval::indexed::full::schema::FullSchemeValidationTag { NonEmpty, RelPath, Nominal, Range }
-    crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error, CallableParameter, CallableReturn }
+    crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error, CallableParameter, CallableReturn, UnionMember }
     value_materialization::FullMaterializationKind { Keep, Callable, Record, List, MapValues, Optional, Result }
     CallableKind { Pure, Proc, Stream }
     crate::sema::callable_application::CallableKindRequirement { Pure, Effectful }
@@ -1947,6 +1947,7 @@ impl ImageCodec for crate::sema::constants::SchemaComponent {
             C::Error => 6u8.put(output),
             C::CallableParameter(name) => { 7u8.put(output)?; name.put(output) }
             C::CallableReturn => 8u8.put(output),
+            C::UnionMember(index) => { 9u8.put(output)?; index.put(output) }
         }
     }
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
@@ -1961,6 +1962,7 @@ impl ImageCodec for crate::sema::constants::SchemaComponent {
             6 => C::Error,
             7 => C::CallableParameter(Name::take(input)?),
             8 => C::CallableReturn,
+            9 => C::UnionMember(u32::take(input)?),
             _ => return malformed("schema component is invalid"),
         })
     }

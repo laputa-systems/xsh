@@ -352,6 +352,10 @@ pub(crate) fn parameter_schema_contexts(
                 .iter()
                 .map(|(name, ty)| (SchemaComponent::Field(*name), ty))
                 .collect(),
+            Type::Union(members) => (0u32..)
+                .zip(members)
+                .map(|(index, ty)| (SchemaComponent::UnionMember(index), ty))
+                .collect(),
             _ => Vec::new(),
         }
     }

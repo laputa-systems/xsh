@@ -57,6 +57,7 @@ pub(super) enum FullSchemeSchemaComponentTag {
     Error,
     CallableParameter,
     CallableReturn,
+    UnionMember,
 }
 
 macro_rules! ignore_field {

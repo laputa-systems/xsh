@@ -214,3 +214,45 @@ match raw.require(Forged) { Err(error) => assert error is MismatchedExport; Ok(_
 """, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "", output.stdout
 }
+
+const UNION_EXPORTS = """##! Union exports.
+use rows
+## Returns its argument.
+export pure same(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str] { r }
+## Returns its argument.
+export pure wrap(x) { x }
+pure keep(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str] { r }
+## Callbacks.
+export let cbs: List[pure(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str]] = [keep]
+"""
+
+test test_union_member_keeps_a_retained_schema_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-union-schema")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(UNION_EXPORTS)
+  let output = test.expect(ctx, """use rows
+use other
+type Same = module {
+  export pure same(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str]
+  export let cbs: List[pure(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str]]
+}
+type ForgedReturn = module { export pure same(r: Union[rows.Row[Int], Str]) -> Union[other.Row[Str], Str] }
+type ForgedParameter = module { export pure same(r: Union[other.Row[Str], Str]) -> Union[rows.Row[Int], Str] }
+type ForgedWrap = module { export pure wrap(x: Union[rows.Row[Int], Str]) -> Union[other.Row[Str], Str] }
+type ForgedValue = module { export let cbs: List[pure(r: Union[rows.Row[Int], Str]) -> Union[other.Row[Str], Str]] }
+pure show(v: Union[rows.Row[Int], Str]) -> Str { if v is Str { v } else { "row" } }
+let raw = module.load(Path(args[0]))?
+let row: rows.Row[Int] = {value: 5}
+match raw.require(Same) {
+  Ok(m) => print f"{show(m.same("s"))} {show(m.same(row))} {show(m.cbs[0](row))}"
+  Err(error) => print f"same {error.message}"
+}
+match raw.require(ForgedReturn) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged return" }
+match raw.require(ForgedParameter) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged parameter" }
+match raw.require(ForgedWrap) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged wrap" }
+match raw.require(ForgedValue) { Err(error) => assert error is MismatchedExport; Ok(_) => print "forged value" }
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "s row row\n", output.stdout
+}

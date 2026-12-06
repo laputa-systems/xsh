@@ -253,6 +253,7 @@ fn project_structural_schema<T: Clone>(schema: &SchemaExpectation<T>, ty: &Type,
             (SchemaComponent::Item, Type::List(item)) | (SchemaComponent::Optional, Type::Optional(item))
             | (SchemaComponent::Success, Type::Result(item, _)) | (SchemaComponent::Error, Type::Result(_, item))
             | (SchemaComponent::Value, Type::Map(_, item)) | (SchemaComponent::Key, Type::Map(item, _)) => Some(item.as_ref()),
+            (SchemaComponent::UnionMember(index), Type::Union(members)) => members.get(*index as usize),
             _ => None,
         };
         (*component, child.map_or_else(|| schema.clone(), |ty| project_structural_schema(schema, ty, identities)))

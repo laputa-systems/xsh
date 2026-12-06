@@ -1241,7 +1241,10 @@ of a nested generalized callable. Its concrete callable signature carries
 the complete scalar type. A generalized pure or procedure callback may also
 use retained schemas in its parameters or return when its checked instance
 matches the contract's schema declarations and type arguments. Ordinary
-structural schemas remain assignable by their fields.
+structural schemas remain assignable by their fields. A retained schema inside
+a union is compared member by member: the contract's union lists the same
+members in the same order, and each member names the schema the export's
+member names.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export

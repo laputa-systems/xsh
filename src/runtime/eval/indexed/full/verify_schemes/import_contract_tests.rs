@@ -210,3 +210,26 @@ fn imported_module_storage_rejects_forged_member_context() {
     let error = FullVerifier::verify(&program).unwrap_err();
     assert!(error.message.contains("ground producer value disagrees with its checked contract") || error.message.contains("compound storage writer has incompatible operands"), "{}", error.message);
 }
+
+#[test]
+fn union_member_schema_children_keep_their_positions() {
+    let program = module_graph_fixture(
+        "use rows\nuse model\nlet row: rows.Row[Int] = {value: 1}\nassert model.same(row) is rows.Row[Int]\n",
+        &[
+            ("rows", "##! Rows.\n## Phantom row.\nexport type Row[T] = {value: Int}\n"),
+            ("model", "##! Union fixture.\nuse rows\n## Returns its argument.\nexport pure same(r: Union[rows.Row[Int], Str]) -> Union[rows.Row[Int], Str] { r }\n"),
+        ],
+    );
+    FullVerifier::verify(&program).unwrap();
+    let members = program.store.scheme_schema_children.iter().enumerate()
+        .filter(|(_, child)| child.component == schema::FullSchemeSchemaComponentTag::UnionMember)
+        .map(|(index, child)| (index, child.name)).collect::<Vec<_>>();
+    assert!(members.windows(2).any(|pair| pair[0].0 + 1 == pair[1].0 && (pair[0].1, pair[1].1) == (0, 1)), "{members:?}");
+    let (first, _) = members[0];
+    let mut unpositioned = program.clone();
+    unpositioned.store.scheme_schema_children[first].name = IR_NONE;
+    assert_eq!(FullVerifier::verify(&unpositioned).unwrap_err().message, "scheme schema union member has no position");
+    let mut repeated = program.clone();
+    repeated.store.scheme_schema_children[first + 1].name = repeated.store.scheme_schema_children[first].name;
+    assert_eq!(FullVerifier::verify(&repeated).unwrap_err().message, "scheme schema children are duplicated or unsorted");
+}
