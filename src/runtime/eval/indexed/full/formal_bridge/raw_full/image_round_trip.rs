@@ -749,3 +749,26 @@ fn a_generic_contract_that_quantifies_nothing_is_refused() {
         assert!(error.message.contains("quantifies nothing"), "{}", error.message);
     });
 }
+
+fn forge_cli_plan(program: &mut FullProgram, edit: impl FnOnce(&mut crate::modules::cli::CliDescriptorPlan)) {
+    let _symbols = program.symbols.enter();
+    let [plan] = program.store.prepared_module_call_plans.as_mut_slice() else { panic!("the entry prepares one CLI plan") };
+    let crate::runtime::eval::ModuleCallPlan::SignatureCli(plan) = Arc::make_mut(plan);
+    edit(Arc::make_mut(plan));
+}
+
+#[test]
+fn an_image_whose_cli_plan_no_fresh_build_produces_is_not_installed() {
+    use crate::runtime::value::Value;
+    super::super::super::tests::run_with_large_stack(|| {
+        let script = "const SCHEMA = {gnu: {prog: \"demo\", status: 2}, n: {kind: \"Int\", default: 1}}\nlet opts = cli.parse([], SCHEMA)?\nprint ${opts.n + 1}\n";
+        assert!(forged_entry_installs(&[("entry.xsh", script)], None, |_, _| {}));
+        let forgeries = [("n", "default", Value::Str("evil".into())), ("n", "default", Value::Null), ("gnu", "status", Value::Int(300))];
+        for (option, field, value) in forgeries {
+            let label = format!("{option}.{field} = {value:?}");
+            assert!(!forged_entry_installs(&[("entry.xsh", script)], None, |program, _| {
+                forge_cli_plan(program, |plan| plan.forge_descriptor(option, field, value));
+            }), "{label}");
+        }
+    });
+}

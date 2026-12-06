@@ -1360,42 +1360,103 @@ pub(super) fn take_runtime_value(input: &mut ImageReader<'_>) -> ImageResult<cra
     Ok(LoweredValue::take(input)?.into_value())
 }
 
-impl ImageCodec for crate::modules::cli::image::Atom {
-    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        use crate::modules::cli::image::Atom;
-        match self {
-            Atom::Flag(value) => { 0u8.put(output)?; value.put(output) }
-            Atom::Int(value) => { 1u8.put(output)?; value.put(output) }
-            Atom::Count(value) => { 2u8.put(output)?; value.put(output) }
-            Atom::Text(value) => { 3u8.put(output)?; value.put(output) }
-            Atom::Value(value) => { 4u8.put(output)?; put_runtime_value(value, output) }
+fn put_cli_value(value: &crate::runtime::value::Value, output: &mut ImageWriter) -> ImageResult<()> {
+    use crate::runtime::value::Value;
+    match value {
+        Value::Record(record) => {
+            output.u8(0);
+            let mut fields = record.iter().collect::<Vec<_>>();
+            fields.sort_unstable_by_key(|(name, _)| *name);
+            output.len(fields.len())?;
+            for (name, value) in fields {
+                output.raw(name.as_bytes())?;
+                put_cli_value(value, output)?;
+            }
+            Ok(())
+        }
+        Value::List(items) => {
+            output.u8(1);
+            output.len(items.len())?;
+            items.iter().try_for_each(|item| put_cli_value(item, output))
+        }
+        value => {
+            output.u8(2);
+            put_runtime_value(value, output)
         }
     }
+}
 
-    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        use crate::modules::cli::image::Atom;
-        input.nested(|input| Ok(match u8::take(input)? {
-            0 => Atom::Flag(ImageCodec::take(input)?),
-            1 => Atom::Int(ImageCodec::take(input)?),
-            2 => Atom::Count(ImageCodec::take(input)?),
-            3 => Atom::Text(ImageCodec::take(input)?),
-            4 => Atom::Value(take_runtime_value(input)?),
-            _ => return malformed("CLI plan atom tag is invalid"),
-        }))
+fn take_cli_value(input: &mut ImageReader<'_>) -> ImageResult<crate::runtime::value::Value> {
+    use crate::runtime::value::{RecordMap, Value};
+    input.nested(|input| match input.u8()? {
+        0 => {
+            let mut record = RecordMap::new();
+            for _ in 0..input.len()? {
+                let name = std::str::from_utf8(input.raw()?).or_else(|_| malformed("CLI plan field name is not UTF-8"))?;
+                let name = Arc::<str>::from(name);
+                if record.insert(name, take_cli_value(input)?).is_some() {
+                    return malformed("CLI plan schema repeats a field");
+                }
+            }
+            Ok(Value::Record(record))
+        }
+        1 => {
+            let mut items = Vec::new();
+            for _ in 0..input.len()? {
+                items.push(take_cli_value(input)?);
+            }
+            Ok(Value::List(items))
+        }
+        2 => take_runtime_value(input),
+        _ => malformed("CLI plan value tag is invalid"),
+    })
+}
+
+fn put_cli_schema(schema: &crate::runtime::value::RecordMap, output: &mut ImageWriter) -> ImageResult<()> {
+    put_cli_value(&crate::runtime::value::Value::Record(schema.clone()), output)
+}
+
+fn take_cli_schema(input: &mut ImageReader<'_>) -> ImageResult<crate::runtime::value::RecordMap> {
+    match take_cli_value(input)? {
+        crate::runtime::value::Value::Record(schema) => Ok(schema),
+        _ => malformed("CLI plan schema is not a record"),
     }
 }
 
 impl ImageCodec for crate::modules::cli::CliDescriptorPlan {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        crate::modules::cli::image::put_plan(self).put(output)
+        use crate::modules::cli::{CliPlanSource, ParsePolicy};
+        match self.source() {
+            CliPlanSource::Options { schema, policy } => {
+                output.u8(0);
+                (*policy == ParsePolicy::Applet).put(output)?;
+                put_cli_schema(schema, output)
+            }
+            CliPlanSource::Commands { schema, fallback } => {
+                output.u8(1);
+                put_cli_schema(schema, output)?;
+                fallback.is_some().put(output)?;
+                fallback.as_ref().map_or(Ok(()), |fallback| put_cli_schema(fallback, output))
+            }
+        }
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        let atoms = Vec::<crate::modules::cli::image::Atom>::take(input)?;
-        let mut reader = crate::modules::cli::image::Reader(atoms.into_iter());
-        let plan = crate::modules::cli::image::take_plan(&mut reader).map_err(ImageError::Malformed)?;
-        reader.finish().map_err(ImageError::Malformed)?;
-        Ok(plan)
+        use crate::modules::cli::{CliPlanSource, ParsePolicy};
+        let source = match input.u8()? {
+            0 => {
+                let policy = if bool::take(input)? { ParsePolicy::Applet } else { ParsePolicy::Strict };
+                CliPlanSource::Options { schema: take_cli_schema(input)?, policy }
+            }
+            1 => {
+                let schema = take_cli_schema(input)?;
+                let fallback = if bool::take(input)? { Some(take_cli_schema(input)?) } else { None };
+                CliPlanSource::Commands { schema, fallback }
+            }
+            _ => return malformed("CLI plan tag is invalid"),
+        };
+        crate::modules::cli::CliDescriptorPlan::from_source(source, crate::runtime::eval::zero_span())
+            .or_else(|error| malformed(format!("CLI plan does not normalize: {}", error.message)))
     }
 }
 
