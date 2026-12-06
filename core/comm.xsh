@@ -45,31 +45,9 @@ type CommOptions = {
 }
 
 # Records of `data` separated by `sep`; a final unterminated record counts.
-proc split_records(data: Bytes, sep: Int) [error] -> Result[List[Bytes]] {
-  if let Ok(text) = data.utf8() {
-    var parts = text.split(if sep == 0 { "\0" } else { "\n" })
-
-    if ! parts.is_empty() and parts[-1] == "" {
-      parts = parts[..parts.len() - 1]
-    }
-
-    return [bytes.from_text(part) for part in parts]
-  }
-
-  var start = 0
-
-  let records: List[Bytes] = collect {
-    for index in range(data.len()) {
-      if data.byte_at(index) == sep {
-        yield data[start..index]
-        start = index + 1
-      }
-    }
-
-    yield data[start..] when start < data.len()
-  }
-
-  records
+pure split_records(data: Bytes, sep: Int) -> List[Bytes] {
+  let parts = data.split(if sep == 0 { b"\0" } else { b"\n" })
+  if parts[-1].is_empty() { parts[..parts.len() - 1] } else { parts }
 }
 
 # -1, 0 or 1 by unsigned byte order, shorter first.
@@ -149,8 +127,8 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
   let sep = if opts.zero { 0 } else { 10 }
   let mark = bytes.from_ints([sep])?
-  let left = read_input(opts.files[0]) |> split_records(_, sep)?
-  let right = read_input(opts.files[1]) |> split_records(_, sep)?
+  let left = read_input(opts.files[0]) |> split_records(_, sep)
+  let right = read_input(opts.files[1]) |> split_records(_, sep)
 
   let lead1 = if opts.hide1 { "" } else { delim }
   let lead2 = if opts.hide2 { "" } else { delim }
