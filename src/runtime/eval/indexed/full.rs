@@ -56838,6 +56838,56 @@ print f"{relay(a.fail)?} {xm.fail(1)}"
     }
 
     #[test]
+    fn driver_step_cannot_redeclare_a_mutable_root_slot() {
+        let program = fixture(
+            "driver-root-slot-redeclaration.xsh",
+            r#"type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+type X = module {
+  export pure boxed(n: Int) -> Any
+  export pure fail(code: Int) -> Int
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+let xm = module.load(p"x.xsh")?.require(X)?
+var a_opt: A? = null
+if args.len() == 1 {
+  var local: Any = 0
+  local = xm
+  if args.len() == 2 { a_opt = null }
+}
+guard let a = a_opt else { exit 9 }
+print f"{relay(a.fail)?}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let ((declaration, local), assignment, root) = (0..program.store.driver_steps.len())
+            .find_map(|step| {
+                let slots = program.store.driver_steps[step].slots.bounds(program.store.driver_slots.len()).unwrap();
+                let root = program.store.driver_slots[slots].iter()
+                    .find(|row| row.flags & DRIVER_SLOT_MUTABLE != 0 && row.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0)?
+                    .slot as usize;
+                let decoder = driver_decoder(&program, step);
+                let range = program.store.driver_instruction_range(step).unwrap();
+                let declaration = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::StmtLet)?;
+                let schema::StmtView::Let { slot: local, .. } = decoder.statement_view(declaration).ok()? else { return None };
+                let assignment = range.into_iter().find(|&instruction| program.store.tags[instruction] == FullTag::StmtAssign
+                    && matches!(decoder.statement_view(instruction), Ok(schema::StmtView::Assign { slot, .. }) if slot == local))?;
+                Some(((declaration, local), assignment, root))
+            })
+            .expect("the branch step declares and assigns a local beside the mutable root slot");
+        let mut forged = program.clone();
+        for instruction in [declaration, assignment] {
+            let start = payload_start(&program, instruction);
+            assert_eq!(program.store.extra[start] as usize, local);
+            forged.store.extra[start] = u32::try_from(root).unwrap();
+        }
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("driver declaration redeclares a root binding slot"), "{}", error.message);
+    }
+
+    #[test]
     fn typed_callable_driver_temporary_module_fact_matches_its_source() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

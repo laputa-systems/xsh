@@ -2541,6 +2541,7 @@ impl GroundProducerIndex {
         let mut has_mutable_storage = false;
         if let Some(step) = super::super::driver_owner_index(decoder.owner) {
             let driver = decoder.store.driver_steps[step];
+            let defined = bounded(driver.writers, &decoder.store.driver_writers, "storage writer definition range is invalid")?;
             for slot in bounded(driver.slots, &decoder.store.driver_slots, "storage writer slot range is invalid")? {
                 work.borrow_mut().charge(1)?;
                 let binding = ProducerBinding::DriverBinding(slot.slot as usize);
@@ -2548,6 +2549,12 @@ impl GroundProducerIndex {
                 let mutable = slot.flags & super::super::DRIVER_SLOT_MUTABLE != 0 && slot.flags & (super::super::DRIVER_SLOT_TEMPORARY | super::super::DRIVER_SLOT_DEFINITION) == 0 && slot.binding_identity != IR_NONE;
                 owner.storage_bindings.insert(binding, StorageBinding { identity: slot.binding_identity, ty: slot.type_id, mutable });
                 has_mutable_storage |= mutable;
+                if slot.flags & super::super::DRIVER_SLOT_TEMPORARY == 0 && slot.binding_identity != IR_NONE
+                    && owner.lexical_slots.contains_key(&(slot.slot as usize))
+                    && { work.borrow_mut().charge(defined.len())?; !defined.iter().any(|writer| writer.binding_identity == slot.binding_identity) }
+                {
+                    return Err(IrVerifyError::new("driver declaration redeclares a root binding slot"));
+                }
             }
             if driver.tag == super::super::FullDriverTag::Assign {
                 let mut payload = super::super::FullCursor::new(decoder.store.payload(driver.data.range())?);
