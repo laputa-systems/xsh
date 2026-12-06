@@ -1667,12 +1667,12 @@ fn prepare_dynamic_module(
             Some((decoded, tail))
         }));
         let implicit_pure_effects = implicit_pure_effects(program);
-        let (mut module_program, interface) = match hit {
+        let hit = match hit {
             Some((decoded, None)) => {
                 let (checked, contracts) = check(profile)?;
                 let declarations = checked.into_runtime_declarations();
                 let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
-                (decoded, interface)
+                exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, &interface).then_some((decoded, interface))
             }
             Some((decoded, Some(tail))) => {
                 #[cfg(test)]
@@ -1690,8 +1690,12 @@ fn prepare_dynamic_module(
                     assert!(same_export_signatures(&export_signatures, &checked.export_signatures),
                         "module `{display_path}`: the verified export signatures differ from the checked ones\nverified: {export_signatures:#?}\nchecked: {:#?}", checked.export_signatures);
                 }
-                (decoded, CheckedModuleInterface { tail, export_signatures, local_schemes: Vec::new() })
+                Some((decoded, CheckedModuleInterface { tail, export_signatures, local_schemes: Vec::new() }))
             }
+            None => None,
+        };
+        let (mut module_program, interface) = match hit {
+            Some(hit) => hit,
             None => {
                 let (checked, contracts) = check(profile)?;
                 let mut declarations = checked.into_compact();
@@ -1893,6 +1897,19 @@ fn verified_export_signature(
         sig.effects = crate::sema::types::CallableEffects::from_clause(None::<Vec<crate::syntax::node::Effect>>);
     }
     Some(sig)
+}
+
+fn exports_run_under_verified_signatures(
+    program: &super::indexed::full::FullProgram,
+    implicit_pure_effects: &rustc_hash::FxHashSet<LoweredFunctionKey>,
+    interface: &CheckedModuleInterface,
+) -> bool {
+    interface.export_signatures.iter().all(|(name, export)| {
+        match verified_export_signature(program, implicit_pure_effects, LoweredFunctionKey::Name(*name), export.kind) {
+            Some(verified) => verified == export.sig,
+            None => interface.local_schemes.iter().any(|(key, _)| *key == (*name, export.kind)),
+        }
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9844,7 +9861,10 @@ export let handlers = [bad]
         output
     }
 
-    fn reseal_module_program(plugin: &std::path::Path, honest_cache: &std::path::Path, forged_source: &str, roots: &Arc<[PathBuf]>, forged_cache: &std::path::Path) {
+    fn reseal_module_program(
+        plugin: &std::path::Path, honest_cache: &std::path::Path, forged_source: &str, roots: &Arc<[PathBuf]>, forged_cache: &std::path::Path,
+        forge_tail: impl FnOnce(ModuleImageTail) -> Option<ModuleImageTail>,
+    ) {
         let image = |cache: &std::path::Path| {
             let [(name, ..)] = &stored_images(cache)[..] else { panic!("the preparation stores one module image") };
             let path = cache.join(name);
@@ -9871,7 +9891,7 @@ export let handlers = [bad]
             ).expect("decode a stored image");
             let (program, _) = decode(&forged[forged_range], &forged_digests);
             let (_, tail) = decode(&honest[honest_range.clone()], &honest_digests);
-            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout), Some(&tail.expect("the honest image has a tail"))).expect("encode the resealed image")
+            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout), forge_tail(tail.expect("the honest image has a tail")).as_ref()).expect("encode the resealed image")
         });
         let mut sealed = honest[..honest_range.start - 8].to_vec();
         sealed.extend_from_slice(&(resealed.len() as u64).to_le_bytes());
@@ -9897,11 +9917,44 @@ export let handlers = [bad]
             drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
             forget_prepared(&directory, &roots);
             std::fs::write(&plugin, honest).unwrap();
-            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
             let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
             let failure = format!("{:?} {:?}", warm.diagnostics, warm.traceback);
             assert!(failure.contains("does not satisfy its contract") && warm.stdout.is_empty(),
                 "the resealed export passed the contract of the function it no longer runs: stdout {:?} failure {failure}", String::from_utf8_lossy(&warm.stdout));
+        });
+    }
+
+    #[test]
+    fn a_resealed_module_function_is_a_miss_when_its_verified_signature_differs_from_the_source() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [fs] -> Str { \"s\" }\n";
+            let tails: [(&str, fn(ModuleImageTail) -> Option<ModuleImageTail>); 2] = [
+                ("no tail", |_| None),
+                ("an unbound tail", Some),
+            ];
+            for (label, tail) in tails {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                let (plugin, roots) = module_fixture(&directory, honest);
+                let cache = root.path().join("cache");
+                let other_cache = root.path().join("other-cache");
+                let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
+                assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+                std::fs::write(&plugin, forged).unwrap();
+                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+                forget_prepared(&directory, &roots);
+                std::fs::write(&plugin, honest).unwrap();
+                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
+                let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_prepared(&directory, &roots);
+                let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
+                assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "{label}: the resealed program was installed under the source's interface");
+                let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
+                assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
+                    "{label}: the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
+            }
         });
     }
 
