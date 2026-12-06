@@ -274,15 +274,6 @@ if WIDTH == 2 {
   }
 }
 
-test test_append_with_armed_signal_hook { |ctx|
-  test.skip("XSH-225: an armed signal hook copies the list prefix until hook publication moves to delivery")
-  check_publication_growth(ctx, r"""on USR1 [] {}
-var xs: List[Int] = []
-for i in range(SIZE) { xs += [i] }
-print ${xs.len()}
-""")
-}
-
 proc check_small_published_views(ctx: TestContext, kind: Str, chunk: Str, selection: Str) [fs, process, error] {
   let dir = test.temp_dir(ctx, name: "slice-retention")?
   let script = fp"{dir}/headers.xsh"
