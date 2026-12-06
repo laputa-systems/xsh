@@ -19,7 +19,7 @@ use super::super::LoweredFunctionKey;
 use crate::prepared_cache::receipt::{self, Store, UnitLookup};
 use crate::sema::check::CompactDeclOutput;
 use crate::sema::types::{CallableKind, CallableType};
-use crate::source::SourceMap;
+use crate::source::{SourceId, SourceMap};
 use crate::symbol::{Name, QualifiedName, SymbolOwner};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,6 +35,31 @@ struct UnitExport {
     kind: CallableKind,
     sig: CallableType,
     index: usize,
+}
+
+struct ImportCalls {
+    members: FxHashSet<Name>,
+    offerable: bool,
+}
+
+/// Whether the checker's declaration of `definition` could be a unit export:
+/// a ground function whose parameter and return types are plain and carry
+/// no schema expectations. Effects and the final contract are decided by the
+/// unit's verified program.
+fn offerable(program: &ArenaProgram, declarations: &CompactDeclOutput, target: &crate::sema::check::CheckedFunctionTarget) -> bool {
+    let function = program.arena.function_def(target.definition);
+    let body = program.arena.span(program.arena.block(function.body).span);
+    if declarations.scheme_bodies.contains_key(&body) { return false; }
+    let Some(namespace) = target.namespace else { return false };
+    let qualified = QualifiedName::new(namespace, target.name);
+    let Some(signature) = declarations.qualified_pures.get(&qualified).or_else(|| declarations.qualified_procs.get(&qualified)) else { return false };
+    let sig = CallableType {
+        params: signature.params.clone(),
+        return_ty: Box::new(signature.return_ty.clone()),
+        effects: crate::sema::types::CallableEffects::from_clause(Some(Vec::<crate::syntax::node::Effect>::new())),
+    };
+    let vacuous = |schema: &Option<crate::sema::constants::SchemaExpectation>| schema.as_ref().is_none_or(crate::sema::constants::SchemaExpectation::is_vacuous);
+    vacuous(&signature.return_schema) && signature.parameter_schemas.iter().all(vacuous) && link_plain_contract(CallableKind::Proc, &sig)
 }
 
 struct UnitTable {
@@ -176,9 +201,6 @@ impl<'a> Units<'a> {
             if shared.is_some() { receipt::unit(UnitLookup::Shared, Store::Unattempted); }
             return shared;
         }
-        let imports = self.module_imports(module).into_iter()
-            .filter_map(|import| Some((import, self.unit(import, declarations)?)))
-            .collect::<Vec<_>>();
         let unit_sources = Arc::new(self.sources.subset(closure.iter().map(|module| module.source_id))?);
         let layout = Arc::new(ModuleImageLayout::for_unit(self.program, module, closure.iter().copied(), &unit_sources)?);
         let digests = layout.sources.iter().map(|&id| {
@@ -188,14 +210,14 @@ impl<'a> Units<'a> {
         let entry = self.cache.map(|cache| cache.unit_entry(&key, digests.clone()));
         if let Some(bytes) = entry.as_ref().and_then(|entry| entry.read_unit_image().ok())
             && let Ok((program, _)) = decode_verified_module_image(&bytes, Arc::clone(&unit_sources), &digests, self.owner.clone(), &layout)
-            && let Some(unit) = self.finish(module, program, &imports)
+            && let Some(unit) = self.finish(module, program, self.resolver(self.module_imports(module), declarations))
         {
             receipt::unit(UnitLookup::Hit, Store::Unattempted);
             self.publish(key, Some(Arc::clone(&unit)));
             return Some(unit);
         }
         let declarations = declarations?;
-        let linked = Self::linkable(self.program, module.source_id, &imports, declarations);
+        let linked = self.linked(module.source_id, self.module_imports(module), declarations);
         let build = |linked: &[(&ArenaUserModule, Arc<PreparedUnit>)]| {
             let modules = linked.iter().map(|(import, _)| import.key.clone()).collect();
             let scope = CompactRootScope::unit(self.program, module, closure.clone(), Self::links(linked), modules, &declarations.bodies, self.sources)?;
@@ -217,7 +239,7 @@ impl<'a> Units<'a> {
             },
             None => Store::Unattempted,
         };
-        let unit = self.finish(module, program, &imports);
+        let unit = self.finish(module, program, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)));
         if unit.is_some() { receipt::unit(UnitLookup::Built, store); }
         self.publish(key, unit.clone());
         unit
@@ -225,11 +247,11 @@ impl<'a> Units<'a> {
 
     /// Links a verified unit program to its imports and collects the
     /// functions it offers to importers.
-    fn finish(&self, module: &ArenaUserModule, program: FullProgram, imports: &[(&ArenaUserModule, Arc<PreparedUnit>)]) -> Option<Arc<PreparedUnit>> {
+    fn finish(&self, module: &ArenaUserModule, program: FullProgram, unit_of: impl FnMut(Name) -> Option<Arc<PreparedUnit>>) -> Option<Arc<PreparedUnit>> {
         #[cfg(test)]
         UNITS_VERIFIED.with(|count| count.set(count.get() + 1));
         let program = Arc::new(program);
-        if !install_links(&program, |namespace| imports.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit))) {
+        if !install_links(&program, unit_of) {
             return None;
         }
         let mut exports = FxHashMap::default();
@@ -254,24 +276,45 @@ impl<'a> Units<'a> {
         Some(Arc::new(PreparedUnit { program, exports }))
     }
 
-    /// The imports whose every function `importer` calls is offered by its
-    /// unit, and which `importer` never names as a value.
-    fn linkable<'m>(
-        program: &ArenaProgram, importer: crate::source::SourceId, imports: &[(&'m ArenaUserModule, Arc<PreparedUnit>)],
-        declarations: &CompactDeclOutput,
-    ) -> Vec<(&'m ArenaUserModule, Arc<PreparedUnit>)> {
-        let mut refused = FxHashSet::default();
-        let within = |id: crate::syntax::arena::ExprId| program.arena.expr_span(id).source_id == importer;
+    /// The functions `importer` calls in each module, and whether every one
+    /// of them may be offered by that module's unit. A module `importer`
+    /// names a function of as a value is never linked.
+    fn calls(&self, importer: SourceId, declarations: &CompactDeclOutput) -> FxHashMap<Name, ImportCalls> {
+        let mut calls = FxHashMap::<Name, ImportCalls>::default();
         for (&id, target) in &declarations.bodies.selected_function_calls {
             let Some(namespace) = target.namespace else { continue };
-            if !within(id) { continue; }
-            let Some((_, unit)) = imports.iter().find(|(import, _)| import.name == namespace) else { continue };
-            if !unit.exports.contains_key(&QualifiedName::new(namespace, target.name)) { refused.insert(namespace); }
+            if self.program.arena.expr_span(id).source_id != importer { continue; }
+            let entry = calls.entry(namespace).or_insert_with(|| ImportCalls { members: FxHashSet::default(), offerable: true });
+            entry.offerable &= offerable(self.program, declarations, target);
+            entry.members.insert(target.name);
         }
         for (span, (target, _)) in &declarations.bodies.selected_function_references {
-            if let Some(namespace) = target.namespace && span.source_id == importer { refused.insert(namespace); }
+            if let Some(namespace) = target.namespace && span.source_id == importer {
+                calls.entry(namespace).or_insert_with(|| ImportCalls { members: FxHashSet::default(), offerable: true }).offerable = false;
+            }
         }
-        imports.iter().filter(|(import, _)| !refused.contains(&import.name)).map(|(import, unit)| (*import, Arc::clone(unit))).collect()
+        calls
+    }
+
+    /// The units of the imports `importer` links: those it calls into whose
+    /// every called function the unit offers. A unit is obtained only for an
+    /// import some call could link.
+    fn linked(&self, importer: SourceId, imports: Vec<&'a ArenaUserModule>, declarations: &CompactDeclOutput) -> Vec<(&'a ArenaUserModule, Arc<PreparedUnit>)> {
+        let calls = self.calls(importer, declarations);
+        imports.into_iter().filter_map(|import| {
+            let called = calls.get(&import.name).filter(|called| called.offerable)?;
+            let unit = self.unit(import, Some(declarations))?;
+            called.members.iter().all(|member| unit.exports.contains_key(&QualifiedName::new(import.name, *member))).then_some((import, unit))
+        }).collect()
+    }
+
+    /// Obtains the unit of an import by namespace, once per namespace.
+    fn resolver(&self, imports: Vec<&'a ArenaUserModule>, declarations: Option<&'a CompactDeclOutput>) -> impl FnMut(Name) -> Option<Arc<PreparedUnit>> + '_ {
+        let mut units = FxHashMap::default();
+        move |namespace| units.entry(namespace).or_insert_with(|| {
+            let module = imports.iter().find(|module| module.name == namespace)?;
+            self.unit(module, declarations)
+        }).clone()
     }
 
     fn links(imports: &[(&ArenaUserModule, Arc<PreparedUnit>)]) -> FxHashMap<QualifiedName, (CallableKind, CallableType)> {
@@ -280,24 +323,15 @@ impl<'a> Units<'a> {
 
     /// The units of a root's imports, built from its checked declarations
     /// where no shared or stored unit exists.
-    pub(super) fn root_units(&self, root: crate::source::SourceId, declarations: &CompactDeclOutput) -> RootUnits<'a> {
-        let imports = self.root_imports().into_iter()
-            .filter_map(|import| Some((import, self.unit(import, Some(declarations))?)))
-            .collect::<Vec<_>>();
-        RootUnits(Self::linkable(self.program, root, &imports, declarations))
+    pub(super) fn root_units(&self, root: SourceId, declarations: &CompactDeclOutput) -> RootUnits<'a> {
+        RootUnits(self.linked(root, self.root_imports(), declarations))
     }
 
     /// Installs the targets of a root program's links from shared or stored
     /// units. False when a unit is unavailable or does not provide a
     /// function at the contract the program was verified against.
     pub(super) fn link_root(&self, program: &FullProgram) -> bool {
-        if !program.has_links() { return true; }
-        let modules = self.root_imports();
-        let mut units = FxHashMap::default();
-        install_links(program, |namespace| units.entry(namespace).or_insert_with(|| {
-            let module = modules.iter().find(|module| module.name == namespace)?;
-            self.unit(module, None)
-        }).clone())
+        !program.has_links() || install_links(program, self.resolver(self.root_imports(), None))
     }
 }
 
