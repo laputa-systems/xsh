@@ -2848,6 +2848,7 @@ pub(super) struct ProducerProof<'a> {
     incoming_arguments: rustc_hash::FxHashSet<(usize, usize)>,
     callable_targets: rustc_hash::FxHashMap<(u32, usize), ProducerTargets>,
     callable_target_incoming_reads: rustc_hash::FxHashSet<usize>,
+    typed_call_results: rustc_hash::FxHashSet<(u32, usize)>,
     budget: SchemeInstantiationBudget,
 }
 
@@ -3297,7 +3298,7 @@ impl ConditionalProducerType {
 
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
-        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
+        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
         if index.demand == crate::runtime::eval::ProducerDemand::Needed {
             for call in &store.checked_call_targets {
                 if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
@@ -5529,6 +5530,27 @@ impl<'a> ProducerProof<'a> {
                         && decoder.module_export_call_return_type(callee.raw() as usize)?.is_some() =>
                 {
                     has_contract_source = true;
+                }
+                schema::ExprView::TypedCall { callee, .. } if purpose == ProducerTargetPurpose::Callable => {
+                    if !self.typed_call_results.insert((owner, instruction)) { return Err(IrVerifyError::new("typed callable result depends on its own callee")); }
+                    let callees = self.producer_targets(owner, callee.raw() as usize, ProducerTargetPurpose::Callable, Vec::new());
+                    self.typed_call_results.remove(&(owner, instruction));
+                    let callees = callees?;
+                    has_contract_source |= callees.opaque;
+                    let arguments = call_values(&decoder, instruction)?;
+                    for function in callees.functions {
+                        let target = function_owner(function)?;
+                        let returns = self.index.owners.get(&target).ok_or_else(|| IrVerifyError::new("typed callable target has no indexed owner"))?.header_returns().copied().collect::<Vec<_>>();
+                        for returned in returns {
+                            self.budget.charge(1 + path.len())?;
+                            let target_decoder = self.owner(target)?;
+                            let schema::StmtView::Return { value } = target_decoder.statement_view(returned)? else { unreachable!("callable function return index contains a non-return") };
+                            match self.returned_argument(&target_decoder, value.raw() as usize, &arguments)? {
+                                Some(argument) => pending.push((owner, CallableProducer::Expression(argument), path.clone())),
+                                None => pending.push((target, CallableProducer::Expression(value.raw() as usize), path.clone())),
+                            }
+                        }
+                    }
                 }
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }

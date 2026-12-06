@@ -56702,6 +56702,67 @@ print f"{add(1)} {name(2)}"
     }
 
     #[test]
+    fn curried_typed_call_result_takes_its_signature_return() {
+        let program = fixture(
+            "curried-typed-call-result.xsh",
+            r#"type C = module {
+  export pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int
+  export pure named(a: Int) -> pure(b: Int) -> pure(c: Int) -> Str
+}
+let m = module.load(p"m.xsh")?.require(C)?
+let f = m.curried(1)
+let g = f(2)
+let h = m.named(1)
+let k = h(2)
+print f"{g(3)} {k(4)}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let facts = program
+            .store
+            .checked_expr_types
+            .iter()
+            .enumerate()
+            .filter(|(_, fact)| program.store.tags[fact.instruction as usize] == FullTag::ExprTypedCall)
+            .filter(|(_, fact)| matches!(program.store.semantic.to_type(fact.type_id), Ok(Type::Callable(_))))
+            .map(|(index, fact)| (index, fact.type_id))
+            .collect::<Vec<_>>();
+        let [(curried, curried_type), (_, named_type)] = facts.as_slice() else {
+            panic!("both curried calls carry a callable result fact: {facts:?}");
+        };
+        assert_ne!(curried_type, named_type);
+        let mut forged = program.clone();
+        forged.store.checked_expr_types[*curried].type_id = *named_type;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("checked typed-call result disagrees with its signature"), "{}", error.message);
+    }
+
+    #[test]
+    fn typed_call_result_cannot_name_itself_as_its_callee() {
+        let program = fixture(
+            "typed-call-result-cycle.xsh",
+            r#"type C = module { export pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int }
+pure go(k: pure(b: Int) -> pure(c: Int) -> Int) -> Int {
+  let g = k(2)
+  g(3)
+}
+let m = module.load(p"m.xsh")?.require(C)?
+print f"{go(m.curried(1))}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let slot_of = |instruction: usize| program.store.extra[program.store.data[instruction].range().start as usize];
+        let reads = function_instruction_indices(&program, "go", FullTag::ExprParam);
+        let parameter = reads.iter().copied().find(|&read| slot_of(read) == 0).expect("go reads its callable parameter");
+        let local = reads.iter().copied().map(slot_of).find(|&slot| slot != 0).expect("go reads its local callable");
+        let mut forged = program.clone();
+        forged.store.extra[forged.store.data[parameter].range().start as usize] = local;
+        forged.store.checked_expr_types.retain(|fact| fact.instruction as usize != parameter);
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("typed call signature differs from its callee slot's callable type"), "{}", error.message);
+    }
+
+    #[test]
     fn typed_callable_driver_temporary_module_fact_matches_its_source() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

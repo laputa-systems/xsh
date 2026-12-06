@@ -13,6 +13,28 @@ export pure identity() -> pure(v: Int) -> Int { same(five) }
 export pure checker() -> proc(v: Int) [error] -> Result[Int, Error] { checked }
 """
 
+const CURRIED = """##! Curried makers.
+pure last(c: Int) -> Int { c * 100 }
+pure middle(b: Int) -> pure(c: Int) -> Int { last }
+## Returns a curried function of three arguments.
+export pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int { middle }
+"""
+
+const CURRIED_CALLS = """type C = module { export pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int }
+let m = module.load(Path(args[0]))?.require(C)?
+let f = m.curried(1)
+let g = f(2)
+print f"stored {g(3)}"
+print f"immediate {m.curried(1)(2)(4)} {f(5)(6)}"
+proc in_proc(file: Path) -> Int {
+  let local = module.load(file)?.require(C)?
+  let first = local.curried(1)
+  let second = first(2)
+  second(7)
+}
+print f"proc {in_proc(Path(args[0]))}"
+"""
+
 const OPS = """##! Callback record.
 pure ident(x) { x }
 pure inc(x: Int) -> Int { x + 1 }
@@ -124,6 +146,37 @@ test test_returned_callable_still_rejects_a_mistyped_argument { |ctx|
 let m = module.load(Path(args[0]))?.require(Makers)?
 let add5 = m.adder(5)
 print f"{add5("ten")}"
+"""
+  test.expect(ctx, source, status: 2, args: ["unused"], stderr: ["err[check.type-mismatch]"])?
+}
+
+test test_curried_callable_returned_across_a_module_boundary { |ctx|
+  let root = test.temp_dir(ctx, name: "module-curried-callable")?
+  let curried = fp"{root}/curried.xsh"
+  curried.write(CURRIED)
+  let output = test.expect(ctx, CURRIED_CALLS, status: 0, args: [f"{curried}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "stored 300\nimmediate 400 600\nproc 700\n", output.stdout
+}
+
+test test_curried_callable_held_in_a_local_binding { |ctx|
+  let source = """pure last(c: Int) -> Int { c * 100 }
+pure middle(b: Int) -> pure(c: Int) -> Int { last }
+pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int { middle }
+let h: pure(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int = curried
+let f = h(1)
+let g = f(2)
+print f"{g(3)} {h(1)(2)(4)}"
+"""
+  let output = test.expect(ctx, source, status: 0)?
+  assert output.stdout == "300 400\n", output.stdout
+}
+
+test test_curried_callable_result_keeps_its_return_contract { |ctx|
+  let source = """type C = module { export pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int }
+let m = module.load(Path(args[0]))?.require(C)?
+let f = m.curried(1)
+let g: pure(c: Int) -> Str = f(2)
+print g(3)
 """
   test.expect(ctx, source, status: 2, args: ["unused"], stderr: ["err[check.type-mismatch]"])?
 }
