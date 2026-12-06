@@ -2694,9 +2694,18 @@ enum BlockRun {
     Completed,
     Continued,
     Left,
-    /// A `Frames` row stopped the run before its statement; `hand_off` holds
-    /// the statement and the rows to resume.
+    /// A nested block stopped before a statement for frames; `hand_off`
+    /// holds the statement and the rows to resume.
     HandOff,
+}
+
+/// Where a run of rows entered: a nested block of a row, the body the
+/// driver started, or a block record frames resumed.
+#[derive(Clone, Copy)]
+enum HandOffEntry {
+    Nested,
+    Block,
+    Record,
 }
 
 fn call_argument_at(
@@ -5973,17 +5982,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let rows = self.calls[index].execution.immediate_block_rows(body).expect("the driver runs only admitted blocks");
         let run = if self.evaluator.coverage.is_some() {
-            self.run_immediate_rows::<true>(index, rows)?
+            self.run_immediate_rows::<true>(index, rows, HandOffEntry::Block)?
         } else {
-            self.run_immediate_rows::<false>(index, rows)?
+            self.run_immediate_rows::<false>(index, rows, HandOffEntry::Block)?
         };
         Ok(match run {
             BlockRun::Completed | BlockRun::Continued => true,
             BlockRun::Left => false,
-            BlockRun::HandOff => {
-                self.hand_off_statement(index, 0)?;
-                false
-            }
+            BlockRun::HandOff => unreachable!("the outermost block hands its statement off itself"),
         })
     }
 
@@ -5993,6 +5999,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// their records. A block opens its scope here, after the rows it ran,
     /// which bind only plain data and register no cleanup.
     #[cold]
+    #[inline(never)]
     fn hand_off_statement(&mut self, index: usize, kept: usize) -> Result<(), RuntimeError> {
         let rows = std::mem::take(&mut self.hand_off);
         let (&statement, resume) = rows.split_first().expect("a hand-off names its statement");
@@ -6016,20 +6023,32 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return self.eval_statement(index, self.calls[index].execution.immediate_statement(row));
         }
         let run = if self.evaluator.coverage.is_some() {
-            self.run_immediate_rows::<true>(index, row)?
+            self.run_immediate_rows::<true>(index, row, HandOffEntry::Record)?
         } else {
-            self.run_immediate_rows::<false>(index, row)?
+            self.run_immediate_rows::<false>(index, row, HandOffEntry::Record)?
         };
         match run {
             BlockRun::Completed => self.finish_block_record(index),
             BlockRun::Continued => self.continue_loop(index),
             BlockRun::Left => Ok(()),
-            BlockRun::HandOff => {
+            BlockRun::HandOff => unreachable!("the outermost block hands its statement off itself"),
+        }
+    }
+
+    /// Ends a hand-off at the block where the run entered: a nested block
+    /// returns it to its parent, and the outermost block gives each open
+    /// block its record and starts the statement on frames.
+    fn finish_hand_off(&mut self, index: usize, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        match entry {
+            HandOffEntry::Nested => return Ok(BlockRun::HandOff),
+            HandOffEntry::Block => self.hand_off_statement(index, 0)?,
+            HandOffEntry::Record => {
                 let outer = *self.hand_off.last().expect("a hand-off resumes its own block");
                 self.set_resume_row(index, outer);
-                self.hand_off_statement(index, 1)
+                self.hand_off_statement(index, 1)?;
             }
         }
+        Ok(BlockRun::Left)
     }
 
     fn set_resume_row(&mut self, index: usize, row: u32) {
@@ -6042,23 +6061,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// The driver's `Frames` row: the run stops before the statement, which
     /// the caller starts on frames once each open block has its record.
     #[cold]
-    fn stop_at_frames_row(&mut self, index: usize, row: u32) -> BlockRun {
+    #[inline(never)]
+    fn stop_at_frames_row(&mut self, index: usize, row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
         self.hand_off.clear();
         self.hand_off.push(self.calls[index].execution.immediate_statement(row));
         self.hand_off.push(row + 1);
-        BlockRun::HandOff
+        self.finish_hand_off(index, entry)
     }
 
     /// Runs a block's rows; `COVERED` emits the coverage events the frame
     /// route emits for the same statements.
-    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32) -> Result<BlockRun, RuntimeError> {
+    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
         let call_span = self.calls[index].call_span;
         loop {
             self.refresh_root_slots(index)?;
             self.check_statement_interruptions(call_span)?;
             let statement = self.calls[index].execution.immediate_row(row);
             if COVERED && matches!(statement, ImmediateRow::Frames) {
-                return Ok(self.stop_at_frames_row(index, row));
+                return self.stop_at_frames_row(index, row, entry);
             }
             let covered = COVERED.then(|| self.calls[index].execution.immediate_statement(row));
             row += 1;
@@ -6068,7 +6088,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if let Some(instruction) = covered && let Some(span) = self.calls[index].execution.statement_span(instruction) {
                 self.evaluator.coverage_hit(self.calls[index].execution.sources(), span, None);
             }
-            self.evaluator.pending_traceback = None;
+            if self.evaluator.pending_traceback.is_some() {
+                self.evaluator.pending_traceback = None;
+            }
             match statement {
                 ImmediateRow::Let { slot, value } => {
                     let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
@@ -6120,12 +6142,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.cover_immediate_if(index, instruction, arm, call_span)?;
                     }
                     if selected != NO_ELSE {
-                        match self.run_immediate_rows::<COVERED>(index, selected)? {
+                        match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
                             BlockRun::Completed => {}
-                            BlockRun::HandOff => {
-                                self.hand_off.push(row);
-                                return Ok(BlockRun::HandOff);
-                            }
+                            BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
                             run => return Ok(run),
                         }
                     }
@@ -6142,23 +6161,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(instruction) = covered {
                         self.cover_immediate_select(index, instruction, key, span)?;
                     }
-                    match self.run_immediate_rows::<COVERED>(index, selected)? {
+                    match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
                         BlockRun::Completed => {}
-                        BlockRun::HandOff => {
-                            self.hand_off.push(row);
-                            return Ok(BlockRun::HandOff);
-                        }
+                        BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
                         run => return Ok(run),
                     }
                 }
                 ImmediateRow::Return { value } => {
-                    let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
-                        return Ok(BlockRun::Left);
-                    };
-                    let instruction = self.calls[index].execution.immediate_statement(row - 1);
-                    let application = self.calls[index].execution.program().application_return(instruction, &self.calls[index].applications)
-                        .map_err(|error| indexed_error(error, call_span))?;
-                    self.complete_return(index, value, false, application)?;
+                    self.run_return_row(index, row - 1, value, call_span)?;
                     return Ok(BlockRun::Left);
                 }
                 ImmediateRow::Break => {
@@ -6166,21 +6176,50 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return Ok(BlockRun::Left);
                 }
                 ImmediateRow::Continue => return Ok(BlockRun::Continued),
-                ImmediateRow::Frames => return Ok(self.stop_at_frames_row(index, row - 1)),
+                ImmediateRow::Frames => return self.stop_at_frames_row(index, row - 1, entry),
                 ImmediateRow::Call { store, slot, op, value, span } => {
                     let stored = self.run_call_row(index, store, slot as usize, op, value, span.unwrap_or(call_span))?;
                     match stored {
                         SlotStore::Stored => {}
                         SlotStore::Escaped => return Ok(BlockRun::Left),
-                        SlotStore::Pending => {
-                            self.in_place_pending = true;
-                            return Ok(self.stop_at_frames_row(index, row - 1));
-                        }
+                        SlotStore::Pending => return self.stop_at_pending_call(index, row - 1, entry),
                     }
                 }
                 ImmediateRow::End => unreachable!("a block's end row returns above"),
             }
         }
+    }
+
+    /// The driver's `Return` row: leaves the block and the function the way
+    /// the frame route's return continuation does.
+    #[cold]
+    #[inline(never)]
+    fn run_return_row(&mut self, index: usize, row: u32, value: ImmediateOperand, call_span: Span) -> Result<(), RuntimeError> {
+        let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
+            return Ok(());
+        };
+        let instruction = self.calls[index].execution.immediate_statement(row);
+        let application = self.calls[index].execution.program().application_return(instruction, &self.calls[index].applications)
+            .map_err(|error| indexed_error(error, call_span))?;
+        self.complete_return(index, value, false, application)
+    }
+
+    /// A nested block handed a statement off: the enclosing block resumes
+    /// at `row`.
+    #[cold]
+    #[inline(never)]
+    fn resume_after_hand_off(&mut self, index: usize, row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        self.hand_off.push(row);
+        self.finish_hand_off(index, entry)
+    }
+
+    /// A `Call` row whose in-place evaluation is pending: frames start the
+    /// statement without that attempt.
+    #[cold]
+    #[inline(never)]
+    fn stop_at_pending_call(&mut self, index: usize, row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        self.in_place_pending = true;
+        self.stop_at_frames_row(index, row, entry)
     }
 
     /// Runs a `Call` row with the frame route's in-place evaluation of the
@@ -14645,6 +14684,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
+    #[inline(never)]
     fn push_statement_block(
         &mut self,
         index: usize,
