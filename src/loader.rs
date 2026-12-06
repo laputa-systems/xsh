@@ -726,6 +726,10 @@ impl<'path> EntryOperand<'path> {
         Self { path, importer, canonical, cacheable }
     }
 
+    pub(crate) fn uncached(path: &'path Path) -> Self {
+        Self { path, importer: entry_import_path(path), canonical: None, cacheable: false }
+    }
+
     pub(crate) fn cache_path(&self) -> Option<&Path> {
         self.canonical.as_deref().filter(|_| self.cacheable)
     }

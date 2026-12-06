@@ -559,7 +559,7 @@ fn try_prepare_program_observed(
             Ok(context) => context,
             Err(message) => return Ok(Err(route_witness_error_attempt(message))),
         };
-    let Some((operand, bytes)) = read_script_source(Path::new(&options.script))? else {
+    let Some((file, bytes)) = read_script_source(Path::new(&options.script))? else {
         return Ok(Err(RunAttempt::Output(ScriptOutput {
             status: 3,
             stdout: Vec::new(),
@@ -576,7 +576,7 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, &operand, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
+    Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());
         }
@@ -588,7 +588,7 @@ fn try_prepare_program_observed(
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
 /// A FIFO source can block in `open` or `read` until its writer acts, and the
 /// standard library retries an interrupted call, which would lose the signal.
-fn read_script_source(path: &Path) -> std::io::Result<Option<(EntryOperand<'_>, Vec<u8>)>> {
+fn read_script_source(path: &Path) -> std::io::Result<Option<(fs::File, Vec<u8>)>> {
     use rustix::fs::{Mode, OFlags};
     use rustix::io::Errno;
     let file = loop {
@@ -600,12 +600,11 @@ fn read_script_source(path: &Path) -> std::io::Result<Option<(EntryOperand<'_>, 
         }
     };
     let file = fs::File::from(file);
-    let operand = EntryOperand::from_file(path, &file);
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     loop {
         match rustix::io::read(&file, &mut chunk) {
-            Ok(0) => return Ok(Some((operand, bytes))),
+            Ok(0) => return Ok(Some((file, bytes))),
             Ok(count) => bytes.extend_from_slice(&chunk[..count]),
             Err(Errno::INTR) if cancellation_requested_signal().is_some() => return Ok(None),
             Err(Errno::INTR) => continue,
@@ -639,7 +638,7 @@ fn diagnostic_attempt(
 
 fn prepare_entry_source(
     options: &RunOptions,
-    operand: &EntryOperand<'_>,
+    file: &fs::File,
     entry_source: EntrySource,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
@@ -681,6 +680,12 @@ fn prepare_entry_source(
         .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
     let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
         .then(PreparedCache::from_env).flatten().map(Arc::new);
+    let script = Path::new(&options.script);
+    let operand = match cache {
+        Some(_) => EntryOperand::from_file(script, file),
+        None => EntryOperand::uncached(script),
+    };
+    let operand = &operand;
     let mut prepare = |requested| {
         let locator = cache.as_ref().and_then(|cache| {
             cache.manifest(operand, &module_roots, requested, &entry_source.sources)
