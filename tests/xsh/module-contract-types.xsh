@@ -103,6 +103,31 @@ let plain = raw.require(Plain)?
 print "declared accepted"
 """
 
+const LOADED_STREAM_CHECKS = """match raw.require(Forged) {
+  Ok(_) => print "Forged accepted"
+  Err(error) => { assert error is MismatchedExport; print f"Forged refused {"a stream cannot leave the evaluator" in error.message}" }
+}
+match raw.require(Shout) {
+  Ok(_) => print "Shout accepted"
+  Err(error) => { assert error is MismatchedExport; print f"Shout refused {"a stream cannot leave the evaluator" in error.message}" }
+}
+match raw.require(Calls) {
+  Ok(_) => print "Calls accepted"
+  Err(error) => { assert error is MismatchedExport; print f"Calls refused {"a stream cannot leave the evaluator" in error.message}" }
+}
+match raw.require(Plain) {
+  Ok(_) => print "Plain accepted"
+  Err(error) => { assert error is MismatchedExport; print f"Plain refused {"a stream cannot leave the evaluator" in error.message}" }
+}
+"""
+
+const FILES = """##! A host stream export.
+## The files beside this module.
+export let files = fs.files(Path("."))?
+"""
+
+const FILES_CONTRACT = "type Entry = {name: Str}\ntype Files = module { export let files: Stream[Entry] }\n"
+
 # Runs `source` with a loaded module with the prepared cache off, then with
 # a cache, cold and warm. Every run must print `stdout`. `xsht test
 # --force-frames` runs the same file on the frame route.
@@ -225,13 +250,31 @@ print f"{{items[0].id}}"
   assert output.stdout == "forged refused\nshout refused\ndeclared accepted\n42\n", output.stdout
 }
 
-test test_loaded_contract_compares_a_stream_export_with_its_item_type { |ctx|
+test test_loaded_contract_refuses_a_stream_export_it_cannot_consume { |ctx|
   let root = test.temp_dir(ctx, name: "contract-stream-loaded")?
   fp"{root}/tokens.xsh".write(TOKENS)
   fp"{root}/streams.xsh".write(STREAMS)
-  let source = f"""{STREAM_CONTRACTS}let raw = module.load(Path(args[0]))?
-{STREAM_CHECKS}"""
-  expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh"], "forged refused\nshout refused\ndeclared accepted\n")
+  fp"{root}/files.xsh".write(FILES)
+  let source = f"""{STREAM_CONTRACTS}{FILES_CONTRACT}let raw = module.load(Path(args[0]))?
+{LOADED_STREAM_CHECKS}match module.load(Path(args[1]))?.require(Files) {{
+  Ok(_) => print "files accepted"
+  Err(error) => {{ assert error is MismatchedExport; print f"files refused {{"a stream cannot leave the evaluator" in error.message}}" }}
+}}
+"""
+  expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh", f"{root}/files.xsh"], "Forged refused true\nShout refused true\nCalls refused true\nPlain refused true\nfiles refused true\n")
+}
+
+test test_require_refuses_a_host_stream_with_no_item_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-stream-host")?
+  fp"{root}/files.xsh".write(FILES)
+  let output = test.expect(ctx, f"""{FILES_CONTRACT}use files
+let raw: Any = files
+match raw.require(Files) {{
+  Ok(_) => print "files accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "files refused" }}
+}}
+""", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "files refused\n", output.stdout
 }
 
 test test_optional_contract_entry_does_not_fit_a_required_one { |ctx|

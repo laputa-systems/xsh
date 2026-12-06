@@ -1225,7 +1225,12 @@ value export of a callable type (`check.callable-type`); bind the result of
 `.require(Contract)` instead. Streams are not contract members. A value
 entry that holds a stream, such as `export let s: Stream[T]`, is satisfied at
 `.require` only by a stream whose producer's item type fits `T` by the rule
-for stream types (5.2), or whose items have all been produced and fit `T`. Loading the same file again returns the same exports
+for stream types (5.2), or whose items have all been produced and fit `T`. A
+host stream such as the one `fs.files` returns carries no item type, so it
+satisfies no such entry. A stream cannot leave the evaluator that runs it, and
+`module.load` runs the module in its own evaluator: `.require` on a loaded
+module refuses every value entry that holds a stream and says so for that
+entry. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of

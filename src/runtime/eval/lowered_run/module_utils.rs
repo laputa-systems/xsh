@@ -662,6 +662,7 @@ impl Evaluator {
 
     fn module_stream_matches(&self, value: ValueView<'_>, expected: &Type, span: Span) -> Result<bool, RuntimeError> {
         let Some(stream) = value.stream() else { return Ok(false); };
+        if !self.owns_stream(stream) { return Ok(false); }
         if let Some(contract) = &stream.contract {
             return contract.matches(expected).map_err(|error| super::indexed_run::indexed_error(error, span));
         }
@@ -674,6 +675,27 @@ impl Evaluator {
             }
         }
         Ok(true)
+    }
+
+    /// Every pull checks the stream's owner, so only a stream this evaluator
+    /// owns can be consumed here.
+    fn owns_stream(&self, stream: &crate::runtime::value::StreamValue) -> bool {
+        stream.owner().is_some_and(|owner| Arc::ptr_eq(&owner.evaluator, &self.resource_owner))
+    }
+
+    /// Whether `value` holds a stream another evaluator owns, such as one a
+    /// module made while `module.load` ran it.
+    pub(in crate::runtime::eval) fn holds_foreign_stream(&self, value: &LoweredValue) -> bool {
+        match value {
+            LoweredValue::Stream(stream) => !self.owns_stream(stream),
+            LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| self.holds_foreign_stream(value)),
+            LoweredValue::List(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::SharedList(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::Map(values) => values.values().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::ResultOk(value) => self.holds_foreign_stream(value),
+            _ => false,
+        }
     }
 
     fn checked_callable_matches(

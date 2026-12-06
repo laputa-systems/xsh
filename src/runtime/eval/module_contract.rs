@@ -117,6 +117,9 @@ fn export_mismatch(
     span: Span,
 ) -> Result<Option<String>, RuntimeError> {
     Ok(match (expected, value) {
+        (ModuleExportType::Value { .. }, value) if evaluator.holds_foreign_stream(value) => {
+            Some("it holds a stream, and a stream cannot leave the evaluator that runs the module".to_string())
+        }
         (ModuleExportType::Value { ty, .. }, value) => {
             let component = crate::sema::constants::SchemaComponent::Field(name);
             let has_schema_contract = contracts.keys().any(|path| path.first() == Some(&component));
