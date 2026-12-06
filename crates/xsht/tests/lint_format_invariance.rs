@@ -175,12 +175,18 @@ fn lint_corpus_copy_and_discovery_skip_work_tree() {
 }
 
 fn xsht(root: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(test_bin!("xsht"))
-        .args(args)
-        .current_dir(root)
-        .env_remove("XSH_MODULE_PATH")
-        .output()
-        .expect("run xsht")
+    xsht_with_modules(root, args, None)
+}
+
+/// Runs `xsht` with `modules` as its whole `XSH_MODULE_PATH`, or with none.
+fn xsht_with_modules(root: &Path, args: &[&str], modules: Option<&Path>) -> std::process::Output {
+    let mut command = Command::new(test_bin!("xsht"));
+    command.args(args).current_dir(root);
+    match modules {
+        Some(modules) => command.env("XSH_MODULE_PATH", modules),
+        None => command.env_remove("XSH_MODULE_PATH"),
+    };
+    command.output().expect("run xsht")
 }
 
 fn significant(tag: TokenTag) -> bool {
@@ -314,7 +320,15 @@ fn diagnostics_for(codes: &[&str]) -> DiagnosticSet {
 }
 
 fn lint_tree(root: &Path, historical: bool) -> DiagnosticSet {
-    let output = xsht(root, &["lint"]);
+    lint_tree_with_modules(root, historical, None)
+}
+
+fn lint_tree_with_modules(
+    root: &Path,
+    historical: bool,
+    modules: Option<&Path>,
+) -> DiagnosticSet {
+    let output = xsht_with_modules(root, &["lint"], modules);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let prefix = format!(
         "{}/",
@@ -416,10 +430,10 @@ fn assert_same_diagnostics(corpus: &str, expected: &DiagnosticSet, actual: &Diag
 
 /// Diagnostics for an unchanged copy of `corpus`, without the
 /// source-parenthesis judgments that formatting is allowed to change.
-fn written_lints(corpus: &Path, historical: bool) -> DiagnosticSet {
+fn written_lints(corpus: &Path, historical: bool, modules: Option<&Path>) -> DiagnosticSet {
     let scratch = TempDir::new().expect("scratch directory");
     copy_corpus(corpus, scratch.path());
-    let mut diagnostics = lint_tree(scratch.path(), historical);
+    let mut diagnostics = lint_tree_with_modules(scratch.path(), historical, modules);
     without_redundant_parens(&mut diagnostics);
     diagnostics
 }
@@ -429,7 +443,7 @@ fn written_lints(corpus: &Path, historical: bool) -> DiagnosticSet {
 fn repository_lints() -> DiagnosticSet {
     static LINTS: OnceLock<DiagnosticSet> = OnceLock::new();
     LINTS
-        .get_or_init(|| written_lints(&workspace_root(), false))
+        .get_or_init(|| written_lints(&workspace_root(), false, None))
         .clone()
 }
 
@@ -459,13 +473,14 @@ fn assert_formatting_preserves_lints(
     name: &str,
     corpus: &Path,
     historical: bool,
+    modules: Option<&Path>,
     baseline: impl FnOnce() -> DiagnosticSet + Send,
 ) -> usize {
     let scratch = TempDir::new().expect("scratch directory");
     let formatted = scratch.path().join("formatted");
     copy_corpus(corpus, &formatted);
     let (before, (mut after, refused)) = alongside(baseline, || {
-        let fmt = xsht(&formatted, &["fmt"]);
+        let fmt = xsht_with_modules(&formatted, &["fmt"], modules);
         let stderr = String::from_utf8_lossy(&fmt.stderr);
         let check_refusals_only = stderr
             .lines()
@@ -489,7 +504,7 @@ fn assert_formatting_preserves_lints(
             .filter_map(|(_, location)| location.trim().rsplitn(3, ':').nth(2))
             .map(|path| path.trim_prefix(&prefix).to_owned())
             .collect();
-        (lint_tree(&formatted, historical), refused)
+        (lint_tree_with_modules(&formatted, historical, modules), refused)
     });
     let mut remaining = without_redundant_parens(&mut after);
     remaining.retain(|location| {
@@ -826,7 +841,7 @@ fn accept_layout_edits(
 #[test]
 fn formatting_preserves_lints_on_the_repository_corpus() {
     let count =
-        assert_formatting_preserves_lints("repository", &workspace_root(), false, repository_lints);
+        assert_formatting_preserves_lints("repository", &workspace_root(), false, None, repository_lints);
     eprintln!("repository corpus: {count} diagnostic(s), layout-independent");
 }
 
@@ -962,15 +977,20 @@ fn lint_fix_commutes_with_formatting_on_corpus_files() {
     assert!(fixed_files > 0, "no corpus file received a lint fix");
 }
 
-/// The Laputa monorepo is the largest XSH corpus outside this repository.
+/// The Laputa monorepo is the largest XSH corpus outside this repository. Its
+/// modules import `lib.*` from this repository's `core`, which Laputa reaches
+/// through `XSH_MODULE_PATH`.
 #[test]
 fn formatting_preserves_lints_on_laputa_corpus() {
     let root = std::env::var_os("XSH_LAPUTA_CORPUS")
         .map_or_else(|| workspace_root().join("../laputa"), PathBuf::from);
     if !root.is_dir() {
+        eprintln!("laputa corpus skipped: {} is not a directory", root.display());
         return;
     }
-    let count =
-        assert_formatting_preserves_lints("laputa", &root, false, || written_lints(&root, false));
+    let modules = workspace_root().join("core");
+    let count = assert_formatting_preserves_lints("laputa", &root, false, Some(&modules), || {
+        written_lints(&root, false, Some(&modules))
+    });
     eprintln!("laputa corpus: {count} diagnostic(s), layout-independent");
 }
