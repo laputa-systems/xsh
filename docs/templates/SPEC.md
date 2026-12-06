@@ -1223,7 +1223,12 @@ the entry, and a schema with other content, such as one with a default
 against one without, does not; a callable export and a value export of a
 callable take this rule alike. A nominal type, a generic schema, and a schema
 with a default that is not a constant are their declarations, and only the
-same declaration satisfies them.
+same declaration satisfies them. A generalized export that names no schema
+for a parameter or its return satisfies a contract that names one there when
+every value the schema checks has a type parameter's type in the export, as
+`x` in `wrap(x) { x }` or each item of `xs` in `first(xs) { xs[0] }`: the
+export's body cannot build a value of that type, so each such value is one
+the caller passed and checked.
 A statically imported module bound to a contract type is checked by these
 rules when the program is checked; a `module.load` value is checked by
 the same rules when `.require(Contract)` runs. A module-typed parameter or

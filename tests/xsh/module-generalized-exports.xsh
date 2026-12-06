@@ -377,3 +377,46 @@ match raw.require(PlainV) { Ok(_) => print "plain value accepted"; Err(error) =>
 """, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "1 1\n1 1\n1 1\n1 1\n", output.stdout
 }
+
+const WRAP_ONLY = "##! Wraps.\n## Returns its argument.\nexport pure wrap(x) { x }\n## Returns the first item.\nexport pure first(xs) { xs[0] }\n"
+const SCHEMA_KINDS = """##! Schema kinds.
+## Unsigned.
+export type Count = {n: UInt}
+## Defaulted.
+export type Port = {port: Int = 80}
+## Refined.
+export type Filled = {xs: NonEmpty[Int]}
+## Nominal.
+export nominal type Token = {id: Int}
+## Plain.
+export type Plain = {n: Int}
+"""
+
+# A generalized export that names no schema of its own takes a contract that
+# names a retained schema: the export's body never sees the schema, and the
+# caller's own checks keep each argument to it.
+test test_generalized_export_takes_a_retained_schema_it_does_not_name { |ctx|
+  let root = test.temp_dir(ctx, name: "module-generalized-retained")?
+  fp"{root}/kinds.xsh".write(SCHEMA_KINDS)
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(WRAP_ONLY)
+  let output = test.expect(ctx, """use kinds
+type CountC = module { export pure wrap(x: kinds.Count) -> kinds.Count }
+type PortC = module { export pure wrap(x: kinds.Port) -> kinds.Port }
+type FilledC = module { export pure wrap(x: kinds.Filled) -> kinds.Filled }
+type TokenC = module { export pure wrap(x: kinds.Token) -> kinds.Token }
+type PlainC = module { export pure wrap(x: kinds.Plain) -> kinds.Plain }
+type FirstC = module { export pure first(xs: List[kinds.Port]) -> kinds.Port }
+let raw = module.load(Path(args[0]))?
+let count = raw.require(CountC)?
+let port = raw.require(PortC)?
+let filled = raw.require(FilledC)?
+let token = raw.require(TokenC)?
+let plain = raw.require(PlainC)?
+let first = raw.require(FirstC)?
+let counted: kinds.Count = {n: 3}
+let listed: kinds.Filled = {xs: [4]}
+print f"{count.wrap(counted).n} {port.wrap(kinds.Port()).port} {filled.wrap(listed).xs[0]} {token.wrap(kinds.Token(id: 5)).id} {plain.wrap({n: 6}).n} {first.first([kinds.Port(port: 7)]).port}"
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "3 80 4 5 6 7\n", output.stdout
+}

@@ -722,6 +722,30 @@ impl CheckedCallableContract {
         self.schema_identities.iter().all(|(id, identity)| owned.get(id) == Some(identity))
     }
 
+    /// A generalized export that names no schema where this contract names
+    /// one keeps it when every such schema falls where the export's type is
+    /// a type parameter, and every place that parameter occurs carries the
+    /// same schema: the export's body cannot build a value of a parameter's
+    /// type, so each such value it returns is one the caller passed and
+    /// checked against that schema.
+    fn schemas_fall_on_parameters(&self, owner: &Self) -> bool {
+        let mut occurrences = BTreeMap::new();
+        let positions = self.scheme.params().iter().map(|parameter| parameter.schema_expectation.as_ref())
+            .chain(std::iter::once(self.scheme.return_schema()))
+            .zip(owner.scheme.params().iter().map(|parameter| &parameter.ty).chain(std::iter::once(owner.scheme.return_type())));
+        let owned = owner.scheme.params().iter().map(|parameter| parameter.schema_expectation.as_ref()).chain(std::iter::once(owner.scheme.return_schema()));
+        for ((schema, ty), owned) in positions.zip(owned) {
+            if owned.is_some_and(schema_has_obligations) {
+                if ty.closed_ground_type().is_none() { return false; }
+                continue;
+            }
+            if !parameter_occurrences(schema, ty, &self.schema_identities, &mut occurrences) { return false; }
+        }
+        let mut same = BoundEquivalence::new(&self.schema_identities, &self.schema_identities, None, None);
+        same.schema_content = true;
+        occurrences.values().all(|schemas| schemas.windows(2).all(|pair| same.schema(pair[0].as_ref(), pair[1].as_ref())))
+    }
+
     pub(crate) fn module_generalized_by(&self, candidate: &Self) -> Result<bool, ContractComparisonError> {
         self.instance_evidence_with(candidate, InstanceComparison::ModuleCallback).map(|evidence| evidence.is_some())
     }
@@ -823,12 +847,17 @@ impl CheckedCallableContract {
         let mut schemas = BoundEquivalence::new(&self.schema_identities, &generalized.schema_identities,
             self.scheme_callables.as_deref(), generalized.scheme_callables.as_deref());
         schemas.schema_content = module_callback;
+        let mut parameter_schemas = false;
         let mut schema_matches = |left: Option<&SchemaExpectation<SchemeType>>, right: Option<&SchemaExpectation<SchemeType>>, left_type: &SchemeType, right_type: &SchemeType|
             -> Result<bool, ContractComparisonError> {
             let right_schema = right.map(|schema| constraints.instantiate_schema(schema, &instance, origin)
                 .map(|schema| schema.map(&mut |ty| SchemeType::Ground(ty.clone()))))
                 .transpose().map_err(|_| ContractComparisonError::UnresolvedInstance)?;
             if schemas.interface_schema(left, right_schema.as_ref(), left_type, right_type) { return Ok(true); }
+            if module_callback && right.is_none_or(|schema| !schema_has_obligations(schema)) && left.is_some() {
+                parameter_schemas = true;
+                return Ok(true);
+            }
             if !allow_structural_schema_elision || right_schema.is_some() { return Ok(false); }
             let (Some(schema), Some(ground)) = (left, left_type.closed_ground_type()) else { return Ok(false); };
             Ok(structural_schema_is_redundant(schema, &ground, &self.schema_identities))
@@ -838,6 +867,7 @@ impl CheckedCallableContract {
         for (old, new) in self.scheme.params().iter().zip(generalized.scheme.params()) {
             if !schema_matches(old.schema_expectation.as_ref(), new.schema_expectation.as_ref(), &old.ty, &new.ty)? { return Ok(None); }
         }
+        if parameter_schemas && !self.schemas_fall_on_parameters(generalized) { return Ok(None); }
         Ok(Some(CallableInstanceEvidence { constraints, instance, scheme: Arc::clone(&generalized.scheme), origin }))
     }
 
@@ -952,6 +982,46 @@ impl CheckOutput {
         self.selected_function_value_references.contains(&span)
             .then(|| self.callable_contract_at(span)).flatten()
     }
+}
+
+/// Records, for each type parameter of an export, the contract's schema at
+/// each place the parameter occurs. False when the contract names a schema
+/// where the export's type is not a parameter, or a parameter occurs where
+/// no schema can be followed.
+fn parameter_occurrences(schema: Option<&SchemaExpectation<SchemeType>>, ty: &SchemeType,
+    identities: &BTreeMap<TypeDefId, SchemaIdentity>,
+    occurrences: &mut BTreeMap<SchemeTypeParameterId, Vec<Option<SchemaExpectation<SchemeType>>>>) -> bool
+{
+    let schema = schema.filter(|schema| schema_has_obligations(schema));
+    if let SchemeType::Parameter(parameter) = ty {
+        occurrences.entry(*parameter).or_default().push(schema.cloned());
+        return true;
+    }
+    if schema.is_some_and(|schema| !schema.instances.is_empty()) { return false; }
+    let child = |component| schema.and_then(|schema| schema.children.get(&component));
+    let followed = match ty {
+        SchemeType::Ground(ground) => return schema.is_none_or(|schema| structural_schema_is_redundant(schema, ground, identities)),
+        SchemeType::List(inner) => parameter_occurrences(child(SchemaComponent::Item), inner, identities, occurrences),
+        SchemeType::Optional(inner) => parameter_occurrences(child(SchemaComponent::Optional), inner, identities, occurrences),
+        SchemeType::Map(key, value) => parameter_occurrences(child(SchemaComponent::Key), key, identities, occurrences)
+            && parameter_occurrences(child(SchemaComponent::Value), value, identities, occurrences),
+        SchemeType::Result(success, error) => parameter_occurrences(child(SchemaComponent::Success), success, identities, occurrences)
+            && parameter_occurrences(child(SchemaComponent::Error), error, identities, occurrences),
+        SchemeType::Record { fields, .. } => fields.iter().all(|(name, field)| parameter_occurrences(child(SchemaComponent::Field(*name)), field, identities, occurrences))
+            && schema.is_none_or(|schema| schema.children.iter().all(|(component, child)|
+                !schema_has_obligations(child) || matches!(component, SchemaComponent::Field(name) if fields.contains_key(name)))),
+        SchemeType::Union(members) => members.iter().enumerate().all(|(index, member)|
+            parameter_occurrences(child(SchemaComponent::UnionMember(index as u32)), member, identities, occurrences)),
+        _ => return false,
+    };
+    followed && schema.is_none_or(|schema| schema.children.iter().all(|(component, child)| !schema_has_obligations(child) || match (component, ty) {
+        (SchemaComponent::Item, SchemeType::List(_)) | (SchemaComponent::Optional, SchemeType::Optional(_))
+        | (SchemaComponent::Key | SchemaComponent::Value, SchemeType::Map(..))
+        | (SchemaComponent::Success | SchemaComponent::Error, SchemeType::Result(..))
+        | (SchemaComponent::Field(_), SchemeType::Record { .. }) => true,
+        (SchemaComponent::UnionMember(index), SchemeType::Union(members)) => (*index as usize) < members.len(),
+        _ => false,
+    }))
 }
 
 pub(super) fn schema_has_obligations<T>(schema: &SchemaExpectation<T>) -> bool {
