@@ -34,7 +34,7 @@ stream fingerprint_input(root: FsRoot, rel: RelPath, label: Str, sparse: Bool) [
 cli main(item: Path, kind: Str) {
   let dir = fs.stat(item, follow_symlinks: false)?.kind == "dir"
   let root = fs.open_root(if dir { item } else { item.parent() })?
-  let rel: RelPath = if dir { "." } else { Path(item.name()).require(RelPath)? }
+  let rel: RelPath = if dir { "." } else { fp"{item.name()}".require(RelPath)? }
   let digest = hash.digest_stream(fingerprint_input(root, rel, ".", kind == "S"), "sha256")?.hex()
   print $digest
 }
