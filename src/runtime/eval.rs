@@ -3204,26 +3204,28 @@ thread_local! {
         const { std::cell::RefCell::new([const { None }; INERT_LIST_CACHE]) };
 }
 
-/// Whether every item of a shared list is an inert leaf. A positive answer for
-/// a long list is remembered by identity: the weak entry keeps the address from
-/// being reused, and `Arc::make_mut` moves a list that has a weak reference, so
-/// a remembered identity always names the contents that were scanned.
+/// Whether every item of a shared list is inert at every depth: no host
+/// resource, stream, error payload, callable or view can be reached from it.
+/// A short list answers only for its own leaves, so an unremembered answer
+/// never costs more than the walk it would save. A positive answer for a long
+/// list is remembered by identity: the weak entry
+/// keeps the address from being reused, and `Arc::make_mut` moves a list that
+/// has a weak reference, so a remembered identity always names the contents
+/// that were scanned.
 fn shared_list_is_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
     if items.len() < INERT_LIST_CACHE_MIN_LEN {
         return items.iter().all(LoweredValue::is_inert_leaf);
     }
     let address = Arc::as_ptr(items);
     let entry = (address as usize >> 4) % INERT_LIST_CACHE;
-    INERT_SHARED_LISTS.with_borrow_mut(|cache| {
-        if cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address)) {
-            return true;
-        }
-        let inert = items.iter().all(LoweredValue::is_inert_leaf);
-        if inert {
-            cache[entry] = Some(Arc::downgrade(items));
-        }
-        inert
-    })
+    if INERT_SHARED_LISTS.with_borrow(|cache| cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address))) {
+        return true;
+    }
+    let inert = items.iter().all(LoweredValue::is_inert);
+    if inert {
+        INERT_SHARED_LISTS.with_borrow_mut(|cache| cache[entry] = Some(Arc::downgrade(items)));
+    }
+    inert
 }
 
 const LIST_EXTENSION_CACHE: usize = 16;
@@ -3284,6 +3286,19 @@ impl LoweredValue {
             Self::Null | Self::Unit | Self::Int(_) | Self::Float(_) | Self::Duration(_) | Self::Bool(_)
                 | Self::Str(_) | Self::Bytes(_) | Self::Path(_)
         )
+    }
+
+    fn is_inert(&self) -> bool {
+        match self {
+            Self::Record(fields) => fields.values().all(Self::is_inert),
+            Self::RecordVec(fields) => fields.iter().all(|(_, value)| value.is_inert()),
+            Self::Map(values) => values.values().all(Self::is_inert),
+            Self::List(items) => items.iter().all(Self::is_inert),
+            Self::SharedList(items) => shared_list_is_inert(items),
+            Self::Tag(tag) => tag.fields.iter().all(Self::is_inert),
+            Self::ResultOk(value) => value.is_inert(),
+            value => value.is_inert_leaf(),
+        }
     }
 
     fn visit_children_mut(&mut self, visit: &mut impl FnMut(&mut LoweredValue), visit_runtime: &mut impl FnMut(&mut Value)) {
