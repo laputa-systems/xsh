@@ -57518,6 +57518,78 @@ let xm = module.load(p"x.xsh")?.require(X)?
     }
 
     #[test]
+    fn empty_observer_stage_over_callables_cannot_overwrite_an_active_slot() {
+        let program = fixture(
+            "empty-observer-callables.xsh",
+            r#"pure f(x: Int) -> Int { x + 1 }
+proc go(g: pure(x: Int) -> Int) -> Int {
+  let hs = [g] |> tee { |x| }
+  let h = hs[0]
+  h(1)
+}
+let held = [f]
+let ys = held |> tee { |x| }
+print f"{go(f)} {ys.len()}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let decoder = return_analysis_decoder(&program, "go");
+        let (payload, slot) = empty_stage_slot_word(&program, &decoder).expect("go runs an empty tee stage");
+        assert_ne!(slot, 0);
+        let mut forged = program.clone();
+        forged.store.extra[payload] = 0;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("pipeline producer declaration overwrites an active lexical slot"), "{}", error.message);
+        let (payload, root) = (0..program.store.driver_steps.len())
+            .find_map(|step| {
+                let (payload, _) = empty_stage_slot_word(&program, &driver_decoder(&program, step))?;
+                let slots = program.store.driver_steps[step].slots.bounds(program.store.driver_slots.len()).unwrap();
+                let root = program.store.driver_slots[slots].iter()
+                    .find(|row| row.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0 && row.binding_identity != IR_NONE
+                        && program.store.string(row.name).is_ok_and(|name| name == "held"))?
+                    .slot as usize;
+                Some((payload, root))
+            })
+            .expect("the driver step runs an empty tee stage beside `held`");
+        let mut forged = program.clone();
+        forged.store.extra[payload] = u32::try_from(root).unwrap();
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("driver declaration redeclares a root binding slot"), "{}", error.message);
+    }
+
+    #[test]
+    fn empty_guarded_match_arm_cannot_overwrite_an_active_slot() {
+        let program = fixture(
+            "empty-guarded-arm.xsh",
+            r#"proc go(k: Int) -> Int {
+  var seen = 0
+  match k { n if n > 0 => {}, n => seen = n }
+  seen
+}
+print f"{go(1)}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let decoder = return_analysis_decoder(&program, "go");
+        let pattern = decoder.instruction_range.clone().find_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::Match { mut arms, .. }) if program.store.tags[instruction] == FullTag::StmtMatch => {
+                let (pattern, guard, _) = arms.next()?.ok()?;
+                assert!(guard.is_some());
+                Some(pattern.raw() as usize)
+            }
+            _ => None,
+        }).expect("go matches with a guarded empty arm");
+        let schema::PatternView::Bind { slot } = decoder.checked_pattern_view(u32::try_from(pattern).unwrap()).unwrap() else { panic!("the guarded arm binds `n`") };
+        let payload = program.store.pattern_data[pattern].range().start as usize;
+        assert_eq!(program.store.extra[payload] as usize, slot);
+        assert_ne!(slot, 0);
+        let mut forged = program.clone();
+        forged.store.extra[payload] = 0;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("overwrites active lexical slot HeaderParameter(0)"), "{}", error.message);
+    }
+
+    #[test]
     fn typed_callable_driver_temporary_module_fact_matches_its_source() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

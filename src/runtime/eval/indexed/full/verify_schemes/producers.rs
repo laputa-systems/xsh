@@ -2297,7 +2297,7 @@ impl GroundProducerIndex {
                     let (pattern, guard, body) = arm?;
                     let block = body.block_identity().index();
                     let roots = owner.block_statements.get(&block).cloned().unwrap_or_default();
-                    if let Some(&root) = roots.first() {
+                    if let Some(root) = roots.first().copied().or(guard.map(|guard| guard.raw() as usize)) {
                         for slot in decoder.pattern_capture_slots(pattern.raw() as usize)? {
                             work.borrow_mut().charge(1 + preceding.len() + roots.len())?;
                             let binding = ProducerBinding::ScopedDeclaration(root, slot);
@@ -8815,8 +8815,13 @@ impl<'a> ProducerProof<'a> {
         };
         let decoder = self.owner(owner)?;
         if let Some(value) = value && super::super::indexed_stage_callback_can_complete(&decoder, stage)? { self.expression(owner, value.raw() as usize, Arc::clone(&expected), false); }
-        if !self.index.owners[&owner].pipeline_groups.contains_key(&(pipeline, position, reduced)) { return Err(IrVerifyError::new("pipeline callback has no lexical region")); }
-        Ok(())
+        if self.index.owners[&owner].pipeline_groups.contains_key(&(pipeline, position, reduced)) { return Ok(()); }
+        if value.is_none() && !reduced {
+            let mut roots = rustc_hash::FxHashSet::default();
+            super::super::indexed_stage_callback_roots(&decoder, stage, &mut roots)?;
+            if roots.is_empty() { return Ok(()); }
+        }
+        Err(IrVerifyError::new("pipeline callback has no lexical region"))
     }
 
     fn pipeline_known_callback(&mut self, decoder: &FullDecoder<'a>, pipeline: usize, position: usize, stage: &super::super::StageView<'_>, value: usize) -> Result<(), IrVerifyError> {
