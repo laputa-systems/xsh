@@ -1089,7 +1089,16 @@ image_structs! {
     crate::sema::wire_enums::WireEnumMapping { type_name, variants }
     LoweredTagValue { type_name, name, fields, wire }
     DurationValue { millis }
-    PathValue { bytes }
+}
+
+impl ImageCodec for PathValue {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.bytes.put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        PathValue::new(Vec::<u8>::take(input)?).or_else(|error| malformed(error.message.clone()))
+    }
 }
 
 image_enums! {
@@ -2524,4 +2533,15 @@ fn image_regexes_compile_once_each_under_the_fresh_build_limit() {
     assert_eq!(decode(vec!["a{300}{300}".to_owned(); 4]), Ok(4));
     assert!(regex_lite::Regex::new("a{1000}{400}").is_err(), "a fresh build compiles the over-limit pattern");
     assert!(matches!(decode(vec!["a{1000}{400}".to_owned()]), Err(ImageError::Malformed(_))));
+}
+
+#[test]
+fn an_image_path_holds_no_nul() {
+    let decode = |bytes: &[u8]| {
+        let mut output = ImageWriter::default();
+        PathValue { bytes: bytes.to_vec() }.put(&mut output).unwrap();
+        PathValue::take(&mut ImageReader::new(&output.bytes))
+    };
+    assert_eq!(decode(b"/tmp/a").map(|path| path.bytes), Ok(b"/tmp/a".to_vec()));
+    assert!(matches!(decode(b"a\0b"), Err(ImageError::Malformed(_))));
 }
