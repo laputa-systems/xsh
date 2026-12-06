@@ -15,13 +15,35 @@ pub(super) fn instruction_from_offset(start: usize, offset: u32) -> Option<usize
 /// The `else_body` of an `if` row without an else arm.
 pub(in crate::runtime::eval) const NO_ELSE: u32 = IR_NONE;
 
+/// `lazy` of an operand that is not a lazy `and` or `or`.
+pub(in crate::runtime::eval) const NO_LAZY: u32 = IR_NONE;
+
 /// An operand of an immediate statement: an in-place expression with no
-/// stream-factory or scheme-callable wrapper. `atom` selects the eager-atom
-/// evaluation the frame route gives the same instruction.
+/// stream-factory or scheme-callable wrapper, or a lazy `and` or `or` of such
+/// operands. `atom` selects the eager-atom evaluation the frame route gives
+/// the same instruction; `lazy` is `NO_LAZY` or the operand's lazy row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct ImmediateOperand {
     pub(in crate::runtime::eval) instruction: u32,
     pub(in crate::runtime::eval) atom: bool,
+    pub(in crate::runtime::eval) lazy: u32,
+}
+
+/// A lazy `and` (`and == true`) or `or` whose right operand runs only when
+/// the left one does not decide it. `span` is the operator's, where the frame
+/// route evaluates both operands and converts them to `Bool`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct ImmediateLazy {
+    pub(in crate::runtime::eval) and: bool,
+    pub(in crate::runtime::eval) left: ImmediateOperand,
+    pub(in crate::runtime::eval) right: ImmediateOperand,
+    pub(in crate::runtime::eval) span: Span,
+}
+
+impl ImmediateOperand {
+    fn rebased(self, base: u32) -> Self {
+        if self.lazy == NO_LAZY { self } else { Self { lazy: base + self.lazy, ..self } }
+    }
 }
 
 /// One `if` arm. While the verifier walks, `body` is the arm's block; in the
@@ -68,6 +90,8 @@ pub(in crate::runtime::eval) enum ImmediateRow {
     /// A `match` on a string (`tag == false`) or an enum tag; `fallback` is
     /// `NO_ELSE` or a body like `else_body`.
     Select { tag: bool, value: ImmediateOperand, arms: u32, count: u32, fallback: u32, span: Span },
+    /// `return value`, which leaves the block and the function.
+    Return { value: ImmediateOperand },
     Break,
     Continue,
 }
@@ -84,6 +108,7 @@ pub(super) struct InstructionProof {
     row_statements: Vec<u32>,
     branches: Vec<ImmediateBranch>,
     arms: Vec<ImmediateArm>,
+    lazies: Vec<ImmediateLazy>,
     /// The range expression of the `for` statement just entered, with the
     /// loop's body block and bounds, until that expression finishes.
     expected_range: Option<(u32, u32, ImmediateRange)>,
@@ -101,6 +126,9 @@ struct OpenInstruction {
     looped: bool,
     /// The range expression a `for` statement expects.
     range: bool,
+    /// A lazy `and` or `or`, immediate when its operands are although it is
+    /// not in place.
+    lazy: bool,
     row: u32,
 }
 
@@ -117,6 +145,7 @@ impl InstructionProof {
             row_statements: Vec::new(),
             branches: Vec::new(),
             arms: Vec::new(),
+            lazies: Vec::new(),
             expected_range: None,
             ranges: Vec::new(),
         }
@@ -153,6 +182,14 @@ impl InstructionProof {
         self.row_statements.push(IR_NONE);
     }
 
+    /// Records a lazy operand of the statement about to be entered and
+    /// returns its index among this owner's lazy rows.
+    pub(super) fn record_lazy(&mut self, lazy: ImmediateLazy) -> u32 {
+        let index = u32::try_from(self.lazies.len()).expect("lazy rows fit a u32 index");
+        self.lazies.push(lazy);
+        index
+    }
+
     /// Records that the `for` statement just entered iterates the range
     /// expression `iter`. Its body counts the range only if the expression
     /// finishes with both bounds immediate.
@@ -167,16 +204,21 @@ impl InstructionProof {
     /// admitted statement, its row in the program's numbering.
     pub(super) fn copy_rows_into(
         &self, immediate: &mut [u32], rows: &mut Vec<ImmediateRow>, branches: &mut Vec<ImmediateBranch>, arms: &mut Vec<ImmediateArm>,
-        ranges: &mut Vec<(u32, ImmediateRange)>,
+        lazies: &mut Vec<ImmediateLazy>, ranges: &mut Vec<(u32, ImmediateRange)>,
     ) -> bool {
         let Some(target) = immediate.get_mut(self.range.clone()) else { return false };
         if !self.complete() {
             return false;
         }
-        let (Ok(row_base), Ok(branch_base), Ok(arm_base)) = (u32::try_from(rows.len()), u32::try_from(branches.len()), u32::try_from(arms.len())) else {
+        let (Ok(row_base), Ok(branch_base), Ok(arm_base), Ok(lazy_base)) =
+            (u32::try_from(rows.len()), u32::try_from(branches.len()), u32::try_from(arms.len()), u32::try_from(lazies.len()))
+        else {
             return false;
         };
-        if [rows.len() + self.rows.len(), branches.len() + self.branches.len(), arms.len() + self.arms.len()].into_iter().any(|len| u32::try_from(len).is_err()) {
+        if [rows.len() + self.rows.len(), branches.len() + self.branches.len(), arms.len() + self.arms.len(), lazies.len() + self.lazies.len()]
+            .into_iter()
+            .any(|len| u32::try_from(len).is_err() || len == NO_LAZY as usize)
+        {
             return false;
         }
         for (row, &statement) in (row_base..).zip(&self.row_statements) {
@@ -184,21 +226,33 @@ impl InstructionProof {
                 *target = row;
             }
         }
-        branches.extend_from_slice(&self.branches);
+        branches.extend(self.branches.iter().map(|branch| ImmediateBranch { condition: branch.condition.rebased(lazy_base), ..*branch }));
         arms.extend_from_slice(&self.arms);
-        ranges.extend_from_slice(&self.ranges);
+        lazies.extend(self.lazies.iter().map(|lazy| ImmediateLazy { left: lazy.left.rebased(lazy_base), right: lazy.right.rebased(lazy_base), ..*lazy }));
+        ranges.extend(self.ranges.iter().map(|&(body, range)| {
+            (body, ImmediateRange { start: range.start.rebased(lazy_base), end: range.end.rebased(lazy_base), ..range })
+        }));
         rows.extend(self.rows.iter().map(|&row| match row {
+            ImmediateRow::Let { slot, value } => ImmediateRow::Let { slot, value: value.rebased(lazy_base) },
+            ImmediateRow::Assign { slot, op, value, singleton, span } => {
+                ImmediateRow::Assign { slot, op, value: value.rebased(lazy_base), singleton, span }
+            }
+            ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
+                ImmediateRow::AssignSum { slot, value: value.rebased(lazy_base), right: right.rebased(lazy_base), sum_span, span }
+            }
             ImmediateRow::If { branches, count, else_body } => ImmediateRow::If { branches: branch_base + branches, count, else_body },
             ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
-                ImmediateRow::Select { tag, value, arms: arm_base + arms, count, fallback, span }
+                ImmediateRow::Select { tag, value: value.rebased(lazy_base), arms: arm_base + arms, count, fallback, span }
             }
-            row => row,
+            ImmediateRow::Return { value } => ImmediateRow::Return { value: value.rebased(lazy_base) },
+            row @ (ImmediateRow::End | ImmediateRow::Break | ImmediateRow::Continue) => row,
         }));
         true
     }
 
     /// `looping` marks a loop statement, whose body the driver may run.
-    pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool) {
+    /// `lazy` marks a lazy `and` or `or`.
+    pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool, lazy: bool) {
         debug_assert!(self.range.contains(&instruction));
         let local = u32::try_from(instruction - self.range.start).expect("instruction owner range fits a u32 index");
         let mut looped = looping;
@@ -217,7 +271,7 @@ impl InstructionProof {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, range, row: IR_NONE });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, range, lazy, row: IR_NONE });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {
@@ -226,7 +280,7 @@ impl InstructionProof {
         debug_assert_eq!(finished.local as usize, local, "generated verification is properly nested");
         let height = finished.height;
         self.marks[local] = (1..=HEIGHT_LIMIT).contains(&height);
-        let (immediate, depth) = if finished.statement {
+        let (immediate, depth) = if finished.statement || finished.lazy {
             (finished.immediate && finished.depth <= HEIGHT_LIMIT, finished.depth)
         } else {
             (self.marks[local] && finished.immediate, height)

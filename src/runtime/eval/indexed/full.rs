@@ -783,6 +783,7 @@ struct ProofMarks {
     rows: Vec<in_place::ImmediateRow>,
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
+    lazies: Vec<in_place::ImmediateLazy>,
     ranges: Vec<(u32, in_place::ImmediateRange)>,
 }
 
@@ -790,7 +791,7 @@ impl ProofMarks {
     fn new(instructions: usize) -> Self {
         Self {
             in_place: vec![false; instructions], immediate: vec![IR_NONE; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new(),
-            ranges: Vec::new(),
+            lazies: Vec::new(), ranges: Vec::new(),
         }
     }
 }
@@ -807,6 +808,8 @@ struct ImmediateRows {
     statements: Vec<u32>,
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
+    /// The lazy `and` and `or` operands of rows, which refer to them by index.
+    lazies: Vec<in_place::ImmediateLazy>,
     /// The counted range of each admitted loop body whose `for` iterates
     /// `range` with immediate bounds, ordered by body block.
     ranges: Vec<(u32, in_place::ImmediateRange)>,
@@ -824,6 +827,7 @@ impl ImmediateRows {
             + self.statements.capacity() * size_of::<u32>()
             + self.branches.capacity() * size_of::<in_place::ImmediateBranch>()
             + self.arms.capacity() * size_of::<in_place::ImmediateArm>()
+            + self.lazies.capacity() * size_of::<in_place::ImmediateLazy>()
             + self.ranges.capacity() * size_of::<(u32, in_place::ImmediateRange)>()
     }
 }
@@ -897,6 +901,7 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
     if [table.rows.len(), table.branches.len(), table.arms.len()].into_iter().any(|len| u32::try_from(len).is_err()) {
         return Err(out_of_bounds());
     }
+    table.lazies = std::mem::take(&mut marks.lazies);
     table.ranges = marks.ranges.iter().copied().filter(|&(body, _)| table.blocks.get(body as usize).is_some_and(|&start| start != IR_NONE)).collect();
     table.ranges.sort_unstable_by_key(|&(body, _)| body);
     if table.ranges.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -8128,6 +8133,10 @@ impl<'p> FullExecution<'p> {
             .map(|arm| arm.body)
     }
 
+    pub(in crate::runtime::eval) fn immediate_lazy(&self, lazy: u32) -> in_place::ImmediateLazy {
+        self.store().in_place.get().expect("an admitted block has installed rows").immediate.lazies[lazy as usize]
+    }
+
     #[inline]
     pub(in crate::runtime::eval) fn immediate_branch(&self, branch: u32) -> in_place::ImmediateBranch {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.branches[branch as usize]
@@ -9080,10 +9089,12 @@ impl<'a> FullDecoder<'a> {
                 }
                 _ => false,
             };
-            let scheduled_binary = tag == FullTag::ExprBinary && matches!(
-                self.expression_view(index)?,
-                schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback, .. }
-            );
+            let binary_op = if tag == FullTag::ExprBinary {
+                let schema::ExprView::Binary { op, .. } = self.expression_view(index)? else { unreachable!() };
+                Some(op)
+            } else { None };
+            let scheduled_binary = matches!(binary_op, Some(BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback));
+            let lazy = matches!(binary_op, Some(BinaryOp::And | BinaryOp::Or));
             let class = if tag == FullTag::ExprParam
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
                 || tag == FullTag::ExprField && (self.store.wrapper_site(self.owner, index as u32)?.is_some()
@@ -9100,7 +9111,7 @@ impl<'a> FullDecoder<'a> {
                 };
                 let range = if tag == FullTag::StmtFor { self.immediate_range(index)? } else { None };
                 let mut proof = proof.borrow_mut();
-                proof.enter(index, tag.kind(), class, row.is_some(), looping);
+                proof.enter(index, tag.kind(), class, row.is_some(), looping, false);
                 if let Some((row, branches, arms)) = row {
                     proof.record_row(row, &branches, &arms);
                 }
@@ -9109,7 +9120,7 @@ impl<'a> FullDecoder<'a> {
                 }
             } else {
                 let immediate = proof.borrow().entering_loop_body() && !self.carries_scheme_callable_contract(index)?;
-                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping);
+                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, lazy);
             }
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
@@ -9129,7 +9140,7 @@ impl<'a> FullDecoder<'a> {
         let mut arms = SmallVec::new();
         let row = match tag {
             FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
-            | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtStrMatch | FullTag::StmtTagMatch => {
+            | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtStrMatch | FullTag::StmtTagMatch | FullTag::StmtReturn => {
                 match self.statement_view(index)? {
                 schema::StmtView::Let { slot: target, value, .. } => {
                     if !self.slot_holds_plain_data(target)? {
@@ -9203,6 +9214,7 @@ impl<'a> FullDecoder<'a> {
                         tag: tag == FullTag::StmtTagMatch, value: self.immediate_operand(value.raw())?, arms: 0, count: 0, fallback, span,
                     }
                 }
+                schema::StmtView::Return { value } => ImmediateRow::Return { value: self.immediate_operand(value.raw())? },
                 _ => unreachable!("immediate statement tag and generated view disagree"),
                 }
             }
@@ -9236,7 +9248,8 @@ impl<'a> FullDecoder<'a> {
     fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
         fn plain(ty: &Type) -> bool {
             match ty {
-                Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes => true,
+                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest
+                | Type::Path => true,
                 Type::List(item) | Type::Set(item) | Type::Optional(item) => plain(item),
                 Type::Map(key, value) => plain(key) && plain(value),
                 Type::Record(fields) => fields.values().all(plain),
@@ -9249,10 +9262,33 @@ impl<'a> FullDecoder<'a> {
         })
     }
 
+    /// The operand at `instruction`. A lazy `and` or `or` gets a lazy row of
+    /// its operands, which the walk proves immediate before the statement's
+    /// row is admitted.
     fn immediate_operand(&self, instruction: u32) -> Result<in_place::ImmediateOperand, IrVerifyError> {
-        let tag = self.store.tags.get(instruction as usize)
+        self.immediate_operand_within(instruction, in_place::HEIGHT_LIMIT)
+    }
+
+    /// Lazy rows nest at most `height` deep; a deeper operand the walk finds
+    /// too tall to admit.
+    fn immediate_operand_within(&self, instruction: u32, height: u16) -> Result<in_place::ImmediateOperand, IrVerifyError> {
+        let tag = *self.store.tags.get(instruction as usize)
             .ok_or_else(|| IrVerifyError::new("immediate statement operand is out of bounds"))?;
-        Ok(in_place::ImmediateOperand { instruction, atom: tag.is_eager_atom() })
+        let mut lazy = in_place::NO_LAZY;
+        if tag == FullTag::ExprBinary
+            && height > 0
+            && let schema::ExprView::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, span } = self.expression_view(instruction as usize)?
+            && let Some(proof) = &self.instruction_proof
+        {
+            let row = in_place::ImmediateLazy {
+                and: op == BinaryOp::And,
+                left: self.immediate_operand_within(left.raw(), height - 1)?,
+                right: self.immediate_operand_within(right.raw(), height - 1)?,
+                span,
+            };
+            lazy = proof.borrow_mut().record_lazy(row);
+        }
+        Ok(in_place::ImmediateOperand { instruction, atom: tag.is_eager_atom(), lazy })
     }
 
     /// Whether the frame route would wrap this instruction's value as a scheme
@@ -18821,7 +18857,7 @@ impl<'a> FullDecoder<'a> {
         let complete = self.instruction_proof.as_ref().is_none_or(|proof| {
             let proof = proof.borrow();
             proof.copy_marks_into(&mut output.in_place)
-                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms, &mut output.ranges)
+                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms, &mut output.lazies, &mut output.ranges)
         });
         if complete {
             Ok(())
@@ -40486,17 +40522,17 @@ proc streams(n: Int) -> Int {\n  var total = 0\n  for i in range(n) {\n    let s
         use schema::{InPlaceClass, InstructionKind};
         for wrapped in [false, true] {
             let mut proof = in_place::InstructionProof::new(0..3);
-            proof.enter(0, InstructionKind::Stmt, InPlaceClass::Scheduled, true, false);
+            proof.enter(0, InstructionKind::Stmt, InPlaceClass::Scheduled, true, false, false);
             proof.record_row(in_place::ImmediateRow::Break, &[], &[]);
-            proof.enter(1, InstructionKind::Expr, InPlaceClass::Operands, true, false);
-            proof.enter(2, InstructionKind::Expr, InPlaceClass::Operands, !wrapped, false);
+            proof.enter(1, InstructionKind::Expr, InPlaceClass::Operands, true, false, false);
+            proof.enter(2, InstructionKind::Expr, InPlaceClass::Operands, !wrapped, false, false);
             proof.finish(2);
             proof.finish(1);
             proof.finish(0);
             let mut in_place = [false; 3];
             let mut immediate = [IR_NONE; 3];
             let mut rows = Vec::new();
-            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new(), &mut Vec::new()));
+            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), &mut Vec::new()));
             assert_eq!(in_place, [false, true, true], "a wrapper keeps the operand in place for frames");
             assert_eq!(immediate[0] != IR_NONE, !wrapped, "an operand that may carry a scheme-callable wrapper keeps its statement on frames");
         }

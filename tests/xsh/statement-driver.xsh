@@ -887,3 +887,88 @@ work(9223372036854775807)
 work(1)
 """, status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":3:18"])
 }
+
+test test_returns_leave_admitted_bodies_across_routes { |ctx|
+  compare_routes(ctx, r"""type Rule = {package: Str, dependency: Str, native: Bool}
+pure applies(rules: List[Rule], package: Str, dependency: Str, native: Bool) -> Bool {
+  for rule in rules {
+    if rule.package == package and rule.dependency == dependency and (! rule.native or native) {
+      return true
+    }
+  }
+  false
+}
+proc first_over(xs: List[Int], limit: Int) [io] -> Int {
+  defer { print "left" $limit }
+  var seen = 0
+  for x in xs {
+    seen += 1
+    if x > limit { return x * 10 + seen }
+  }
+  -1
+}
+proc wrapped(xs: List[Int]) [error] -> Result[Int] {
+  for x in xs {
+    if x < 0 { return x }
+  }
+  Ok(0)
+}
+let rules = [{package: "a", dependency: "b", native: true}, {package: "c", dependency: "d", native: false}]
+print ${applies(rules, "a", "b", false)} ${applies(rules, "a", "b", true)} ${applies(rules, "c", "d", false)} ${applies(rules, "c", "x", true)}
+print ${first_over([1, 5, 9, 12], 6)} ${first_over([1, 2], 6)}
+print ${wrapped([3, -4, -5])?} ${wrapped([1])?}
+var total = 0
+for i in range(10) {
+  total += first_over([i, i + 1], i)
+}
+print $total
+""", status: 0, stdout: "false true true false\nleft 6\nleft 6\n93 -1\n-4 0\nleft 0\nleft 1\nleft 2\nleft 3\nleft 4\nleft 5\nleft 6\nleft 7\nleft 8\nleft 9\n570\n")
+}
+
+test test_lazy_conditions_short_circuit_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(xs: List[Int]) [io] {
+  var hits = 0
+  var misses = 0
+  for x in xs {
+    if x != 0 and 12 / x > 2 { hits += 1 }
+    if x == 0 or 12 / x < 4 { misses += 1 }
+    let both = x > 1 and x < 4
+    let either = x < 1 or (x > 3 and x != 5)
+    if both { hits += 10 }
+    if either { misses += 10 }
+  }
+  print $hits $misses
+}
+work([0, 1, 2, 3, 4, 5, 6])
+var count = 0
+for i in range(6) {
+  if i % 2 == 0 and (i > 2 or i == 0) { count += 1 }
+}
+print $count
+""", status: 0, stdout: "24 34\n2\n")
+  compare_routes(ctx, r"""proc work(xs: List[Int]) [io] -> Int {
+  var hits = 0
+  for x in xs {
+    if x > 0 and 12 / (x - 3) > 1 { hits += 1 }
+  }
+  hits
+}
+print ${work([1, 2, 0, 3])}
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:18-4:30"])
+}
+
+test test_path_lets_and_try_operands_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(names: List[Str]) [io, error] -> Result[Int] {
+  var total = 0
+  for name in names {
+    let place = fp"/tmp/{name}"
+    let value = name.parse_int()?
+    if place.name == "7" { total += 100 }
+    total += value
+  }
+  Ok(total)
+}
+print ${work(["1", "7", "3"])?}
+print ${work(["1", "x"]) is Err(_)}
+""", status: 0, stdout: "111\ntrue\n")
+}

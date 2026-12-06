@@ -4,7 +4,7 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
-use crate::runtime::eval::indexed::full::in_place::{ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE};
+use crate::runtime::eval::indexed::full::in_place::{ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, NO_LAZY};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -5799,6 +5799,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// in place and free of the wrappers that would hand it to frames.
     #[inline(always)]
     fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
+        if operand.lazy != NO_LAZY {
+            return self.eval_immediate_lazy(index, operand.lazy);
+        }
         let call = &mut self.calls[index];
         if operand.atom {
             let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
@@ -5815,6 +5818,44 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(None)
             }
         }
+    }
+
+    /// Evaluates a lazy `and` or `or` as the frame route does: each operand at
+    /// the operator's span, converted to `Bool`, the right one only when the
+    /// left does not decide, with the frame route's coverage outcomes.
+    #[inline(never)]
+    fn eval_immediate_lazy(&mut self, index: usize, lazy: u32) -> Result<Option<LoweredValue>, RuntimeError> {
+        let lazy = self.calls[index].execution.immediate_lazy(lazy);
+        let spans = if let Some(coverage) = &self.evaluator.coverage {
+            let execution = &self.calls[index].execution;
+            let spans = (execution.statement_span(lazy.left.instruction), execution.statement_span(lazy.right.instruction));
+            for source_span in [spans.0, spans.1].into_iter().flatten() {
+                for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
+                    coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                }
+            }
+            Some(spans)
+        } else {
+            None
+        };
+        let Some(left) = self.eval_immediate_operand(index, lazy.left, lazy.span)? else {
+            return Ok(None);
+        };
+        let left = lowered_condition_bool(left, lazy.span)?;
+        if let Some((Some(source_span), _)) = spans {
+            self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "bool", left);
+        }
+        if left != lazy.and {
+            return Ok(Some(LoweredValue::Bool(left)));
+        }
+        let Some(right) = self.eval_immediate_operand(index, lazy.right, lazy.span)? else {
+            return Ok(None);
+        };
+        let right = lowered_condition_bool(right, lazy.span)?;
+        if let Some((_, Some(source_span))) = spans {
+            self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "bool", right);
+        }
+        Ok(Some(LoweredValue::Bool(right)))
     }
 
     /// The frame route's in-place slot assignment; `false` hands the
@@ -6001,6 +6042,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         BlockRun::Completed => {}
                         run => return Ok(run),
                     }
+                }
+                ImmediateRow::Return { value } => {
+                    let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    let instruction = self.calls[index].execution.immediate_statement(row - 1);
+                    let application = self.calls[index].execution.program().application_return(instruction, &self.calls[index].applications)
+                        .map_err(|error| indexed_error(error, call_span))?;
+                    self.complete_return(index, value, false, application)?;
+                    return Ok(BlockRun::Left);
                 }
                 ImmediateRow::Break => {
                     self.break_loop(index, None, false)?;
@@ -9362,45 +9413,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             },
             FrameContinuation::Return { transfers_resource, application } => {
-                let flow = match value {
-                    FrameValue::Value(value) => {
-                        let value = match application {
-                            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Wrap) => LoweredValue::ResultOk(Box::new(value)),
-                            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Preserve) | None => value,
-                        };
-                        // `fail` lowers to a synthetic `return Err(...)`, which
-                        // has no source return-transfer fact. Keep resource
-                        // payloads alive across that checked-error boundary.
-                        let error_payload = matches!(&value, LoweredValue::ResultErr(_));
-                        if transfers_resource || error_payload {
-                            self.check_context_scope_value_escape(index, &value)?;
-                            let call_scope = self.calls[index].scope_id;
-                            // A frame that owns its scope closes it on exit, so
-                            // the payload moves to the caller's scope. A block
-                            // frame that borrows its scope leaves it open, and
-                            // that scope can be a worker's root with no
-                            // parent; the payload only has to outlive the
-                            // nested block scopes this return unwinds.
-                            let target_scope = if self.calls[index].owns_scope() {
-                                self.evaluator
-                                    .owned_scope_parents
-                                    .get(&call_scope)
-                                    .copied()
-                                    .expect("checked function scope has an ownership parent")
-                            } else {
-                                call_scope
-                            };
-                            self.evaluator
-                                .transfer_owned_host_resources_in_lowered_value(
-                                    &value,
-                                    target_scope,
-                                );
-                        }
-                        StmtFlow::Return(value)
-                    }
-                    FrameValue::Break(value) => StmtFlow::Propagate(value),
+                return match value {
+                    FrameValue::Value(value) => self.complete_return(index, value, transfers_resource, application),
+                    FrameValue::Break(value) => self.complete_call(index, StmtFlow::Propagate(value)),
                 };
-                return self.complete_call(index, flow);
             }
             FrameContinuation::BlockValue { transfers_resource } => {
                 return match value {
@@ -11124,6 +11140,50 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
         }
         Ok(())
+    }
+
+    /// Completes `return value` the way its frame continuation does,
+    /// applying the return's wrapping and moving resources it carries out.
+    fn complete_return(
+        &mut self,
+        index: usize,
+        value: LoweredValue,
+        transfers_resource: bool,
+        application: Option<crate::runtime::eval::indexed::full::PreparedProcReturn>,
+    ) -> Result<(), RuntimeError> {
+        let value = match application {
+            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Wrap) => LoweredValue::ResultOk(Box::new(value)),
+            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Preserve) | None => value,
+        };
+        // `fail` lowers to a synthetic `return Err(...)`, which
+        // has no source return-transfer fact. Keep resource
+        // payloads alive across that checked-error boundary.
+        let error_payload = matches!(&value, LoweredValue::ResultErr(_));
+        if transfers_resource || error_payload {
+            self.check_context_scope_value_escape(index, &value)?;
+            let call_scope = self.calls[index].scope_id;
+            // A frame that owns its scope closes it on exit, so
+            // the payload moves to the caller's scope. A block
+            // frame that borrows its scope leaves it open, and
+            // that scope can be a worker's root with no
+            // parent; the payload only has to outlive the
+            // nested block scopes this return unwinds.
+            let target_scope = if self.calls[index].owns_scope() {
+                self.evaluator
+                    .owned_scope_parents
+                    .get(&call_scope)
+                    .copied()
+                    .expect("checked function scope has an ownership parent")
+            } else {
+                call_scope
+            };
+            self.evaluator
+                .transfer_owned_host_resources_in_lowered_value(
+                    &value,
+                    target_scope,
+                );
+        }
+        self.complete_call(index, StmtFlow::Return(value))
     }
 
     fn complete_expression_escape(
