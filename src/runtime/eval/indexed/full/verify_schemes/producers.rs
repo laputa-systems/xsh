@@ -5621,6 +5621,19 @@ impl<'a> ProducerProof<'a> {
                 {
                     has_contract_source = true;
                 }
+                schema::ExprView::DynamicCall { callee, .. }
+                    if purpose == ProducerTargetPurpose::Stream
+                        && decoder.module_export_call_return_type(callee.raw() as usize)?.is_some_and(|returned| {
+                            let projected = match path.as_slice() {
+                                [] => Some(&returned),
+                                [FunctionProjection::ResultPayload(true)] => returned.result_ok(),
+                                _ => None,
+                            };
+                            projected.is_some_and(|ty| matches!(ty.unvalidated(), Type::Stream(_)))
+                        }) =>
+                {
+                    has_contract_source = true;
+                }
                 schema::ExprView::TypedCall { callee, .. } if purpose == ProducerTargetPurpose::Callable => {
                     if !self.typed_call_results.insert((owner, instruction)) { return Err(IrVerifyError::new("typed callable result depends on its own callee")); }
                     let callees = self.producer_targets(owner, callee.raw() as usize, ProducerTargetPurpose::Callable, Vec::new());

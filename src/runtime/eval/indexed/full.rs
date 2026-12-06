@@ -57590,6 +57590,36 @@ print f"{go(1)}"
     }
 
     #[test]
+    fn stream_delegation_to_a_module_export_requires_a_stream_export() {
+        let program = fixture(
+            "stream-export-delegation.xsh",
+            r#"type Rows = module {
+  export proc rows(n: Int) [] -> Stream[Int]
+  export proc size(n: Int) [] -> Int
+}
+let m = module.load(p"rows.xsh")?.require(Rows)?
+stream delegated(n: Int) -> Stream[Int] {
+  yield @m.rows(n)
+}
+print f"{m.size(1)} {delegated(1).collect().len()}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let field_named = |wanted: &str| (0..program.store.tags.len()).find(|&instruction| {
+            program.store.tags[instruction] == FullTag::ExprField
+                && matches!(stage_view_decoder(&program.store).expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name.as_str() == wanted)
+        }).unwrap_or_else(|| panic!("the program reads `m.{wanted}`"));
+        let (rows, size) = (field_named("rows"), field_named("size"));
+        let (rows_payload, size_payload) = (payload_start(&program, rows), payload_start(&program, size));
+        assert_ne!(program.store.extra[rows_payload + 1], program.store.extra[size_payload + 1]);
+        let mut forged = program.clone();
+        forged.store.extra[rows_payload + 1] = program.store.extra[size_payload + 1];
+        assert!(matches!(stage_view_decoder(&forged.store).expression_view(rows), Ok(schema::ExprView::Field { name, .. }) if name.as_str() == "size"));
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("checked dynamic call result disagrees with its callee's callable contract"), "{}", error.message);
+    }
+
+    #[test]
     fn typed_callable_driver_temporary_module_fact_matches_its_source() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
