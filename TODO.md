@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 296
+Next: 297
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -566,5 +566,14 @@ match total() {
 - **Problem:** CI run 47639641803 at `a7c0f6b0b` failed that test: `tests/xsh/stdlib/hash_stream.xsh:1:25` (`error Producer = Stopped(message: Str)`) was reported before the perturbation and not after it. The finding has since been fixed in the file, so the corpus no longer exercises it. A leading blank line and wrapping the declaration do not reproduce it by hand; the perturbation that hides it is unknown.
 - **Recommendation:** Run `perturb_layout` on `git show a7c0f6b0b:tests/xsh/stdlib/hash_stream.xsh`, diff the output, and reduce to the edit that hides the finding. Then make the rule independent of it and keep the reduction as a fixture.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-296 · P4 · `formatting_preserves_lints_on_laputa_corpus` fails locally on an import it cannot resolve
+
+- **Area:** Tooling, tests
+- **Where:** `crates/xsht/tests/lint_format_invariance.rs::formatting_preserves_lints_on_laputa_corpus`
+- **Problem:** With a Laputa checkout beside this one, the test fails in `xsht fmt` of the copied corpus: `guest/asterinas/clock/entry.xsh` imports `lib.nettools_fixture`, which lives in this repository at `core/lib/nettools_fixture.xsh` and is found by Laputa through `XSH_MODULE_PATH`. The test does not set a module path for the copy (`check.unknown-module`, then `check.unresolved-name` for `fixture`). CI filters the test out, so only local runs see it. Observed at `92044479f` against Laputa `b0258d17`.
+- **Recommendation:** Give the copied corpus the module path Laputa runs with (this checkout's `core`), or skip entries whose imports resolve outside the corpus.
+- **Fix with:** none
 - **Effort:** S
 
