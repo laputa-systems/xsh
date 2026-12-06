@@ -116,7 +116,7 @@ test test_hooked_signal_at_each_pipeline_poll_ends_the_run_once { |ctx|
       }
     }
   }
-  assert failures.len() == 0, failures.join("\n")
+  assert failures.is_empty(), failures.join("\n")
 }
 
 test test_pipelines_without_a_signal_keep_their_exact_result { |ctx|

@@ -101,7 +101,7 @@ proc expect_every_cache(ctx: TestContext, root: Path, source: Str, args: List[St
     expect_run(f"{route} off", run_reader(ctx, root, script, args, "off", frames)?, expected)
     expect_run(f"{route} cold", run_reader(ctx, root, script, args, cache.display(), frames)?, expected)
     let stored = cached_images(cache)?
-    assert stored.len() > 0, f"{route}: the cold run should store a prepared image"
+    assert ! stored.is_empty(), f"{route}: the cold run should store a prepared image"
     if module_images >= 0 {
       let modules = cache.glob("*.module.xshprep")?
       assert modules.len() == module_images, f"{route}: cold run stored {modules.len()} module images"
