@@ -420,6 +420,47 @@ pub(crate) fn callable_return_fits(actual: &Type, expected: &Type) -> bool {
     }
 }
 
+/// Whether an export returning `actual` satisfies a module contract entry
+/// returning `expected`. The caller reads the result at the contract's type
+/// and nothing between the export and the caller converts it, so this is
+/// `matches_expected` except that `Int` never stands where `UInt` is
+/// expected, at any depth: a `UInt` is never negative. A record with more
+/// fields than the contract's, a validated type for its base, and a
+/// narrower error still fit.
+pub(crate) fn contract_return_fits(actual: &Type, expected: &Type) -> bool {
+    if actual == expected {
+        return true;
+    }
+    match (actual, expected) {
+        (Type::Int, Type::UInt) => false,
+        (Type::Validated(actual), Type::Validated(expected)) => {
+            actual.validation().implies(expected.validation())
+                && contract_return_fits(actual.base(), expected.base())
+        }
+        (Type::Union(members), Type::Union(_)) => members
+            .iter()
+            .all(|member| contract_return_fits(member, expected)),
+        (actual, Type::Union(members)) => members
+            .iter()
+            .any(|member| contract_return_fits(actual, member)),
+        (Type::Result(actual_ok, actual_err), Type::Result(expected_ok, expected_err)) => {
+            contract_return_fits(actual_ok, expected_ok)
+                && contract_return_fits(actual_err, expected_err)
+        }
+        (Type::Record(actual_fields), Type::Record(expected_fields)) => {
+            expected_fields.iter().all(|(name, expected)| {
+                actual_fields
+                    .get(name)
+                    .is_some_and(|actual| contract_return_fits(actual, expected))
+            })
+        }
+        (Type::Null | Type::Optional(_), Type::Optional(_)) => actual.matches_expected(expected),
+        (actual, Type::Optional(expected)) => contract_return_fits(actual, expected),
+        (Type::Validated(actual), expected) => contract_return_fits(actual.base(), expected),
+        _ => actual.matches_expected(expected),
+    }
+}
+
 fn effect_list(effects: &[Effect]) -> String {
     effects
         .iter()

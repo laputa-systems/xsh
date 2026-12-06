@@ -1184,7 +1184,10 @@ export's only where the call checks each argument against the export's own
 parameter: `Any`, a record with fewer fields than the export's, or the base
 of a type the export narrows with a range or `NonEmpty`. Where the export's parameter is or contains a
 nominal type, a callable, a module or a stream, the export must accept every
-argument the contract's parameter admits.
+argument the contract's parameter admits. An export's return type may be
+narrower than the contract's: a record with more fields, a validated type
+where its base is written, or a narrower error. It never returns `Int` where
+the contract returns `UInt`, at any depth.
 Statically imported modules satisfy contracts directly;
 `module.load` values are checked when `.require(Contract)` runs. A test
 `value is Contract` confirms only the kind of each callable export, so a type

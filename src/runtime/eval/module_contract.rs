@@ -257,7 +257,7 @@ pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) 
             render_effects(expected).unwrap_or_else(|| "none".to_string()),
         ));
     }
-    if !found.return_ty.matches_expected(&expected.return_ty) {
+    if !crate::sema::types::contract_return_fits(&found.return_ty, &expected.return_ty) {
         return Some(format!(
             "the return type is {}, the contract declares {}",
             found.return_ty, expected.return_ty
