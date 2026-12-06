@@ -7972,7 +7972,7 @@ impl<'p> FullExecution<'p> {
         let table = &store.in_place.get().expect("an admitted block has installed rows").immediate;
         let key = key.as_bytes();
         table.arms[arms as usize..(arms + count) as usize].iter()
-            .find(|arm| arm.key.1 as usize == key.len() && store.string_bytes[arm.key.0 as usize..][..key.len()] == *key)
+            .find(|arm| arm.key.1 as usize == key.len() && store.string_bytes.get(arm.key.0 as usize..arm.key.0 as usize + key.len()) == Some(key))
             .map(|arm| arm.body)
     }
 
