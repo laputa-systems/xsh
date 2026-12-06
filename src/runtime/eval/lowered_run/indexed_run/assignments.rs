@@ -279,6 +279,7 @@ pub(in crate::runtime::eval::lowered_run) fn lowered_shares_backing(left: &Lower
         | (LoweredValue::Module(left), LoweredValue::Module(right)) => Arc::ptr_eq(left, right),
         (LoweredValue::RecordVec(left), LoweredValue::RecordVec(right)) => Arc::ptr_eq(left, right),
         (LoweredValue::Map(left), LoweredValue::Map(right)) => Arc::ptr_eq(left, right),
+        (LoweredValue::Set(left), LoweredValue::Set(right)) => Arc::ptr_eq(left, right),
         (LoweredValue::SharedList(left), LoweredValue::SharedList(right)) => {
             Arc::ptr_eq(left, right)
         }

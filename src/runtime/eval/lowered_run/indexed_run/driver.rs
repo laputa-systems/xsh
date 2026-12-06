@@ -16,6 +16,35 @@ pub(super) enum SlotAssignment {
     Pending(LoweredValue),
 }
 
+/// The container a root assignment's receiver read, kept while the statement
+/// evaluates its arguments. The operation itself ran on an empty container, so
+/// its result holds only the entries this statement adds.
+pub(super) enum RootPrefix {
+    List(Arc<Vec<LoweredValue>>),
+    Map(Arc<std::collections::BTreeMap<crate::map_key::MapKey, LoweredValue>>),
+    Set(Arc<std::collections::BTreeSet<crate::map_key::MapKey>>),
+}
+
+pub(super) enum RootUpdate {
+    Committed,
+    Declined(LoweredValue),
+}
+
+/// Add the entries a map `set` or set `add` produced to the container it was
+/// called on. The receiver's key domain was checked before the call.
+pub(super) fn insert_root_entries(target: &mut LoweredValue, entries: LoweredValue) -> Result<(), RuntimeError> {
+    match (target, entries) {
+        (LoweredValue::Map(target), LoweredValue::Map(entries)) => {
+            Arc::make_mut(target).extend(Arc::unwrap_or_clone(entries));
+        }
+        (LoweredValue::Set(target), LoweredValue::Set(entries)) => {
+            Arc::make_mut(target).extend(Arc::unwrap_or_clone(entries));
+        }
+        _ => unreachable!("a map set returns a map and a set add returns a set"),
+    }
+    Ok(())
+}
+
 impl Evaluator {
     // Expression transport retains the statement target separately from its payload.
     // In particular, callback returns and loop controls must cross retry and cleanup.
@@ -611,6 +640,69 @@ impl Evaluator {
         }
         Arc::make_mut(&mut prefix).append(&mut suffix);
         SlotAssignment::Pending(LoweredValue::SharedList(prefix))
+    }
+
+    /// Apply `update` to the container a root slot shares with its published
+    /// binding, through the binding store, so neither side copies it. Only
+    /// `incoming`, the value the update adds, is normalized and given an owner.
+    /// A failed update leaves the binding unchanged.
+    pub(super) fn update_root_container(
+        &mut self,
+        slots: &mut [LoweredValue],
+        slot: usize,
+        mut incoming: LoweredValue,
+        update: impl FnOnce(&mut LoweredValue, LoweredValue) -> Result<(), RuntimeError>,
+    ) -> Result<RootUpdate, RuntimeError> {
+        let handle = match &mut self.indexed_root_slots {
+            Some(root) if root.address == slots.as_ptr() as usize && root.scope_revision == self.scope_write_revision => {
+                root.bindings.get_mut(slot).and_then(Option::as_mut)
+                    .filter(|binding| !self.binding_graph_edges.contains_key(&binding.identity))
+                    .and_then(|binding| {
+                        let handle = binding.store_index(&self.binding_values, self.binding_keys_revision)?;
+                        let (_, stored) = self.binding_values.get_index(handle)?;
+                        (stored.mutable
+                            && stored.revision == binding.write_revision
+                            && super::lowered_shares_backing(&stored.value, &slots[slot]))
+                            .then_some(handle)
+                    })
+            }
+            _ => None,
+        };
+        let Some(handle) = handle.filter(|_| Arc::get_mut(&mut self.binding_values).is_some()) else {
+            return Ok(RootUpdate::Declined(incoming));
+        };
+        if (!self.binding_graph_edges.is_empty()
+            || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)
+            && super::super::module_utils::lowered_reaches_callable(&incoming, &|callable| callable.has_binding_lease_state())
+        {
+            return Ok(RootUpdate::Declined(incoming));
+        }
+        crate::runtime::eval::lowered_ops::normalize_binding_item(&mut incoming);
+        let mut resources = crate::runtime::eval::ResourceTransferWorklist::default();
+        if !self.owned_scope_counts.is_empty() {
+            self.collect_lowered_resources(&incoming, &mut resources);
+        }
+        let (_, stored) = Arc::get_mut(&mut self.binding_values)
+            .and_then(|store| store.get_index_mut(handle))
+            .expect("checked exclusive binding store");
+        slots[slot] = LoweredValue::Unit;
+        let updated = update(&mut stored.value, incoming);
+        slots[slot] = stored.value.clone();
+        updated?;
+        stored.revision = stored.revision.wrapping_add(1);
+        let revision = stored.revision;
+        let root = self.indexed_root_slots.as_mut().expect("checked root frame");
+        root.bindings[slot].as_mut().expect("checked root binding").write_revision = revision;
+        if self.root_refresh_pending {
+            root.clear_fault(slot);
+            self.root_refresh_pending = !root.faults.is_empty();
+        }
+        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+        root.scope_revision = self.scope_write_revision;
+        if !resources.resources.is_empty() || !resources.streams.is_empty() {
+            self.apply_resource_transfer_worklist(resources, self.scope_ids[0]);
+        }
+        Ok(RootUpdate::Committed)
     }
 
     /// Whether `slot` holds a script binding that is also visible through scopes.

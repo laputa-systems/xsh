@@ -15,7 +15,7 @@ use super::serial_pipeline::{
 use super::operands::single_value_block_tail;
 use super::work_list::{CallbackFlow, WorkList, WorkListStep};
 use super::super::LoweredRetryDelays;
-use super::driver::SlotAssignment;
+use super::driver::{RootPrefix, RootUpdate, SlotAssignment, insert_root_entries};
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, BindingNamespaceLease, ControlFlow,
     Evaluator,
@@ -1321,7 +1321,7 @@ struct CheckedValueState {
     }
 
 struct AssignState {
-        list_prefix: Option<Arc<Vec<LoweredValue>>>,
+        root_prefix: Option<RootPrefix>,
         slot: usize,
         op: AssignOp,
         singleton: bool,
@@ -2796,10 +2796,11 @@ fn module_argument_at(
 /// very value the receiver came from.
 fn take_consumed_receiver(
     evaluator: &Evaluator,
-    retain_prefix: impl FnOnce(Arc<Vec<LoweredValue>>),
+    retain_prefix: impl FnOnce(RootPrefix),
     slots: &mut [LoweredValue],
     consume: Option<usize>,
     receiver: LoweredValue,
+    arguments: &[LoweredValue],
 ) -> LoweredValue {
     let Some(slot) = consume else {
         return receiver;
@@ -2811,19 +2812,33 @@ fn take_consumed_receiver(
         return receiver;
     }
     if evaluator.indexed_root_binds(slots, slot) {
-        if let LoweredValue::SharedList(items) = receiver {
-            retain_prefix(items);
-            return LoweredValue::List(Vec::new());
-        }
-        return receiver;
+        let same_domain = |first: Option<&crate::map_key::MapKey>, key: &LoweredValue| {
+            crate::runtime::eval::lowered_ops::lowered_scalar_key_ref(key)
+                .is_some_and(|key| first.is_none_or(|first| first.as_ref().same_domain(key)))
+        };
+        return match (receiver, arguments) {
+            (LoweredValue::SharedList(items), _) => {
+                retain_prefix(RootPrefix::List(items));
+                LoweredValue::List(Vec::new())
+            }
+            (LoweredValue::Map(entries), [key, _]) if same_domain(entries.keys().next(), key) => {
+                retain_prefix(RootPrefix::Map(entries));
+                LoweredValue::Map(Arc::default())
+            }
+            (LoweredValue::Set(elements), [element]) if same_domain(elements.first(), element) => {
+                retain_prefix(RootPrefix::Set(elements));
+                LoweredValue::Set(Arc::default())
+            }
+            (receiver, _) => receiver,
+        };
     }
     std::mem::replace(&mut slots[slot], LoweredValue::Unit)
 }
 
-fn assignment_list_prefix(next: &mut FrameContinuation) -> impl FnOnce(Arc<Vec<LoweredValue>>) + '_ {
+fn assignment_root_prefix(next: &mut FrameContinuation) -> impl FnOnce(RootPrefix) + '_ {
     move |prefix| {
         let FrameContinuation::Assign(state) = next else { unreachable!("a consumed operand has an assignment destination") };
-        state.list_prefix = Some(prefix);
+        state.root_prefix = Some(prefix);
     }
 }
 
@@ -2834,7 +2849,7 @@ fn assignment_list_prefix(next: &mut FrameContinuation) -> impl FnOnce(Arc<Vec<L
 /// by a failing operation.
 fn take_consumed_list_operand(
     evaluator: &Evaluator,
-    retain_prefix: impl FnOnce(Arc<Vec<LoweredValue>>),
+    retain_prefix: impl FnOnce(RootPrefix),
     slots: &mut [LoweredValue],
     consume: Option<usize>,
     left: LoweredValue,
@@ -2843,7 +2858,7 @@ fn take_consumed_list_operand(
     if matches!(left, LoweredValue::SharedList(_))
         && matches!(right, LoweredValue::List(_) | LoweredValue::SharedList(_))
     {
-        take_consumed_receiver(evaluator, retain_prefix, slots, consume, left)
+        take_consumed_receiver(evaluator, retain_prefix, slots, consume, left, &[])
     } else {
         left
     }
@@ -4409,7 +4424,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         }
         let receiver =
-            take_consumed_receiver(self.evaluator, assignment_list_prefix(&mut next), &mut self.calls[index].slots, consume, receiver);
+            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, receiver, &values);
         if let Some(plan) = self.calls[index].execution.registered_call_plan(instruction) {
             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver, values, span)?;
             let value = match result {
@@ -6156,7 +6171,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
                                 self.check_context_assignment(index, slot, &sum, value_span)?;
                                 let assignment = match prefix {
-                                    Some(prefix) => self.finish_list_append(index, slot, prefix, sum),
+                                    Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
+                                    Some(_) => unreachable!("a list sum retains a list prefix"),
                                     None => SlotAssignment::Pending(sum),
                                 };
                                 self.store_assignment(index, slot, assignment, value_span)?;
@@ -6204,7 +6220,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     value,
                     value_span,
                     FrameContinuation::Assign(AssignState {
-                        list_prefix: None,
+                        root_prefix: None,
                         slot,
                         op,
                         singleton,
@@ -6294,7 +6310,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     value.raw(),
                     value_span,
                     FrameContinuation::Assign(AssignState {
-                        list_prefix: None,
+                        root_prefix: None,
                         slot,
                         op,
                         singleton: false,
@@ -6321,7 +6337,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     value.raw(),
                     span,
                     FrameContinuation::Assign(AssignState {
-                        list_prefix: None,
+                        root_prefix: None,
                         slot,
                         op: AssignOp::Set,
                         singleton: false,
@@ -7155,6 +7171,52 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.evaluator.append_root_list(&mut self.calls[index].slots, slot, prefix, suffix, allow_take)
     }
 
+    fn finish_root_insert(
+        &mut self, index: usize, slot: usize, prefix: RootPrefix, entries: LoweredValue,
+    ) -> Result<SlotAssignment, RuntimeError> {
+        let mut prefix = match prefix {
+            RootPrefix::List(_) => unreachable!("a list append finishes through the list store"),
+            RootPrefix::Map(entries) => LoweredValue::Map(entries),
+            RootPrefix::Set(elements) => LoweredValue::Set(elements),
+        };
+        if !self.root_slot_take_unsafe(index) && super::lowered_shares_backing(&prefix, &self.calls[index].slots[slot]) {
+            drop(prefix);
+            return match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, entries, insert_root_entries)? {
+                RootUpdate::Committed => Ok(SlotAssignment::Published),
+                RootUpdate::Declined(entries) => {
+                    let mut prefix = self.calls[index].slots[slot].clone();
+                    insert_root_entries(&mut prefix, entries)?;
+                    Ok(SlotAssignment::Pending(prefix))
+                }
+            };
+        }
+        insert_root_entries(&mut prefix, entries)?;
+        Ok(SlotAssignment::Pending(prefix))
+    }
+
+    /// Assign through a path into a root binding's container in place; the
+    /// value comes back when the binding cannot be updated in place.
+    fn update_root_path(
+        &mut self,
+        index: usize,
+        slot: usize,
+        path: &[ResolvedAssignStep],
+        op: AssignOp,
+        value: LoweredValue,
+        singleton: bool,
+        check: Option<&LoweredTypeCheck>,
+        span: Span,
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        if self.root_slot_take_unsafe(index) {
+            return Ok(Some(value));
+        }
+        let update = |root: &mut LoweredValue, value| apply_indexed_path_assignment(root, path, op, value, singleton, check, span);
+        Ok(match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, value, update)? {
+            RootUpdate::Committed => None,
+            RootUpdate::Declined(value) => Some(value),
+        })
+    }
+
     fn apply_slot_assignment(
         &mut self, index: usize, slot: usize, op: AssignOp, value: LoweredValue, singleton: bool, span: Span,
     ) -> Result<SlotAssignment, RuntimeError> {
@@ -7744,7 +7806,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
                     };
-                    let left_val = take_consumed_list_operand(self.evaluator, assignment_list_prefix(&mut next), &mut self.calls[index].slots, consume, left_val, &right_val);
+                    let left_val = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, left_val, &right_val);
                     let value = lowered_binary_value(op, left_val, right_val, value_span)?;
                     self.push_value(index, FrameValue::Value(value), next);
                     return Ok(());
@@ -8228,11 +8290,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             value_span,
                         )? == Some(state.slot)
                         && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
-                            matches!(name, "push" | "extend")
-                                && matches!(
-                                    self.calls[index].slots.get(state.slot),
-                                    Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
-                                )
+                            matches!(
+                                (name, self.calls[index].slots.get(state.slot)),
+                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_)))
+                                    | ("set", Some(LoweredValue::Map(_)))
+                                    | ("add", Some(LoweredValue::Set(_)))
+                            )
                                 && !self.root_slot_take_unsafe(index)
                         } else {
                             !self.slot_store_may_fail(index, state.slot, value_span)
@@ -8269,7 +8332,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             }
                         }
                         let receiver_val =
-                            take_consumed_receiver(self.evaluator, assignment_list_prefix(&mut next), &mut self.calls[index].slots, consume, receiver_val);
+                            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, receiver_val, &values);
                         if let Some(plan) = execution.registered_call_plan(instruction) {
                             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver_val, values, value_span)?;
                             let value = match result {
@@ -9138,7 +9201,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             },
             FrameContinuation::Assign(state) => { let AssignState {
-                list_prefix,
+                root_prefix,
                 slot,
                 op,
                 singleton,
@@ -9149,10 +9212,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Value(value) => {
                     self.check_context_assignment(index, slot, &value, span)?;
                     let owner_scope = self.calls[index].slot_scope(slot);
-                    let incoming = (transfers_resource && (op != AssignOp::Set || list_prefix.is_some()))
+                    let incoming = (transfers_resource && (op != AssignOp::Set || root_prefix.is_some()))
                         .then(|| value.clone());
                     let assignment = if let Some(check) = check.as_ref() {
-                        debug_assert!(list_prefix.is_none());
+                        debug_assert!(root_prefix.is_none());
                         SlotAssignment::Pending(checked_indexed_assignment(
                             &self.calls[index].slots[slot],
                             op,
@@ -9161,8 +9224,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             check,
                             span,
                         )?)
-                    } else if let Some(prefix) = list_prefix {
+                    } else if let Some(RootPrefix::List(prefix)) = root_prefix {
                         self.finish_list_append(index, slot, prefix, value)
+                    } else if let Some(prefix) = root_prefix {
+                        self.finish_root_insert(index, slot, prefix, value)?
                     } else {
                         self.apply_slot_assignment(index, slot, op, value, singleton, span)?
                     };
@@ -9202,16 +9267,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     );
                     let incoming = (state.transfers_resource && owner_scope != source_scope)
                         .then(|| value.clone());
-                    apply_indexed_path_assignment(
-                        &mut self.calls[index].slots[state.slot],
-                        &state.selectors,
-                        state.op,
-                        value,
-                        state.singleton,
-                        state.check.as_ref(),
-                        state.span,
-                    )?;
-                    self.publish_slot_assignment(index, state.slot, state.span)?;
+                    if let Some(value) = self.update_root_path(
+                        index, state.slot, &state.selectors, state.op, value, state.singleton, state.check.as_ref(), state.span,
+                    )? {
+                        apply_indexed_path_assignment(
+                            &mut self.calls[index].slots[state.slot],
+                            &state.selectors,
+                            state.op,
+                            value,
+                            state.singleton,
+                            state.check.as_ref(),
+                            state.span,
+                        )?;
+                        self.publish_slot_assignment(index, state.slot, state.span)?;
+                    }
                     if let Some(incoming) = incoming {
                         self.evaluator
                             .transfer_owned_host_resources_in_lowered_value(
@@ -9394,7 +9463,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut next,
             } = state; match value {
                 FrameValue::Value(right) => {
-                    let left = take_consumed_list_operand(self.evaluator, assignment_list_prefix(&mut next), &mut self.calls[index].slots, consume, left, &right);
+                    let left = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, left, &right);
                     let value = lowered_binary_value(op, left, right, span)?;
                     let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
                     self.push_value(index, FrameValue::Value(value), next);
@@ -13600,6 +13669,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if op == AssignOp::Set
             && !singleton
             && check.is_none()
+            && !self.evaluator.indexed_root_binds(&self.calls[index].slots, slot)
             && let LoweredValue::Map(map) = &mut self.calls[index].slots[slot]
         {
             let key = crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, span)?;
@@ -13614,6 +13684,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return self.publish_slot_assignment(index, slot, span);
         }
         let step = resolve_assign_index(key, span)?;
+        let Some(value) = self.update_root_path(index, slot, std::slice::from_ref(&step), op, value, singleton, check, span)? else {
+            return Ok(());
+        };
         apply_indexed_path_assignment(
             &mut self.calls[index].slots[slot],
             &[step],
