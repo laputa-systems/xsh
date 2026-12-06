@@ -1517,10 +1517,17 @@ The image tail carries only facts the verified program cannot express: tag
 variants and error families, which bind by order only, because execution never
 reads them. A bound hit derives each ground function's checked contract and
 each exported qualified scheme from the verified signature and schemas and the
-parsed definition. It binds only when the parsed annotations imply the same
-parameter and return schemas, so an inferred return schema does not bind, and
-when each named schema's identity, derived from the parsed declarations, equals
-the program's own. A closure with a generic function does not bind.
+parsed definition, through the checker's own declaration and generalization
+steps. Every function in the image must be a top-level definition of the
+parsed closure whose parameter names, defaults and rest markers, annotated
+types and effect clause equal the verified ones. It binds only when the parsed
+annotations imply the same parameter and return schemas, so an inferred return
+schema that is not vacuous does not bind, and when each named schema's
+identity, derived from the parsed declarations, equals the program's own; a
+wire enum whose values are not literals does not bind. A closure with a
+generic function or a `test` declaration does not bind. The checker publishes
+no vacuous inferred return schema, so the verified program, which stores only
+schemas that constrain, determines that fact.
 
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules

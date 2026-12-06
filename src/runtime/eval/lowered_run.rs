@@ -1716,8 +1716,10 @@ fn prepare_dynamic_module(
                     let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
                         .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
                         .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
-                    assert!(differing.is_empty() && checked.qualified_schemes == derived.qualified_schemes,
-                        "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                    assert!(checked.qualified_schemes == derived.qualified_schemes,
+                        "module `{display_path}`: the derived qualified schemes differ from the checked ones\nderived: {:#?}\nchecked: {:#?}", derived.qualified_schemes, checked.qualified_schemes);
+                    assert!(checked.local_schemes.is_empty(), "module `{display_path}`: a bound module has local schemes: {:#?}", checked.local_schemes);
                     assert!(same_export_signatures(&export_signatures, &checked.export_signatures),
                         "module `{display_path}`: the verified export signatures differ from the checked ones\nverified: {export_signatures:#?}\nchecked: {:#?}", checked.export_signatures);
                 }
@@ -2029,9 +2031,10 @@ fn module_tail_binding(
             LoweredFunctionKey::Name(name) => (None, name),
             LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
         };
-        let Some((definition, exported)) = source_function_definition(source, namespace, name, kind) else {
-            if program.verified_callable_type(key, kind).is_none() { return ModuleTailBinding::Unbound; }
-            continue;
+        let Some((definition, exported)) = source_function_definition(source, namespace, name, kind)
+            .filter(|(definition, _)| !definition.test_declaration)
+        else {
+            return ModuleTailBinding::Unbound;
         };
         let Some(contract) = derived_ground_contract(program, &schemas, key, namespace, kind, definition) else {
             return ModuleTailBinding::Unbound;
@@ -2052,16 +2055,12 @@ fn module_tail_binding(
 struct SourceSchemas<'a> {
     source: &'a ArenaProgram,
     constructors: std::cell::OnceCell<crate::sema::constants::RecordConstructors>,
-    wire_enums: std::cell::OnceCell<crate::sema::wire_enums::PreparedWireEnums>,
+    wire_enums: std::cell::OnceCell<Option<crate::sema::wire_enums::PreparedWireEnums>>,
 }
 
 impl SourceSchemas<'_> {
     fn constructors(&self) -> &crate::sema::constants::RecordConstructors {
         self.constructors.get_or_init(|| crate::sema::constants::RecordConstructors::collect(self.source))
-    }
-
-    fn implied(&self, annotation: crate::syntax::arena::TypeExprId, namespace: Option<Name>) -> Option<crate::sema::constants::SchemaExpectation> {
-        self.constructors().annotation_expectation(&self.source.arena, annotation, namespace).ok()
     }
 
     fn identities(
@@ -2079,8 +2078,11 @@ impl SourceSchemas<'_> {
             }
         });
         if !declared { return None; }
-        let wire_enums = self.wire_enums.get_or_init(|| crate::sema::wire_enums::PreparedWireEnums::prepare(self.source, |expr|
-            crate::sema::constants::LiteralConstant::analyze(&self.source.arena, expr, &FxHashMap::default())).0);
+        let wire_enums = self.wire_enums.get_or_init(|| {
+            let literals = crate::sema::constants::PreparedConstants::default();
+            let (wire_enums, unresolved) = crate::sema::wire_enums::PreparedWireEnums::prepare(self.source, |expr| literals.analyze_expression(&self.source.arena, expr));
+            unresolved.is_empty().then_some(wire_enums)
+        }).as_ref()?;
         let identities = crate::sema::check::schema_identities(self.source, constructors, wire_enums, definitions);
         identities.iter().all(|(definition, identity)| program.owned_schema_identity(*definition) == Some(identity)).then_some(identities)
     }
@@ -2094,50 +2096,56 @@ fn derived_ground_contract(
     kind: CallableKind,
     definition: &crate::syntax::arena::ArenaFunctionDef,
 ) -> Option<crate::sema::check::CheckedCallableContract> {
-    use crate::sema::schemes::{SchemeParameter, SchemeType, TypeScheme};
+    use crate::sema::schemes::{SchemeParameter, TypeScheme};
     let verified = program.verified_callable_type(key, kind)?;
     let (parameters, result) = program.verified_ground_schemas(key, kind)?;
-    let declared = schemas.source.arena.params(definition.params);
+    let (arena, constructors) = (&schemas.source.arena, schemas.constructors());
+    let declared = arena.params(definition.params);
     if declared.len() != verified.params.len() || parameters.len() != verified.params.len() { return None; }
-    let implied_result = (!definition.return_ty_defaulted).then(|| schemas.implied(definition.return_ty, namespace)).flatten();
-    let implied_parameters = declared.iter().map(|declared| declared.annotation.and_then(|annotation| schemas.implied(annotation, namespace))).collect::<Vec<_>>();
-    let proven = |implied: &Option<crate::sema::constants::SchemaExpectation>, verified: &Option<crate::sema::constants::SchemaExpectation>|
-        implied.as_ref().filter(|schema| !schema.is_vacuous()) == verified.as_ref();
+    let declared_result = crate::sema::check::declared_return_schema(constructors, arena, definition, namespace);
+    let declared_parameters = declared.iter()
+        .map(|parameter| crate::sema::check::declared_parameter_schema(constructors, arena, parameter, namespace)).collect::<Vec<_>>();
+    let proven = |declared: &Option<crate::sema::constants::SchemaExpectation>, verified: &Option<crate::sema::constants::SchemaExpectation>|
+        declared.as_ref().filter(|schema| !schema.is_vacuous()) == verified.as_ref();
     fn names_error_facet(ty: &crate::sema::types::Type) -> bool {
         let mut facet = matches!(ty, crate::sema::types::Type::ErrorFacet(_));
         ty.for_each_child(|child| facet |= names_error_facet(child));
         facet
     }
     let annotated = |annotation: crate::syntax::arena::TypeExprId, verified: &crate::sema::types::Type|
-        schemas.constructors().resolve_type_checked(&schemas.source.arena, annotation, namespace).ok().as_ref() == Some(verified);
+        constructors.resolve_type_checked(arena, annotation, namespace).ok().as_ref() == Some(verified);
     if names_error_facet(&verified.return_ty) || verified.params.iter().any(|parameter| names_error_facet(&parameter.ty))
-        || !proven(&implied_result, &result)
+        || !proven(&declared_result, &result)
         || declared.iter().zip(&verified.params).any(|(declared, verified)|
-            declared.name != verified.name || declared.annotation.is_some_and(|annotation| !annotated(annotation, &verified.ty)))
-        || implied_parameters.iter().zip(&parameters).any(|(implied, verified)| !proven(implied, verified))
+            declared.name != verified.name || declared.default.is_some() != verified.defaulted || declared.rest != verified.rest
+                || declared.annotation.is_some_and(|annotation| !annotated(annotation, &verified.ty)))
+        || declared_parameters.iter().zip(&parameters).any(|(declared, verified)| !proven(declared, verified))
         || (!definition.return_ty_defaulted && !annotated(definition.return_ty, &verified.return_ty))
-        || definition.effects.is_some_and(|effects| verified.effects != crate::sema::types::CallableEffects::finite(schemas.source.arena.effects(effects)))
+        || definition.effects.is_some_and(|effects| verified.effects != crate::sema::types::CallableEffects::finite(arena.effects(effects)))
     {
         return None;
     }
     let types = verified.params.iter().map(|parameter| parameter.ty.clone()).chain(std::iter::once((*verified.return_ty).clone())).collect::<Vec<_>>();
-    let generalized = crate::sema::constraints::TypeConstraints::default().generalize_types(&types, 0).ok()?;
+    let constraints = crate::sema::constraints::TypeConstraints::default();
+    let generalized = constraints.generalize_types(&types, 0).ok()?;
     if !generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty() { return None; }
-    let mut types = generalized.types;
+    let generalize = |schema: Option<crate::sema::constants::SchemaExpectation>|
+        schema.map(|schema| constraints.generalize_scoped_schema(&schema, &generalized)).transpose().ok();
+    let return_schema = generalize(declared_result)?;
+    let parameter_schemas = declared_parameters.into_iter().map(generalize).collect::<Option<Vec<_>>>()?;
+    let crate::sema::constraints::GeneralizedTypes { mut types, requirements, .. } = generalized;
     let return_type = types.pop()?;
-    let ground = |schema: &crate::sema::constants::SchemaExpectation| schema.map(&mut |ty| SchemeType::Ground(ty.clone()));
-    let params = verified.params.iter().zip(types).zip(&implied_parameters).map(|((parameter, ty), schema)| SchemeParameter {
+    let params = declared.iter().zip(types).zip(parameter_schemas).map(|((parameter, ty), schema_expectation)| SchemeParameter {
         name: parameter.name,
         ty,
-        schema_expectation: schema.as_ref().map(ground),
-        defaulted: parameter.defaulted,
+        schema_expectation,
+        defaulted: parameter.default.is_some(),
         rest: parameter.rest,
     }).collect();
     let implicit = definition.effects.is_none();
     let effects = if kind == CallableKind::Pure && implicit { None } else { Some(verified.effects.concrete().ok()??) };
     let callable = crate::sema::schemes::CallableScheme::new(
-        Vec::new(), Vec::new(), params, return_type, implied_result.as_ref().map(ground),
-        !definition.return_ty_defaulted, crate::sema::schemes::CallableRequirements::default(),
+        Vec::new(), Vec::new(), params, return_type, return_schema, !definition.return_ty_defaulted, requirements,
     ).ok()?;
     let scheme = TypeScheme::with_callable(kind, Arc::new(callable), crate::sema::effects::CheckedEffects::from_clause(effects),
         kind != CallableKind::Pure && implicit).ok()?;
@@ -2168,7 +2176,7 @@ fn source_function_definition(
             | (ArenaStmtKind::StreamDef(definition), CallableKind::Stream) => source.arena.function_def(definition),
             _ => return None,
         };
-        (definition.name == name && !definition.test_declaration).then_some((definition, exported))
+        (definition.name == name).then_some((definition, exported))
     })
 }
 
@@ -9798,6 +9806,7 @@ export let tuned = tune
         std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
         std::fs::write(modules.join("ihelper.xsh"), IDENT_HELPER).unwrap();
         std::fs::write(modules.join("shelper.xsh"), SCHEMA_HELPER).unwrap();
+        std::fs::write(modules.join("bhelper.xsh"), BOX_HELPER).unwrap();
         let plugin = modules.join("plugin.xsh");
         std::fs::write(&plugin, plugin_source).unwrap();
         let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
@@ -9860,6 +9869,95 @@ export let tuned = tune
             assert!(!warm.local_schemes.is_empty() && !warm.export_signatures.is_empty());
             let warm = assert_warm_interface(INFERRED_SCHEMA_PLUGIN, false);
             assert!(warm.checked_contracts.values().any(|contract| contract.scheme().return_schema().is_some()));
+        });
+    }
+
+    const BOX_HELPER: &str = "##! Helper.\n\n## A box.\nexport type Box[T] = {value: T}\n\n## An inner record.\nexport type Inner = {n: Int}\n\n## Wraps a list.\nexport pure wrap(b: Box[List[Int]]) -> Box[List[Int]] { b }\n";
+    const COMPOSITE_SCHEMA_ARGUMENTS: [&str; 9] = [
+        "List[Int]", "Int?", "Inner", "Result[Int, Error]", "Map[Str, Int]", "Set[Int]", "Stream[Int]", "Union[Int, Str]", "pure(x: Int) -> Int",
+    ];
+
+    #[test]
+    fn a_warm_module_with_composite_schema_arguments_installs_the_checked_contract() {
+        on_large_stack(|| {
+            for argument in COMPOSITE_SCHEMA_ARGUMENTS {
+                let root = format!("##! Plugin.\n\n## A box.\nexport type Box[T] = {{value: T}}\n\n## An inner record.\nexport type Inner = {{n: Int}}\n\n## Wraps.\nexport pure wrap(b: Box[{argument}]) -> Box[{argument}] {{ b }}\n");
+                assert_warm_interface(&root, true);
+                let imported = format!("##! Plugin.\nuse bhelper\n\n## Wraps.\nexport pure wrap(b: bhelper.Box[{}]) -> bhelper.Box[{}] {{ b }}\n## Helper.\nexport pure helper() -> Int {{ 1 }}\n",
+                    argument.replace("Inner", "bhelper.Inner"), argument.replace("Inner", "bhelper.Inner"));
+                assert_warm_interface(&imported, true);
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_whose_inferred_return_schema_is_vacuous_installs_the_checked_contract() {
+        on_large_stack(|| {
+            for plugin in [
+                "##! Plugin.\n\n## Returns its input.\nexport pure id_int(x: Int) { x }\n",
+                "##! Plugin.\n\n## Returns its input.\nexport proc p(x: Int) { x }\n",
+                "##! Plugin.\n\npure g(x: Int) -> Int { x }\n\n## Calls g.\nexport pure f(x: Int) { g(x) }\n",
+                "##! Plugin.\nuse ground\n\n## Calls an import.\nexport pure f(x: Int) { ground.value() + x }\n",
+            ] {
+                assert_warm_interface(plugin, true);
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_with_test_declarations_is_checked() {
+        on_large_stack(|| {
+            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", false);
+            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
+        });
+    }
+
+    #[test]
+    fn a_warm_module_binds_wire_enum_schemas_only_from_literal_values() {
+        on_large_stack(|| {
+            let plugin = |state: &str| format!("##! Plugin.\n{state}\n## A wire enum.\nexport enum State: Str {{ Ready = READY, Empty = \"\" }}\n## A structural record schema.\nexport type Report = {{state: State}}\n## Identity.\nexport pure pass(r: Report) -> Report {{ r }}\n");
+            let literal = plugin("const READY = \"ready\"").replace("READY, Empty", "\"ready\", Empty");
+            assert_warm_interface(&literal, true);
+            let constant = plugin("const prefix = \"rea\"\nconst READY = prefix + \"dy\"");
+            assert_warm_interface(&constant, false);
+            let (_root, path, roots, cache_directory) = tail_fixture_with(&constant);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            let cold = prepare(&path, &roots, &cache);
+            forget_workspace(&roots);
+            forge_module_image(&path, &constant, &roots, &cache_directory, |program, _| forge_schema_identities(program, |identity| {
+                identity.semantics = crate::sema::check::SchemaSemantics::Retained;
+            }));
+            let hits = tail_hits();
+            let warm = prepare(&path, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!(tail_hits(), hits, "the forged wire enum schema semantics were installed");
+            assert_same_interface("forged wire enum schema semantics", &warm, &cold);
+        });
+    }
+
+    #[test]
+    fn forged_parameter_flags_are_never_installed() {
+        on_large_stack(|| {
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 3] = [
+                ("a defaulted flag without a default", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
+                    |program, _| program.forge_first_parameter_flags(false, true)),
+                ("a rest flag on a Str parameter", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
+                    |program, _| program.forge_first_parameter_flags(true, false)),
+                ("a rest flag the source does not declare", "##! Plugin.\n\n## Counts items.\nexport pure count(items: List[Int]) -> Int { items.len() }\n",
+                    |program, _| program.forge_first_parameter_flags(true, false)),
+            ];
+            for (label, plugin_source, forge) in forgeries {
+                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged parameter flags were installed");
+                assert_same_interface(label, &warm, &cold);
+            }
         });
     }
 
