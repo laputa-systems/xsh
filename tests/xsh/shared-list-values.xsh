@@ -123,7 +123,7 @@ pure in_procedure(source: Str) -> Str {
   let lines = source.trim().split("\n")
   let types = [line for line in lines if line.starts_with("type ")]
   let body = [line for line in lines[0..lines.len() - 1] if !line.starts_with("type ")]
-  let result = lines[lines.len() - 1].replace(r"print ${", with: "").replace("}", with: "")
+  let result = lines[-1].replace(r"print ${", with: "").replace("}", with: "")
   let header = if types.is_empty() { "" } else { types.join("\n") + "\n" }
   header + "proc body() -> Int {\n  " + body.join("\n  ") + "\n  " + result + "\n}\n" + r"print ${body()}" + "\n"
 }
