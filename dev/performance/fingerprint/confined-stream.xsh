@@ -11,7 +11,7 @@ proc octal(mode: Int) -> Str {
   text
 }
 
-proc visit(root: FsRoot, dir: RelPath) -> Result[Unit, Error] {
+proc visit(root: FsRoot, dir: RelPath) {
   for rel in root.children(dir)?.children {
     if let Ok(target) = root.readlink(rel) {
       let mode = octal(root.stat(rel, follow_symlinks: false)?.mode)
