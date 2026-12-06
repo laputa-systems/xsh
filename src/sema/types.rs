@@ -1916,7 +1916,7 @@ fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleEx
         (
             ModuleExportType::Callable { kind: actual_kind, sig: actual, .. },
             ModuleExportType::Callable { kind: expected_kind, sig: expected, .. },
-        ) if actual_kind == expected_kind => callable_matches_expected(actual, expected),
+        ) if actual_kind == expected_kind => contract_signature_mismatch(actual, expected).is_none(),
         (ModuleExportType::GenericCallable { kind: actual, .. }, ModuleExportType::GenericCallable { kind: expected, .. }) => actual == expected,
         _ => false,
     }
@@ -1931,18 +1931,113 @@ fn callable_any_flows_to_concrete(actual: &CallableType, expected: &CallableType
         || actual.return_ty.any_flows_to_concrete(&expected.return_ty)
 }
 
-fn callable_matches_expected(actual: &CallableType, expected: &CallableType) -> bool {
-    actual.params.len() == expected.params.len()
-        && actual
-            .params
-            .iter()
-            .zip(expected.params.iter())
-            .all(|(actual_param, expected_param)| {
-                actual_param.rest == expected_param.rest
-                    && actual_param.ty.matches_expected(&expected_param.ty)
-            })
-        && actual.return_ty.matches_expected(&expected.return_ty)
-        && callable_effects_match(&actual.effects, &expected.effects)
+/// Why an export with signature `found` does not satisfy a module contract
+/// entry with signature `expected`, or `None` when it does. Parameter names,
+/// rest markers and defaults match exactly. A contract parameter fits the
+/// export's, or is wider only where the call checks each argument against
+/// the export's own parameter type. Effects match as a set, and the return
+/// fits by [`contract_return_fits`]. `.require`, a statically imported
+/// module bound to a contract, and a module-typed parameter or return
+/// inside a contract all hold an export to this rule.
+pub(crate) fn contract_signature_mismatch(found: &CallableType, expected: &CallableType) -> Option<String> {
+    if found.params.len() != expected.params.len() {
+        return Some(format!(
+            "the contract declares {}, the export takes {}",
+            parameter_count(expected.params.len()),
+            parameter_count(found.params.len()),
+        ));
+    }
+    for (index, (found, expected)) in found.params.iter().zip(&expected.params).enumerate() {
+        let position = index + 1;
+        if found.rest != expected.rest {
+            return Some(format!(
+                "parameter {position} is a rest parameter on one side only"
+            ));
+        }
+        if found.name != expected.name {
+            return Some(format!(
+                "parameter {position} is named `{}`, expected `{}`",
+                found.name, expected.name
+            ));
+        }
+        if !(expected.ty.matches_expected(&found.ty)
+            || found.ty.matches_expected(&expected.ty) && argument_checked_at_call(&found.ty))
+        {
+            return Some(format!(
+                "parameter {position} has type {}, the contract declares {}",
+                found.ty, expected.ty
+            ));
+        }
+        match (found.defaulted, expected.defaulted) {
+            (false, true) => {
+                return Some(format!(
+                    "parameter {position} has a default in the contract, the export has none"
+                ));
+            }
+            (true, false) => {
+                return Some(format!(
+                    "parameter {position} has a default in the export, the contract declares none"
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !callable_effects_match(&found.effects, &expected.effects) {
+        return Some(format!(
+            "the effects are {}, the contract declares {}",
+            render_effects(found).unwrap_or_else(|| "undeclared".to_string()),
+            render_effects(expected).unwrap_or_else(|| "none".to_string()),
+        ));
+    }
+    if !contract_return_fits(&found.return_ty, &expected.return_ty) {
+        return Some(format!(
+            "the return type is {}, the contract declares {}",
+            found.return_ty, expected.return_ty
+        ));
+    }
+    None
+}
+
+fn argument_checked_at_call(ty: &Type) -> bool {
+    match ty {
+        Type::Callable(_) | Type::SchemeCallable(_) | Type::Module(_) | Type::Stream(_) => false,
+        Type::Validated(validated) => {
+            !matches!(validated.validation(), crate::sema::validated::Validation::Nominal(_))
+                && argument_checked_at_call(validated.base())
+        }
+        Type::List(inner) | Type::Optional(inner) | Type::Set(inner) => argument_checked_at_call(inner),
+        Type::Map(key, value) | Type::Result(key, value) => {
+            argument_checked_at_call(key) && argument_checked_at_call(value)
+        }
+        Type::Record(fields) => fields.values().all(argument_checked_at_call),
+        Type::Union(members) => members.iter().all(argument_checked_at_call),
+        _ => true,
+    }
+}
+
+fn parameter_count(count: usize) -> String {
+    if count == 1 {
+        "1 parameter".to_string()
+    } else {
+        format!("{count} parameters")
+    }
+}
+
+pub(crate) fn render_effects(sig: &CallableType) -> Option<String> {
+    let effects = match sig.effects.concrete() {
+        Ok(effects) => effects,
+        Err(_) => return Some("[<effects need inference>]".to_string()),
+    };
+    effects.as_ref().map(|effects| {
+        format!(
+            "[{}]",
+            effects
+                .iter()
+                .map(|effect| effect.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 pub(crate) fn callable_effects_match(

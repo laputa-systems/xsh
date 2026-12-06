@@ -398,7 +398,7 @@ impl CallableContractView<'_> {
         if self.kind() != actual.kind { return false; }
         match self {
             Self::Value(expected) => expected.mismatch(actual.kind, &actual.sig, true).is_none(),
-            Self::Export { sig: expected, .. } => super::module_contract::signature_mismatch(&actual.sig, expected).is_none(),
+            Self::Export { sig: expected, .. } => crate::sema::types::contract_signature_mismatch(&actual.sig, expected).is_none(),
         }
     }
 }

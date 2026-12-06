@@ -202,110 +202,9 @@ fn callable_signature_mismatch(
     {
         let mut normalized = found.clone();
         normalized.effects = CallableEffects::finite([]);
-        return signature_mismatch(&normalized, expected);
+        return crate::sema::types::contract_signature_mismatch(&normalized, expected);
     }
-    signature_mismatch(found, expected)
-}
-
-pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) -> Option<String> {
-    if found.params.len() != expected.params.len() {
-        return Some(format!(
-            "the contract declares {}, the export takes {}",
-            parameter_count(expected.params.len()),
-            parameter_count(found.params.len()),
-        ));
-    }
-    for (index, (found, expected)) in found.params.iter().zip(&expected.params).enumerate() {
-        let position = index + 1;
-        if found.rest != expected.rest {
-            return Some(format!(
-                "parameter {position} is a rest parameter on one side only"
-            ));
-        }
-        if found.name != expected.name {
-            return Some(format!(
-                "parameter {position} is named `{}`, expected `{}`",
-                found.name, expected.name
-            ));
-        }
-        if !(expected.ty.matches_expected(&found.ty)
-            || found.ty.matches_expected(&expected.ty) && argument_checked_at_call(&found.ty))
-        {
-            return Some(format!(
-                "parameter {position} has type {}, the contract declares {}",
-                found.ty, expected.ty
-            ));
-        }
-        match (found.defaulted, expected.defaulted) {
-            (false, true) => {
-                return Some(format!(
-                    "parameter {position} has a default in the contract, the export has none"
-                ));
-            }
-            (true, false) => {
-                return Some(format!(
-                    "parameter {position} has a default in the export, the contract declares none"
-                ));
-            }
-            _ => {}
-        }
-    }
-    if !crate::sema::types::callable_effects_match(&found.effects, &expected.effects) {
-        return Some(format!(
-            "the effects are {}, the contract declares {}",
-            render_effects(found).unwrap_or_else(|| "undeclared".to_string()),
-            render_effects(expected).unwrap_or_else(|| "none".to_string()),
-        ));
-    }
-    if !crate::sema::types::contract_return_fits(&found.return_ty, &expected.return_ty) {
-        return Some(format!(
-            "the return type is {}, the contract declares {}",
-            found.return_ty, expected.return_ty
-        ));
-    }
-    None
-}
-
-fn argument_checked_at_call(ty: &Type) -> bool {
-    match ty {
-        Type::Callable(_) | Type::SchemeCallable(_) | Type::Module(_) | Type::Stream(_) => false,
-        Type::Validated(validated) => {
-            !matches!(validated.validation(), crate::sema::validated::Validation::Nominal(_))
-                && argument_checked_at_call(validated.base())
-        }
-        Type::List(inner) | Type::Optional(inner) | Type::Set(inner) => argument_checked_at_call(inner),
-        Type::Map(key, value) | Type::Result(key, value) => {
-            argument_checked_at_call(key) && argument_checked_at_call(value)
-        }
-        Type::Record(fields) => fields.values().all(argument_checked_at_call),
-        Type::Union(members) => members.iter().all(argument_checked_at_call),
-        _ => true,
-    }
-}
-
-fn parameter_count(count: usize) -> String {
-    if count == 1 {
-        "1 parameter".to_string()
-    } else {
-        format!("{count} parameters")
-    }
-}
-
-fn render_effects(sig: &CallableType) -> Option<String> {
-    let effects = match sig.effects.concrete() {
-        Ok(effects) => effects,
-        Err(_) => return Some("[<effects need inference>]".to_string()),
-    };
-    effects.as_ref().map(|effects| {
-        format!(
-            "[{}]",
-            effects
-                .iter()
-                .map(|effect| effect.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })
+    crate::sema::types::contract_signature_mismatch(found, expected)
 }
 
 fn render_callable(keyword: &str, name: Name, sig: &CallableType) -> String {
@@ -323,7 +222,7 @@ fn render_callable(keyword: &str, name: Name, sig: &CallableType) -> String {
         }
     }
     text.push(')');
-    if let Some(effects) = render_effects(sig) {
+    if let Some(effects) = crate::sema::types::render_effects(sig) {
         let _ = write!(text, " {effects}");
     }
     let _ = write!(text, " -> {}", sig.return_ty);

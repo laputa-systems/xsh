@@ -1209,6 +1209,7 @@ test test_static_and_loaded_modules_reject_the_same_contract_mismatches { |ctx|
   let root = test.temp_dir(ctx, name: "module-contract-mismatches")?
   let optional_path = fp"{root}/bad_optional.xsh"
   let effect_path = fp"{root}/bad_effect.xsh"
+  let parameter_path = fp"{root}/bad_parameter.xsh"
   optional_path.write("""
 ##! Module with an incompatible optional export.
 
@@ -1224,12 +1225,26 @@ export proc execute() [fs, process, error] -> Result[Unit, Error] {
 }
 """)
 
+  parameter_path.write("""
+##! Module whose parameter is named differently from its contract.
+
+## Deliberately names its parameter `value`.
+export pure step(value: Int) -> Int {
+  value + 1
+}
+""")
+
   let optional_contract = """\ntype Plugin = module {
   export optional let description: Str
 }
 """
   let effect_contract = """\ntype Runner = module {
   export proc execute() [fs, error] -> Result[Unit, Error]
+}
+"""
+
+  let parameter_contract = """\ntype Stepper = module {
+  export pure step(x: Int) -> Int
 }
 """
 
@@ -1247,6 +1262,13 @@ let _ = module.load(p"{optional_path}")?.require(Plugin)?
 """,
     f"""{effect_contract}
 let _ = module.load(p"{effect_path}")?.require(Runner)?
+""",
+    f"""{parameter_contract}
+use bad_parameter
+let _: Stepper = bad_parameter
+""",
+    f"""{parameter_contract}
+let _ = module.load(p"{parameter_path}")?.require(Stepper)?
 """,
   ] {
     let result = test.run_script(ctx, source, [], {XSH_MODULE_PATH: root})?
