@@ -1621,6 +1621,16 @@ fn prepare_dynamic_module(
             }).collect();
             (checked, contracts)
         });
+        let errors = checked.errors();
+        if !errors.is_empty() {
+            return Err(module_load_failure(
+                "failed to check",
+                display_path,
+                &errors,
+                &module_sources,
+                span,
+            ));
+        }
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
         let shared_sources = Arc::new(module_sources.clone());
         let publication = locator.zip(probes).and_then(|(locator, probes)| {
@@ -1628,67 +1638,53 @@ fn prepare_dynamic_module(
             let store = locator.prepare_module_store(&shared_sources, program, &layout.sources, &probes, &import_resolutions, manifest.as_deref())?;
             Some((store, layout))
         });
-        let decoded = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-            let (store, layout) = publication.as_ref()?;
-            let bytes = match early_image {
-                Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
-                _ => store.image.read_module_image(),
-            }?;
-            super::indexed::full::program_image::decode_verified_module_image(
-                &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
-            ).ok()
-        });
-        let mut declarations = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
-            let mut declarations = if decoded.is_some() { checked.into_runtime_declarations() } else { checked.into_compact() };
+        let (mut declarations, mut module_program) = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+            let decoded = publication.as_ref().and_then(|(store, layout)| {
+                let bytes = match early_image {
+                    Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
+                    _ => store.image.read_module_image(),
+                }?;
+                super::indexed::full::program_image::decode_verified_module_image(
+                    &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
+                ).ok()
+            });
+            if let Some(decoded) = decoded {
+                if let Some((store, _)) = &publication { store.restore_manifest(); }
+                return Ok((checked.into_runtime_declarations(), decoded));
+            }
+            let mut declarations = checked.into_compact();
             declarations.loaded_with_byte_arguments = byte_script_arguments;
-            declarations
-        });
-        if !declarations.diagnostics.is_empty() {
-            return Err(module_load_failure(
-                "failed to check",
-                display_path,
-                &declarations.diagnostics,
-                &module_sources,
-                span,
-            ));
-        }
-        let mut module_program = if let Some(decoded) = decoded {
-            if let Some((store, _)) = &publication { store.restore_manifest(); }
-            decoded
-        } else {
-            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                let built = super::indexed::full::FullBuilder::build_compact_with_scope(
-                    program,
-                    &declarations,
-                    module_text,
-                    Arc::clone(&shared_sources),
-                    module_source_id,
-                    false,
-                    super::lower::StdlibLowerLinkage::External,
-                    &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
-                )?;
-                if let Some((store, layout)) = publication
-                    && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
-                {
-                    store.store_module(&bytes);
-                }
-                Ok(built)
-            })
-            .map_err(|error: super::indexed::IrBuildError| {
-                let message = match error.detail {
-                    Some(detail) => format!(
-                        "loaded module could not encode `{}`: {detail}",
-                        error.construct
-                    ),
-                    None => format!("loaded module could not encode `{}`", error.construct),
-                };
-                RuntimeError::new(
-                    "module-load",
-                    message,
-                )
-                .with_span(span)
-            })?
-        };
+            let built = super::indexed::full::FullBuilder::build_compact_with_scope(
+                program,
+                &declarations,
+                module_text,
+                Arc::clone(&shared_sources),
+                module_source_id,
+                false,
+                super::lower::StdlibLowerLinkage::External,
+                &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
+            )?;
+            if let Some((store, layout)) = publication
+                && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
+            {
+                store.store_module(&bytes);
+            }
+            Ok((declarations, built))
+        })
+        .map_err(|error: super::indexed::IrBuildError| {
+            let message = match error.detail {
+                Some(detail) => format!(
+                    "loaded module could not encode `{}`: {detail}",
+                    error.construct
+                ),
+                None => format!("loaded module could not encode `{}`", error.construct),
+            };
+            RuntimeError::new(
+                "module-load",
+                message,
+            )
+            .with_span(span)
+        })?;
         module_program.set_binding_namespace(binding_namespace);
         module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);
@@ -9215,6 +9211,50 @@ mod module_image_cache_tests {
                 matches!(&refused, super::super::indexed::full::program_image::ImageError::Malformed(message) if message.starts_with("decoded module program failed verification: ")),
                 "{refused:?}"
             );
+        });
+    }
+
+    fn prepare_profiled(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: Option<&crate::prepared_cache::PreparedCache>) -> (bool, std::collections::BTreeMap<&'static str, u64>) {
+        let display_path = path.to_string_lossy().into_owned();
+        let mut file = std::fs::File::open(path).unwrap();
+        let operand = crate::loader::EntryOperand::for_module(path, &file);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("read the module");
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let reads = crate::loader::ModuleSourceReads::default();
+        let mut profile = Some(Box::new(ProfileState::default()));
+        let prepared = prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots)), span, &mut profile, None, &reads, cache);
+        forget_workspace(roots);
+        let mut profile = profile.expect("the preparation keeps its profile");
+        profile.finish();
+        let mut phases = std::collections::BTreeMap::new();
+        for site in &profile.sites {
+            if let Some(phase) = site.key.kind.phase_name() {
+                *phases.entry(phase).or_default() += site.calls;
+            }
+        }
+        (prepared.is_ok(), phases)
+    }
+
+    #[test]
+    fn module_preparation_profiles_each_phase_once_in_every_cache_state() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let modules = root.path().join("modules");
+            std::fs::create_dir(&modules).unwrap();
+            std::fs::write(modules.join("helper.xsh"), "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n").unwrap();
+            let checked = modules.join("checked.xsh");
+            std::fs::write(&checked, "##! Checked.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() + 1 }\n").unwrap();
+            let rejected = modules.join("rejected.xsh");
+            std::fs::write(&rejected, "##! Rejected.\nuse helper\n## Value.\nexport let value: Int = \"many\"\n").unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let prepared = std::collections::BTreeMap::from([("check", 1), ("lower", 1), ("parse", 1)]);
+            let failed = std::collections::BTreeMap::from([("check", 1), ("parse", 1)]);
+            for (label, cache) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
+                assert_eq!(prepare_profiled(&checked, &roots, cache), (true, prepared.clone()), "{label}: a prepared module");
+                assert_eq!(prepare_profiled(&rejected, &roots, cache), (false, failed.clone()), "{label}: a module that fails to check");
+            }
         });
     }
 }

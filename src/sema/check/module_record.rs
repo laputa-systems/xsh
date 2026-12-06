@@ -426,6 +426,10 @@ impl CheckedDynamicRoot {
         &self.checked.checked_declarations
     }
 
+    pub(crate) fn errors(&self) -> Vec<crate::diagnostic::Diagnostic> {
+        self.checked.diagnostics.iter().filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error).cloned().collect()
+    }
+
     pub(crate) fn into_runtime_declarations(self) -> super::CompactDeclOutput {
         Checker::compact_declarations_with_bodies(self.checked, Default::default())
     }
