@@ -2801,13 +2801,7 @@ assert generic(payload) == payload"#, None),
         });
     }
 
-    #[test]
-    fn profiled_scalar_calls_keep_the_unprofiled_route_and_frame_attribution() {
-        use crate::runtime::eval::profile::ProfileState;
-        use crate::runtime::eval::SiteKind;
-        use std::collections::HashMap;
-        run_with_large_stack(|| {
-            let source = r#"pure sq(x: Int) -> Int { x * x }
+    const OBSERVED_CALLS: &str = r#"pure sq(x: Int) -> Int { x * x }
 pure inc(x: Int) -> Int { x + 1 }
 pure both(x: Int) -> Int { sq(x) + inc(x) }
 pure deep(x: Int) -> Int { both(inc(x)) * 2 }
@@ -2838,7 +2832,43 @@ let piped = range(5) |> map { |i| bump(i) } |> reduce(0) { |sum, value| sum + va
 assert piped == 35
 assert total == 15561
 "#;
-            let program = Arc::new(checked_program("scalar-call-profile.xsh", source));
+
+    #[test]
+    fn traced_scalar_calls_keep_the_untraced_route_and_frame_events() {
+        run_with_large_stack(|| {
+            let program = Arc::new(checked_program("scalar-call-trace.xsh", OBSERVED_CALLS));
+            let run = |force_frames: bool| {
+                let plain = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()).with_tracing();
+                evaluator.force_frames = force_frames;
+                assert_eq!(evaluator.scalar_fast_path_ready(), plain.scalar_fast_path_ready() && !force_frames);
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step")
+                        .expect("driver step evaluates");
+                }
+                evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>()
+            };
+            let frames = run(true);
+            let scalar = run(false);
+            assert_eq!(scalar, frames);
+            let enters = scalar.iter().filter(|event| event.kind == crate::trace::TraceKind::PureEnter).count();
+            assert_eq!(enters, 350);
+            assert_eq!(scalar.iter().filter(|event| event.kind == crate::trace::TraceKind::PureExit).count(), enters);
+        });
+    }
+
+    #[test]
+    fn profiled_scalar_calls_keep_the_unprofiled_route_and_frame_attribution() {
+        use crate::runtime::eval::profile::ProfileState;
+        use crate::runtime::eval::SiteKind;
+        use std::collections::HashMap;
+        run_with_large_stack(|| {
+            let program = Arc::new(checked_program("scalar-call-profile.xsh", OBSERVED_CALLS));
             let run = |force_frames: bool| {
                 let mut plain = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
                 plain.force_frames = force_frames;

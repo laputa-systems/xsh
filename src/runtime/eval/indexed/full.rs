@@ -39560,6 +39560,47 @@ assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert 
     }
 
     #[test]
+    fn observed_loop_bodies_keep_the_immediate_route() {
+        run_with_large_stack(|| {
+            let program = Arc::new(fixture("observed-immediate-route.xsh", "pure sq(x: Int) -> Int { x * x }\n\
+proc sum(n: Int) -> Int {\n  var x = 0\n  for i in range(n) { x += i }\n  x\n}\n\
+proc branch(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    if i % 2 == 0 { x += 1 } else { x += 2 }\n    x += 0\n  }\n  x\n}\n\
+proc count(n: Int) -> Int {\n  var i = 0\n  while i < n { i += 1 }\n  i\n}\n\
+proc calls(n: Int) -> Int {\n  var x = 0\n  for i in range(n) { x += sq(i) }\n  x\n}\n\
+assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert calls(64) == 85344\n"));
+            FullVerifier::verify(&program).unwrap();
+            let steps = program.driver_step_count().unwrap();
+            let run = |observe: fn(Evaluator) -> Evaluator| {
+                let mut evaluator = observe(Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()));
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                assert!(evaluator.scalar_fast_path_ready());
+                (0..steps).map(|step| {
+                    let before = evaluator.next_runtime_scope_id;
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
+                    evaluator.next_runtime_scope_id - before
+                }).collect::<Vec<_>>()
+            };
+            let plain = run(|evaluator| evaluator);
+            let mut forced = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+            forced.force_frames = true;
+            forced.indexed_program = Some(Arc::clone(&program));
+            let frames = (0..steps).map(|step| {
+                let before = forced.next_runtime_scope_id;
+                forced.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
+                forced.next_runtime_scope_id - before
+            }).collect::<Vec<_>>();
+            let loops = (0..steps).filter(|&step| frames[step] >= 64).collect::<Vec<_>>();
+            assert_eq!(loops.len(), 4, "frames opened {frames:?}");
+            for step in &loops {
+                assert!(plain[*step] <= 1, "step {step}: frames opened {frames:?}, the immediate route {plain:?}");
+            }
+            for (observer, observe) in [("profile", Evaluator::with_profiling as fn(Evaluator) -> Evaluator), ("trace", Evaluator::with_tracing)] {
+                assert_eq!(run(observe), plain, "{observer} takes the unobserved route");
+            }
+        });
+    }
+
+    #[test]
     fn immediate_conditions_cannot_carry_forged_scheme_callable_contracts() {
         run_with_large_stack(|| {
             let program = fixture("immediate-scheme-operand.xsh", r#"pure items(maybe) { maybe?.items ?? [] }

@@ -145,6 +145,34 @@ impl ScalarCallRecorder {
             self.exit();
         }
     }
+
+    pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
+        self.events.reserve(16);
+        self.enter(site);
+        let result = evaluate(self);
+        if matches!(result, Ok(Some(_))) {
+            self.exit();
+        } else {
+            self.events.clear();
+        }
+        result
+    }
+
+    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        self.events.reserve(16);
+        let result = evaluate(self);
+        self.close_open();
+        result
+    }
+
+    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarCallSite>, Instant)> + '_ {
+        self.events.iter().map(|event| (event.site, event.at))
+    }
+
+    pub(in crate::runtime::eval) fn reset(&mut self) {
+        self.events.clear();
+        self.open = 0;
+    }
 }
 
 impl ScalarCallObserver for ScalarCallRecorder {
@@ -184,7 +212,6 @@ pub struct ProfileState {
     path_index: FxHashMap<(Option<u32>, u32, bool), u32>,
     stack: Vec<Frame>,
     call_sites: FxHashMap<CallSiteKey, u32>,
-    scalar_calls: ScalarCallRecorder,
 }
 
 impl ProfileState {
@@ -383,42 +410,7 @@ impl ProfileState {
         }
     }
 
-    #[inline(never)]
-    pub(in crate::runtime::eval) fn observe_scalar_call<T, E>(&mut self, sources: &SourceMap, site: ScalarCallSite, evaluate: impl FnOnce(&mut ScalarCallRecorder) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
-        let mut recorder = self.take_scalar_calls();
-        recorder.enter(site);
-        let result = evaluate(&mut recorder);
-        if matches!(result, Ok(Some(_))) {
-            recorder.exit();
-            self.replay_scalar_calls(&recorder, sources);
-        }
-        self.restore_scalar_calls(recorder);
-        result
-    }
-
-    #[inline(never)]
-    pub(in crate::runtime::eval) fn observe_scalar_body<T, E>(&mut self, sources: &SourceMap, evaluate: impl FnOnce(&mut ScalarCallRecorder) -> Result<T, E>) -> Result<T, E> {
-        let mut recorder = self.take_scalar_calls();
-        let result = evaluate(&mut recorder);
-        recorder.close_open();
-        self.replay_scalar_calls(&recorder, sources);
-        self.restore_scalar_calls(recorder);
-        result
-    }
-
-    fn take_scalar_calls(&mut self) -> ScalarCallRecorder {
-        let mut recorder = std::mem::take(&mut self.scalar_calls);
-        recorder.events.reserve(16);
-        recorder
-    }
-
-    fn restore_scalar_calls(&mut self, mut recorder: ScalarCallRecorder) {
-        recorder.events.clear();
-        recorder.open = 0;
-        self.scalar_calls = recorder;
-    }
-
-    fn replay_scalar_calls(&mut self, recorder: &ScalarCallRecorder, sources: &SourceMap) {
+    pub(in crate::runtime::eval) fn replay_scalar_calls(&mut self, recorder: &ScalarCallRecorder, sources: &SourceMap) {
         for event in &recorder.events {
             match event.site {
                 Some(site) => {

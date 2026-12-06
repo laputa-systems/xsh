@@ -7305,12 +7305,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return None;
         }
-        let evaluated = match &mut evaluator.profile {
-            Some(profile) => {
-                let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
-                profile.observe_scalar_call(caller.sources(), call, |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
-            }
-            None => plan.evaluate_direct(caller.program(), slots),
+        let evaluated = if evaluator.observes_scalar_calls() {
+            let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
+            evaluator.observe_scalar_call(caller.sources(), call, |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
+        } else {
+            plan.evaluate_direct(caller.program(), slots)
         };
         evaluated.ok().flatten()
     }
@@ -7334,14 +7333,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(None);
         }
-        let evaluated = match &mut self.evaluator.profile {
-            Some(profile) => {
-                let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
-                    .expect("callable identity is interned");
-                let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
-                profile.observe_scalar_call(self.calls[index].execution.sources(), call, |calls| plan.evaluate_from_values_observed(program, args, calls))
-            }
-            None => plan.evaluate_from_values(program, args),
+        let evaluated = if self.evaluator.observes_scalar_calls() {
+            let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
+                .expect("callable identity is interned");
+            let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
+            self.evaluator.observe_scalar_call(self.calls[index].execution.sources(), call, |calls| plan.evaluate_from_values_observed(program, args, calls))
+        } else {
+            plan.evaluate_from_values(program, args)
         };
         match evaluated {
             Ok(Some(value)) => Ok(Some(value)),
@@ -7364,12 +7362,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return None;
         }
         let args = &int_args[..argc];
-        let evaluated = match &mut evaluator.profile {
-            Some(profile) => {
-                let call = site.observed_call(slots, plan).expect("callable identity is interned");
-                profile.observe_scalar_call(execution.sources(), call, |calls| plan.evaluate_int_args_observed(args, calls))
-            }
-            None => plan.evaluate_int_args(args),
+        let evaluated = if evaluator.observes_scalar_calls() {
+            let call = site.observed_call(slots, plan).expect("callable identity is interned");
+            evaluator.observe_scalar_call(execution.sources(), call, |calls| plan.evaluate_int_args_observed(args, calls))
+        } else {
+            plan.evaluate_int_args(args)
         };
         evaluated.ok().flatten()
     }
@@ -7500,9 +7497,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(None);
         }
-        if plan.needs_frame_for_observation
-            && (self.evaluator.trace_enabled || self.evaluator.coverage.is_some())
-        {
+        if plan.needs_frame_for_observation && self.evaluator.coverage.is_some() {
             return Ok(Some(next));
         }
         if plan.reads_slots() && self.evaluator.indexed_root_publication_pending() {
@@ -7524,11 +7519,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
             self.evaluator.pending_traceback = None;
-            match &mut self.evaluator.profile {
-                Some(profile) => profile.observe_scalar_body(caller.sources(), |calls| {
+            if self.evaluator.observes_scalar_calls() {
+                self.evaluator.observe_scalar_body(caller.sources(), |calls| {
                     plan.evaluate_input_observed(caller.program(), input, calls)
-                }),
-                None => plan.evaluate_input(caller.program(), input),
+                })
+            } else {
+                plan.evaluate_input(caller.program(), input)
             }
         });
         let value = match result {
@@ -13206,7 +13202,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 && !self.evaluator.force_frames
                 && self.evaluator.route_witness_sink.is_none()
                 && self.evaluator.coverage.is_none()
-                && !self.evaluator.trace_enabled
                 && self.evaluator.pending_value_block_flow.is_none()
             {
                 if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {

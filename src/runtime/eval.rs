@@ -3743,6 +3743,7 @@ pub struct Evaluator {
     last_status: Option<ProcessStatus>,
     trace_enabled: bool,
     profile: Option<Box<ProfileState>>,
+    scalar_call_recorder: profile::ScalarCallRecorder,
     coverage: Option<CoverageCounts>,
     module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     pending_value_block_flow: Option<StmtFlow>,
@@ -4290,6 +4291,7 @@ impl Evaluator {
             last_status: None,
             trace_enabled: false,
             profile: None,
+            scalar_call_recorder: Default::default(),
             coverage: None,
             module_cache: None,
             pending_value_block_flow: None,
@@ -4431,6 +4433,67 @@ impl Evaluator {
 
     fn profile_enter(&mut self, kind: SiteKind, definition: Option<Span>, call_site: Option<Span>) {
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind, definition, call_site, module: None, function_name: None }); }
+    }
+
+    /// Whether a scalar call's route must record the calls it runs: a
+    /// profile or a trace attributes each call to its own site.
+    #[inline]
+    pub(in crate::runtime::eval) fn observes_scalar_calls(&self) -> bool {
+        self.profile.is_some() || self.trace_enabled
+    }
+
+    /// Runs one scalar call on its plan and records it, with every call the
+    /// plan runs inside it, only when the plan's result is kept.
+    #[inline(never)]
+    pub(in crate::runtime::eval) fn observe_scalar_call<T, E>(
+        &mut self,
+        sources: &SourceMap,
+        site: indexed::full::scalar_calls::ScalarCallSite,
+        evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
+        let result = recorder.observe_call(site, evaluate);
+        self.replay_scalar_calls(&mut recorder, sources);
+        result
+    }
+
+    /// Runs a scalar plan body whose own call was already entered on the
+    /// frame route, and records the calls it runs inside.
+    #[inline(never)]
+    pub(in crate::runtime::eval) fn observe_scalar_body<T, E>(
+        &mut self,
+        sources: &SourceMap,
+        evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
+        let result = recorder.observe_body(evaluate);
+        self.replay_scalar_calls(&mut recorder, sources);
+        result
+    }
+
+    fn replay_scalar_calls(&mut self, recorder: &mut profile::ScalarCallRecorder, sources: &SourceMap) {
+        if let Some(profile) = &mut self.profile {
+            profile.replay_scalar_calls(recorder, sources);
+        }
+        if self.trace_enabled {
+            let mut open = Vec::new();
+            for (site, at) in recorder.calls() {
+                match site {
+                    Some(site) => {
+                        let name = site.function.display_name();
+                        self.trace_enter_at(TraceKind::PureEnter, Some(site.call_span), Some(site.definition_span), Some(&name), at);
+                        open.push(site);
+                    }
+                    None => {
+                        let site = open.pop().expect("a recorded exit closes a recorded call");
+                        let name = site.function.display_name();
+                        self.trace_exit_at(TraceKind::PureExit, Some(site.call_span), Some(&name), at);
+                    }
+                }
+            }
+        }
+        recorder.reset();
+        self.scalar_call_recorder = std::mem::take(recorder);
     }
 
     fn profile_exit(&mut self) {
@@ -4670,6 +4733,7 @@ impl Evaluator {
             last_status: None,
             trace_enabled: false,
             profile: None,
+            scalar_call_recorder: Default::default(),
             coverage: shared.coverage.clone(),
             module_cache: shared.module_cache.clone(),
             pending_value_block_flow: None,
@@ -4945,7 +5009,6 @@ impl Evaluator {
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
             && self.coverage.is_none()
-            && !self.trace_enabled
             && self.within_deadlines.is_empty()
             && self.process_handles.is_empty()
             && self.live_process_streams == 0
@@ -7390,6 +7453,47 @@ impl Evaluator {
             start_time_us,
             started_at,
         });
+        self.record_trace_event(event);
+    }
+
+    /// Records a call entered at `at`, a past instant, as a trace enter event.
+    fn trace_enter_at(&mut self, kind: TraceKind, span: Option<Span>, definition_span: Option<Span>, name: Option<&str>, at: Instant) {
+        let event_id = next_event_id(&self.trace_events);
+        let start_time_us = trace_epoch_us().saturating_sub(elapsed_micros(at));
+        let event = self
+            .make_trace_event_with_definition(
+                event_id,
+                kind,
+                span,
+                definition_span,
+                name,
+                TracePayload::None,
+                TraceNesting {
+                    parent_event_id: self.event_stack.last().map(|frame| frame.event_id),
+                    depth: self.event_stack.len() as u32,
+                },
+            )
+            .with_timing(TraceTiming::new(Some(start_time_us), None));
+        self.event_stack.push(TraceFrame { event_id, start_time_us, started_at: at });
+        self.record_trace_event(event);
+    }
+
+    /// Records the exit, at `at`, of the call [`Self::trace_enter_at`] entered last.
+    fn trace_exit_at(&mut self, kind: TraceKind, span: Option<Span>, name: Option<&str>, at: Instant) {
+        let frame = self.event_stack.pop().expect("a recorded exit closes a recorded enter");
+        let event_id = next_event_id(&self.trace_events);
+        let duration = at.saturating_duration_since(frame.started_at).as_micros().min(u64::MAX as u128) as u64;
+        let event = self
+            .make_trace_event_with_definition(
+                event_id,
+                kind,
+                span,
+                None,
+                name,
+                TracePayload::None,
+                TraceNesting { parent_event_id: Some(frame.event_id), depth: self.event_stack.len() as u32 },
+            )
+            .with_timing(TraceTiming::new(Some(frame.start_time_us), Some(duration)));
         self.record_trace_event(event);
     }
 

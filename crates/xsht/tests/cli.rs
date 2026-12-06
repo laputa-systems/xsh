@@ -2169,6 +2169,38 @@ fn profile_keeps_scalar_routes_for_inlined_forwarded_and_pipeline_calls() {
 }
 
 #[test]
+fn trace_keeps_scalar_routes_and_reports_the_frame_events() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/scalar-routes.xsh");
+    let temp = cli_tempdir();
+    #[derive(Debug, PartialEq, deser::Deserialize)]
+    struct Location { start_offset: usize, end_offset: usize }
+    #[derive(Debug, PartialEq, deser::Deserialize)]
+    struct Event {
+        event_id: u64,
+        parent_event_id: Option<u64>,
+        depth: u64,
+        kind: String,
+        name: Option<String>,
+        source_span: Option<Location>,
+        definition_span: Option<Location>,
+    }
+    let events = |forced: bool| {
+        let file = temp.path().join(if forced { "frames.jsonl" } else { "scalar.jsonl" });
+        let mut command = Command::new(test_bin!("xsht"));
+        if forced { command.env("XSH_INTERNAL_TEST_FORCE_FRAMES", "1"); }
+        let output = command.args(["trace", "--raw", "--trace-format", "jsonl", "--trace-file"])
+            .arg(&file).arg(&fixture).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"338450\n40475\n");
+        fs::read_to_string(&file).unwrap().lines().map(|line| deser_json::from_str::<Event>(line).unwrap()).collect::<Vec<_>>()
+    };
+    let scalar = events(false);
+    assert_eq!(scalar, events(true));
+    let enters = scalar.iter().filter(|event| event.kind == "pure.enter").count();
+    assert_eq!(enters, 600);
+}
+
+#[test]
 fn profile_and_trace_preserve_value_method_sites() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/value-methods.xsh");
     let source = fs::read_to_string(&fixture).unwrap();

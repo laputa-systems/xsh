@@ -555,11 +555,10 @@ impl Evaluator {
 
     /// Whether an expression that reads only slots must still synchronize the
     /// script's root bindings first: scopes were written since the last
-    /// synchronization, or a trace may read bindings mid-run. A signal hook
-    /// reads the bindings captured when it was armed, never the live ones.
+    /// synchronization. A signal hook reads the bindings captured when it
+    /// was armed, never the live ones, and a trace reads none.
     pub(super) fn indexed_root_publication_pending(&self) -> bool {
-        self.trace_enabled
-            || self.root_refresh_pending
+        self.root_refresh_pending
     }
 
     pub(in crate::runtime::eval) fn update_root_refresh_pending(&mut self) {
