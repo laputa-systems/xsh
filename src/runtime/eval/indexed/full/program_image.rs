@@ -250,7 +250,7 @@ pub(super) fn unsupported<T>(message: impl Into<String>) -> ImageResult<T> {
 pub(super) enum SymbolCanon {
     #[default]
     Raw,
-    Collect(BTreeSet<Name>),
+    Collect(rustc_hash::FxHashSet<Name>),
     Canonical(FxHashMap<u32, u32>),
 }
 
@@ -280,10 +280,12 @@ impl ImageWriter {
         match &mut self.symbols {
             SymbolCanon::Raw => Ok(raw),
             SymbolCanon::Collect(names) => {
-                if name.as_str().as_str() == INVALID_SYMBOL_TEXT {
-                    return unsupported(format!("symbol {raw} has no live spelling"));
+                if !names.contains(&name) {
+                    if name.as_str().as_str() == INVALID_SYMBOL_TEXT {
+                        return unsupported(format!("symbol {raw} has no live spelling"));
+                    }
+                    names.insert(name);
                 }
-                names.insert(name);
                 Ok(raw)
             }
             SymbolCanon::Canonical(table) => table.get(&raw).copied()
@@ -2091,8 +2093,14 @@ pub(super) fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32
     Ok(())
 }
 
+fn spelling_ordered(names: rustc_hash::FxHashSet<Name>) -> Vec<Name> {
+    let mut table = names.into_iter().collect::<Vec<_>>();
+    table.sort_unstable();
+    table
+}
+
 pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) -> ImageResult<()>) -> ImageResult<Vec<Name>> {
-    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };
+    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), ..ImageWriter::default() };
     let mut packed = rows.clone();
     map_packed_symbols(&mut packed, |word| {
         collector.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
@@ -2100,7 +2108,7 @@ pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut Im
     })?;
     encode(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
-    Ok(names.into_iter().collect())
+    Ok(spelling_ordered(names))
 }
 
 pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows)> {
@@ -2362,11 +2370,11 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
 const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN02";
 
 pub(in crate::runtime::eval) fn encode_run_state(state: &ImageRunState) -> ImageResult<Vec<u8>> {
-    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };
+    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), ..ImageWriter::default() };
     state.put(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
     let first = first_dynamic_symbol();
-    let table = names.into_iter().collect::<Vec<_>>();
+    let table = spelling_ordered(names);
     let canonical = table.iter().enumerate().map(|(index, name)| {
         u32::try_from(index).ok().and_then(|index| first.checked_add(index)).map(|word| (name.symbol().raw(), word))
             .map_or_else(|| unsupported("the symbol table exceeds the symbol word space"), Ok)
