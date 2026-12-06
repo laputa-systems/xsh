@@ -1112,3 +1112,80 @@ fn prepared_cache_rebuilds_missing_image_with_intact_manifest() {
     assert_eq!(rebuilt[manifest], initial[manifest]);
     assert_eq!(rebuilt[image].bytes, initial[image].bytes);
 }
+
+fn function_definition_spans(bytes: &[u8]) -> std::ops::Range<usize> {
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let mut at = envelope(bytes).payload.start + 8;
+    let sources = word(at);
+    at += 4;
+    for _ in 0..sources {
+        at += 4 + word(at) + 32;
+    }
+    let symbols = word(at);
+    at += 4;
+    for _ in 0..symbols {
+        at += 4 + word(at);
+    }
+    let spans = word(at);
+    at + 4..at + 4 + spans * 20
+}
+
+fn assert_forged_entry_misses(label: &str, script: &Path, cache: &Path, forge: impl Fn(&[u8]) -> Vec<u8>) {
+    let fresh = xsh(script, &["word"], None);
+    let stored = assert_cached_runs_match(label, script, &["word"], cache);
+    let (name, original) = stored.iter().find(|(name, _)| name.ends_with(".whole.xshprep")).expect("a whole-entry image");
+    let path = cache.join(name);
+    let mut forged = forge(&original.bytes);
+    let layout = envelope(&original.bytes);
+    let payload = forged.len() - CHECKSUM_BYTES - layout.payload.start;
+    forged[layout.length.clone()].copy_from_slice(&(payload as u64).to_le_bytes());
+    std::fs::write(&path, reseal(forged)).expect("write the forged image");
+    let inode = std::fs::metadata(&path).expect("stat the forged image").ino();
+    assert_same_run(&format!("{label} (forged)"), &fresh, &xsh(script, &["word"], Some(cache)));
+    let rebuilt = stored_entries(cache).remove(name).expect("the rebuilt image");
+    assert_ne!(rebuilt.inode, inode, "{label}: the forged image was installed");
+    assert_eq!(rebuilt.bytes, original.bytes, "{label}: the rebuilt image differs");
+}
+
+fn script_tail_offset(bytes: &[u8]) -> usize {
+    let end = envelope(bytes).payload.end;
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!(bytes[end - 4], 0, "the image carries no command line");
+    let families = (0..64).map(|count| end - 8 - 4 * count).find(|&at| word(at) == (end - 8 - at) / 4).expect("the error family table");
+    assert_eq!(word(families - 4), 0, "the image declares no tags");
+    families - 5
+}
+
+#[test]
+fn prepared_cache_derives_main_dispatch_from_the_verified_driver() {
+    const ORDINARY: u8 = 0;
+    const MAIN_CALL: u8 = 1;
+    let fixture = Fixture::new();
+    let flags = |tail: u8, automatic: u8| move |bytes: &[u8]| {
+        let end = envelope(bytes).payload.end;
+        let mut bytes = bytes.to_vec();
+        let at = script_tail_offset(&bytes);
+        bytes[at] = tail;
+        bytes[end - 2] = automatic;
+        bytes
+    };
+    let literal = fixture.script("literal.xsh", "proc main(s: Str = \"default\") [io] { print (s) }\nmain(\"explicit\")\n");
+    assert_forged_entry_misses("literal main argument claimed terminal", &literal, &fixture.cache("literal"), flags(MAIN_CALL, 0));
+    let explicit = fixture.script("explicit.xsh", "proc main() [io] { print \"explicit\" }\nmain()\n");
+    assert_forged_entry_misses("terminal main call claimed ordinary", &explicit, &fixture.cache("explicit"), flags(ORDINARY, 1));
+    let forward = fixture.script("forward.xsh", "proc main(xs: List[Str]) [io] { print xs.join(\",\") }\nprint \"tail\"\nmain(args)\n");
+    assert_forged_entry_misses("argument call claimed ordinary", &forward, &fixture.cache("forward"), flags(ORDINARY, 1));
+    let declared = fixture.script("declared.xsh", "proc main() [io] { print \"main\" }\nprint \"tail\"\n");
+    assert_forged_entry_misses("forged main declaration span", &declared, &fixture.cache("declared"), |bytes| {
+        let end = envelope(bytes).payload.end;
+        let mut bytes = bytes.to_vec();
+        for span in function_definition_spans(&bytes).step_by(20) {
+            bytes[span + 4..span + 20].fill(0);
+        }
+        let at = script_tail_offset(&bytes);
+        assert_eq!(&bytes[at - 9..at], &[1, 0, 0, 0, 0, 0, 0, 0, 0], "main is declared by the first statement");
+        bytes[end - 2] = 0;
+        bytes.splice(at - 9..at, [0]);
+        bytes
+    });
+}

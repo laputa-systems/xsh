@@ -3223,25 +3223,37 @@ impl FullProgram {
         if signature_cli && index.is_none() {
             return Ok(());
         }
-        let main = self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)?;
-        let span = main.map(|target| target.definition_span()).transpose()?;
-        if let Some(span) = span {
-            let text = self.sources.get(span.source_id)
-                .and_then(|source| source.text().get(span.start()..span.end()))
-                .ok_or_else(|| IrVerifyError::new("script main declaration has no source"))?;
-            let declared_proc = text.starts_with("proc") || text.starts_with("export");
-            if declared_proc != index.is_some() {
-                return Err(IrVerifyError::new("script driver disagrees with the callable declaration"));
+        let Some(main) = self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)? else {
+            return match index {
+                None => Ok(()),
+                Some(_) => Err(IrVerifyError::new("script driver disagrees with the lowered main procedure")),
+            };
+        };
+        let span = main.definition_span()?;
+        let source = self.sources.get(span.source_id)
+            .ok_or_else(|| IrVerifyError::new("script main declaration has no source"))?;
+        let mut declaration = None;
+        for step in 0..self.driver_step_count()? {
+            let view = self.driver_step_view(step)?;
+            let enclosing = view.source_span()?;
+            if view.tag() == FullDriverTag::Skip && enclosing.source_id == span.source_id
+                && enclosing.start() <= span.start() && span.end() <= enclosing.end()
+            {
+                declaration = Some((step, enclosing));
+                break;
             }
         }
-        if let Some(index) = index {
-            let step = self.driver_step_view(index)?;
-            let enclosing = step.source_span()?;
-            if step.tag() != FullDriverTag::Skip || span.is_some_and(|span|
-                span.source_id != enclosing.source_id || span.start() < enclosing.start() || span.end() > enclosing.end())
-            {
-                return Err(IrVerifyError::new("script main does not refer to its driver declaration"));
-            }
+        let Some((step, enclosing)) = declaration else {
+            return Err(IrVerifyError::new("script main does not refer to a driver declaration"));
+        };
+        let prefix = source.text().get(enclosing.start()..span.start());
+        let text = source.text().get(enclosing.start()..span.end());
+        let declared_proc = prefix.zip(text)
+            .filter(|(prefix, _)| prefix.is_empty() || prefix.strip_prefix("export").is_some_and(|rest| !rest.is_empty() && rest.trim_start().is_empty()))
+            .and_then(|(_, text)| script_main_declaration_kind(text))
+            .ok_or_else(|| IrVerifyError::new("script main span is not a main declaration"))?;
+        if declared_proc != index.is_some() || index.is_some_and(|index| index != step) {
+            return Err(IrVerifyError::new("script driver disagrees with the callable declaration"));
         }
         Ok(())
     }
@@ -3263,16 +3275,24 @@ impl FullProgram {
     pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool) -> Result<ScriptDispatch, IrVerifyError> {
         self.verify_script_main_declaration(signature_cli)?;
         let dispatch = self.script_dispatch(signature_cli)?;
-        if !matches!(self.script_driver.tail, ScriptTail::Ordinary) {
-            let last = self.driver_step_count()?.checked_sub(1)
-                .ok_or_else(|| IrVerifyError::new("script main call has no driver step"))?;
-            let step = self.driver_step_view(last)?;
-            if step.tag() != FullDriverTag::Skip {
-                if step.tag() != FullDriverTag::Expr || dispatch.forward_arguments {
-                    return Err(IrVerifyError::new("script dispatch disagrees with the executable final step"));
+        let declared = self.script_driver.main_declaration.is_some();
+        let last = self.driver_step_count()?.checked_sub(1).map(|last| self.driver_step_view(last)).transpose()?;
+        match (self.script_driver.tail, last) {
+            (ScriptTail::Ordinary, None) => {}
+            (ScriptTail::Ordinary, Some(step)) => {
+                if declared && step.is_terminal_main_call()? {
+                    return Err(IrVerifyError::new("script dispatch omits its terminal main call"));
                 }
-                if self.script_driver.main_declaration.is_some() {
-                    step.verify_terminal_main_call()?;
+            }
+            (_, None) => return Err(IrVerifyError::new("script main call has no driver step")),
+            (_, Some(step)) => {
+                if step.tag() != FullDriverTag::Skip {
+                    if step.tag() != FullDriverTag::Expr || dispatch.forward_arguments {
+                        return Err(IrVerifyError::new("script dispatch disagrees with the executable final step"));
+                    }
+                    if declared && !step.is_terminal_main_call()? {
+                        return Err(IrVerifyError::new("terminal main call targets another expression"));
+                    }
                 }
             }
         }
@@ -4589,20 +4609,50 @@ impl<'a> FullFunctionView<'a> {
     }
 }
 
+fn script_main_declaration_kind(text: &str) -> Option<bool> {
+    fn keyword<'t>(text: &'t str, word: &str) -> Option<&'t str> {
+        text.strip_prefix(word).filter(|rest| rest.starts_with(char::is_whitespace)).map(str::trim_start)
+    }
+    let (declared_proc, rest) = match keyword(text, "export").unwrap_or(text) {
+        exported if exported.len() != text.len() => (true, keyword(exported, "proc")?),
+        text => keyword(text, "proc").map(|rest| (true, rest)).or_else(|| keyword(text, "test").map(|rest| (false, rest)))?,
+    };
+    let after = rest.strip_prefix("main")?;
+    (!after.starts_with(|next: char| next.is_alphanumeric() || next == '_')).then_some(declared_proc)
+}
+
 impl<'a> FullDriverStepView<'a> {
-    fn verify_terminal_main_call(&self) -> Result<(), IrVerifyError> {
+    fn is_terminal_main_call(&self) -> Result<bool, IrVerifyError> {
+        if self.tag() != FullDriverTag::Expr {
+            return Ok(false);
+        }
         let execution = self.execution()?;
         let schema::DriverPayloadView::Expr { value } = self.decode_payload(&execution, self.payload()?)? else {
-            return Err(IrVerifyError::new("terminal main call has no expression"));
+            return Err(IrVerifyError::new("an expression step has no expression"));
         };
         let decoder = execution.decoder();
+        let arguments = Name::intern("args");
+        let argument_slots = self.slots()?.iter().filter(|slot| slot.name == arguments).map(|slot| slot.slot).collect::<Vec<_>>();
         let mut operand = value.raw();
         loop {
             match decoder.expression_view(operand as usize)? {
                 schema::ExprView::Try { value, .. } => operand = value.raw(),
-                schema::ExprView::Call { function, .. } if self.program.function_identity(function.id.index())?
-                    == (LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc) => return Ok(()),
-                _ => return Err(IrVerifyError::new("terminal main call targets another expression")),
+                schema::ExprView::Call { function, args, .. } if self.program.function_identity(function.id.index())?
+                    == (LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc) =>
+                {
+                    let mut supplied = 0;
+                    for argument in args {
+                        let (decode::CallArgView::Single(value) | decode::CallArgView::Splice(value)) = argument? else { continue };
+                        supplied += 1;
+                        let reads_arguments = matches!(decoder.expression_view(value.raw() as usize)?,
+                            schema::ExprView::Param(slot) if argument_slots.contains(&slot));
+                        if supplied > 1 || !reads_arguments {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                _ => return Ok(false),
             }
         }
     }
