@@ -304,7 +304,7 @@ pub(crate) fn validate_cli_entry(
 
 // Inferred annotations carry no parser spelling. Only concrete supported CLI
 // domains can supply one; explicit aliases retain their declared parser.
-fn inferred_parser_type(ty: &Type) -> Option<String> {
+pub(crate) fn inferred_parser_type(ty: &Type) -> Option<String> {
     match ty {
         Type::Str | Type::Int | Type::UInt | Type::Bool | Type::Path | Type::Duration => {
             Some(ty.to_string())

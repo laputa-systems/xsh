@@ -1767,6 +1767,12 @@ fn script_driver(arena: &ArenaProgram, root: &[StmtId]) -> ScriptDriver {
     ScriptDriver { main_declaration, tail }
 }
 
+struct SourceCliEntry {
+    span: Span,
+    name: String,
+    parameters: Vec<(String, bool, bool)>,
+}
+
 pub(in crate::runtime::eval) struct ScriptDispatch {
     pub(in crate::runtime::eval) automatic: bool,
     pub(in crate::runtime::eval) forward_arguments: bool,
@@ -3260,7 +3266,8 @@ impl FullProgram {
         *self.script_driver = script_driver(arena, root);
     }
 
-    fn verify_script_driver(&self, signature_cli: bool, entry: SourceId) -> Result<(), IrVerifyError> {
+    fn verify_script_driver(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<(), IrVerifyError> {
+        let signature_cli = cli.is_some();
         let steps = self.driver_step_count()?;
         let source = self.sources.get(entry).ok_or_else(|| IrVerifyError::new("the script entry has no source"))?;
         let parsed = crate::syntax::parser::Parser::parse_source_arena_only(entry, source.text());
@@ -3292,6 +3299,17 @@ impl FullProgram {
         if derived != *self.script_driver {
             return Err(IrVerifyError::new("script driver disagrees with the entry source"));
         }
+        let entries = parsed.symbol_owner().with_current(|| parsed.statement_ids().filter_map(|statement| {
+            let crate::syntax::arena::ArenaStmtKind::CliMain(definition) = parsed.arena.stmt_kind(statement) else { return None };
+            let function = parsed.arena.function_def(definition);
+            Some(SourceCliEntry {
+                span: parsed.arena.stmt_span(statement),
+                name: function.name.as_str().to_string(),
+                parameters: parsed.arena.params(function.params).iter()
+                    .map(|parameter| (parameter.name.as_str().to_string(), parameter.rest, parameter.default.is_some())).collect(),
+            })
+        }).collect::<Vec<_>>());
+        self.verify_signature_cli(cli, &entries)?;
         let Some(declaration) = declaration else {
             return Ok(());
         };
@@ -3316,9 +3334,64 @@ impl FullProgram {
         Ok(ScriptDispatch { automatic, forward_arguments })
     }
 
-    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool, entry: SourceId) -> Result<ScriptDispatch, IrVerifyError> {
-        self.verify_script_driver(signature_cli, entry)?;
-        let dispatch = self.script_dispatch(signature_cli)?;
+    fn verify_signature_cli(&self, cli: Option<&program_image::ImageSignatureCli>, entries: &[SourceCliEntry]) -> Result<(), IrVerifyError> {
+        let disagrees = || IrVerifyError::new("the command line disagrees with the entry's cli main declarations");
+        let Some(cli) = cli else {
+            return if entries.is_empty() { Ok(()) } else { Err(disagrees()) };
+        };
+        let commands = &cli.commands.commands;
+        if entries.first().is_none_or(|first| first.span != cli.commands.span)
+            || commands.len() != entries.len() || cli.functions.len() != entries.len() || cli.statements.len() != entries.len()
+        {
+            return Err(disagrees());
+        }
+        let typed = match cli.preparation {
+            program_image::ImageCliPreparation::Eager => 0..entries.len(),
+            program_image::ImageCliPreparation::Selected(None) => 0..0,
+            program_image::ImageCliPreparation::Selected(Some(index)) if index < entries.len() => index..index + 1,
+            program_image::ImageCliPreparation::Selected(Some(_)) => return Err(disagrees()),
+        };
+        for (index, (entry, command)) in entries.iter().zip(commands).enumerate() {
+            let (parameters, _) = command.parser.image_inputs();
+            let function = cli.functions[index];
+            let path = entry.name.split(' ').skip(1).map(crate::sema::cli_entry::cli_word);
+            if cli.statements[index] != entry.span || command.parser.span != entry.span
+                || function.as_str().as_str() != entry.name || !command.path.iter().cloned().eq(path)
+                || parameters.len() != entry.parameters.len()
+                || parameters.iter().zip(&entry.parameters).any(|(stored, (name, rest, defaulted))|
+                    stored.name != *name || stored.rest != *rest || stored.default.is_some() != *defaulted)
+            {
+                return Err(disagrees());
+            }
+            if typed.contains(&index) {
+                self.verify_signature_cli_entry(function, parameters)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_signature_cli_entry(&self, function: Name, parameters: &[crate::modules::cli::SignatureParameter]) -> Result<(), IrVerifyError> {
+        let key = LoweredFunctionKey::Name(function);
+        let view = self.function_view(key, CallableKind::Proc)?
+            .ok_or_else(|| IrVerifyError::new("a command line entry is not lowered"))?;
+        if self.function_requires_invocation(view.index)? {
+            return Err(IrVerifyError::new("a command line entry is generic"));
+        }
+        let signature = self.verified_callable_type(key, CallableKind::Proc)
+            .ok_or_else(|| IrVerifyError::new("a command line entry has no verified signature"))?;
+        if signature.params.len() != parameters.len() || signature.params.iter().zip(parameters).any(|(parameter, stored)| {
+            parameter.name.as_str().as_str() != stored.name || parameter.rest != stored.rest
+                || parameter.defaulted != stored.default.is_some()
+                || crate::sema::cli_entry::inferred_parser_type(&parameter.ty).as_deref() != Some(stored.type_name.as_str())
+        }) {
+            return Err(IrVerifyError::new("a command line parameter disagrees with its entry signature"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<ScriptDispatch, IrVerifyError> {
+        self.verify_script_driver(cli, entry)?;
+        let dispatch = self.script_dispatch(cli.is_some())?;
         let last = self.driver_step_count()?.checked_sub(1).map(|last| self.driver_step_view(last)).transpose()?;
         match (self.script_driver.tail, last) {
             (ScriptTail::Ordinary, _) => {}

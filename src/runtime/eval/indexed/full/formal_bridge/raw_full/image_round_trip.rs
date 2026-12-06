@@ -612,3 +612,110 @@ fn an_image_whose_script_argument_kind_disagrees_with_main_is_not_installed() {
         assert!(!forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| state.byte_arguments = false));
     });
 }
+
+fn command_with_parameters(command: &crate::modules::cli::SignatureCommand, edit: impl FnOnce(&mut Vec<crate::modules::cli::SignatureParameter>)) -> crate::modules::cli::SignatureCommand {
+    let (parameters, description) = command.parser.image_inputs();
+    let mut parameters = parameters.to_vec();
+    edit(&mut parameters);
+    let metadata = crate::sema::cli_entry::CliEntryMetadata { name: command.parser.name.clone(), help: command.parser.help.clone() };
+    let parser = crate::modules::cli::PreparedSignatureCli::prepare(parameters, description.to_owned(), &metadata, command.parser.span)
+        .expect("the forged command line still prepares");
+    crate::modules::cli::SignatureCommand { path: command.path.clone(), summary: command.summary.clone(), parser }
+}
+
+fn forge_first_command(program: &FullProgram, state: &mut ImageRunState, edit: impl FnOnce(&mut Vec<crate::modules::cli::SignatureParameter>)) {
+    let _symbols = program.symbols.enter();
+    let cli = state.signature_cli.as_mut().expect("the entry declares a command line");
+    cli.commands.commands[0] = command_with_parameters(&cli.commands.commands[0], edit);
+}
+
+fn named_function(program: &FullProgram, name: &str) -> Name {
+    let _symbols = program.symbols.enter();
+    (0..program.store.functions.len()).find_map(|index| {
+        let spelling = program.store.string(program.store.functions[index].name).unwrap();
+        (spelling == name).then(|| Name::intern(spelling))
+    }).expect("the named function is lowered")
+}
+
+fn empty_command_line() -> ImageSignatureCli {
+    ImageSignatureCli {
+        commands: crate::modules::cli::PreparedSignatureCommands { commands: Vec::new(), description: String::new(), span: crate::runtime::eval::zero_span() },
+        functions: Vec::new(),
+        statements: Vec::new(),
+        preparation: ImageCliPreparation::Eager,
+    }
+}
+
+#[test]
+fn an_image_whose_command_line_is_not_declared_by_its_source_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let plain = "print \"a\"\nprint \"b\"\n";
+        assert!(forged_entry_installs(&[("entry.xsh", plain)], None, |_, state| assert!(state.signature_cli.is_none())));
+        assert!(!forged_entry_installs(&[("entry.xsh", plain)], None, |_, state| {
+            state.signature_cli = Some(empty_command_line());
+            state.auto_main_required = true;
+        }));
+        let bytes = "let tag = \"v1\"\nproc main(...argv: List[Bytes]) [io] { print ${argv.len()} }\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| {
+            state.signature_cli = Some(empty_command_line());
+            state.auto_main_required = true;
+        }));
+        let declared = "cli main(word: Str = \"w\") [io] { print $word }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", declared)], None, |_, state| assert!(state.signature_cli.is_some())));
+        assert!(!forged_entry_installs(&[("entry.xsh", declared)], None, |_, state| {
+            state.signature_cli = None;
+            state.auto_main_required = false;
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_command_parameters_disagree_with_the_entry_signature_is_not_installed() {
+    use crate::modules::cli::SignatureDefault;
+    use crate::runtime::value::Value;
+    super::super::super::tests::run_with_large_stack(|| {
+        let list = "cli main(xs: List[Int] = [1]) [io] { print ${xs[0] + 1} }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", list)], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", list)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters[0].type_name = "List[Str]".into();
+            parameters[0].default = Some(SignatureDefault::Value(Value::List(vec![Value::Str("evil".into())])));
+        })));
+        let required = "cli main(x: Int) [io] { print ${x + 1} }\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", required)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters[0].default = Some(SignatureDefault::Computed("0".into()));
+        })));
+        assert!(!forged_entry_installs(&[("entry.xsh", required)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters[0].type_name = "Str".into();
+        })));
+        assert!(!forged_entry_installs(&[("entry.xsh", required)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters.push(crate::modules::cli::SignatureParameter { name: "y".into(), ..parameters[0].clone() });
+        })));
+    });
+}
+
+#[test]
+fn an_image_whose_command_table_names_other_functions_or_statements_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let helper = "proc helper(xs: List[Int]) [io] { print ${xs[0] + 1} }\nproc poly(x) [io] { print \"poly\" }\ncli main(xs: List[Int] = [1]) [io, error] { helper(xs)\n  poly(1) }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", helper)], None, |_, _| {}));
+        for target in ["helper", "poly"] {
+            assert!(!forged_entry_installs(&[("entry.xsh", helper)], None, |program, state| {
+                state.signature_cli.as_mut().unwrap().functions[0] = named_function(program, target);
+            }), "{target}");
+        }
+        let pair = "cli main first() [io] { print \"first\" }\ncli main second(x: Int = 2) [io] { print ${x} }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", pair)], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", pair)], None, |_, state| {
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.functions[1] = cli.functions[0];
+        }));
+        assert!(!forged_entry_installs(&[("entry.xsh", pair)], None, |_, state| {
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.statements[1] = cli.statements[0];
+        }));
+        assert!(!forged_entry_installs(&[("entry.xsh", pair)], None, |_, state| {
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.commands.commands.swap(0, 1);
+        }));
+    });
+}

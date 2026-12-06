@@ -1472,9 +1472,13 @@ images from being substituted. Verification does not detect substitution. It
 guarantees that running any verified program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at
 `.require`, and nominal construction. A substituted image can still run a
-different valid program than its source. An entry image's run state and CLI
-plan (`ImageRunState`, including `signature_cli`) are not yet verified against
-the entry source or the procedures they name (XSH-243). A dynamic module hit parses the source for its
+different valid program than its source. An entry image's CLI plan binds to
+the parsed entry: it has one command for each `cli main` statement, in order,
+with that statement's span, function name, path, and parameter names, rest
+flags and defaults. Each command the image prepared must name a lowered,
+non-generic procedure whose verified parameters have the plan's parser types
+and defaults, so every value the parser hands an entry fits its parameter.
+Anything else is a miss. A dynamic module hit parses the source for its
 exported names, export forms and implicit `pure` effects. It derives each
 exported function's signature from the verified program, and each callable
 `export let` from the value it evaluates to and that value's verified signature.
