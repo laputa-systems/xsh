@@ -448,6 +448,12 @@ impl SchemaTypeError {
     }
 }
 
+/// A builtin error family's name denotes the family wherever a type is
+/// written, as the checker resolves it, even where a declaration reuses it.
+fn is_builtin_error_family(name: Name) -> bool {
+    xsh_registry::errors::builtin_error_families().iter().any(|family| family.name == name.as_str().as_str())
+}
+
 fn bounded_type_size(ty: Type) -> Result<Type, SchemaTypeError> {
     if ty.exceeds_type_size_limit() {
         return Err(SchemaTypeError::new(
@@ -1131,12 +1137,11 @@ impl RecordConstructors {
                 namespace,
                 depth + 1,
             ),
-            ArenaTypeExprTag::Named => self.resolve_name(
-                arena,
-                namespace,
-                Name::from_symbol(Symbol::from_raw(data.lhs)),
-                depth,
-            ),
+            ArenaTypeExprTag::Named => {
+                let name = Name::from_symbol(Symbol::from_raw(data.lhs));
+                if is_builtin_error_family(name) { return None; }
+                self.resolve_name(arena, namespace, name, depth)
+            }
             ArenaTypeExprTag::Qualified => {
                 let alias = Name::from_symbol(Symbol::from_raw(data.lhs));
                 let name = Name::from_symbol(Symbol::from_raw(data.rhs));
@@ -1664,7 +1669,7 @@ impl RecordConstructors {
                 if bindings.contains_key(&name) {
                     return Ok(contexts.get(&name).cloned().unwrap_or_default());
                 }
-                if let Some(id) = self.definition(namespace, name) {
+                if !is_builtin_error_family(name) && let Some(id) = self.definition(namespace, name) {
                     return self.expectation_definition(arena, id, &[], &[], walk);
                 }
             }
@@ -2058,13 +2063,10 @@ impl RecordConstructors {
                     ty
                 } else if let Some(ty) = self.error_types.get(&(namespace, name)) {
                     ty.clone()
+                } else if is_builtin_error_family(name) {
+                    Type::ErrorFamily(name)
                 } else if let Some(id) = self.definition(namespace, name) {
                     self.instantiate(arena, id, &[], active)?
-                } else if xsh_registry::errors::builtin_error_families()
-                    .iter()
-                    .any(|family| family.name == name.as_str().as_str())
-                {
-                    Type::ErrorFamily(name)
                 } else if xsh_registry::errors::ErrorFacet::from_name(&name.as_str()).is_some() {
                     Type::ErrorFacet(name)
                 } else {
