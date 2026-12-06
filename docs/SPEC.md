@@ -73,8 +73,8 @@ Diagnostic messages, absolute line/column locations, machine spans, and fix
 spans retain their full values. Plain and colored output use the same window.
 
 A source file may nest constructs at most 128 levels deep, counting every
-expression, statement, block, pattern, and type that encloses a piece of
-source, each operand of a prefix or binary operator, and each `.name`, call,
+expression, statement, block, pattern, type, and destructuring target that
+encloses a piece of source, each operand of a prefix or binary operator, and each `.name`, call,
 or index applied to a value; interpolations count on from the string they are
 written in, and the stages of one pipeline share a level. The construct that
 would be level 129 is reported as `parse.nesting-depth` and nothing after it
