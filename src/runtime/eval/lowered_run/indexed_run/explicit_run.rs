@@ -2027,6 +2027,7 @@ struct WorkForStreamState {
         body: u32,
         span: Span,
         fast_pattern_eligible: bool,
+        immediate: bool,
     }
 
 struct WorkListSetup {
@@ -9974,12 +9975,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         LoweredValue::Stream(stream)
                             if stream.source.is_some() || stream.script().is_some() =>
                         {
+                            let immediate = self.calls[index].execution.is_immediate_block(body);
                             self.calls[index].work.push(FrameWork::ForStream(WorkForStreamState {
                                 target,
                                 stream: *stream,
                                 body,
                                 span,
                                 fast_pattern_eligible: true,
+                                immediate,
                             }));
                             return Ok(());
                         }
@@ -13160,10 +13163,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             };
             let call = &mut self.calls[index];
-            let (bound, body) = match call.work.last() {
+            let (bound, body, immediate) = match call.work.last() {
                 Some(FrameWork::ForStream(state)) => (
                     bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
                     state.body,
+                    state.immediate,
                 ),
                 _ => unreachable!("stream loop work is on top"),
             };
@@ -13174,7 +13178,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             // The loop work stays below the body, so a `continue` reaches the
             // next item and a `break` discards this item and stops the producer.
-            if !self.calls[index].execution.is_immediate_block(body) {
+            if !immediate {
                 return self.push_statement_block(index, body, span);
             }
             if !self.run_immediate_block(index, body, span)? {
