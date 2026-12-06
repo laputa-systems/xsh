@@ -392,3 +392,527 @@ test child_par_map_workers_build_records_under_the_child_program { |ctx|
   child.write(WORKER_CHILD)
   expect_every_cache(ctx, root, WORKER_READER, [child.display()], "listed 3\nreduced 6\nqueued 3\n", 1)?
 }
+
+# Each crossing below builds a record whose field names the receiving program
+# never spells, crosses one program boundary, and reads the record there by a
+# spelling assembled at run time.
+const CROSSING_CHILD = r"""##! Child module for crossing probes.
+
+## Child failures.
+export error ChildError = Bad(row: Record)
+
+## A child enum carrying a record.
+export enum Box { Full(Record), Empty }
+
+## A nested record.
+export pure nested(n: Int) -> Record { {cx_outer: {cx_inner: n}} }
+
+## Records nested in containers.
+export pure listed(n: Int) -> List[Record] { [{cx_listed: n}] }
+
+## A map of records.
+export pure mapped(n: Int) -> Map[Record] { {k: {cx_mapped: n}} }
+
+## An optional record.
+export pure maybe(n: Int) -> Record? { if n > 0 { {cx_maybe: n} } else { null } }
+
+## A result record.
+export pure result(n: Int) -> Result[Record, Error] { Ok({cx_result: n}) }
+
+## An enum record.
+export pure boxed(n: Int) -> Box { Full({cx_boxed: n}) }
+
+## An error payload record.
+export pure failing(n: Int) -> Result[Int, ChildError] { Err(ChildError.Bad(row: {cx_err_payload: n})) }
+
+## A curried record builder.
+export pure curry() -> pure(m: Int) -> Record { build }
+
+pure build(m: Int) -> Record { {cx_curried: m} }
+
+## Decoded JSON.
+export pure decoded(n: Int) -> Result[Any, Error] { json.decode("{\"cx_decoded\":" + f"{n}" + "}") }
+
+## A record stream.
+export stream rows(n: Int) -> Stream[Record] {
+  yield {cx_streamed: n}
+  yield {cx_streamed: n + 1}
+}
+
+## Calls a parent callback with a child record.
+export pure apply(f: pure(r: Record) -> Int, n: Int) -> Int { f({cx_to_parent: n}) }
+
+## Calls a parent producer and reads its record by a parent-only key.
+export pure take(f: pure(n: Int) -> Record, n: Int, key: Str) -> Result[Any, Error] {
+  let r = f(n)
+  let encoded = json.encode(r)?
+  let list = [r]
+  r.get(key)
+}
+
+## Pushes a child record onto a parent queue.
+export proc enqueue(q: Stream[Record], n: Int) [error] {
+  q.push({cx_queued: n})
+}
+
+## Defer that pushes a record onto a parent queue during unwinding.
+export proc defers(q: Stream[Record], n: Int) [error] -> Result[Int, Error] {
+  defer { q.push({cx_deferred: n}) }
+  errdefer { q.push({cx_errdeferred: n}) }
+  fail "boom" when n > 0
+  n
+}
+
+## A record error crossing `?`.
+export pure failing_record(n: Int) -> Result[Int, Record] { Err({cx_err_record: n}) }
+
+## A record stream through a procedure.
+export proc stream_rows(n: Int) [] -> Stream[Record] { rows(n) }
+
+## Records nested deep in another record.
+export pure deep(n: Int) -> Record { {cx_deep_list: [{cx_deep_map: {k: {cx_deep_leaf: n}}}], cx_deep_opt: maybe(n)} }
+
+## Calls a parent callable inside a par-map worker.
+export proc par_take(f: pure(n: Int) -> Record, key: Str) [error] -> Result[Int, Error] {
+  let rows = [1, 2] |> par-map(jobs: 2) { |n| f(n) }
+  let encoded = json.encode(rows)?
+  rows[1].get(key)?.require(Int)
+}
+
+## Stores parent records in a list passed back.
+export pure echo(rows: List[Record]) -> List[Record] { rows + [{cx_echo: rows.len()}] }
+"""
+
+const CROSSING_STATIC_READER = r"""use child
+
+pure key(parts: List[Str]) -> Str { parts.join("_") }
+
+proc show(label: Str, r: Record, k: Str) [io, error] {
+  print f"{label} {r.get(k)?.require(Int)?} {json.encode(r)?}"
+}
+
+pure parent_read(r: Record) -> Int { (r.get(["cx", "to", "parent"].join("_")) ?? 0).require(Int) ?? -1 }
+
+pure parent_make(n: Int) -> Record { {px_parent_only: n} }
+
+proc main_body() [io, fs, error] {
+  let nested = child.nested(1)
+  let inner = nested.get(key(["cx", "outer"]))?.require(Record)?
+  show("nested", inner, key(["cx", "inner"]))?
+  show("listed", child.listed(2)[0], key(["cx", "listed"]))?
+  show("mapped", child.mapped(3)["k"], key(["cx", "mapped"]))?
+  let maybe = child.maybe(4)
+  if maybe != null { show("maybe", maybe, key(["cx", "maybe"]))? }
+  show("result", child.result(5)?, key(["cx", "result"]))?
+  match child.boxed(6) {
+    child.Full(r) => show("boxed", r, key(["cx", "boxed"]))?
+    child.Empty => print "empty"
+  }
+  match child.failing(7) {
+    Ok(_) => print "ok"
+    Err(child.ChildError.Bad { row, .. }) => show("err", row, key(["cx", "err", "payload"]))?
+  }
+  let make = child.curry()
+  show("curried", make(8), key(["cx", "curried"]))?
+  show("decoded", child.decoded(9)?.require(Record)?, key(["cx", "decoded"]))?
+  for r in child.rows(10) { show("streamed", r, key(["cx", "streamed"]))? }
+  let collected = child.rows(12) |> collect()
+  show("collected", collected[1], key(["cx", "streamed"]))?
+  print f"apply {child.apply(parent_read, 13)}"
+  print f"take {child.take(parent_make, 14, key(["px", "parent", "only"]))?.require(Int)?}"
+  let empty: List[Record] = []
+  let q = empty.to_queue()
+  child.enqueue(q, 15)?
+  let _ = child.defers(q, 16) ?? 0
+  for r in q |> take(3) { print json.encode(r)? }
+  let par = [17, 18] |> par-map(jobs: 2) { |n| child.listed(n)[0] }
+  show("par", par[1], key(["cx", "listed"]))?
+}
+main_body()?
+var held = child.nested(19)
+print json.encode(held)?
+"""
+
+test statically_imported_records_cross_containers_enums_errors_and_callables { |ctx|
+  let root = test.temp_dir(ctx, name: "lane70-static-crossings")?
+  fp"{root}/child.xsh".write(CROSSING_CHILD)
+  let expected = """nested 1 {"cx_inner":1}
+listed 2 {"cx_listed":2}
+mapped 3 {"cx_mapped":3}
+maybe 4 {"cx_maybe":4}
+result 5 {"cx_result":5}
+boxed 6 {"cx_boxed":6}
+err 7 {"cx_err_payload":7}
+curried 8 {"cx_curried":8}
+decoded 9 {"cx_decoded":9}
+streamed 10 {"cx_streamed":10}
+streamed 11 {"cx_streamed":11}
+collected 13 {"cx_streamed":13}
+apply 13
+take 14
+{"cx_queued":15}
+{"cx_errdeferred":16}
+{"cx_deferred":16}
+par 18 {"cx_listed":18}
+{"cx_outer":{"cx_inner":19}}
+"""
+  expect_every_cache(ctx, root, CROSSING_STATIC_READER, [], expected, -1)?
+}
+
+const CROSSING_LOADED_READER = r"""type Child = module {
+  export pure nested(n: Int) -> Record
+  export pure listed(n: Int) -> List[Record]
+  export pure mapped(n: Int) -> Map[Record]
+  export pure maybe(n: Int) -> Record?
+  export pure result(n: Int) -> Result[Record, Error]
+  export pure curry() -> pure(m: Int) -> Record
+  export pure decoded(n: Int) -> Result[Any, Error]
+  export pure apply(f: pure(r: Record) -> Int, n: Int) -> Int
+  export pure take(f: pure(n: Int) -> Record, n: Int, key: Str) -> Result[Any, Error]
+  export proc enqueue(q: Stream[Record], n: Int) [error] -> Result[Unit, Error]
+  export proc defers(q: Stream[Record], n: Int) [error] -> Result[Int, Error]
+  export pure failing_record(n: Int) -> Result[Int, Record]
+  export proc stream_rows(n: Int) [] -> Stream[Record]
+  export pure deep(n: Int) -> Record
+  export proc par_take(f: pure(n: Int) -> Record, key: Str) [error] -> Result[Int, Error]
+  export pure echo(rows: List[Record]) -> List[Record]
+}
+
+let loaded = module.load(Path(args[0]))?.require(Child)?
+var global_row: Record = loaded.listed(1)[0]
+
+pure key(parts: List[Str]) -> Str { parts.join("_") }
+
+proc show(label: Str, r: Record, k: Str) [io, error] {
+  print f"{label} {r.get(k)?.require(Int)?} {json.encode(r)?}"
+}
+
+pure parent_read(r: Record) -> Int { (r.get(["cx", "to", "parent"].join("_")) ?? 0).require(Int) ?? -1 }
+
+pure parent_make(n: Int) -> Record { {px_parent_only: n} }
+
+proc lift(c: Child, n: Int) [error] -> Result[Int, Record] {
+  let v = c.failing_record(n)?
+  v
+}
+
+var top_held: Record = {}
+
+
+stream relay(rows: Stream[Record], n: Int) -> Stream[Record] {
+  yield @rows
+  yield {px_relay_tail: n}
+}
+
+proc more(c: Child) [io, time, error] {
+  let within_row = within 1s { c.nested(2) }
+  print json.encode(within_row?)?
+  let tried = try { c.failing_record(3)? }
+  match tried {
+    Ok(_) => print "ok"
+    Err(row) => show("tried", row, key(["cx", "err", "record"]))?
+  }
+  let comp = [r for r in c.stream_rows(4)]
+  show("comp", comp[1], key(["cx", "streamed"]))?
+  match c.result(5) {
+    Ok(r) => show("matched", r, key(["cx", "result"]))?
+    Err(e) => print $e.message
+  }
+  for r in relay(c.stream_rows(6), 6) { print json.encode(r)? }
+  let cached = utils.cache(c.listed, [7]).require(List[Record])?
+  show("cached", cached[0], key(["cx", "listed"]))?
+  print f"{json.encode(c.listed(8) + [global_row])?}"
+  let mixed = {px_wrap: c.nested(9), px_list: c.listed(10), px_opt: [c.listed(11)[0]]}
+  print json.encode(mixed)?
+  let inner = mixed.px_wrap.get(key(["cx", "outer"]))?.require(Record)?
+  show("mixed", inner, key(["cx", "inner"]))?
+}
+
+proc main_body(c: Child) [io, fs, error] {
+  let nested = c.nested(1)
+  let inner = nested.get(key(["cx", "outer"]))?.require(Record)?
+  show("nested", inner, key(["cx", "inner"]))?
+  show("listed", c.listed(2)[0], key(["cx", "listed"]))?
+  show("mapped", c.mapped(3)["k"], key(["cx", "mapped"]))?
+  let maybe = c.maybe(4)
+  if maybe != null { show("maybe", maybe, key(["cx", "maybe"]))? }
+  show("result", c.result(5)?, key(["cx", "result"]))?
+  match lift(c, 7) {
+    Ok(_) => print "ok"
+    Err(row) => show("err", row, key(["cx", "err", "record"]))?
+  }
+  let make = c.curry()
+  show("curried", make(8), key(["cx", "curried"]))?
+  show("decoded", c.decoded(9)?.require(Record)?, key(["cx", "decoded"]))?
+  for r in c.stream_rows(10) { show("streamed", r, key(["cx", "streamed"]))? }
+  let collected = c.stream_rows(12) |> collect()
+  show("collected", collected[1], key(["cx", "streamed"]))?
+  let mapped_stream = c.stream_rows(20) |> map { |r| r.get(key(["cx", "streamed"])) ?? 0 } |> collect()
+  print json.encode(mapped_stream)?
+  print f"apply {c.apply(parent_read, 13)}"
+  print f"take {c.take(parent_make, 14, key(["px", "parent", "only"]))?.require(Int)?}"
+  let empty: List[Record] = []
+  let q = empty.to_queue()
+  c.enqueue(q, 15)?
+  let _ = c.defers(q, 16) ?? 0
+  for r in q |> take(3) { print json.encode(r)? }
+  let par = [17, 18] |> par-map(jobs: 2) { |n| c.listed(n)[0] }
+  show("par", par[1], key(["cx", "listed"]))?
+  let deep = c.deep(21)
+  print json.encode(deep)?
+  let leaf = deep.get(key(["cx", "deep", "list"]))?.require(List[Record])?[0].get(key(["cx", "deep", "map"]))?.require(Map[Record])?["k"]
+  show("deep", leaf, key(["cx", "deep", "leaf"]))?
+  print f"par_take {c.par_take(parent_make, key(["px", "parent", "only"]))?}"
+  let echoed = c.echo([parent_make(22), c.nested(23)])
+  print json.encode(echoed)?
+  show("echo", echoed[2], key(["cx", "echo"]))?
+  top_held = c.listed(24)[0]
+}
+main_body(loaded)?
+more(loaded)?
+print json.encode(top_held)?
+var held = loaded.nested(25)
+print json.encode(held)?
+print f"{held.get(key(["cx", "outer"]))?.require(Record)?.get(key(["cx", "inner"]))?.require(Int)?}"
+"""
+
+test loaded_records_cross_containers_callables_streams_queues_workers_and_bindings { |ctx|
+  let root = test.temp_dir(ctx, name: "lane70-loaded-crossings")?
+  let child = fp"{root}/child.xsh"
+  child.write(CROSSING_CHILD)
+  let expected = """nested 1 {"cx_inner":1}
+listed 2 {"cx_listed":2}
+mapped 3 {"cx_mapped":3}
+maybe 4 {"cx_maybe":4}
+result 5 {"cx_result":5}
+err 7 {"cx_err_record":7}
+curried 8 {"cx_curried":8}
+decoded 9 {"cx_decoded":9}
+streamed 10 {"cx_streamed":10}
+streamed 11 {"cx_streamed":11}
+collected 13 {"cx_streamed":13}
+[20,21]
+apply 13
+take 14
+{"cx_queued":15}
+{"cx_errdeferred":16}
+{"cx_deferred":16}
+par 18 {"cx_listed":18}
+{"cx_deep_list":[{"cx_deep_map":{"k":{"cx_deep_leaf":21}}}],"cx_deep_opt":{"cx_maybe":21}}
+deep 21 {"cx_deep_leaf":21}
+par_take 2
+[{"px_parent_only":22},{"cx_outer":{"cx_inner":23}},{"cx_echo":2}]
+echo 2 {"cx_echo":2}
+{"cx_outer":{"cx_inner":2}}
+tried 3 {"cx_err_record":3}
+comp 5 {"cx_streamed":5}
+matched 5 {"cx_result":5}
+{"cx_streamed":6}
+{"cx_streamed":7}
+{"px_relay_tail":6}
+cached 7 {"cx_listed":7}
+[{"cx_listed":8},{"cx_listed":1}]
+{"px_list":[{"cx_listed":10}],"px_opt":[{"cx_listed":11}],"px_wrap":{"cx_outer":{"cx_inner":9}}}
+mixed 9 {"cx_inner":9}
+{"cx_listed":24}
+{"cx_outer":{"cx_inner":25}}
+25
+"""
+  expect_every_cache(ctx, root, CROSSING_LOADED_READER, [child.display()], expected, 1)?
+}
+
+const CROSSING_OUTER = r"""##! First-level module that loads another.
+
+type Inner = module {
+  export pure leaf(n: Int) -> Record
+  export proc rows(n: Int) [] -> Stream[Record]
+}
+
+## Loads the inner module and returns its record.
+export proc relay(file: Path, n: Int) [fs, error] -> Result[Record, Error] {
+  let inner = module.load(file)?.require(Inner)?
+  let row = inner.leaf(n)
+  let wrapped = {dx_outer_wrap: row, dx_outer_list: [inner.leaf(n + 1)]}
+  Ok(wrapped)
+}
+
+## Returns the inner module's builder.
+export proc builder(file: Path) [fs, error] -> Result[pure(n: Int) -> Record, Error] {
+  let inner = module.load(file)?.require(Inner)?
+  Ok(inner.leaf)
+}
+
+## Returns the inner module's stream.
+export proc relay_rows(file: Path, n: Int) [fs, error] -> Result[Stream[Record], Error] {
+  let inner = module.load(file)?.require(Inner)?
+  Ok(inner.rows(n))
+}
+
+# A record type whose fields only this module spells.
+type Spread = {px_spread_only: Int}
+
+## Spreads a caller record into an outer one.
+export pure spread(r: Record) -> Result[Record, Error] {
+  let typed = r.require(Spread)?
+  Ok({...typed, dx_outer_extra: 1})
+}
+
+## Sums records field by field.
+export pure summed(rows: List[Record]) -> Map[Record] {
+  rows |> reduce-by(sum: true) { |r| {key: "all", value: r} }
+}
+"""
+
+const CROSSING_INNER = r"""##! Second-level module.
+
+## A record only this program spells.
+export pure leaf(n: Int) -> Record { {dx_inner_leaf: n, dx_inner_more: [n]} }
+
+## A stream of inner records.
+export proc rows(n: Int) [] -> Stream[Record] { produce(n) }
+
+stream produce(n: Int) -> Stream[Record] {
+  yield {dx_inner_streamed: n}
+}
+"""
+
+const CROSSING_NESTED_READER = r"""type Outer = module {
+  export proc relay(file: Path, n: Int) [fs, error] -> Result[Record, Error]
+  export proc builder(file: Path) [fs, error] -> Result[pure(n: Int) -> Record, Error]
+  export proc relay_rows(file: Path, n: Int) [fs, error] -> Result[Stream[Record], Error]
+  export pure spread(r: Record) -> Result[Record, Error]
+  export pure summed(rows: List[Record]) -> Map[Record]
+}
+
+pure key(parts: List[Str]) -> Str { parts.join("_") }
+
+proc show(label: Str, r: Record, k: Str) [io, error] {
+  print f"{label} {r.get(k)?.require(Int)?} {json.encode(r)?}"
+}
+
+let outer = module.load(Path(args[0]))?.require(Outer)?
+let inner_path = Path(args[1])
+var keep: List[Record] = []
+
+proc unwinding(o: Outer, p: Path) [io, fs, error] -> Result[Int, Error] {
+  defer { print f"defer {json.encode(o.relay(p, 90) ?? {})?}" }
+  errdefer { keep = keep + [o.relay(p, 91)?] }
+  fail "unwind" when true
+  0
+}
+
+on USR1 [io, fs, error] {
+  let row = outer.relay(inner_path, 80)?
+  print f"hook {json.encode(row)?}"
+  show("hook", row.get(key(["dx", "outer", "wrap"]))?.require(Record)?, key(["dx", "inner", "leaf"]))?
+  exit 0
+}
+
+proc body() [io, fs, process, error] {
+  let r = outer.relay(inner_path, 1)?
+  print json.encode(r)?
+  show("relay", r.get(key(["dx", "outer", "wrap"]))?.require(Record)?, key(["dx", "inner", "leaf"]))?
+  let b = outer.builder(inner_path)?
+  show("builder", b(3), key(["dx", "inner", "leaf"]))?
+  for row in outer.relay_rows(inner_path, 4)? { show("rows", row, key(["dx", "inner", "streamed"]))? }
+  let piped = outer.relay_rows(inner_path, 5)? |> par-map(jobs: 2) { |row| row } |> collect()
+  show("piped", piped[0], key(["dx", "inner", "streamed"]))?
+  let sp = outer.spread({px_spread_only: 6})?
+  show("spread", sp, key(["px", "spread", "only"]))?
+  print f"eq {b(8) == b(8)} {key(["dx", "inner", "leaf"]) in b(8)}"
+  let rows = [b(9), b(10)]
+  let lits = [b(11), {px_lit: 1}]
+  print json.encode(lits)?
+  let grouped = rows |> group-by { |row| row.get(key(["dx", "inner", "leaf"])) ?? 0 }
+  print json.encode(grouped)?
+  let summed = outer.summed([{px_sum_a: 1}, {px_sum_a: 2}])
+  print json.encode(summed)?
+  let summed_here = [b(1), b(2)] |> map { |row| {px_sum_leaf: (row.get(key(["dx", "inner", "leaf"])) ?? 0).require(Int) ?? 0} } |> reduce-by(sum: true) { |row| {key: "all", value: row} }
+  print json.encode(summed_here)?
+  let _ = unwinding(outer, inner_path) ?? 0
+  print json.encode(keep)?
+  run sh -c r"kill -USR1 $PPID; sleep 1"
+}
+body()?
+"""
+
+test records_cross_nested_loads_signal_hooks_and_unwinding { |ctx|
+  let root = test.temp_dir(ctx, name: "lane70-nested-crossings")?
+  let outer = fp"{root}/outer.xsh"
+  let inner = fp"{root}/inner.xsh"
+  outer.write(CROSSING_OUTER)
+  inner.write(CROSSING_INNER)
+  let expected = """{"dx_outer_list":[{"dx_inner_leaf":2,"dx_inner_more":[2]}],"dx_outer_wrap":{"dx_inner_leaf":1,"dx_inner_more":[1]}}
+relay 1 {"dx_inner_leaf":1,"dx_inner_more":[1]}
+builder 3 {"dx_inner_leaf":3,"dx_inner_more":[3]}
+rows 4 {"dx_inner_streamed":4}
+piped 5 {"dx_inner_streamed":5}
+spread 6 {"dx_outer_extra":1,"px_spread_only":6}
+eq true true
+[{"dx_inner_leaf":11,"dx_inner_more":[11]},{"px_lit":1}]
+[{"items":[{"dx_inner_leaf":9,"dx_inner_more":[9]}],"key":9},{"items":[{"dx_inner_leaf":10,"dx_inner_more":[10]}],"key":10}]
+{"all":{"px_sum_a":3}}
+{"all":{"px_sum_leaf":3}}
+defer {"dx_outer_list":[{"dx_inner_leaf":91,"dx_inner_more":[91]}],"dx_outer_wrap":{"dx_inner_leaf":90,"dx_inner_more":[90]}}
+[{"dx_outer_list":[{"dx_inner_leaf":92,"dx_inner_more":[92]}],"dx_outer_wrap":{"dx_inner_leaf":91,"dx_inner_more":[91]}}]
+hook {"dx_outer_list":[{"dx_inner_leaf":81,"dx_inner_more":[81]}],"dx_outer_wrap":{"dx_inner_leaf":80,"dx_inner_more":[80]}}
+hook 80 {"dx_inner_leaf":80,"dx_inner_more":[80]}
+"""
+  expect_every_cache(ctx, root, CROSSING_NESTED_READER, [outer.display(), inner.display()], expected, -1)?
+}
+
+const CROSSING_RELOAD_READER = r"""type Plugin = module {
+  export pure make(n: Int) -> Record
+  export pure maker() -> pure(n: Int) -> Record
+  export proc rows(n: Int) [] -> Stream[Record]
+}
+type Held = {row: Record, nested: List[Record], make: pure(n: Int) -> Record, rows: Stream[Record]}
+
+pure key(parts: List[Str]) -> Str { parts.join("_") }
+
+pure source(generation: Int) -> Str {
+  let field = f"cx_gen_{generation}"
+  "##! Reload fixture.\n## Builds a record.\nexport pure make(n: Int) -> Record { {" + field + ": n, " + field + "_list: [{" + field + "_inner: n}]} }\n" +
+  "## Returns the builder.\nexport pure maker() -> pure(n: Int) -> Record { make }\n" +
+  "## Streams records.\nexport proc rows(n: Int) [] -> Stream[Record] { produce(n) }\n" +
+  "stream produce(n: Int) -> Stream[Record] {\n  yield {" + field + "_streamed: n}\n  yield {" + field + "_streamed: n + 1}\n}\n"
+}
+
+proc hold(file: Path, generation: Int) [fs, error] -> Result[Held] {
+  file.write(source(generation))
+  let plugin = module.load(file)?.require(Plugin)?
+  let row = plugin.make(generation)
+  {row, nested: [row, plugin.make(generation + 1)], make: plugin.maker(), rows: plugin.rows(generation)}
+}
+
+proc run_probe(file: Path) [fs, io, error] {
+  let first = hold(file, 0)?
+  var last = first
+  for i in range(1, 301) {
+    last = hold(file, i)?
+  }
+  let g0 = key(["cx", "gen", "0"])
+  print f"first {first.row.get(g0)?.require(Int)?} {json.encode(first.row)?}"
+  print f"nested {first.nested[1].get(g0)?.require(Int)?}"
+  let made = first.make(7)
+  print f"made {made.get(g0)?.require(Int)?} {json.encode(made)?}"
+  for row in first.rows { print json.encode(row)? }
+  let g300 = key(["cx", "gen", "300"])
+  print f"last {last.row.get(g300)?.require(Int)?} {last.make(9).get(g300)?.require(Int)?}"
+  print f"absent {first.row.get(g300) is Err(_)} {last.row.get(g0) is Err(_)}"
+}
+run_probe(Path(args[0]))?
+"""
+
+test records_callables_and_streams_of_the_first_generation_survive_reloads { |ctx|
+  let root = test.temp_dir(ctx, name: "lane70-reload-crossings")?
+  let expected = """first 0 {"cx_gen_0":0,"cx_gen_0_list":[{"cx_gen_0_inner":0}]}
+nested 1
+made 7 {"cx_gen_0":7,"cx_gen_0_list":[{"cx_gen_0_inner":7}]}
+{"cx_gen_0_streamed":0}
+{"cx_gen_0_streamed":1}
+last 300 9
+absent true true
+"""
+  expect_every_cache(ctx, root, CROSSING_RELOAD_READER, [fp"{root}/plugin.xsh".display()], expected, -1)?
+}
