@@ -2142,7 +2142,7 @@ fn profile_dynamic_module_preparation_and_cache() {
     for (script, paths, calls) in [("modules.xsh", vec!["one.xsh", "two.xsh", "three.xsh"], 1), ("modules-repeated.xsh", vec!["one.xsh"], 3)] {
         let temp = cli_tempdir();
         let json = temp.path().join("profile.json");
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).output().unwrap();
+        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).env("XSH_PREPARED_CACHE", "off").output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
         assert!(report.complete);
@@ -2165,6 +2165,41 @@ fn profile_dynamic_module_preparation_and_cache() {
         }
         assert_eq!(report.sites.iter().filter(|s| s.kind == "module-prepare").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
         assert_eq!(report.sites.iter().filter(|s| s.kind == "module-init").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
+    }
+}
+
+#[test]
+fn profile_reports_a_reused_dynamic_module_without_a_check_phase() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
+    let temp = cli_tempdir();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    let profile = |name: &str| {
+        let json = temp.path().join(name);
+        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg("modules.xsh").current_dir(&fixtures).env("XSH_PREPARED_CACHE", &cache).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
+        assert!(report.complete);
+        report
+    };
+    let phases = |report: &ProfileTestReport, path: &str| {
+        let (prepare, prepared) = report.sites.iter().enumerate().find(|(_, site)| site.kind == "module-prepare" && site.name == path).unwrap_or_else(|| panic!("missing module-prepare {path}"));
+        assert_eq!(prepared.calls, 1, "{path}");
+        let mut phases = report.edges.iter().filter(|edge| edge.caller == prepare && report.sites[edge.callee].kind == "prepare-phase")
+            .map(|edge| report.sites[edge.callee].name.clone()).collect::<Vec<_>>();
+        phases.sort();
+        phases
+    };
+    let cold = profile("cold.json");
+    let warm = profile("warm.json");
+    for path in ["one.xsh", "two.xsh", "three.xsh"] {
+        assert_eq!(phases(&cold, path), ["check", "lower", "parse"], "{path}");
+        assert_eq!(phases(&warm, path), ["lower", "parse"], "{path}");
+        let init = |report: &ProfileTestReport| report.sites.iter().find(|site| site.kind == "module-init" && site.name == path).map(|site| site.calls);
+        assert_eq!(init(&cold), Some(1), "{path}");
+        assert_eq!(init(&warm), Some(1), "{path}");
     }
 }
 
