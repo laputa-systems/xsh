@@ -9353,7 +9353,7 @@ mod module_image_cache_tests {
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
         let mut profile = Some(Box::new(ProfileState::default()));
-        let prepared = prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots)), span, &mut profile, None, &reads, cache);
+        let prepared = prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, &mut profile, None, &reads, cache);
         forget_workspace(roots);
         let mut profile = profile.expect("the preparation keeps its profile");
         profile.finish();
