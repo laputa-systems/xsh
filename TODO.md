@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 305
+Next: 311
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,15 +19,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-238 · P1 · No receipt shows whether a run reused a prepared program
-
-- **Area:** Runner, observability, benchmarks
-- **Where:** `src/runner.rs` cache lookup and publication; `src/prepared_cache.rs`; benchmark rows labeled by requested `XSH_PREPARED_CACHE` state (XSH harness, usr `tools/bench/bench.py --xsh-prepared`)
-- **Problem:** Benchmarks label rows off, miss, hit or edited from the requested setting. A runtime that ignores the setting, rejects an entry, cannot write the directory or falls back to preparation still produces a row labeled "hit". Phase diagnostics disable the cache, so they cannot attest to a hit.
-- **Recommendation:** Add the smallest receipt of requested policy and actual result (disabled, hit, miss and stored, miss with failed store, rejected and rebuilt) that observes the same cache path without changing it, for example a counter in `runtime-stats` or an opt-in receipt file. Benchmarks reject or mark inconclusive any row whose receipt disagrees with its label.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-253 · P1 · A pipeline lets a stream's failure leave a Result function under the wrong error type
 
@@ -226,6 +217,24 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-305 · P2 · A warm module hit holds private copies of imported schemes and contracts per plugin
+
+- **Area:** Prepared cache, modules, memory
+- **Where:** the module image tail in `src/runtime/eval/indexed/full/program_image/module_tail.rs` and where it is installed in `prepare_dynamic_module` (`src/runtime/eval/lowered_run.rs`)
+- **Problem:** A warm `module.load` installs the module's checked interface from its image tail instead of running the checker. Each plugin's tail carries the qualified schemes and checked contracts of every function in its import closure that the image contains, and decoding allocates them again for each plugin. Before the tail, the checker shared one `Arc` per imported function through the workspace's module records. Measured when the lane wrote the tail (2026-12-05, warm Laputa rows, measured alone): peak RSS about 70 MB without the tail and about 82 MB with it (catalog 68.4 to 82.4 MB, plan 75.0 to 82.9 MB); sharing within one tail recovered about 5 MB and the rest is duplication across plugins. Later interleaved samples under load were bimodal (about 70 and 95 MB) and showed no clear difference, so measure again before acting.
+- **Recommendation:** Intern decoded schemes and contracts across preparations, scoped to the symbol owner (symbol identities can be owner-relative, so a process-wide map keyed only by name is unsafe). The unit images of roadmap item 13 remove the duplication instead, by loading each shared import closure once per process; prefer that if it lands first.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-308 · P2 · Warm module hits whose import closure has schema-typed signatures still run the checker
+
+- **Area:** Prepared cache, modules, checker
+- **Where:** `module_tail_binding` and `ground_scheme_agrees` in `src/runtime/eval/lowered_run.rs`; `CheckedCallableContract` in `src/sema/check/callable_contract.rs`
+- **Problem:** A tail fact is installed only when it is bound to the verified program. Contracts and qualified schemes that reference a schema definition carry schema expectations and identities that cannot be derived without the checker, so the whole tail is refused; an example is a record type in a signature, such as `export pure reading(x: Int) -> Reading`. The image is still reused, but the checker runs. Measured when filed (2026-12-05): on the 64-plugin fixture every plugin's closure contains such a function, so 0 of 64 install from the tail and the hit row gains 2.95% against 34.85% for the static hit; on Laputa 32 of 105 module preparations are refused the same way.
+- **Recommendation:** Bind non-vacuous schema expectations to the verified IR's function parameter and return schemas, and bind identities to the image's `schema_identities` with module and name derived from the parsed source. That needs a verified source for the structural schema semantics, which today come from the checker's record constructors; the verifier also does not yet require a ground function to carry its schemas (it checks the ones present), so close that first.
+- **Fix with:** architect
+- **Effort:** M
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -305,15 +314,6 @@ match total() {
 - **Problem:** A response whose body exceeds `max_body_bytes` fails as `NetError.Other` and its status and headers are discarded; neither `net.request` nor `net.download` can keep the headers and a truncated body. usr's `sync` asset-identity probe (2026-12-05) asks for `Range: bytes=0-0` to read an ETag; a server that ignores `Range` and sends a large body makes the probe fail, so the XSH executor repeats the request as HEAD, while the Python reference reads the headers and the first 64 KiB of the body. A host that rejects HEAD on signed URLs would give the two executors different identities.
 - **Recommendation:** Add an option, such as `truncate_body: true`, under which a body over `max_body_bytes` is cut at the limit and the response reports the truncation, with its status and headers kept. Add a loopback test against a server that ignores `Range`.
 - **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
-### XSH-239 · P3 · Every prepared-cache store scans all entries for eviction
-
-- **Area:** Runner, performance
-- **Where:** store and eviction in `src/prepared_cache.rs`
-- **Problem:** Each successful image store enumerates and stats every matching entry before deciding whether to evict. The 512 MiB byte cap does not bound the entry count, so a miss in a cache of many small entries may pay a scan proportional to occupancy. Unmeasured.
-- **Recommendation:** Measure one fixed miss with 0, 100 and 1,000 unrelated valid entries, plus one near-limit control for bounded occupancy and fallback, on a shipping product. Change maintenance only if the shipping cost is material; no index, database or daemon.
-- **Fix with:** make-it-fast
 - **Effort:** S
 
 ### XSH-244 · P3 · A sealed image can demand unbounded work before the verifier runs
@@ -424,11 +424,11 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-287 · P3 · Nested module values break `require`: forwarded static namespaces and generalized exports
+### XSH-287 · P3 · Nested module values break `require`: forwarded namespaces, generalized exports and imported callables in collections
 
 - **Area:** Modules
 - **Where:** `specialize_module_value` in `src/runtime/eval/lowered_run/module_utils.rs` (no `Type::Module` arm); `has_module_collection_callables` and `bind_module_collection_callables` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Two valid programs are refused. (1) Older than lane 68, confirmed on master: `use inner; export let sub = inner` required as `module { export let sub: Inner }` fails with `callable signature target is absent`; the `module.load` form works. (2) From review, not reproduced: a generalized export inside a nested module (`inner.xsh`: `export pure wrap(x) { x }`, `outer.xsh`: `export let sub = module.load(...)`) required as `sub: module { export pure wrap(x: Int) -> Int }` fails with `MismatchedExport`, because the check descends into the nested module and specialization does not.
+- **Problem:** Three valid programs are refused. (1) Older than lane 68, confirmed on master: `use inner; export let sub = inner` required as `module { export let sub: Inner }` fails with `callable signature target is absent`; the `module.load` form works. (2) From review, not reproduced: a generalized export inside a nested module (`inner.xsh`: `export pure wrap(x) { x }`, `outer.xsh`: `export let sub = module.load(...)`) required as `sub: module { export pure wrap(x: Int) -> Int }` fails with `MismatchedExport`, because the check descends into the nested module and specialization does not. (3) Confirmed on master `8041e2f60` with the cache off: a loaded module's exported collection that holds an imported module's function, `use tools; export let handlers = [tools.safe]`, fails `require` against `export let handlers: List[pure(x: Int) -> Int]` with `callable signature target is absent`, and a dynamic `.call` on an element fails with `unresolved-lowered-call` (`.work/evidence/lane57/probe-qual/`). `has_module_collection_callables` and `bind_module_collection_callables` skip a callable whose identity is qualified.
 - **Recommendation:** Resolve the callable target of a forwarded static namespace the way `module.load` values are resolved, and make `specialize_module_value` descend into `Type::Module` wherever the check does.
 - **Fix with:** root-cause
 - **Effort:** M
@@ -486,6 +486,33 @@ match total() {
 - **Recommendation:** Record the structural initializer of a temporary record slot, then widen the containment test and keep `driver_step_local_writers_cannot_overwrite_an_active_local_slot` passing.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-306 · P3 · A module loaded through a `..` directory that is later removed initializes again
+
+- **Area:** Modules, path resolution
+- **Where:** `ImportResolutionSnapshot::unchanged` in `src/loader.rs`; the importer path that `EntryOperand::for_module` stores for a loaded module
+- **Problem:** `module.load(p"/root/nested/../plugin.xsh")` records the import candidates of `plugin.xsh` under the importer as spelled, so `use helper` is stored as `/root/nested/../helper.xsh`. If `/root/nested` is removed and `/root/plugin.xsh` is then loaded, the reuse check cannot stat the stored candidate, treats the import as changed, and runs the module's initializers a second time although neither file changed. Older than the module image tail: the counter fixture printed `1 2` on master `35a43e64b` with the cache off, cold and warm. Removing `..` lexically is not a fix, because it names a different file when `nested` is a symbolic link.
+- **Recommendation:** Store the importer as the directory the operating system resolved when the module was loaded, and resolve import candidates against it. Add the removed-directory case to `prepared_cache_initializes_a_module_once_under_every_spelling`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-307 · P3 · Module preparation keys follow the path spelling, and the tail oracle differs from production
+
+- **Area:** Prepared cache, modules, test oracle
+- **Where:** `module_key` in `src/loader.rs`; the preparation key and the tail oracle in `prepare_dynamic_module` (`src/runtime/eval/lowered_run.rs`)
+- **Problem:** Three edges the warm-hit reviews left open, each read against the code. (1) On a case-folding Linux mount (ext4 `casefold`, vfat, CIFS) `canonicalize` keeps the requested casing, so `Plugin.xsh` and `plugin.xsh` get two preparation keys and the module initializes twice, with the cache off as well. (2) `module_key` ends in `to_string_lossy`, so two different files whose canonical paths differ only in bytes that are not UTF-8 share one key. (3) The tail oracle (`XSH_PREPARED_CACHE_ORACLE=1`) is not the production path: it runs the checker, which fills the workspace's shared module records that a production tail hit leaves untouched; a checker error returns a load failure instead of failing the assertion; and it compares tails with structural equality, so tails that bind identically (a vacuous schema expectation against none, `Unknown` against an empty known effect set on a pure function, two scheme spellings of one ground type, any strictly ordered `tag_variants` or `error_families`, which nothing at run time reads) fail the oracle.
+- **Recommendation:** Key module preparations by file identity (device and inode) with the path kept as bytes. Run the oracle's check against a private copy of the module records, make a checker error fail the assertion, and either canonicalize the tail before it is stored or compare what binding compares. Drop `tag_variants` and `error_families` from the image state if they stay unread.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-309 · P3 · A module hit skips generic exports, and an alias takes its contract by name alone
+
+- **Area:** Prepared cache, modules
+- **Where:** `exports_run_under_verified_signatures`, `checked_module_interface` and the `export let` alias installation in `load_dynamic_module_inner` (`src/runtime/eval/lowered_run.rs`)
+- **Problem:** From the last review of the module hit (`.work/evidence/review-lane57f-gemini.md`, findings 4 and 6), read against the code. Neither gives the host a value at a wrong type, because `.require` and each call check the verified program again; they are misses that should happen earlier. (1) A generic export has no checked signature, so `exports_run_under_verified_signatures` skips it: a resealed image without the generic function still hits and fails later at `.require` with `callable signature target is absent` instead of missing and rebuilding. (2) On a hit with no bound tail, an `export let` alias takes its checked contract and scheme from the checker by name and kind, without comparing them with the decoded target, and the scheme lookup does not compare the kind.
+- **Recommendation:** Require every exported generic function to be present in the decoded program with a quantified scheme, and compare an alias's contract with the decoded target's verified signature before installing it. Add a resealed-image test for each.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
 
@@ -566,5 +593,14 @@ match total() {
 - **Problem:** Since lane 81 the driver overwrite check refuses both tests' forgeries first ("overwrites active lexical slot"), so the two later guards are no longer exercised.
 - **Recommendation:** Write forgeries that pass the overwrite check and reach each guard, or show the guards are unreachable and delete them.
 - **Fix with:** test-audit
+- **Effort:** S
+
+### XSH-310 · P4 · A refused module hit is profiled as an accepted lower phase, and an entry hit parses the entry
+
+- **Area:** Prepared cache, profile
+- **Where:** `profile_accepted_prepare_phase` and `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; `ProfileState::record_completed` in `src/runtime/profile.rs`; the entry hit in `src/runtime/eval/prepared_image.rs`
+- **Problem:** (1) When a module image decodes and verifies but its exports do not agree with the checked signatures, the load falls back to a fresh preparation, yet the profile has already recorded the decode as a completed `PrepareLower` phase, so `xsht profile` shows two lower phases for one module load. A phase is recorded when its operation returns, and the export comparison needs the check that runs after it. (2) An entry hit parses the entry source to derive the script driver and compare each step with its statement. That parse is the largest remaining cost of an entry hit and has not been measured on its own.
+- **Recommendation:** Give the profile phase an explicit end that names its outcome, and record a refused hit as such. Measure the entry parse on the warm Laputa rows before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
+- **Fix with:** none
 - **Effort:** S
 
