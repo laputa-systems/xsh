@@ -120,6 +120,7 @@ impl Evaluator {
     pub(crate) fn install_prepared_image(&mut self, image: PreparedImage, entry: crate::source::SourceId) -> Option<CompactIndexedRunPlan> {
         let PreparedImage { program, state } = image;
         let _symbols = program.symbol_owner().enter();
+        let dispatch = program.verified_script_dispatch(state.signature_cli.as_ref(), entry).ok()?;
         let signature_cli = match &state.signature_cli {
             None => None,
             Some(cli) => {
@@ -135,7 +136,6 @@ impl Evaluator {
                 Some(plan)
             }
         };
-        let dispatch = program.verified_script_dispatch(state.signature_cli.as_ref(), entry).ok()?;
         if dispatch.automatic != state.auto_main_required || dispatch.forward_arguments != state.skip_final_main
             || state.byte_arguments != program.verified_byte_arguments()
             || dispatch.automatic && !compact_main_functions_lowered(&program, signature_cli.as_ref())

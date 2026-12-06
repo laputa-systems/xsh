@@ -126,10 +126,9 @@ impl PreparedSignatureCli {
             if let Some(SignatureDefault::Value(default)) = &parameter.default {
                 descriptor.insert(Arc::from("default"), default.clone());
             }
-            schema.insert(
-                Arc::from(parameter.name.as_str()),
-                Value::Record(descriptor),
-            );
+            if schema.insert(Arc::from(parameter.name.as_str()), Value::Record(descriptor)).is_some() {
+                return Err(cli_error(format!("parameter `{}` is declared more than once", parameter.name), span));
+            }
         }
         let mut specs = parse_schema(schema, span)?;
         for (index, parameter) in parameters.iter().enumerate() {
@@ -2941,6 +2940,14 @@ fn cli_commands_error(message: impl Into<String>, span: Span) -> RuntimeError {
 impl PreparedSignatureCli {
     pub(crate) fn image_inputs(&self) -> (&[SignatureParameter], &str) {
         (&self.parameters, &self.description)
+    }
+}
+
+#[cfg(test)]
+impl PreparedSignatureCli {
+    pub(crate) fn with_unprepared_parameters(mut self, parameters: Vec<SignatureParameter>) -> Self {
+        self.parameters = parameters;
+        self
     }
 }
 

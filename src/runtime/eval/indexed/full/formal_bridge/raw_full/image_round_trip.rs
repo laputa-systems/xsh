@@ -772,3 +772,28 @@ fn an_image_whose_cli_plan_no_fresh_build_produces_is_not_installed() {
         }
     });
 }
+
+fn repeat_first_parameter(program: &FullProgram, state: &mut ImageRunState) {
+    let _symbols = program.symbols.enter();
+    let cli = state.signature_cli.as_mut().expect("the entry declares a command line");
+    let parser = cli.commands.commands[0].parser.clone();
+    let parameter = parser.image_inputs().0[0].clone();
+    cli.commands.commands[0].parser = parser.with_unprepared_parameters(vec![parameter.clone(), parameter]);
+    cli.preparation = ImageCliPreparation::Selected(Some(0));
+}
+
+#[test]
+fn an_image_or_cli_index_whose_command_repeats_a_parameter_is_refused() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let declared = "cli main(word: Str = \"w\") [io] { print $word }\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", declared)], None, |program, state| repeat_first_parameter(program, state)));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, declared).unwrap();
+        let entry = prepare_checked(&path.to_string_lossy(), &[]);
+        let mut state = entry.evaluator.image_run_state(&entry.plan, false).unwrap();
+        repeat_first_parameter(entry.evaluator.indexed_program.as_ref().unwrap(), &mut state);
+        let index = encode_run_state(&state).unwrap();
+        assert!(crate::runtime::eval::PreparedCliIndex::decode(&index).is_none(), "a CLI index with a repeated parameter decodes");
+    });
+}
