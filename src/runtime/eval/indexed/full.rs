@@ -3096,6 +3096,19 @@ impl FullProgram {
             .map(Some)
     }
 
+    pub(in crate::runtime::eval) fn function_identities(&self) -> Result<Vec<(LoweredFunctionKey, CallableKind)>, IrVerifyError> {
+        let _symbols = self.symbol_owner().enter();
+        (0..self.store.functions.len()).map(|index| self.function_identity(index)).collect()
+    }
+
+    pub(in crate::runtime::eval) fn has_scheme_contracts(&self) -> bool {
+        self.store.functions.iter().any(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
+    }
+
+    pub(in crate::runtime::eval) fn declares_schema_identities(&self) -> bool {
+        !self.store.schema_identities.is_empty()
+    }
+
     pub(in crate::runtime::eval) fn let_function_reference(&self, name: Name) -> Result<Option<(LoweredFunctionKey, CallableKind)>, IrVerifyError> {
         let mut reference = None;
         for step in 0..self.driver_step_count()? {
