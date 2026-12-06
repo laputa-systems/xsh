@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 265
+Next: 266
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-265 · P3 · A record shape built under the wrong symbol owner aborts the process
+
+- **Area:** Runtime, symbols
+- **Where:** `intern_dynamic_record_shape` in `src/runtime/value.rs` (the assertion "dynamic record shape requires the producer's symbol owner"); the boundary conversions in `explicit_run.rs`, `producer.rs`, `lowered_run.rs` and the worker entry in `pipeline.rs` and `work_list.rs`
+- **Problem:** A vector-backed record whose dynamic field names belong to another program must be re-keyed by spelling while its producer is live. The binding repair does that at every boundary found so far (return, argument, stream yield, child publication) and the field lookup lane fixed two entries that ran under the wrong owner (`par-map` workers inside a loaded module, a module's exported `let` record), each of which aborted the process before the fix. The invariant is enforced by an assertion, so any boundary still missed is a crash on a valid program, and nothing proves the list complete. Review: `.work/evidence/review-lane63b-gemini.md`.
+- **Recommendation:** Make the owner a property the type carries (a record with dynamic names holds its owner, or the conversion takes the producer's owner as an argument that only a boundary can supply), so a missed boundary fails to compile; until then return an internal runtime error instead of aborting. Keep `shaped_record_cannot_claim_a_released_key` meaningful: a reused slot must not take a new spelling silently.
+- **Effort:** M
 
 ### XSH-263 · P2 · A deadline or signal waits for a whole materialized stage or expression to finish
 
