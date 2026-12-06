@@ -228,11 +228,14 @@ pub(super) struct PayloadScan<'a> {
     blocks: &'a [FullBlock],
     symbols: BTreeSet<usize>,
     budget: usize,
+    depth: usize,
 }
+
+const MAX_NAMED_DEPTH: usize = 2 * crate::syntax::arena::MAX_NESTING_DEPTH as usize;
 
 impl<'a> PayloadScan<'a> {
     fn new(extra: &'a [u32], blocks: &'a [FullBlock]) -> Self {
-        Self { extra, blocks, symbols: BTreeSet::new(), budget: extra.len().saturating_mul(4).saturating_add(64) }
+        Self { extra, blocks, symbols: BTreeSet::new(), budget: extra.len().saturating_mul(4).saturating_add(64), depth: 0 }
     }
 
     fn charge(&mut self, words: usize) -> Result<(), String> {
@@ -310,7 +313,15 @@ impl<'a> PayloadScan<'a> {
                 let (start, block_end) = self.block(raw, *flags)?;
                 self.exact(element, start, block_end)?;
             }
-            PayloadShape::Named(name, definition) => self.shape(definition(), cursor, end).map_err(|error| format!("{name}: {error}"))?,
+            PayloadShape::Named(name, definition) => {
+                if self.depth == MAX_NAMED_DEPTH {
+                    return Err("payload shapes nest more deeply than a parsed program can".into());
+                }
+                self.depth += 1;
+                let nested = self.shape(definition(), cursor, end);
+                self.depth -= 1;
+                nested.map_err(|error| format!("{name}: {error}"))?;
+            }
             PayloadShape::TextPattern => {
                 let holes = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(word(WordRole::Pattern)))));
                 let raw = self.extra.get(*cursor).copied().filter(|_| *cursor < end)
@@ -456,4 +467,25 @@ fn semantic_symbol_positions_refuse_signatures_that_share_their_words() {
     };
     assert_eq!(semantic_symbol_positions(&tables(1)).map(|positions| positions.len()), Ok(params as usize));
     assert!(semantic_symbol_positions(&tables(1000)).is_err());
+}
+
+#[test]
+fn a_payload_scan_refuses_targets_nested_past_the_parser_depth() {
+    let scan = || {
+        let target = shape::<crate::runtime::eval::LoweredCompTarget>();
+        let nested = |depth: usize| {
+            let mut extra = Vec::new();
+            for _ in 0..depth {
+                extra.extend([1, 1, 0]);
+            }
+            extra.push(2);
+            extra.extend(std::iter::repeat_n(0, depth));
+            extra
+        };
+        let scan = |extra: &[u32]| PayloadScan::new(extra, &[]).row(std::slice::from_ref(&target), IrData { lhs: 0, rhs: extra.len() as u32 }, || "row".into());
+        assert_eq!(scan(&nested(crate::syntax::arena::MAX_NESTING_DEPTH as usize)), Ok(()));
+        let refused = scan(&nested(100_000));
+        assert!(refused.as_ref().is_err_and(|error| error.contains("nest")), "{refused:?}");
+    };
+    std::thread::Builder::new().stack_size(16 << 20).spawn(scan).unwrap().join().unwrap();
 }
