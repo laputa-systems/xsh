@@ -1033,6 +1033,111 @@ fn prepared_cache_installs_schema_typed_module_interfaces_without_checking() {
     }
 }
 
+const CORPUS_SHARED: &str = "##! Shared.\n\n## A reading.\nexport type Reading = {source: Str, value: Int}\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## A box.\nexport type Box[T] = {value: T}\n\n## An inner record.\nexport type Inner = {n: Int}\n\n## A nominal package.\nexport nominal type Package = {id: Str}\n\n## Reads a value.\nexport pure reading(x: Int) -> Reading { Reading(source: \"shared\", value: x) }\n\n## A value.\nexport pure value() -> Int { 1 }\n\n## A failure family.\nexport error Failure = Timeout\n";
+const CORPUS_HOST_TYPES: &str = "type Outer = {inner: shared.Inner, tags: List[Str]}\ntype WrongOuter = {inner: shared.Inner, tags: List[Int]}\n";
+const CORPUS_COMPOSITES: [&str; 9] = ["List[Int]", "Int?", "shared.Inner", "Result[Int, Error]", "Map[Str, Int]", "Set[Int]", "Stream[Int]", "Union[Int, Str]", "pure(x: Int) -> Int"];
+const CORPUS_SHAPES: [(&str, &str, &str, &str, bool); 27] = [
+    ("defaults", "export pure greet(name: Str, greeting: Str = \"hi\") -> Str { greeting + name }",
+        "export pure greet(name: Str, greeting: Str = \"x\") -> Str", "export pure greet(name: Str, greeting: Str) -> Str", true),
+    ("rest", "export pure total(first: Int, ...rest: List[Int]) -> Int { first + rest.len() }",
+        "export pure total(first: Int, ...rest: List[Int]) -> Int", "export pure total(first: Int, rest: List[Int]) -> Int", true),
+    ("optional", "export pure maybe(x: Int?) -> Int? { x }",
+        "export pure maybe(x: Int?) -> Int?", "export pure maybe(x: Int) -> Int", true),
+    ("any", "export pure keep(x: Any) -> Any { x }",
+        "export pure keep(x: Any) -> Any", "export pure keep(x: Any) -> Int", true),
+    ("callable parameter", "export pure apply(f: pure(x: Int) -> Int, x: Int) -> Int { f(x) }",
+        "export pure apply(f: pure(x: Int) -> Int, x: Int) -> Int", "export pure apply(f: pure(x: Str) -> Int, x: Int) -> Int", true),
+    ("nested records", "type Outer = {inner: shared.Inner, tags: List[Str]}\n\n## Outer.\nexport pure outer(o: Outer) -> Outer { o }",
+        "export pure outer(o: Outer) -> Outer", "export pure outer(o: Outer) -> WrongOuter", true),
+    ("nominal", "export pure package(id: Str) -> shared.Package { shared.Package(id:) }",
+        "export pure package(id: Str) -> shared.Package", "export pure package(id: Str) -> shared.Reading", true),
+    ("schema record and alias", "pure tune(settings: shared.Settings) -> shared.Settings { shared.Settings(name: settings.name, level: settings.level + 1) }\n\n## Tunes.\nexport let tuned = tune",
+        "export let tuned: pure(settings: shared.Settings) -> shared.Settings", "export let tuned: pure(settings: shared.Reading) -> shared.Reading", true),
+    ("result", "export pure parse(x: Str) -> Result[Int, Error] { Ok(1) }",
+        "export pure parse(x: Str) -> Result[Int, Error]", "export pure parse(x: Str) -> Result[Str, Error]", true),
+    ("stream", "export stream nums(n: Int) -> Stream[Int] { yield n }\n\n## Value.\nexport pure one() -> Int { 1 }",
+        "export pure one() -> Int", "export pure one() -> Str", true),
+    ("union", "export pure show(x: Union[Int, Str]) -> Str { \"x\" }",
+        "export pure show(x: Union[Int, Str]) -> Str", "export pure show(x: Union[Int, Bool]) -> Str", true),
+    ("inferred pure return", "export pure id_int(x: Int) { x }",
+        "export pure id_int(x: Int) -> Int", "export pure id_int(x: Int) -> Str", true),
+    ("inferred proc return", "export proc p(x: Int) { x }",
+        "export proc p(x: Int) -> Result[Int, Error]", "export proc p(x: Int) -> Result[Str, Error]", true),
+    ("inferred unit proc", "export proc noop(x: Int) { let y = x }",
+        "export proc noop(x: Int) -> Result[Unit, Error]", "export proc noop(x: Int) -> Result[Int, Error]", true),
+    ("inferred call return", "pure g(x: Int) -> Int { x }\n\n## Calls g.\nexport pure f(x: Int) { g(x) + shared.value() }",
+        "export pure f(x: Int) -> Int", "export pure f(x: Str) -> Int", true),
+    ("inferred local call return", "pure g(x: Int) -> Int { x }\n\n## Calls g.\nexport pure f(x: Int) { g(x) }",
+        "export pure f(x: Int) -> Int", "export pure f(x: Str) -> Int", true),
+    ("inferred imported call return", "export pure f() { shared.value() }",
+        "export pure f() -> Int", "export pure f() -> Str", true),
+    ("inferred stream", "export stream items(n: Int) { yield n }\n\n## Value.\nexport pure one() -> Int { 1 }",
+        "export pure one() -> Int", "export pure one() -> Str", true),
+    ("inferred schema return", "export pure read(x: Int) { shared.reading(x) }",
+        "export pure read(x: Int) -> shared.Reading", "export pure read(x: Int) -> Int", false),
+    ("annotated effects", "export proc look(p: Path) [fs] -> Result[Bool, Error] { p.exists() }",
+        "export proc look(p: Path) [fs] -> Result[Bool, Error]", "export proc look(p: Path) [] -> Result[Bool, Error]", true),
+    ("inferred effects", "export proc look(p: Path) -> Result[Bool, Error] { p.exists() }",
+        "export proc look(p: Path) [fs] -> Result[Bool, Error]", "export proc look(p: Path) [] -> Result[Bool, Error]", true),
+    ("re-export", "export let reading = shared.reading",
+        "export let reading: pure(x: Int) -> shared.Reading", "export let reading: pure(x: Int) -> Int", true),
+    ("test declaration", "export pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}",
+        "export pure double(n: Int) -> Int", "export pure double(n: Int) -> Str", false),
+    ("literal wire enum", "export enum State: Str { Ready = \"ready\", Empty = \"\" }\n\n## Report.\nexport type Report = {state: State}\n\n## Identity.\nexport pure pass(r: Report) -> Report { r }\n\n## Value.\nexport pure one() -> Int { 1 }",
+        "export pure one() -> Int", "export pure one() -> Str", true),
+    ("constant wire enum", "const prefix = \"rea\"\n\n## State.\nexport enum State: Str { Ready = prefix + \"dy\", Empty = \"\" }\n\n## Report.\nexport type Report = {state: State}\n\n## Identity.\nexport pure pass(r: Report) -> Report { r }\n\n## Value.\nexport pure one() -> Int { 1 }",
+        "export pure one() -> Int", "export pure one() -> Str", false),
+    ("generic", "export pure keep(value) { value }\n\n## Value.\nexport pure one() -> Int { 1 }",
+        "export pure one() -> Int", "export pure one() -> Str", false),
+    ("imported error family", "export proc fail(x: Int) -> Result[Int, shared.Failure] { Ok(x) }",
+        "export proc fail(x: Int) -> Result[Int, shared.Failure]", "export proc fail(x: Int) -> Result[Str, shared.Failure]", true),
+];
+
+fn corpus_cases() -> Vec<(String, String, String, String, bool)> {
+    let owned = |(label, body, right, wrong, bound): (&str, &str, &str, &str, bool)| (label.to_owned(), body.to_owned(), right.to_owned(), wrong.to_owned(), bound);
+    let mut cases = CORPUS_SHAPES.into_iter().map(owned).collect::<Vec<_>>();
+    for argument in CORPUS_COMPOSITES {
+        cases.push((format!("imported box of {argument}"), format!("export pure wrap(b: shared.Box[{argument}]) -> shared.Box[{argument}] {{ b }}"),
+            format!("export pure wrap(b: shared.Box[{argument}]) -> shared.Box[{argument}]"), "export pure wrap(b: shared.Box[Bool]) -> shared.Box[Bool]".to_owned(), true));
+        let right = if matches!(argument, "Stream[Int]" | "pure(x: Int) -> Int") { "export pure one() -> Int" } else { "export pure wrap(b: Any) -> Any" };
+        cases.push((format!("local box of {argument}"), format!("type Box[T] = {{value: T}}\n\nexport pure wrap(b: Box[{argument}]) -> Box[{argument}] {{ b }}\n\nexport pure one() -> Int {{ 1 }}"),
+            right.to_owned(), "export pure wrap(b: Any) -> Int".to_owned(), true));
+    }
+    cases
+}
+
+fn xsh_with_oracle(script: &Path, cache: &Path, receipt: &Path) -> (Output, String) {
+    let _ = std::fs::remove_file(receipt);
+    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(script).env(CACHE_ENV, cache).env(RECEIPT_ENV, receipt)
+        .env("XSH_PREPARED_CACHE_ORACLE", "1").stdin(Stdio::null()).output().expect("run xsh");
+    let text = std::fs::read_to_string(receipt).unwrap_or_default();
+    (output, text)
+}
+
+#[test]
+fn prepared_cache_warm_module_interfaces_match_the_checker_for_every_signature_shape() {
+    let fixture = Fixture::new();
+    fixture.script("shared.xsh", CORPUS_SHARED);
+    for (index, (label, body, right, wrong, bound)) in corpus_cases().into_iter().enumerate() {
+        let plugin = fixture.script(&format!("corpus-{index}.xsh"), &format!("##! Plugin.\nuse shared\n\n{}\n", body.replace("export ", "## Doc.\nexport ")));
+        let host = fixture.script(&format!("corpus-host-{index}.xsh"), &format!(
+            "use shared\n{CORPUS_HOST_TYPES}type Right = module {{\n  {right}\n}}\ntype Wrong = module {{\n  {wrong}\n}}\nlet loaded = module.load(p\"{}\")?\nmatch loaded.require(Right) {{\n  Ok(_) => print \"right ok\"\n  Err(error) => print f\"right rejected: {{error.message}}\"\n}}\nmatch loaded.require(Wrong) {{\n  Ok(_) => print \"wrong accepted\"\n  Err(_) => print \"wrong rejected\"\n}}\n",
+            plugin.display(),
+        ));
+        let expected = xsh(&host, &[], None);
+        assert_eq!(String::from_utf8_lossy(&expected.stdout), "right ok\nwrong rejected\n", "{label}: {expected:?}");
+        let cache = fixture.cache(&format!("corpus-{index}"));
+        let receipt = receipt_path(&cache);
+        let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(&format!("{label} (cold)"), &expected, &cold);
+        assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{label} (cold): {line}");
+        let (warm, line) = xsh_with_oracle(&host, &cache, &receipt);
+        assert_same_run(&format!("{label} (warm, oracle)"), &expected, &warm);
+        let installed = if bound { (1, 0) } else { (0, 1) };
+        assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), installed, "{label} (warm): {line}");
+    }
+}
+
 #[test]
 fn prepared_cache_rebuilds_module_images_after_an_edit() {
     let fixture = Fixture::new();
