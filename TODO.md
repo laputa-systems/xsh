@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 303
+Next: 305
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -226,15 +226,6 @@ match total() {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-288 · P2 · The IR verifier does not protect driver-step local slots from a later declaration
-
-- **Area:** Runtime, IR verifier
-- **Where:** `negative_preflight` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` (the active-slot overwrite checks run only when `driver_owner_index(decoder.owner).is_none()`; the driver rule covers root binding slots only); `checked_type_contains_typed_callable` in `full.rs` looks only at a top-level `Type::Module`
-- **Problem:** From review, not reproduced; forged IR only. In a top-level `if` body, `let box = {m: a}; for local in [{m: xm}] {}; relay(box.m.fail)`: patching `StmtFor.slot` from `local` to `box`'s slot is reported to verify, after which `box.m.fail` runs module `X`'s `fail` under module `A`'s signature. The same is reported for `StmtMatch` binds and empty pipeline stages. Lane 68 closed the root-binding-slot and function variants. The program is in `.work/evidence/review-lane68c-gemini.md`, finding 3.
-- **Recommendation:** Write the forged-store test first. If it verifies, run the active-slot overwrite check for driver-step locals as well, and make the typed-callable containment test look through records and optionals.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-290 · P2 · A same-program scalar call may skip the parameter checks a widened contract relies on
 
 - **Area:** Runtime, scalar routes
@@ -415,30 +406,12 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-276 · P3 · A stream producer cannot delegate to a stream export of a module held in a top-level `let`
-
-- **Area:** Runtime, modules, IR verification
-- **Where:** the ground callable identity check for `ExprDynamicCall` in `src/runtime/eval/indexed/full.rs`; module export calls lowered in `src/runtime/eval/lower/calls.rs`
-- **Problem:** With `let m = module.load(...)?` at top level, a `stream` producer whose body delegates with `yield @m.rows(n)` to the module's stream export is rejected at build time with "ground callable has no resolved lexical function identity for ExprDynamicCall". Passing the stream into the producer as a parameter works. Found by lane 70's boundary hunt on 2026-12-06; it is the same family as the curried callable in XSH-266 and has nothing to do with symbols.
-- **Recommendation:** Reproduce it in `tests/xsh/module-*.xsh` on both routes and with the prepared cache off, cold and warm. Give the delegated export call the same resolved identity an ordinary call to the export gets (or lower the delegation through the module call plan), then check the other positions where a module export is called from a nested producer or closure.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-282 · P3 · The IR verifier refuses a callable result whose type names its own callee's enum
 
 - **Area:** Runtime, IR verifier
 - **Where:** the `TypedCall` arm of `producer_target_walk` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` (the error "typed callable result depends on its own callee")
 - **Problem:** A valid program that calls a callable taken out of a recursive enum and feeds the result back to the same match (`enum Step { Next(pure(x: Int) -> Step), Done }` walked by a recursive `walk(f(1))` or by a loop that assigns `cur = f(1)`) fails to build with `err[compact.indexed-build]`. Before the XSH-266 fix it failed the same way with "ground callable has no resolved lexical function identity for ExprTypedCall", so this is a missing acceptance, not a regression; `test_recursive_enum_callable_result_is_refused_by_the_verifier` in `tests/xsh/module-returned-callables.xsh` pins the current diagnostic. The same review suspected that the nested producer-demand decoder inherited by `checked_binding_identity_writer_type` could skip a needed proof; it concluded the demand cannot reach an unchecked access, and no reproducer exists. Review: `.work/evidence/review-lane68-gemini.md`.
 - **Recommendation:** Accept the cycle co-inductively: assume the enum payload's declared callable type while proving the walk, and refuse a cycle whose producers disagree with that declaration. Land it with a forged-cycle test that the verifier must refuse, and turn the pinned test into an accepting one.
-- **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-284 · P3 · `guard let m = raw.require(A)` on an `Any` source fails to build
-
-- **Area:** Runtime, IR verifier
-- **Where:** `binding_producer` adds `ResultPayload(true)`; the `ExprView::Require` arm in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` matches only `[Field(_)]`
-- **Problem:** `let raw: Any = 0; guard let m = raw.require(A) else { exit 9 }; print f"{relay(m.fail)?}"`, and the same inside `proc go(raw: Any)`, fails with `compact.indexed-build ... ground callable has no resolved lexical function identity for ExprInt`. The existing test passes only because its source is a `ModuleCall`.
-- **Recommendation:** Make the `Require` arm accept the result-payload projection, then add both programs to `tests/xsh/module-returned-callables.xsh`.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -505,6 +478,15 @@ match total() {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
+### XSH-303 · P3 · Typed-callable containment ignores modules inside records and optionals
+
+- **Area:** Runtime, IR verifier
+- **Where:** `checked_type_contains_typed_callable` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** The test sees a module only at the top level of a type. Lane 81 tried widening it to `contains_typed_callable() || reaches_module_callable_export()` for XSH-288 and reverted: it refuses the valid `let box = {m: a}` in a top-level `if` body with "temporary driver slot has no writer", because temporary record slots have no recorded initializer. The driver-step overwrite check (`385cb3758` on the lane, landed with lane 81) closes the forgery XSH-288 showed, so this is defense in depth.
+- **Recommendation:** Record the structural initializer of a temporary record slot, then widen the containment test and keep `driver_step_local_writers_cannot_overwrite_an_active_local_slot` passing.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
 
 - **Area:** Tests, process
@@ -541,15 +523,6 @@ match total() {
 - **Fix with:** single-source-of-truth
 - **Effort:** M
 
-### XSH-294 · P4 · The IR verifier refuses two valid programs with empty bodies
-
-- **Area:** Runtime, IR verifier
-- **Where:** `StmtMatch` and `ExprPipeline` arms in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `pure f(x: Int) -> Int { x }; let ys = [f] |> tee { |x| }` fails with `pipeline callback has no lexical region` on master and on lane 68, on both routes; the function form `proc go(g) { [g] |> each { |x| } }` passes. A review also reports `match m.f { g if g(1) > 0 => {} }` failing with `ground producer use has no visible lexical declaration`; the probe written for it did not type-check, so that half is unproven.
-- **Recommendation:** Make the producer proof accept an empty-body stage in an untyped top-level pipeline over callables, and record a guard's binding when the arm body is empty.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-295 · P4 · `lint.prefer-implicit-message` on one corpus file disappeared under the layout perturbation
 
 - **Area:** Tooling, lint
@@ -584,5 +557,14 @@ match total() {
 - **Problem:** Each of these is `check.type-mismatch`: `proc f() -> Result[List[Any]] { let r = Ok([7]); r }`, `{ let v = { Ok([7]) }; v }` in the same position, and `Ok([7]).context("x")`. The binding infers `Result[List[Int]]`, which the exact list rule then refuses, while the direct `Ok([7])` is accepted. Found by lane 80 on 2026-12-06.
 - **Recommendation:** Decide whether the difference is intended. If it is, state it in the SPEC under dynamic boundaries with these programs; if not, let the expected type reach the bound constructor.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-304 · P4 · The temporary-writer and module-pattern-cycle guards have no test that reaches them
+
+- **Area:** Runtime, IR verifier, tests
+- **Where:** `typed_callable_driver_module_receiver_rejects_a_second_writer` and `module_pattern_subject_cannot_prove_its_own_slot` in `src/runtime/eval/indexed/full.rs`; the guards "temporary driver slot has a writer besides its structural initializer" and "temporary module pattern subjects form a cycle" in `verify_schemes/producers.rs`
+- **Problem:** Since lane 81 the driver overwrite check refuses both tests' forgeries first ("overwrites active lexical slot"), so the two later guards are no longer exercised.
+- **Recommendation:** Write forgeries that pass the overwrite check and reach each guard, or show the guards are unreachable and delete them.
+- **Fix with:** test-audit
 - **Effort:** S
 
