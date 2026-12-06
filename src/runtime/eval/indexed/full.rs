@@ -792,7 +792,8 @@ impl ProofMarks {
 
 /// The rows of every admitted statement block. `blocks` maps a block to its
 /// first row, or to `IR_NONE` when the block runs on frames; a block's rows
-/// end at an `End` row.
+/// end at an `End` row. A statement has rows in one block only, so the table
+/// is no larger than the statements and blocks it was derived from.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct ImmediateRows {
     blocks: Vec<u32>,
@@ -822,6 +823,7 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
     marks.rows.sort_by_key(|&(instruction, _)| instruction);
     marks.rows.dedup_by_key(|&mut (instruction, _)| instruction);
     let mut table = ImmediateRows { blocks: vec![IR_NONE; store.blocks.len()], ..ImmediateRows::default() };
+    let mut placed = vec![false; marks.rows.len()];
     for (index, block) in store.blocks.iter().enumerate() {
         if block.flags & BLOCK_SEQUENCE_KIND_MASK != BLOCK_STATEMENTS {
             continue;
@@ -838,12 +840,21 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
         if !admitted {
             continue;
         }
-        table.blocks[index] = u32::try_from(table.rows.len()).map_err(|_| out_of_bounds())?;
+        let start = table.rows.len();
         for &statement in statements {
             let row = marks.rows.binary_search_by_key(&statement, |&(instruction, _)| instruction)
                 .map_err(|_| IrVerifyError::new("full IR immediate statement has no row"))?;
+            if std::mem::replace(&mut placed[row], true) {
+                admitted = false;
+                break;
+            }
             table.rows.push(marks.rows[row].1);
         }
+        if !admitted {
+            table.rows.truncate(start);
+            continue;
+        }
+        table.blocks[index] = u32::try_from(start).map_err(|_| out_of_bounds())?;
         table.rows.push(ImmediateRow::End);
     }
     let first_row = |blocks: &[u32], block: u32| blocks.get(block as usize).copied().filter(|&start| start != IR_NONE)
@@ -871,6 +882,9 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
         }
         let fallback = if fallback == IR_NONE { IR_NONE } else { first_row(&table.blocks, fallback)? };
         table.rows[row] = ImmediateRow::Select { tag, value, arms: start, count, fallback, span };
+    }
+    if [table.rows.len(), table.branches.len(), table.arms.len()].into_iter().any(|len| u32::try_from(len).is_err()) {
+        return Err(out_of_bounds());
     }
     Ok(table)
 }
@@ -39901,6 +39915,33 @@ proc probe(s: Str, b: Bool, n: Int) -> Int {
                 }
                 forged.store.in_place.take();
                 assert!(FullVerifier::verify(&forged).is_err(), "a scheme-callable contract on a later immediate condition must not verify ({function_ref:?})");
+            }
+        });
+    }
+
+    #[test]
+    fn immediate_rows_place_each_statement_in_one_block() {
+        run_with_large_stack(|| {
+            let mut program = fixture("immediate-rows-once.xsh", "\
+proc pick(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    match word { \"a\" => x += 1, \"b\" => x += 2, else => x += 4 }\n  }\n  x\n}\n\
+assert pick(2, \"b\") == 4\n");
+            FullVerifier::verify(&program).unwrap();
+            let honest = program.store.in_place.get().unwrap().immediate.clone();
+            let site = function_instruction_indices(&program, "pick", FullTag::StmtStrMatch)[0];
+            let body = statement_blocks_of(&program, site);
+            assert_eq!(body.len(), 1);
+            assert!(honest.admits(body[0]));
+            assert_eq!(honest.arms.len(), 2);
+            let first = program.store.blocks.len();
+            let unreferenced = FullBlock { owner: IR_NONE, ..program.store.blocks[body[0]] };
+            program.store.blocks.extend([unreferenced; 3]);
+            program.store.in_place.take();
+            if FullVerifier::verify(&program).is_ok() {
+                let forged = &program.store.in_place.get().unwrap().immediate;
+                assert!((first..first + 3).all(|block| !forged.admits(block)), "a statement runs from one block's rows");
+                assert_eq!(forged.rows, honest.rows);
+                assert_eq!(forged.branches, honest.branches);
+                assert_eq!(forged.arms, honest.arms);
             }
         });
     }

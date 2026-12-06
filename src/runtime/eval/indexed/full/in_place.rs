@@ -124,6 +124,9 @@ impl InstructionProof {
             return false;
         }
         let (Ok(branch_base), Ok(arm_base)) = (u32::try_from(branches.len()), u32::try_from(arms.len())) else { return false };
+        if u32::try_from(branches.len() + self.branches.len()).is_err() || u32::try_from(arms.len() + self.arms.len()).is_err() {
+            return false;
+        }
         branches.extend_from_slice(&self.branches);
         arms.extend_from_slice(&self.arms);
         rows.extend(self.rows.iter().map(|&(instruction, row)| match row {
