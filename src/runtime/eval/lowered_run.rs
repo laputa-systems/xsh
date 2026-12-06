@@ -1663,16 +1663,21 @@ fn prepare_dynamic_module(
                 Some(ModuleTailBinding::Bound) => tail,
                 Some(ModuleTailBinding::Unbound) | None => None,
             };
-            store.restore_manifest();
             Some((decoded, tail))
         }));
         let implicit_pure_effects = implicit_pure_effects(program);
+        let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
                 let (checked, contracts) = check(profile)?;
-                let declarations = checked.into_runtime_declarations();
-                let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
-                exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, &interface).then_some((decoded, interface))
+                if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
+                    let declarations = checked.into_runtime_declarations();
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    Some((decoded, interface))
+                } else {
+                    refused_check = Some((checked, contracts));
+                    None
+                }
             }
             Some((decoded, Some(tail))) => {
                 #[cfg(test)]
@@ -1694,10 +1699,18 @@ fn prepare_dynamic_module(
             }
             None => None,
         };
+        if hit.is_some()
+            && let Some((store, _)) = publication.as_ref()
+        {
+            store.restore_manifest();
+        }
         let (mut module_program, interface) = match hit {
             Some(hit) => hit,
             None => {
-                let (checked, contracts) = check(profile)?;
+                let (checked, contracts) = match refused_check {
+                    Some(checked) => checked,
+                    None => check(profile)?,
+                };
                 let mut declarations = checked.into_compact();
                 declarations.loaded_with_byte_arguments = byte_script_arguments;
                 let canonical = publication.is_some();
@@ -1902,14 +1915,49 @@ fn verified_export_signature(
 fn exports_run_under_verified_signatures(
     program: &super::indexed::full::FullProgram,
     implicit_pure_effects: &rustc_hash::FxHashSet<LoweredFunctionKey>,
-    interface: &CheckedModuleInterface,
+    declarations: &crate::sema::check::CheckedDeclarations,
+    exported_functions: &[(Name, CallableKind)],
 ) -> bool {
-    interface.export_signatures.iter().all(|(name, export)| {
-        match verified_export_signature(program, implicit_pure_effects, LoweredFunctionKey::Name(*name), export.kind) {
-            Some(verified) => verified == export.sig,
-            None => interface.local_schemes.iter().any(|(key, _)| *key == (*name, export.kind)),
-        }
+    use crate::sema::check::CheckedFunctionKind;
+    declarations.functions.values().all(|declaration| {
+        let kind = match declaration.kind {
+            CheckedFunctionKind::Pure => CallableKind::Pure,
+            CheckedFunctionKind::Proc => CallableKind::Proc,
+            CheckedFunctionKind::Stream => CallableKind::Stream,
+            CheckedFunctionKind::CliMain => return true,
+        };
+        let Some(signature) = declaration.signature.as_ref()
+            .filter(|_| declaration.namespace.is_none() && exported_functions.contains(&(declaration.name, kind)))
+        else {
+            return true;
+        };
+        let checked = super::CallableType {
+            params: signature.params.iter().cloned()
+                .map(|mut parameter| { parameter.ty = canonical_error_facets(parameter.ty); parameter }).collect(),
+            return_ty: Box::new(canonical_error_facets(signature.return_ty.clone())),
+            effects: crate::sema::types::CallableEffects::from_clause(signature.effects.clone()),
+        };
+        verified_export_signature(program, implicit_pure_effects, LoweredFunctionKey::Name(declaration.name), kind)
+            .is_some_and(|verified| verified == checked)
     })
+}
+
+/// Lowering resolves an error facet written through an imported module, such
+/// as `errors.Timeout`, to the facet itself, so the checked signature of a
+/// prepared export is compared in that form.
+fn canonical_error_facets(ty: Type) -> Type {
+    match ty {
+        Type::ErrorFacet(facet) => Type::ErrorFacet(facet.as_str().rsplit_once('.').map_or(facet, |(_, facet)| Name::intern(facet))),
+        Type::List(item) => Type::List(Box::new(canonical_error_facets(*item))),
+        Type::Stream(item) => Type::Stream(Box::new(canonical_error_facets(*item))),
+        Type::Set(item) => Type::Set(Box::new(canonical_error_facets(*item))),
+        Type::Optional(item) => Type::Optional(Box::new(canonical_error_facets(*item))),
+        Type::Map(key, value) => Type::Map(Box::new(canonical_error_facets(*key)), Box::new(canonical_error_facets(*value))),
+        Type::Result(ok, error) => Type::Result(Box::new(canonical_error_facets(*ok)), Box::new(canonical_error_facets(*error))),
+        Type::Union(members) => Type::Union(members.into_iter().map(canonical_error_facets).collect()),
+        Type::Record(fields) => Type::Record(fields.iter().map(|(name, ty)| (*name, canonical_error_facets(ty.clone()))).collect::<BTreeMap<_, _>>().into()),
+        ty => ty,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9338,6 +9386,10 @@ mod module_image_cache_tests {
     }
 
     fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
+        prepare_with_profile(path, roots, cache, &mut None)
+    }
+
+    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
         let display_path = path.to_string_lossy().into_owned();
         let mut file = std::fs::File::open(path).unwrap();
         let operand = crate::loader::EntryOperand::for_module(path, &file);
@@ -9345,7 +9397,7 @@ mod module_image_cache_tests {
         file.read_to_end(&mut bytes).expect("read the module");
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
-        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, &mut None, None, &reads, Some(cache))
+        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, Some(cache))
             .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
     }
 
@@ -9936,6 +9988,36 @@ export let handlers = [bad]
     }
 
     #[test]
+    fn an_honest_module_exporting_imported_error_types_is_a_warm_hit() {
+        on_large_stack(|| {
+            let errors = "##! Errors.\n\n## Failures.\nexport error MyError = Broken | Late : Timeout\n";
+            let plugins = [
+                ("an imported family", "##! Plugin.\nuse errhelper\n\n## Work.\nexport pure work(x: Int) -> Result[Int, errhelper.MyError] { Ok(x) }\n"),
+                ("an aliased family", "##! Plugin.\nuse errhelper as e\n\n## Work.\nexport pure work(x: Int) -> Result[Int, e.MyError] { Ok(x) }\n"),
+                ("an imported facet", "##! Plugin.\nuse errhelper\n\n## Work.\nexport pure work(x: Int) -> Result[Int, errhelper.Timeout] { Ok(x) }\n"),
+                ("an aliased facet", "##! Plugin.\nuse errhelper as e\n\n## Work.\nexport pure work(x: Int) -> Result[Int, e.Timeout] { Ok(x) }\n"),
+            ];
+            for (label, source) in plugins {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                let (plugin, roots) = module_fixture(&directory, source);
+                std::fs::write(directory.join("errhelper.xsh"), errors).unwrap();
+                let cache_directory = root.path().join("cache");
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                drop(prepare(&plugin, &roots, &cache));
+                forget_prepared(&directory, &roots);
+                let stored = stored_images(&cache_directory);
+                assert_eq!(stored.len(), 1, "{label}: the cold preparation stores one image");
+                for load in ["first warm", "second warm"] {
+                    drop(prepare(&plugin, &roots, &cache));
+                    forget_prepared(&directory, &roots);
+                    assert_eq!(stored_images(&cache_directory), stored, "{label}: the {load} load rewrote the image");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn a_resealed_module_function_is_a_miss_when_its_verified_signature_differs_from_the_source() {
         on_large_stack(|| {
             let honest = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
@@ -9957,8 +10039,11 @@ export let handlers = [bad]
                 forget_prepared(&directory, &roots);
                 std::fs::write(&plugin, honest).unwrap();
                 reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
-                let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                let mut profile = Some(Box::new(ProfileState::default()));
+                let prepared = prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile);
                 forget_prepared(&directory, &roots);
+                let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
+                assert_eq!(checks, 1, "{label}: the refused hit checked the module again");
                 let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
                 assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "{label}: the resealed program was installed under the source's interface");
                 let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
