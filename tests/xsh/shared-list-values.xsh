@@ -181,3 +181,25 @@ test test_outward_list_assignment_keeps_a_child_among_scalars {
   assert holder.items.len() == 5
   assert process.list()? |> any .pid == child.pid, "an outward list assignment retains a child among scalars"
 }
+
+const REPEATED_ARGUMENTS = r"""pure total(xs: List[Int]) -> Int { xs |> fold(0) { |acc, x| acc + x } }
+pure positive(xs: List[UInt]) -> Int { xs.len() }
+var xs = [1, 2, 3]
+var seen: List[Int] = []
+for i in range(4) {
+  seen += [total(xs)]
+  xs += [i]
+  seen += [total(xs)]
+  xs[0] = i
+}
+let o = {items: xs}
+seen += [total(o.items), total(o.items)]
+seen += [positive([1, 2]), positive([1, 2])]
+assert seen == [6, 6, 5, 6, 7, 9, 10, 13, 14, 14, 2, 2], json.encode(seen)?
+print ${seen.len()}
+"""
+
+test test_repeated_list_arguments_see_each_change { |ctx|
+  let output = test.expect(ctx, REPEATED_ARGUMENTS, status: 0)?
+  assert output.stdout == "12\n", output.stdout
+}

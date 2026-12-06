@@ -388,15 +388,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-268 · P3 · A list argument is re-validated element by element on every call
-
-- **Area:** Runtime, calls, performance
-- **Where:** `lowered_value_matches_param` → `CheckedRecordArguments::accepts` → `value_matches_static_type` in `src/runtime/eval/lowered_run.rs`; 94% of the cost is `type_view`
-- **Problem:** Passing a list to a typed parameter costs about 173 instructions per element on every call: 14K at 16 elements, 11.35M at 65,536. Records skip this because they are memoized by identity; lists are not. The verifier has already proved the argument type for statically checked callers. Measured 2026-12-05 on `bcd270924` with a standalone microprogram; 0.3% to 0.5% of the Laputa catalog today.
-- **Recommendation:** Check element types only at boundaries where the verifier has no proof (`module.load` exports, untyped callbacks, `Any`), or memoize the accepted type on the shared list identity as records do. Keep the dynamic-boundary negative tests exact.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-270 · P3 · The IR verifier accepts a path literal of the wrong path type in a positional argument
 
 - **Area:** Runtime, IR verifier

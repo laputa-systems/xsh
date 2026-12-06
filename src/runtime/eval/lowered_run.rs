@@ -4143,17 +4143,19 @@ pub(super) struct CheckedRecordArguments {
 enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
+    List(std::sync::Weak<Vec<LoweredValue>>),
 }
 
 impl CheckedRecordArguments {
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
         let check = || value_matches_static_type(ValueView::Lowered(value), expected);
-        let shared = match value {
-            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
-            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+        let shared = match (value, expected) {
+            (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
+            (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
+            (LoweredValue::SharedList(items), Type::List(_)) => Arc::strong_count(items) > 1,
             _ => false,
         };
-        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        if !shared { return check(); }
         let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
         let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
         match (previous.as_ref(), value) {
@@ -4161,12 +4163,15 @@ impl CheckedRecordArguments {
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
             (Some(CheckedRecord::Indexed(prior)), LoweredValue::RecordVec(fields))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            (Some(CheckedRecord::List(prior)), LoweredValue::SharedList(items))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(items)) => return true,
             _ => {}
         }
         if !check() { return false; }
         *previous = match value {
             LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
             LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
+            LoweredValue::SharedList(items) => Some(CheckedRecord::List(Arc::downgrade(items))),
             _ => unreachable!(),
         };
         true
@@ -8661,6 +8666,34 @@ mod record_binding_tests {
             let changed = LoweredValue::RecordVec(Arc::clone(&fields));
             assert!(!cache.accepts(0, 1, &changed, &positive));
         });
+    }
+
+    #[test]
+    fn list_parameter_rechecks_replacements_and_does_not_retain_values() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let mut items = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        let value = LoweredValue::SharedList(Arc::clone(&items));
+        let original = Arc::downgrade(&items);
+        assert!(cache.accepts(0, 1, &value, &positive));
+        assert!(cache.accepts(0, 1, &value, &positive));
+        drop(value);
+        Arc::make_mut(&mut items)[1] = LoweredValue::Int(-2);
+        assert!(original.upgrade().is_none());
+        let changed = LoweredValue::SharedList(Arc::clone(&items));
+        assert!(!cache.accepts(0, 1, &changed, &positive));
+        let other = LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(-3)]));
+        let _alias = other.clone();
+        assert!(!cache.accepts(0, 1, &other, &positive));
+        let unshared = LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(-4)]));
+        assert!(!cache.accepts(0, 1, &unshared, &positive));
+        let accepted = LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(5)]));
+        let alias = accepted.clone();
+        assert!(cache.accepts(0, 1, &accepted, &positive));
+        let LoweredValue::SharedList(mut owned) = alias else { unreachable!() };
+        drop(accepted);
+        Arc::make_mut(&mut owned)[0] = LoweredValue::Int(-5);
+        assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&owned)), &positive));
     }
 
     #[test]
