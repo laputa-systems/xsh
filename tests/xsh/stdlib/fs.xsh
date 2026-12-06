@@ -980,3 +980,32 @@ test test_host_filesystem_errors_implement_error_facets [fs, error] { |ctx|
   assert below_file is Err(is HostIo)
   assert ! (below_file is Err(is NotFound))
 }
+
+proc refused_lock(link: Path, eloop: Int) [fs, error] {
+  let locked = fs.lock(link)
+  test.error_kind(locked, "fs-lock", message: "lock path is a symlink")
+  if let Err(failure) = locked { assert failure.errno == eloop }
+}
+
+test test_fs_lock_refuses_a_symlink_and_leaves_its_target_alone { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-symlink")?
+  let victim = fp"{dir}/victim"
+  victim.write("keep")
+  let before = fs.stat(victim)?
+  fp"{dir}/existing".symlink(to: p"victim")
+  fp"{dir}/dangling".symlink(to: p"missing")
+  let eloop = if system.uname()?.sysname == "Linux" { 40 } else { 62 }
+  refused_lock(fp"{dir}/existing", eloop)
+  refused_lock(fp"{dir}/dangling", eloop)
+  let after = fs.stat(victim)?
+  assert victim.read_text()? == "keep"
+  assert after.mtime_ns == before.mtime_ns and after.ctime_ns == before.ctime_ns
+  assert fs.stat(fp"{dir}/missing", follow_symlinks: false) is Err(_)
+
+  let fresh = fs.lock(fp"{dir}/fresh")?
+  assert fs.stat(fp"{dir}/fresh", follow_symlinks: false)?.kind == "file"
+  fs.unlock(fresh)
+  let again = fs.lock(victim)?
+  fs.unlock(again)
+  assert victim.read_text()? == "keep"
+}

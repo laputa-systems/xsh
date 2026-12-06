@@ -73,6 +73,31 @@ print "0"
   verify.verify_shipped_seams(verify_ctx)
 }
 
+test test_shipped_seams_write_past_a_probe_directory_another_owner_left { |ctx|
+  let root = test.temp_dir(ctx, name: "verify-seams-stale")?
+  let verify_ctx = verification_context(root)?
+  let product = fp"{root}/target/x86_64-unknown-linux-musl/dist/xsh"
+  product.parent().mkdir()
+  write_fake_tool(
+    product,
+    ctx.xsh_bin,
+    """let script = Path(args[0]).read_text()?
+if "native test host" in script {
+  eprint "err[check.unresolved-name]: unresolved name `test`"
+  exit 2
+}
+print "0"
+""",
+  )
+  let stale = fp"{root}/.work/tmp/dist-seams"
+  stale.mkdir()
+  stale.chmod(0o500)
+
+  verify.verify_shipped_seams(verify_ctx)
+  let left = [entry.name for entry in fs.children(fp"{root}/.work/tmp")?]
+  assert left == ["dist-seams"], f"the seam probes left {left.join(", ")}"
+}
+
 test test_shipped_seams_reject_an_unrelated_diagnostic_mentioning_test { |ctx|
   let root = test.temp_dir(ctx, name: "verify-seams-unrelated")?
   let verify_ctx = verification_context(root)?

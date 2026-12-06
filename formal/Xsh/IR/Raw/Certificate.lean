@@ -99,7 +99,7 @@ theorem absent_string_id_is_rejected :
 
 set_option maxRecDepth 10000 in
 theorem absent_field_symbol_is_rejected :
-    verifyCodes (mutatedExport "\"extra\":[\"00000000\",\"00000000\",\"0000075e\""
+    verifyCodes (mutatedExport "\"extra\":[\"00000000\",\"00000000\",\"00000764\""
       "\"extra\":[\"00000000\",\"00000000\",\"ffffffff\"") = false := by
   decide +kernel
 
@@ -124,8 +124,8 @@ set_option maxRecDepth 10000 in
 /-- Instruction 3 (`ExprBinary`) reads instructions 1 and 2; reading instruction 1 twice takes it twice. -/
 theorem doubly_claimed_operand_is_rejected :
     verifyCodes (mutatedExport
-      "\"extra\":[\"00000000\",\"00000000\",\"0000075e\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\",\"00000002\""
-      "\"extra\":[\"00000000\",\"00000000\",\"0000075e\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\",\"00000001\"") =
+      "\"extra\":[\"00000000\",\"00000000\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\",\"00000002\""
+      "\"extra\":[\"00000000\",\"00000000\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\",\"00000001\"") =
       false := by
   decide +kernel
 
@@ -139,8 +139,8 @@ theorem block_kind_mismatch_is_rejected :
 /-- Instructions 0 (`ExprParam`) and 1 (`ExprField`) trade rows, and the two operand words that
 named them follow, so only the order of operand before user changes. -/
 def swappedOperandCodes : ExchangeCodes :=
-  mutate "\"extra\":[\"00000000\",\"00000000\",\"0000075e\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\""
-    "\"extra\":[\"00000000\",\"00000001\",\"0000075e\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000000\""
+  mutate "\"extra\":[\"00000000\",\"00000000\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\""
+    "\"extra\":[\"00000000\",\"00000001\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000000\""
     (mutate "\"data\":[[\"00000000\",\"00000001\"],[\"00000001\",\"00000003\"]"
       "\"data\":[[\"00000001\",\"00000003\"],[\"00000000\",\"00000001\"]"
       (mutatedExport

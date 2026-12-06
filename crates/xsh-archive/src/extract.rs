@@ -400,8 +400,10 @@ fn probe_directory_mode(parent: &Root) -> Result<u32> {
     let removed = parent.remove_dir(&name);
     let mode = mode.map_err(|error| Error::from_host(&error))?;
     removed.map_err(|error| Error::from_host(&error))?;
-    Ok(mode & 0o777)
+    Ok(mode & (0o777 | SET_GROUP_ID))
 }
+
+const SET_GROUP_ID: u32 = 0o2000;
 
 pub fn remove_tree(root: &Root, path: &Path) -> io::Result<()> {
     match root.metadata(path) {
@@ -840,13 +842,23 @@ impl State<'_> {
             Target::Fresh { .. } => BTreeSet::new(),
         };
         modes.sort_by(|left, right| right.0.len().cmp(&left.0.len()).then_with(|| right.0.cmp(&left.0)));
+        let inherited = match self.policy.modes {
+            Modes::Plain => self
+                .stage
+                .root
+                .metadata(Path::new("."))
+                .map_err(|error| Error::from_host(&error).with_context("reading the staging directory mode"))?
+                .mode
+                & SET_GROUP_ID,
+            Modes::Exact => 0,
+        };
         for (path, mode) in modes {
             if merged.contains(&path) {
                 continue;
             }
             self.stage
                 .root
-                .set_mode(to_path(&path), mode)
+                .set_mode(to_path(&path), mode | inherited)
                 .map_err(|error| Error::from_host(&error).with_context("setting a directory mode"))?;
         }
         if let Target::Fresh { directory_mode, .. } = &placement.target {

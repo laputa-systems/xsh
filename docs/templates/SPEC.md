@@ -2728,6 +2728,13 @@ capturing run form (`run.text`, `run.bytes`, `run.capture`, `run.stream`)
 fails with its command in every position, so a `?` after one is removed the
 same way (11.1).
 
+A stream pull fails the same way. When a `for` loop, a comprehension, a
+pipeline, or a delegating `yield @` pulls from a stream whose producer or host
+source fails, the failure leaves the nearest propagation boundary of the table
+above from the pulling site, as `?` there would. A function returning a
+`Result` returns it as its `Err`; a function that returns another type fails
+its call.
+
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
 (8.1). A `Result[Bool]` condition is the other:
@@ -6054,7 +6061,19 @@ Contracts worth knowing without consulting the reference:
   ENOTSUP elsewhere). Both fail
   when any parent component is a symlink. Publication by `rename`,
   `write_atomic` or `fs.root_install_file` is atomic for readers and never
-  durable on its own: fsync the file and its parent directory. `fs.root_install_file`
+  durable on its own: fsync the file and its parent directory.
+  `fs.fsync`, `FsRoot.fsync` and both `write_atomic` forms take
+  `durability: fs.Durability`, which defaults to `.Full`: the data is on
+  stable storage, with the drive's cache flushed, when the call returns
+  (`F_FULLFSYNC` on macOS). `.Barrier` only orders the data before every
+  write issued after the call, so a crash or power loss never keeps a later
+  write without it, and the drive may still hold it in its cache
+  (`F_BARRIERFSYNC` on macOS); that is enough for a journal that needs write
+  order. Linux issues `fsync` for both, which is as strong as `.Full`. A
+  filesystem that refuses the request fails with its errno; neither falls back
+  to a weaker call. `write_atomic` synchronizes the new file before its rename
+  and `FsRoot.write_atomic` the directory after it, both at the chosen
+  durability; `Path.write_atomic` leaves the directory to `fs.fsync`. `fs.root_install_file`
   stages the destination and publishes it by rename, so a failed copy leaves
   the prior destination intact. `fs.root_install_file_sha256` takes the same
   arguments and returns the `Digest` of the bytes it copied, so the installed
@@ -6062,8 +6081,10 @@ Contracts worth knowing without consulting the reference:
   `FsRoot.mkdir(path, mode:, parents:)` creates directories the way
   `Path.mkdir` does. Without `mode` each new directory is created as `0o777`
   narrowed by the process umask (`fs.umask()`), so under umask `022` it is
-  `0o755`, and no `chmod` follows. With `mode` each directory the call
-  creates is set to exactly that mode, as `chmod` would, whatever the umask;
+  `0o755`, and no `chmod` follows, so on Linux a directory below a
+  set-group-ID directory keeps the set-group-ID bit it inherits. With `mode`
+  each directory the call creates is set to exactly that mode, as `chmod`
+  would, whatever the umask, which clears an inherited set-group-ID bit;
   this differs from `Path.mkdir`, which has no `mode` here and leaves
   intermediate directories to the umask. Directories that already exist keep
   their bits. The directories `parents: true` creates for `FsRoot.symlink` and

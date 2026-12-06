@@ -153,7 +153,7 @@ export proc build_distribution(
   }
 
   if use_docker {
-    stages.ensure_dir(fp"{ctx.root}/.work")
+    stages.ensure_dir(fp"{ctx.root}/.work/tmp")
     docker.run_internal(ctx, "dist", false, [])
   } else {
     native_dist(ctx, "DIST_BUILD_STD_FLAGS")

@@ -1514,14 +1514,9 @@ impl StreamValue {
             return None;
         }
         let source = self.source.as_ref()?;
-        source.scan_lines_matching(span, budget, matcher).map(|result| {
-            result.map_err(|mut error| {
-                if error.abort.is_none() {
-                    error.propagated = true;
-                }
-                error
-            })
-        })
+        source
+            .scan_lines_matching(span, budget, matcher)
+            .map(|result| result.map_err(live_pull_failure))
     }
 
     pub(crate) fn next_live(&self, span: Span) -> Result<Option<Value>, RuntimeError> {
@@ -1529,15 +1524,17 @@ impl StreamValue {
             // A host source failing mid-iteration (an unreadable directory
             // under `fs.walk`, a read error under `lines()`) is an ordinary
             // error at the pulling site, catchable like the opening call's.
-            Some(source) => source.next(span).map_err(|mut error| {
-                if error.abort.is_none() {
-                    error.propagated = true;
-                }
-                error
-            }),
+            Some(source) => source.next(span).map_err(live_pull_failure),
             None => Ok(None),
         }
     }
+}
+
+fn live_pull_failure(mut error: RuntimeError) -> RuntimeError {
+    if error.abort.is_none() {
+        error.propagated = true;
+    }
+    error.pulled()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1804,11 +1801,7 @@ pub struct RuntimeErrorData {
     pub(crate) propagated: bool,
     // Retain process payloads that the diagnostic error representation cannot hold.
     pub(crate) propagated_run_error: Option<Box<RunError>>,
-    // A deferred action's failure that became the failure of a scope which
-    // was leaving without one. The function that owns the scope returns it as
-    // its `Err` when it returns a `Result`; past that function it is an
-    // ordinary propagated failure.
-    pub(crate) scope_cleanup: bool,
+    pub(crate) enclosing_result: bool,
     pub(crate) root_refresh_fault: bool,
     pub(crate) family_name: Name,
     pub(crate) family_identity: Name,
@@ -1832,6 +1825,13 @@ impl std::ops::DerefMut for RuntimeError {
 impl RuntimeError {
     pub fn from_data(data: RuntimeErrorData) -> Self { Self(Box::new(data)) }
     pub fn into_data(self) -> RuntimeErrorData { *self.0 }
+
+    pub(crate) fn pulled(mut self) -> Self {
+        if self.abort.is_none() && self.propagated {
+            self.enclosing_result = true;
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1858,7 +1858,7 @@ impl fmt::Debug for RuntimeError {
             .field("within", &self.within)
             .field("propagated", &self.propagated)
             .field("propagated_run_error", &self.propagated_run_error)
-            .field("scope_cleanup", &self.scope_cleanup)
+            .field("enclosing_result", &self.enclosing_result)
             .field("family_name", &self.family_name)
             .field("family_identity", &self.family_identity)
             .field("variant_name", &self.variant_name)
@@ -1886,7 +1886,7 @@ impl RuntimeError {
             && self.within == other.within
             && self.propagated == other.propagated
             && self.propagated_run_error == other.propagated_run_error
-            && self.scope_cleanup == other.scope_cleanup
+            && self.enclosing_result == other.enclosing_result
             && self.family_name == other.family_name
             && self.family_identity == other.family_identity
             && self.variant_name == other.variant_name
@@ -1941,7 +1941,7 @@ impl RuntimeError {
             within: None,
             propagated: false,
             propagated_run_error: None,
-            scope_cleanup: false,
+            enclosing_result: false,
             root_refresh_fault: false,
             family_name: Name::ERROR,
             family_identity: Name::ERROR,
@@ -1998,7 +1998,7 @@ impl RuntimeError {
             within: None,
             propagated: false,
             propagated_run_error: None,
-            scope_cleanup: false,
+            enclosing_result: false,
             root_refresh_fault: false,
             family_name,
             family_identity,
@@ -2046,7 +2046,7 @@ impl RuntimeError {
             contexts: Vec::new(),
             propagated: false,
             propagated_run_error: None,
-            scope_cleanup: false,
+            enclosing_result: false,
             root_refresh_fault: false,
             cause: None,
             abort: Some(AbortSignal { status, force }),

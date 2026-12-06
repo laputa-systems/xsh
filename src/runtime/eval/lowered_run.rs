@@ -1869,6 +1869,25 @@ fn lowered_optional_int_arg(
     }
 }
 
+fn lowered_durability_arg(
+    value: Option<&LoweredValue>,
+    operation: &str,
+    span: Span,
+) -> Result<fs_module::Durability, RuntimeError> {
+    let durability = match value {
+        None => return Ok(fs_module::Durability::Full),
+        Some(LoweredValue::Tag(tag))
+            if tag.type_name == crate::symbol::Name::intern(xsh_registry::enums::FS_DURABILITY) =>
+        {
+            fs_module::Durability::from_variant(&tag.name)
+        }
+        Some(_) => None,
+    };
+    durability.ok_or_else(|| {
+        RuntimeError::new("type-error", format!("{operation} expected fs.Durability")).with_span(span)
+    })
+}
+
 fn lowered_int_arg_or(
     value: Option<LoweredValue>,
     default: i64,
@@ -5029,7 +5048,9 @@ impl Evaluator {
                     span,
                 ))
             }
-            callable; RuntimeOp::FsWriteAtomic if values.len() == 2 => {
+            callable; RuntimeOp::FsWriteAtomic if (2..=3).contains(&values.len()) => {
+                let durability = lowered_durability_arg(values.get(2), "fs.write_atomic", span)?;
+                values.truncate(2);
                 let data = lowered_bytes_or_str_owned(
                     values.pop().expect("checked value length"),
                     "fs.write_atomic",
@@ -5040,7 +5061,12 @@ impl Evaluator {
                     "fs.write_atomic",
                     span,
                 )?;
-                lowered_unit_result(fs_module::write_atomic(self.host_path(&path), &data, span))
+                lowered_unit_result(fs_module::write_atomic(
+                    self.host_path(&path),
+                    &data,
+                    durability,
+                    span,
+                ))
             }
             callable; RuntimeOp::FsMkdir if values.len() == 1 || values.len() == 2 => {
                 let parents = lowered_bool_arg_or(values.get(1).cloned(), true, "fs.mkdir", span)?;
@@ -5211,7 +5237,7 @@ impl Evaluator {
             }
             callable; RuntimeOp::FsRootReadText if values.len() == 2 => return self.eval_lowered_fs_root_read_text_values(values, span),
             callable; RuntimeOp::FsRootWrite if values.len() == 3 => return self.eval_lowered_fs_root_write_values(op, values, span),
-            callable; RuntimeOp::FsRootWriteAtomic if (3..=5).contains(&values.len()) => return self.eval_lowered_fs_root_write_values(op, values, span),
+            callable; RuntimeOp::FsRootWriteAtomic if (3..=6).contains(&values.len()) => return self.eval_lowered_fs_root_write_values(op, values, span),
             callable; RuntimeOp::FsRootMetadata if values.len() == 2 => return self.eval_lowered_fs_root_metadata_values(values, span),
             callable; RuntimeOp::FsRootStat if (2..=3).contains(&values.len()) => return self.eval_lowered_fs_root_stat_values(values, span),
             callable; RuntimeOp::FsRootExists if values.len() == 2 => {
@@ -5332,7 +5358,9 @@ impl Evaluator {
                         .and_then(|dir| fs_module::rooted_rename(dir, &from, &to, replace, span)),
                 )
             }
-            callable; RuntimeOp::FsRootFsync if values.len() == 2 => {
+            callable; RuntimeOp::FsRootFsync if (2..=3).contains(&values.len()) => {
+                let durability = lowered_durability_arg(values.get(2), "fs.root_fsync", span)?;
+                values.truncate(2);
                 let path = lowered_path_arg(
                     values.pop().expect("checked value length"),
                     "fs.root_fsync",
@@ -5342,7 +5370,7 @@ impl Evaluator {
                 let rel = pathbuf_from_path_value(&path);
                 lowered_unit_result(
                     lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
-                        .and_then(|dir| fs_module::rooted_fsync(dir, &rel, span)),
+                        .and_then(|dir| fs_module::rooted_fsync(dir, &rel, durability, span)),
                 )
             }
             callable; RuntimeOp::FsRootSyncfs if values.len() == 1 => {
@@ -5579,13 +5607,15 @@ impl Evaluator {
                 lowered_runtime_result(fs_module::data_ranges(self.host_path(&path), span), span)?
             }
             callable; RuntimeOp::FsCopyFile if (2..=7).contains(&values.len()) => return self.eval_lowered_fs_copy_file_values(values, span),
-            callable; RuntimeOp::FsFsync if values.len() == 1 => {
+            callable; RuntimeOp::FsFsync if (1..=2).contains(&values.len()) => {
+                let durability = lowered_durability_arg(values.get(1), "fs.fsync", span)?;
+                values.truncate(1);
                 let path = lowered_path_arg(
                     values.pop().expect("checked value length"),
                     "fs.fsync",
                     span,
                 )?;
-                lowered_unit_result(fs_module::fsync_path(self.host_path(&path), span))
+                lowered_unit_result(fs_module::fsync_path(self.host_path(&path), durability, span))
             }
             callable; RuntimeOp::FsAccess if (1..=5).contains(&values.len()) => {
                 let operation = "fs.access";

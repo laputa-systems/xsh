@@ -54,33 +54,49 @@ test test_process_command_argv_requires_argv0 { |ctx|
   )?
 }
 
-# A shell given no operands after its script reports its own argv[0] as $0.
+# Busybox, Alpine's /bin/sh, selects its applet from argv[0], so the probe is xsh reading its own argv[0] from the process table.
+proc argv0_probe(ctx: TestContext) [fs, error] -> Result[Path] {
+  test.temp_file(ctx, name: "argv0-probe.xsh", contents: bytes.from_text(r"""proc main(...argv: List[Str]) [fs, io, process, error] {
+  if argv.len() > 0 and argv[0] == "--stdin" { io.write_stdout(io.stdin_text()?) }
+  io.write_stdout((process.threads(process.current_pid()?)? |> collect())[0].argv0)
+  if argv.len() > 0 and argv[0] != "--stdin" {
+    io.flush_stdout()?
+    Path(argv[0]).write("")?
+  }
+}
+"""))
+}
+
 test test_process_run_gives_the_child_the_plan_argv0 { |ctx|
-  let inherited = test.expect(ctx, r"""let _ = process.run(process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""]))?
-""", status: 0)?
+  let probe = argv0_probe(ctx)?
+  let inherited = test.expect(ctx, r"""proc main(...argv: List[Str]) [process, error] {
+  let _ = process.run(process.command_argv(Path(argv[0]), ["argv0-probe", Path(argv[1])]))?
+}
+""", status: 0, args: [ctx.xsh_bin, probe])?
   assert inherited.stdout == "argv0-probe"
 
   let root = test.temp_dir(ctx, name: "run-argv0")?
   let captured = fp"{root}/captured"
-  let plan = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "cat; printf %s \"$0\""], stdin: b"input:", stdout: captured)
+  let plan = process.command_argv(ctx.xsh_bin, ["argv0-probe", probe, "--stdin"], stdin: b"input:", stdout: captured)
   assert process.run(plan)?.ok
   assert captured.read_text()? == "input:argv0-probe"
 }
 
 test test_spawned_plans_give_the_child_the_plan_argv0 { |ctx|
   let root = test.temp_dir(ctx, name: "spawn-argv0")?
+  let probe = argv0_probe(ctx)?
   let owned = fp"{root}/owned"
-  let handle = spawn process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""], stdout: owned) ?
-  assert handle.argv == ["argv0-probe", "-c", "printf %s \"$0\""]
+  let handle = spawn process.command_argv(ctx.xsh_bin, ["argv0-probe", probe], stdout: owned) ?
+  assert handle.argv == ["argv0-probe", probe.display()]
   assert wait handle ?.ok
   assert owned.read_text()? == "argv0-probe"
 
   let released = fp"{root}/released"
   let done = fp"{root}/done"
-  let detached = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\"; : > \"$DONE\""], env: {DONE: done.display()}, stdout: released, detach: true, new_session: true)
+  let detached = process.command_argv(ctx.xsh_bin, ["argv0-probe", probe, done], stdout: released, detach: true, new_session: true)
   let spawned = process.spawn(detached)?
-  assert spawned.argv.starts_with("argv0-probe -c ")
-  assert appears(done)
+  assert spawned.argv.starts_with("argv0-probe ")
+  wait until done.exists() within 30s every 10ms
   assert released.read_text()? == "argv0-probe"
 }
 

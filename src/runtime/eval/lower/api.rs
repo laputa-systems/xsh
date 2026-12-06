@@ -263,6 +263,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some((checked.get("data")?, checked.get("mode")?))
     }
 
+    pub(super) fn path_write_atomic_durability_args(
+        &self,
+        call: ExprId,
+        args: &[CallArgument],
+    ) -> Option<(CallArgument, CallArgument)> {
+        let checked = self.checked_path_method_arguments(call, args)?;
+        Some((checked.get("data")?, checked.get("durability")?))
+    }
+
     /// The operands of a checked `PATH.chmod(mode)` or
     /// `PATH.chmod(mode, follow_symlinks: B)` after the receiver, in parameter
     /// order. The name is shared with the rooted method, which is dispatched
