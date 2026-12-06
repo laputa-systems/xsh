@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 320
+Next: 321
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -207,6 +207,15 @@ match total() {
 - **Recommendation:** Bind non-vacuous schema expectations to the verified IR's function parameter and return schemas, and bind identities to the image's `schema_identities` with module and name derived from the parsed source. That needs a verified source for the structural schema semantics, which today come from the checker's record constructors; the verifier also does not yet require a ground function to carry its schemas (it checks the ones present), so close that first.
 - **Fix with:** architect
 - **Effort:** M
+
+### XSH-320 · P2 · A signal that arrives while a program is checked waits for the checker, and SIGINT is then dropped
+
+- **Area:** Runtime
+- **Where:** signal handling between process start and the evaluator's first interruption check (`src/main.rs` startup, the checker in `src/sema/check`); compare XSH-254 and XSH-274
+- **Problem:** With a program whose check takes about 11 s (the XSH-315 program at n = 22, master `623ebd33e`, verification build, cache off), `kill -TERM` sent 1 s after start is acted on only when checking ends, 10 s later, with exit status 3; `kill -INT` sent at the same point is not acted on at all: the program runs to its end and exits 0. At n = 30 a `timeout 60` wrapper did not stop the process, which ran 2,375 s until SIGKILL (lane 91, 2026-12-06). The handlers set a flag that only the evaluator polls, so no phase before evaluation (parse, check, lower, verify, prepared-cache work) can be interrupted, and an interrupt that lands there is lost once evaluation of a short program starts and ends without a poll.
+- **Recommendation:** Until the evaluator owns signal service, leave SIGINT and SIGTERM at their default disposition (or exit from the handler with the conventional status when no evaluator has started), and make the first evaluator poll honor a flag set earlier. Test with a slow-checking fixture and with a signal sent before the first statement runs: exit 130 for SIGINT and the SIGTERM status the SPEC gives, within a bound.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
