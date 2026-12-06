@@ -5354,7 +5354,7 @@ impl<'a> ProducerProof<'a> {
                 }
                 schema::ExprView::Require { value, check, .. } => {
                     if purpose == ProducerTargetPurpose::Callable
-                        && let [FunctionProjection::Field(field)] = path.as_slice()
+                        && let [FunctionProjection::Field(field)] | [FunctionProjection::Field(field), FunctionProjection::ResultPayload(true)] = path.as_slice()
                         && let ty @ Type::Module(_) = check.ty.materialize()?
                         && check.schema.is_none_or(|schema| matches!(schema.as_ref(), crate::runtime::eval::require::PreparedSchema::Validate(actual) if actual == &ty))
                         && matches!(&ty, Type::Module(module) if matches!(module.exports.get(field), Some(ModuleExportType::Callable { optional: false, .. })))

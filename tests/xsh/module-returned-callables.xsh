@@ -267,3 +267,44 @@ print f"relay {relay(m.fail)?}"
   assert output.stdout == "relay 0\n", output.stdout
   test.expect(ctx, source, status: 9, args: [f"{consumer}"], env: {XSH_MODULE_PATH: root})?
 }
+
+# A `require` on a value held as `Any`, at top level and in a proc, binds its
+# success payload by `guard let`; the export it reads is proved by the
+# contract, on both routes.
+test test_export_read_through_a_guarded_require_of_a_dynamic_value { |ctx|
+  let root = test.temp_dir(ctx, name: "module-guarded-dynamic-require")?
+  let producer = fp"{root}/producer.xsh"
+  producer.write(PRODUCER)
+  let header = """type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+"""
+  for case in [
+    [header + """let raw: Any = if args.len() == 1 { module.load(Path(args[0]))? } else { 0 }
+guard let m = raw.require(A) else { exit 9 }
+print f"relay {relay(m.fail)?}"
+""", "relay 0\n"],
+    [header + """proc go(raw: Any) [error] -> Result[Int, Error] {
+  guard let m = raw.require(A) else { return Ok(9) }
+  relay(m.fail)
+}
+print f"{go(0)?} {go(module.load(Path(args[0]))?)?}"
+""", "9 0\n"],
+  ] {
+    let script = test.temp_file(ctx, name: "guarded-dynamic-require.xsh", contents: bytes.from_text(case[0]))?
+    let xsh = ctx.xsh_bin
+    let direct = run.capture --text XSH_PREPARED_CACHE=off XSH_MODULE_PATH=$root env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script $producer
+    let frames = run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off XSH_MODULE_PATH=$root $xsh $script $producer
+    for output in [direct, frames] {
+      assert output.status.ok, output.stderr
+      assert output.stdout == case[1], output.stdout + output.stderr
+    }
+  }
+  let source = header + """let raw: Any = 0
+guard let m = raw.require(A) else { exit 9 }
+print f"relay {relay(m.fail)?}"
+"""
+  test.expect(ctx, source, status: 9, env: {XSH_MODULE_PATH: root})?
+}

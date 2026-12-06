@@ -57451,6 +57451,73 @@ if args.len() == 2 {{
     }
 
     #[test]
+    fn guarded_dynamic_require_keeps_its_checked_contract() {
+        const HEADER: &str = r#"type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+type X = module {
+  export pure boxed(n: Int) -> Any
+  export pure fail(code: Int) -> Int
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+let xm = module.load(p"x.xsh")?.require(X)?
+"#;
+        fn replace_contract(ty: Type, from: &Type, to: &Type) -> Type {
+            if &ty == from { return to.clone(); }
+            match ty {
+                Type::Result(success, error) => Type::Result(Box::new(replace_contract(*success, from, to)), Box::new(replace_contract(*error, from, to))),
+                Type::Optional(inner) => Type::Optional(Box::new(replace_contract(*inner, from, to))),
+                ty => ty,
+            }
+        }
+        for (name, body) in [
+            ("guarded-dynamic-require.xsh", "let raw: Any = 0\nguard let m = raw.require(A) else { exit 9 }\nprint f\"{relay(m.fail)?} {xm.fail(1)}\"\n"),
+            ("guarded-dynamic-require-proc.xsh", "proc go(raw: Any) [error] -> Result[Int, Error] {\n  guard let m = raw.require(A) else { return Ok(9) }\n  relay(m.fail)\n}\nprint f\"{go(0)?} {xm.fail(1)}\"\n"),
+        ] {
+            let program = fixture(name, &format!("{HEADER}{body}"));
+            FullVerifier::verify(&program).unwrap();
+            let is_contract = |ty: &Type, kind: CallableKind| matches!(ty, Type::Module(module)
+                if matches!(module.exports.get(&Name::intern("fail")), Some(ModuleExportType::Callable { kind: actual, .. }) if *actual == kind));
+            let mut decoders = (0..program.store.driver_steps.len()).map(|step| driver_decoder(&program, step)).collect::<Vec<_>>();
+            if name.ends_with("-proc.xsh") { decoders.push(return_analysis_decoder(&program, "go")); }
+            let requires = decoders.iter()
+                .flat_map(|decoder| decoder.instruction_range.clone().map(move |instruction| (decoder, instruction)))
+                .filter(|&(_, instruction)| program.store.tags[instruction] == FullTag::ExprRequire)
+                .map(|(decoder, instruction)| {
+                    let schema::ExprView::Require { check, .. } = decoder.expression_view(instruction).unwrap() else { unreachable!() };
+                    (decoder.instruction_range.clone(), instruction, check.ty.id, check.ty.materialize().unwrap())
+                })
+                .collect::<Vec<_>>();
+            let (range, writer, wanted, wanted_type) = requires.iter().find(|(_, _, _, ty)| is_contract(ty, CallableKind::Proc)).cloned().expect("the guard requires A");
+            let &(_, _, other, ref other_type) = requires.iter().find(|(_, _, _, ty)| is_contract(ty, CallableKind::Pure)).expect("the program requires X");
+            let payload = payload_start(&program, writer);
+            assert_eq!(program.store.extra[payload + 1], wanted.raw());
+            assert_eq!(program.store.extra[payload + 3], 1);
+            let schema = program.store.extra[payload + 4] as usize;
+
+            let mut forged = program.clone();
+            forged.store.extra[payload + 1] = other.raw();
+            forged.store.prepared_schemas[schema] = Arc::new(super::super::super::require::PreparedSchema::Validate(other_type.clone()));
+            let mut semantic = SemanticPoolBuilder::default();
+            for fact in &mut forged.store.checked_expr_types {
+                if !range.contains(&(fact.instruction as usize)) { continue; }
+                let old = program.store.semantic.to_type(fact.type_id).unwrap();
+                let changed = replace_contract(old.clone(), &wanted_type, other_type);
+                if changed != old { fact.type_id = semantic.intern_type(&mut forged.store.semantic, &changed).unwrap(); }
+            }
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            let refused = if name.ends_with("-proc.xsh") { "ground producer value disagrees with its checked contract" } else { "driver definition type differs from its source field" };
+            assert!(error.message.contains(refused), "{name}: {}", error.message);
+
+            let mut forged = program.clone();
+            forged.store.prepared_schemas[schema] = Arc::new(super::super::super::require::PreparedSchema::Validate(other_type.clone()));
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert!(error.message.contains("prepared schema does not match its checked type"), "{name}: {}", error.message);
+        }
+    }
+
+    #[test]
     fn typed_callable_driver_temporary_module_fact_matches_its_source() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
