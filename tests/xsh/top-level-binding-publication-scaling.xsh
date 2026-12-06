@@ -38,7 +38,7 @@ const LOOP_BODIES: List[LoopBody] = [
   {name: "reader", body: r"""  nums = nums.push(count())"""},
 ]
 
-proc loop_allocation(ctx: TestContext, name: Str, body: Str, size: Int, setup: Str = "", verify: Str = "") [fs, process, error] -> Result[LoopCost] {
+proc loop_allocation(ctx: TestContext, name: Str, body: Str, size: Int, setup = "", verify = "") [fs, process, error] -> Result[LoopCost] {
   let root = test.temp_dir(ctx, name: f"{name}-{size}")?
   let script = fp"{root}/main.xsh"
   script.write(LOOP_PRELUDE + setup + "\n" + f"while index < {size} " + "{\n" + body + "\n  index += 1\n}\n" + LOOP_REPORT + verify)

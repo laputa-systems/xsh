@@ -6,7 +6,7 @@
 # both must print the same. Programs that signal themselves from a background
 # shell print only facts that hold wherever the signal lands.
 
-proc compare_routes(ctx: TestContext, source: Str, status: Int, stdout: Str, stderr: Str = "") [fs, process, error] {
+proc compare_routes(ctx: TestContext, source: Str, status: Int, stdout: Str, stderr = "") [fs, process, error] {
   let xsh = ctx.xsh_bin
   let script = test.temp_file(ctx, name: "hooked.xsh", contents: bytes.from_text(source))?
   let frames = run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
