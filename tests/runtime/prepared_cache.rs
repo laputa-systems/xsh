@@ -2150,11 +2150,16 @@ fn module_count(line: &str, name: &str) -> u32 {
 }
 
 fn receipt(policy: &str, lookup: &str, store: &str, modules: &[(&str, u32)]) -> String {
-    let names = ["disabled", "hit", "hit_checked", "miss", "rejected", "none", "stored", "store_failed", "store_declined"];
-    let counts = names.iter().map(|name| {
-        format!("\"{name}\":{}", modules.iter().find(|(key, _)| key == name).map_or(0, |(_, count)| *count))
+    receipt_with_units(policy, lookup, store, modules, &[])
+}
+
+fn receipt_with_units(policy: &str, lookup: &str, store: &str, modules: &[(&str, u32)], units: &[(&str, u32)]) -> String {
+    let counts = |names: &[&str], found: &[(&str, u32)]| names.iter().map(|name| {
+        format!("\"{name}\":{}", found.iter().find(|(key, _)| key == name).map_or(0, |(_, count)| *count))
     }).collect::<Vec<_>>().join(",");
-    format!("{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\"}},\"modules\":{{{counts}}}}}")
+    let modules = counts(&["disabled", "hit", "hit_checked", "miss", "rejected", "none", "stored", "store_failed", "store_declined"], modules);
+    let units = counts(&["shared", "hit", "built", "none", "stored", "store_failed", "store_declined"], units);
+    format!("{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\"}},\"modules\":{{{modules}}},\"units\":{{{units}}}}}")
 }
 
 #[test]
@@ -2213,16 +2218,16 @@ fn prepared_cache_receipt_counts_module_images() {
     let receipt_path = fixture.root.path().join("receipt.jsonl");
     let expected = xsh(&loader, &[], None);
     let cache = fixture.cache("module-receipt");
-    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
-        ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
-        ("cold", Some(&cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
-        ("warm", Some(&cache), "hit", "none", &[("hit", 1), ("none", 1)]),
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)], &[("built", 1), ("none", 1)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 1), ("stored", 1)], &[("built", 1), ("stored", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 1), ("none", 1)], &[("hit", 1), ("none", 1)]),
     ];
-    for (label, setting, lookup, store, modules) in cases {
+    for (label, setting, lookup, store, modules, units) in cases {
         let (output, line) = xsh_with_receipt(&loader, &[], setting, &receipt_path);
         assert_same_run(label, &expected, &output);
         let policy = if setting.is_some() { "directory" } else { "off" };
-        assert_eq!(line, receipt(policy, lookup, store, modules), "{label}");
+        assert_eq!(line, receipt_with_units(policy, lookup, store, modules, units), "{label}");
     }
     let [(name, original)] = module_images(&cache).into_iter().collect::<Vec<_>>().try_into().expect("one module image");
     let mut damaged = original.bytes.clone();
@@ -2231,8 +2236,39 @@ fn prepared_cache_receipt_counts_module_images() {
     std::fs::write(cache.join(&name), damaged).expect("damage module image");
     let (output, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
     assert_same_run("damaged module", &expected, &output);
-    assert_eq!(line, receipt("directory", "hit", "none", &[("rejected", 1), ("stored", 1)]));
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("rejected", 1), ("stored", 1)], &[("hit", 1), ("none", 1)]));
     assert_eq!(module_images(&cache)[&name].bytes, original.bytes, "the rejected module image was not rebuilt");
+}
+
+#[test]
+fn prepared_cache_receipt_counts_units_shared_between_loads() {
+    let fixture = Fixture::new();
+    let helper = |factor: u32| format!("##! Shared arithmetic.\n\n## Scales a value.\nexport pure scale(x: Int) -> Int {{ x * {factor} }}\n");
+    std::fs::write(fixture.root.path().join("arith.xsh"), helper(2)).expect("write the shared module");
+    for name in ["first.xsh", "second.xsh"] {
+        fixture.script(name, "##! Plugin.\nuse arith\n\n## Value.\nexport pure value(x: Int) -> Int { arith.scale(x) + 1 }\n");
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Int) -> Int\n}}\nfor name in [\"first\", \"second\"] {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(5))\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let cache = fixture.cache("units");
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 2)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1), ("none", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 2), ("none", 2)], &[("hit", 1), ("shared", 1), ("none", 2)]),
+    ];
+    for (label, setting, lookup, store, modules, units) in cases {
+        let (output, line) = xsh_with_receipt(&loader, &[], setting, &receipt_path);
+        assert_eq!((output.status.success(), output.stdout.as_slice()), (true, b"11\n11\n".as_slice()), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        let policy = if setting.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt_with_units(policy, lookup, store, modules, units), "{label}");
+    }
+    std::fs::write(fixture.root.path().join("arith.xsh"), helper(3)).expect("edit the shared module");
+    let (output, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_eq!((output.status.success(), output.stdout.as_slice()), (true, b"16\n16\n".as_slice()), "edited: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1), ("none", 1)]), "edited");
 }
 
 #[test]

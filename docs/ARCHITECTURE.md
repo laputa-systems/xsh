@@ -1536,6 +1536,23 @@ prevent binding. The checker publishes
 no vacuous inferred return schema, so the verified program, which stores only
 schemas that constrain, determines that fact.
 
+A dynamic load links each imported module whose closure has no module state
+(no top-level `let` or other run code) instead of copying its functions
+(`src/runtime/eval/lowered_run/units.rs`). Such a module is lowered and
+verified once per process and load workspace as a unit: a program holding the
+module's functions, keyed by the text and import resolution of every module in
+its closure, and stored in the prepared cache as a `.unit.xshprep` image. The
+importer calls a unit function through an external call that names a link row
+holding the callee's verified signature. The verifier types the call by that
+contract; installing the importer resolves every link to a direct handle on the
+unit's function after comparing kind and signature. An unresolved or
+differing link makes the importer image a miss. A unit offers only ground
+exports whose contracts hold no callables, streams, resources or schema
+expectations, because the importer verifier assumes nothing more about the
+callee. An importer that calls any other function of a module, or names one as
+a value, keeps its own copy of that module. Since a unit has no module state,
+sharing it shares no module instance.
+
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules
 required by source use and sends them through ordinary checking and lowering.

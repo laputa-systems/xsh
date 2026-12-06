@@ -150,6 +150,17 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
+        if let Some(namespace) = target.namespace
+            && let qualified = QualifiedName::new(namespace, target.name)
+            && self.scope.link(qualified).is_some()
+        {
+            if self.checked_invocation(&crate::sema::schemes::InstantiationSite::call(id)).is_some() {
+                return None;
+            }
+            let span = self.program.arena.expr_span(id);
+            let args = self.lower_checked_function_arguments(id, args, LoweredFunctionKey::Qualified(qualified), slots, current_function, item_slot, |ty| Some(ty.clone()))?;
+            return Some(push_build_row!(self, expr, BuildExprRow::ExternalCall { function: qualified, args, span }));
+        }
         let function = self.function_index().checked_target_key(target)?;
         let span = self.program.arena.expr_span(id);
         let lowered_args = self.lower_checked_function_arguments(id, args, function, slots, current_function, item_slot, |ty| Some(ty.clone()))?;

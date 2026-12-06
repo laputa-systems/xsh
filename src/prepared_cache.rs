@@ -22,6 +22,8 @@ const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
 const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
 const DIRECTORY_LIMIT_BYTES: u64 = 512 << 20;
 const MODULE_TAG: &str = "module";
+const UNIT_TAG: &str = "unit";
+const UNIT_KEY_DOMAIN: &[u8] = b"xsh prepared unit v1\0";
 const ENTRY_SUFFIX: &str = ".xshprep";
 const EXECUTABLE_SUFFIX: &str = ".xshexe";
 const TEMPORARY_SUFFIX: &str = ".tmp";
@@ -33,6 +35,7 @@ enum EntryKind {
     CliIndex,
     Manifest,
     Module,
+    Unit,
 }
 
 impl EntryKind {
@@ -44,6 +47,7 @@ impl EntryKind {
             Self::Manifest => "manifest".to_owned(),
             Self::CliIndex => "cli".to_owned(),
             Self::Module => MODULE_TAG.to_owned(),
+            Self::Unit => UNIT_TAG.to_owned(),
         }
     }
 }
@@ -85,6 +89,17 @@ impl PreparedCache {
 
     pub(crate) fn module_manifest(&self, operand: &EntryOperand<'_>, roots: &[PathBuf], byte_script_arguments: bool, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
         self.locator(MODULE_KEY_DOMAIN, operand, roots, EntryScope::Complete, Some(byte_script_arguments), sources)
+    }
+
+    /// The entry of one module's unit, whose `key` already binds the unit's
+    /// sources, their resolution and the program state its lowering read.
+    pub(crate) fn unit_entry(&self, key: &[u8; 32], digests: SourceDigests) -> PreparedCacheEntry<'_> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(UNIT_KEY_DOMAIN);
+        hash_bytes(&mut hasher, &self.identity);
+        hasher.update(key);
+        hash_sources(&mut hasher, &digests);
+        PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests }
     }
 
     fn locator(
@@ -486,6 +501,17 @@ impl<'cache> PreparedCacheEntry<'cache> {
         self.read(EntryKind::Module)
     }
 
+    pub(crate) fn read_unit_image(&self) -> Result<Vec<u8>, Unread> {
+        self.read(EntryKind::Unit)
+    }
+
+    pub(crate) fn store_unit_image(&self, image: &[u8]) -> bool {
+        let Some(directory) = self.cache.create_directory() else { return false };
+        let stored = self.write(&directory, EntryKind::Unit, image);
+        evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
+        stored
+    }
+
     pub(crate) fn same_image(&self, other: &Self) -> bool {
         self.key == other.key
     }
@@ -611,6 +637,7 @@ fn is_published_name(name: &[u8]) -> bool {
     rest.strip_prefix(b".").and_then(|rest| rest.strip_suffix(ENTRY_SUFFIX.as_bytes())).is_some_and(|tag| {
         matches!(tag, b"whole" | b"command-none" | b"cli" | b"manifest")
             || tag == MODULE_TAG.as_bytes()
+            || tag == UNIT_TAG.as_bytes()
             || tag.strip_prefix(b"command-").is_some_and(is_decimal)
     })
 }

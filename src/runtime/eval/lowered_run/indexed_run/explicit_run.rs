@@ -4149,6 +4149,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<ResolvedCall<'p>, RuntimeError> {
         let caller = self.calls[index].execution.program_owner();
+        if let Some(linked) = caller.program().linked_function(qualified) {
+            return Ok(ResolvedCall {
+                applications: self.evaluator.frame_scratch.empty_applications.clone(),
+                program: ProgramOwner::Shared(Arc::clone(&linked.program)),
+                function: linked.function,
+                kind: linked.kind,
+                index: linked.index,
+            });
+        }
         let function = LoweredFunctionKey::Qualified(qualified);
         for kind in [CallableKind::Pure, CallableKind::Proc] {
             if let Some(function_index) = caller
@@ -4206,6 +4215,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, span))?
         {
             view
+        } else if let LoweredFunctionKey::Qualified(qualified) = function
+            && let Some(linked) = caller.program().linked_function(qualified)
+        {
+            if linked.kind != kind {
+                return Err(RuntimeError::new("type-error", format!("callable {} has a different function kind", function.display_name())).with_span(span));
+            }
+            linked.program.function_view_at(linked.index)
+                .ok_or_else(|| RuntimeError::new("unresolved-call", "argument default callable is not prepared").with_span(span))?
         } else if let LoweredFunctionKey::Qualified(qualified) = function {
             let dynamic = self
                 .evaluator
@@ -13798,6 +13815,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<CallableKind, RuntimeError> {
         let function = LoweredFunctionKey::Qualified(qualified);
         let program = self.calls[index].execution.program();
+        if let Some(linked) = program.linked_function(qualified) {
+            return Ok(linked.kind);
+        }
         for kind in [CallableKind::Pure, CallableKind::Proc, CallableKind::Stream] {
             if program
                 .function_view(function, kind)

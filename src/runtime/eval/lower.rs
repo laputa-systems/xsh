@@ -665,6 +665,11 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     root_statements: ArenaRange,
     modules: Vec<&'a ArenaUserModule>,
     unreachable_functions: Rc<FxHashSet<FunctionDefId>>,
+    /// Functions of other units this scope calls instead of lowering, with
+    /// the contract each unit verified.
+    links: Rc<FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)>>,
+    linked_modules: Rc<FxHashSet<String>>,
+    unit: bool,
 }
 
 impl<'a> CompactRootScope<'a> {
@@ -673,6 +678,9 @@ impl<'a> CompactRootScope<'a> {
             root_statements: program.statements,
             modules: program.modules.iter().collect(),
             unreachable_functions: Rc::default(),
+            links: Rc::default(),
+            linked_modules: Rc::default(),
+            unit: false,
         }
     }
 
@@ -681,7 +689,74 @@ impl<'a> CompactRootScope<'a> {
             root_statements: view.root_statements(),
             modules: view.modules().collect(),
             unreachable_functions: Rc::default(),
+            links: Rc::default(),
+            linked_modules: Rc::default(),
+            unit: false,
         }
+    }
+
+    /// The scope of one module's unit: every function of `root`, with the
+    /// module closure it imports. `None` when a linked import escapes.
+    pub(in crate::runtime::eval) fn unit(
+        program: &ArenaProgram, root: &'a ArenaUserModule, modules: Vec<&'a ArenaUserModule>,
+        links: FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)>, linked_modules: FxHashSet<String>,
+        bodies: &CompactBodyFacts, sources: &SourceMap,
+    ) -> Option<Self> {
+        let mut scope = Self {
+            root_statements: ArenaRange::default(),
+            modules,
+            unreachable_functions: Rc::default(),
+            links: Rc::new(links),
+            linked_modules: Rc::new(linked_modules),
+            unit: true,
+        };
+        let (unreachable, escaped) = reachable_imports::unreachable_with_links(program, bodies, &scope, sources, Some(&root.key));
+        scope.unreachable_functions = Rc::new(unreachable);
+        (!escaped).then_some(scope)
+    }
+
+    /// This root scope calling `links` in other units instead of lowering
+    /// the functions of `linked_modules`. `None` when a linked module escapes.
+    pub(in crate::runtime::eval) fn reachable_with_links(
+        mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap,
+        links: FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)>, linked_modules: FxHashSet<String>,
+    ) -> Option<Self> {
+        self.links = Rc::new(links);
+        self.linked_modules = Rc::new(linked_modules);
+        let (unreachable, escaped) = reachable_imports::unreachable_with_links(program, bodies, &self, sources, None);
+        self.unreachable_functions = Rc::new(unreachable);
+        (!escaped).then_some(self)
+    }
+
+    /// The schemas a unit may own: those its module closure declares. `None`
+    /// for a root scope, which owns every schema its declarations name.
+    pub(in crate::runtime::eval) fn unit_schemas(&self, program: &ArenaProgram) -> Option<FxHashSet<crate::syntax::arena::TypeDefId>> {
+        if !self.unit { return None; }
+        Some(self.modules.iter().flat_map(|module| program.module_statements(module)).filter_map(|statement| {
+            let mut statement = program.arena.core_stmt_id(statement);
+            if let ArenaStmtKind::Export(inner) = program.arena.stmt_kind(statement) {
+                statement = program.arena.core_stmt_id(inner);
+            }
+            match program.arena.stmt_kind(statement) {
+                ArenaStmtKind::TypeDef(definition) => Some(definition),
+                _ => None,
+            }
+        }).collect())
+    }
+
+    /// Whether functions reach `module` without its module binding: calls
+    /// into a linked module lower to links, and a unit runs no module
+    /// initialization that could write the binding.
+    fn needs_no_module_binding(&self, module: Name) -> bool {
+        self.unit || self.linked_modules.contains(module.as_str().as_ref() as &str)
+    }
+
+    pub(in crate::runtime::eval) fn link(&self, function: QualifiedName) -> Option<&(CallableKind, crate::sema::types::CallableType)> {
+        self.links.get(&function)
+    }
+
+    pub(in crate::runtime::eval) fn links(&self) -> &FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)> {
+        &self.links
     }
 
     pub(in crate::runtime::eval) fn reachable_from_root(mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap) -> Self {
@@ -2565,6 +2640,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 (**id == BindingId::args() || (declaration.global && declaration.namespace == self.current_namespace)) && reads.is_none_or(|reads| reads.contains(id))
                     && slots.resolve_binding(**id).is_none()
                     && !self.declarations.prepared_constants.binding_values.contains_key(id)
+                    && !matches!(declaration.kind, BindingKind::Module(module) if self.scope.needs_no_module_binding(module))
             })
             .filter_map(|(&id, declaration)| {
                 let binding = self.top_level_known.get(&declaration.name)?;

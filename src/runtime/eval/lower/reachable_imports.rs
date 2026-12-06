@@ -47,7 +47,21 @@ pub(super) fn unreachable_import_functions(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
 ) -> FxHashSet<FunctionDefId> {
-    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default())
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), None).0
+}
+
+/// The functions a unit or a linking root does not reach, and whether a
+/// linked module escapes as a value, which only a copy of its functions can
+/// serve. Functions of linked modules are never reached: another unit serves
+/// their calls, so nothing they call is reached through them.
+pub(super) fn unreachable_with_links(
+    program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
+    scope: &CompactRootScope<'_>,
+    sources: &SourceMap,
+    unit_root: Option<&str>,
+) -> (FxHashSet<FunctionDefId>, bool) {
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root)
 }
 
 fn unreachable_import_functions_excluding(
@@ -56,7 +70,8 @@ fn unreachable_import_functions_excluding(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
     excluded_root: &FxHashSet<FunctionDefId>,
-) -> FxHashSet<FunctionDefId> {
+    unit_root: Option<&str>,
+) -> (FxHashSet<FunctionDefId>, bool) {
     let user_modules = scope
         .modules
         .iter()
@@ -64,7 +79,7 @@ fn unreachable_import_functions_excluding(
         .filter(|module| !module.internal)
         .collect::<Vec<_>>();
     if user_modules.is_empty() {
-        return FxHashSet::default();
+        return (FxHashSet::default(), false);
     }
     let module_index = user_modules
         .iter()
@@ -79,7 +94,7 @@ fn unreachable_import_functions_excluding(
             let Some(definition) = module_function_definition(program, statement) else { continue };
             let name = program.arena.function_def(definition).name.as_str().to_string();
             if !name.bytes().all(is_word_byte) {
-                return FxHashSet::default();
+                return (FxHashSet::default(), !scope.linked_modules.is_empty());
             }
             by_name.entry(name).or_default().push(functions.len());
             functions.push(ImportFunction { module, definition, statement });
@@ -91,7 +106,7 @@ fn unreachable_import_functions_excluding(
         });
     }
     if functions.is_empty() {
-        return FxHashSet::default();
+        return (FxHashSet::default(), false);
     }
     let root = ImportContext::new(program, None, program.arena.stmt_ids(scope.root_statements), &module_index);
     let typed_namespaces = program
@@ -109,14 +124,21 @@ fn unreachable_import_functions_excluding(
         kept: vec![false; functions.len()],
         whole: vec![false; modules.len()],
         pending: Vec::new(),
+        linked: user_modules.iter().map(|module| scope.linked_modules.contains(module.key.as_str())).collect(),
+        escaped: false,
     };
     reach.keep_modules(typed_namespaces);
+    if let Some(unit_root) = unit_root {
+        let Some(&module) = module_index.get(unit_root) else { return (FxHashSet::default(), true) };
+        reach.keep_modules(vec![module]);
+    }
     for statement in program.arena.stmt_ids(scope.root_statements) {
         if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition)) {
             reach.visit(statement, &root);
         }
     }
     for (module, user_module) in user_modules.iter().enumerate() {
+        if reach.linked[module] { continue; }
         for statement in program.module_statements(user_module) {
             if module_function_definition(program, statement).is_none() && statement_may_run_code(program, statement) {
                 reach.visit(statement, &modules[module].context);
@@ -127,12 +149,13 @@ fn unreachable_import_functions_excluding(
         let function = &functions[function];
         reach.visit(function.statement, &modules[function.module].context);
     }
-    functions
+    let unreachable = functions
         .iter()
         .zip(&reach.kept)
         .filter(|(_, kept)| !**kept)
         .map(|(function, _)| function.definition)
-        .collect()
+        .collect();
+    (unreachable, reach.escaped)
 }
 
 pub(super) fn unreachable_for_entry(
@@ -177,7 +200,7 @@ pub(super) fn unreachable_for_entry(
             }
         }
     }
-    let imports = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded);
+    let (imports, _) = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded, None);
     excluded.extend(imports);
     excluded
 }
@@ -190,6 +213,8 @@ struct Reach<'a> {
     kept: Vec<bool>,
     whole: Vec<bool>,
     pending: Vec<usize>,
+    linked: Vec<bool>,
+    escaped: bool,
 }
 
 impl Reach<'_> {
@@ -202,6 +227,10 @@ impl Reach<'_> {
 
     fn keep_modules(&mut self, modules: Vec<usize>) {
         for module in modules {
+            if self.linked[module] {
+                self.escaped = true;
+                continue;
+            }
             if std::mem::replace(&mut self.whole[module], true) {
                 continue;
             }
@@ -268,6 +297,9 @@ impl Reach<'_> {
     }
 
     fn keep(&mut self, function: usize) {
+        if self.linked[self.functions[function].module] {
+            return;
+        }
         if !std::mem::replace(&mut self.kept[function], true) {
             self.pending.push(function);
         }

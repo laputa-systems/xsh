@@ -396,7 +396,7 @@ the cache and leaves the home path absent.
 
 When `XSH_PREPARED_CACHE_RECEIPT` holds an absolute path, `xsh` appends one
 JSON line to that file as the run finishes, saying what the cache actually did:
-`{"receipt":"xsh-prepared-cache","version":1,"pid":…,"policy":…,"entry":{"lookup":…,"store":…},"modules":{…}}`.
+`{"receipt":"xsh-prepared-cache","version":1,"pid":…,"policy":…,"entry":{"lookup":…,"store":…},"modules":{…},"units":{…}}`.
 `policy` is `default` (setting unset), `directory` (an absolute setting) or
 `off`. The entry `lookup` is `disabled` (no cache was used), `hit` (a stored
 program ran), `miss` (no stored program matched, including a stored source
@@ -408,6 +408,10 @@ be written) or `store_declined` (the program is not cacheable, for example
 because it has errors). `modules` counts the `module.load` preparations of the
 run under the same names, where `hit` reused the image with its checked
 interface and `hit_checked` reused the image but checked the module again.
+`units` counts how those preparations obtained the shared program of an
+imported module that has no module state: `shared` (already verified by this
+process), `hit` (verified from a stored unit image) or `built` (checked and
+lowered by this process), with the store outcomes of the built ones.
 Loads that fail are not counted. The file is created with mode `0600`; an
 existing file must be a regular file of the same user that grants group and
 others no access. A relative path, a path inside the cache directory, or a
