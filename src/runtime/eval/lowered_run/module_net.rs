@@ -259,6 +259,7 @@ impl Evaluator {
                         match self.request_many_with_runtime(agent, requests, concurrency, span)
                         {
                             Ok(value) => lowered_runtime_value(value, span)?,
+                            Err(error) if error.abort.is_some() => return Err(error),
                             Err(error) => lowered_result_err_value(error),
                         }
                     }
@@ -341,6 +342,7 @@ impl Evaluator {
                         span,
                     ) {
                         Ok(value) => lowered_runtime_value(value, span)?,
+                        Err(error) if error.abort.is_some() => return Err(error),
                         Err(error) => lowered_result_err_value(error),
                     },
                     Err(error) => lowered_result_err_value(error),

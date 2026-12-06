@@ -4986,6 +4986,15 @@ impl Evaluator {
         Ok(())
     }
 
+    pub(super) fn blocking_wait_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        let escalated =
+            self.signal_state.shutdown_complete && signal_snapshot().escalation.is_some();
+        if escalated || self.shutting_down() {
+            return Err(self.shutdown_abort_error(span));
+        }
+        Ok(())
+    }
+
     #[cold]
     fn shutdown_abort_error(&self, span: Span) -> RuntimeError {
         RuntimeError::abort(

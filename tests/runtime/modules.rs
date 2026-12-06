@@ -1898,6 +1898,212 @@ impl Drop for LocalTlsStallServer {
 }
 
 #[cfg(feature = "net")]
+struct LocalHttpsBodyStallServer {
+    url: String,
+    served: std::sync::mpsc::Receiver<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    stop: LocalServerStop,
+}
+
+#[cfg(feature = "net")]
+impl LocalHttpsBodyStallServer {
+    fn spawn() -> Self {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTPS body stall listener");
+        listener
+            .set_nonblocking(true)
+            .expect("set HTTPS body stall listener nonblocking");
+        let address = listener.local_addr().expect("HTTPS body stall listener address");
+        let config = Arc::new(local_https_config());
+        let stop = LocalServerStop::default();
+        let server_stop = stop.clone();
+        let (served_tx, served) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut connections = Vec::new();
+            while !server_stop.signaled() {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let config = config.clone();
+                        let served_tx = served_tx.clone();
+                        let stop = server_stop.clone();
+                        connections.push(std::thread::spawn(move || {
+                            stall_https_body(stream, config, &served_tx, &stop);
+                        }));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept HTTPS body stall connection: {error}"),
+                }
+            }
+            for connection in connections {
+                connection.join().expect("join HTTPS body stall connection");
+            }
+        });
+        Self {
+            url: format!("https://{address}/file"),
+            served,
+            handle: Some(handle),
+            stop,
+        }
+    }
+
+    fn join(mut self) {
+        self.stop.signal();
+        if let Some(handle) = self.handle.take() {
+            handle.join().expect("join HTTPS body stall server");
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+impl Drop for LocalHttpsBodyStallServer {
+    fn drop(&mut self) {
+        self.stop.signal();
+    }
+}
+
+#[cfg(feature = "net")]
+fn stall_https_body(
+    stream: std::net::TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    served: &std::sync::mpsc::Sender<()>,
+    stop: &LocalServerStop,
+) {
+    stream
+        .set_nonblocking(false)
+        .expect("set HTTPS body stall stream blocking");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .expect("set HTTPS body stall read timeout");
+    let connection = rustls::ServerConnection::new(config).expect("HTTPS body stall connection");
+    let mut stream = rustls::StreamOwned::new(connection, stream);
+    let mut request = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !request.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(0) => return,
+            Ok(_) => request.push(byte[0]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if stop.signaled() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+    let mut response = b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n".to_vec();
+    response.extend_from_slice(&[b'x'; 1000]);
+    if stream.write_all(&response).and_then(|()| stream.flush()).is_err() {
+        return;
+    }
+    let _ = served.send(());
+    let mut sink = [0_u8; 256];
+    loop {
+        match stream.read(&mut sink) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if stop.signaled() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+fn send_signal_pair(pid: u32, first: i32, second: i32, gap: Duration) {
+    let pid = pid as libc::pid_t;
+    assert_eq!(unsafe { libc::kill(pid, first) }, 0, "send first signal");
+    let sent = Instant::now();
+    while sent.elapsed() < gap {
+        std::hint::spin_loop();
+    }
+    assert_eq!(unsafe { libc::kill(pid, second) }, 0, "send second signal");
+}
+
+#[cfg(feature = "net")]
+#[test]
+fn net_wait_on_a_stalled_https_body_exits_three_after_a_close_signal_pair() {
+    const RUNS: usize = 6;
+    let server = LocalHttpsBodyStallServer::spawn();
+    let ca = temp_path("net-signal-pair-ca.pem");
+    let dest = temp_path("net-signal-pair-dest");
+    std::fs::write(&ca, LOCAL_HTTPS_CA).expect("write local HTTPS CA");
+    let download = format!(
+        "let _ = net.download({{url: {url}, dest: Path({dest}), overwrite: true, ca_certificate: Path({ca}), timeout: 120s, body_idle_timeout: 30s}})?\n",
+        url = xsh_string_literal(&server.url),
+        dest = xsh_string_literal(dest.to_str().unwrap()),
+        ca = xsh_string_literal(ca.to_str().unwrap()),
+    );
+    let download_many = format!(
+        "let _ = net.download_many({{downloads: [{{url: {url}, dest: Path({dest}), overwrite: true}}], ca_certificate: Path({ca}), timeout: 120s, body_idle_timeout: 30s}})?\n",
+        url = xsh_string_literal(&server.url),
+        dest = xsh_string_literal(dest.to_str().unwrap()),
+        ca = xsh_string_literal(ca.to_str().unwrap()),
+    );
+    let download_script = write_temp_script("net-signal-pair-download", &download);
+    let download_many_script = write_temp_script("net-signal-pair-download-many", &download_many);
+    let cases = [
+        (&download_script, libc::SIGTERM, libc::SIGTERM, Duration::from_millis(1)),
+        (&download_script, libc::SIGTERM, libc::SIGTERM, Duration::from_micros(200)),
+        (&download_script, libc::SIGTERM, libc::SIGINT, Duration::from_millis(1)),
+        (&download_many_script, libc::SIGTERM, libc::SIGTERM, Duration::from_millis(1)),
+    ];
+    for (script, first, second, gap) in cases {
+        for run in 0..RUNS {
+            let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+                .arg(script)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn xsh");
+            if server.served.recv_timeout(Duration::from_secs(10)).is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("xsh did not reach the stalled body ({script:?}, run {run})");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            send_signal_pair(child.id(), first, second, gap);
+            let status = wait_child_status(&mut child, Duration::from_secs(5));
+            let mut stderr = String::new();
+            child
+                .stderr
+                .take()
+                .expect("child stderr")
+                .read_to_string(&mut stderr)
+                .expect("read child stderr");
+            assert_eq!(
+                status.code(),
+                Some(3),
+                "{script:?} signals {first} then {second} {gap:?} apart, run {run}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("script aborted"),
+                "{script:?} reported its shutdown as an error value, run {run}: {stderr}"
+            );
+        }
+    }
+    server.join();
+    let _ = std::fs::remove_file(download_script);
+    let _ = std::fs::remove_file(download_many_script);
+    let _ = std::fs::remove_file(ca);
+    let _ = std::fs::remove_file(dest);
+}
+
+#[cfg(feature = "net")]
 const LOCAL_HTTPS_CA: &str = r#"-----BEGIN CERTIFICATE-----
 MIIDKzCCAhOgAwIBAgIUFAXileHSG5QLTkl6QZON6CGOkQgwDQYJKoZIhvcNAQEL
 BQAwHDEaMBgGA1UEAwwRWFNIIExvY2FsIFRlc3QgQ0EwIBcNMjYwNTA2MjExNjMy
