@@ -460,6 +460,8 @@ impl ScalarBodyKind {
 pub(in crate::runtime::eval) struct ScalarBodyPlan {
     pub(in crate::runtime::eval) definition_span: Span,
     pub(in crate::runtime::eval) header: Arc<FunctionHeader>,
+    pub(in crate::runtime::eval) statement_spans: Box<[Span]>,
+    pub(in crate::runtime::eval) needs_frame_for_observation: bool,
     param_layouts: Box<[ScalarParamLayout]>,
     record_fields: Box<[RecordFieldSlot]>,
     kind: ScalarBodyKind,
@@ -469,6 +471,7 @@ pub(in crate::runtime::eval) struct ScalarBodyPlan {
 impl ScalarBodyPlan {
     fn retained_bytes(&self) -> usize {
         self.param_layouts.len() * size_of::<ScalarParamLayout>()
+            + self.statement_spans.len() * size_of::<Span>()
             + self.record_fields.len() * size_of::<RecordFieldSlot>()
             + self.kind.retained_bytes()
             + self.observed.as_deref().map_or(0, ObservedBody::retained_bytes)
@@ -511,6 +514,8 @@ impl ScalarBodyPlan {
         Some(Self {
             definition_span: view.definition_span().ok()?,
             header,
+            statement_spans: compiled.statement_spans.into_boxed_slice(),
+            needs_frame_for_observation: compiled.needs_frame_for_observation,
             param_layouts: param_layouts.into_boxed_slice(),
             record_fields: compiled.record_fields.into_boxed_slice(),
             kind,
@@ -2831,6 +2836,42 @@ assert generic(payload) == payload"#, None),
                 assert!(normal.2.iter().any(|event| event.kind == crate::trace::TraceKind::PureEnter));
                 assert!(normal.2.iter().any(|event| event.kind == crate::trace::TraceKind::CoverageStatement));
             }
+        });
+    }
+
+    #[test]
+    fn scalar_plan_coverage_stops_at_the_failing_statement() {
+        run_with_large_stack(|| {
+            let source = "pure late(value: Int) -> Int {\n  let a = value + 1\n  let b = a / (value - value)\n  let c = b + 1\n  c\n}\n\
+pure fine(value: Int) -> Int {\n  let a = value + 1\n  a * 2\n}\n\
+var total = 0\nfor i in range(3) { total += fine(i) }\nassert total == 12\nlet _ = late(7)\nprint \"unreached\"\n";
+            let program = Arc::new(checked_program("scalar-coverage-failure.xsh", source));
+            assert!((0..program.store.functions.len()).any(|function| program.scalar_function_plan(function).is_some()));
+            let run = |force_frames| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()).with_coverage();
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let evaluated = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step")
+                        .map(|_| ())
+                });
+                assert_eq!(evaluated.err().map(|error| error.kind.clone()), Some("division-by-zero".to_owned()));
+                let events = evaluator.take_trace_events();
+                events.into_iter().filter_map(|event| {
+                    let crate::trace::TracePayload::Coverage { count, outcome } = event.payload else { return None };
+                    let text = evaluator.sources.span_text(event.source_span?)?.to_owned();
+                    Some((text, outcome, count))
+                }).collect::<Vec<_>>()
+            };
+            let frames = run(true);
+            assert_eq!(run(false), frames);
+            let hits = |text: &str| frames.iter().filter(|(span, outcome, _)| span.trim() == text && outcome.is_none()).map(|hit| hit.2).sum::<u64>();
+            assert_eq!(hits("let a = value + 1"), 4);
+            assert_eq!(hits("let b = a / (value - value)"), 1);
+            assert_eq!(hits("let c = b + 1"), 0);
+            assert_eq!(hits("a * 2"), 3);
+            assert_eq!(hits("print \"unreached\""), 0);
         });
     }
 

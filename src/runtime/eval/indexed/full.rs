@@ -798,6 +798,8 @@ impl ProofMarks {
 struct ImmediateRows {
     blocks: Vec<u32>,
     rows: Vec<in_place::ImmediateRow>,
+    /// The statement each row runs, `IR_NONE` for an `End` row.
+    statements: Vec<u32>,
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
 }
@@ -811,6 +813,7 @@ impl ImmediateRows {
     fn retained_bytes(&self) -> usize {
         self.blocks.capacity() * size_of::<u32>()
             + self.rows.capacity() * size_of::<in_place::ImmediateRow>()
+            + self.statements.capacity() * size_of::<u32>()
             + self.branches.capacity() * size_of::<in_place::ImmediateBranch>()
             + self.arms.iter().map(|arm| arm.key.len()).sum::<usize>()
             + self.arms.capacity() * size_of::<in_place::ImmediateArm>()
@@ -849,13 +852,16 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
                 break;
             }
             table.rows.push(marks.rows[row].1);
+            table.statements.push(statement);
         }
         if !admitted {
             table.rows.truncate(start);
+            table.statements.truncate(start);
             continue;
         }
         table.blocks[index] = u32::try_from(start).map_err(|_| out_of_bounds())?;
         table.rows.push(ImmediateRow::End);
+        table.statements.push(IR_NONE);
     }
     let first_row = |blocks: &[u32], block: u32| blocks.get(block as usize).copied().filter(|&start| start != IR_NONE)
         .ok_or_else(|| IrVerifyError::new("full IR immediate branch body is not admitted"));
@@ -7787,6 +7793,12 @@ impl<'p> FullExecution<'p> {
     #[inline]
     pub(in crate::runtime::eval) fn immediate_row(&self, row: u32) -> in_place::ImmediateRow {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.rows[row as usize]
+    }
+
+    /// The statement instruction a row other than `End` runs.
+    #[inline]
+    pub(in crate::runtime::eval) fn immediate_statement(&self, row: u32) -> u32 {
+        self.store().in_place.get().expect("an admitted block has installed rows").immediate.statements[row as usize]
     }
 
     /// The first row of the arm whose key is `key`, among `count` arms.
@@ -39776,6 +39788,39 @@ assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert 
     }
 
     #[test]
+    fn covered_fast_routes_report_the_forced_frame_coverage() {
+        run_with_large_stack(|| {
+            let program = Arc::new(fixture("covered-routes.xsh", "pure sq(x: Int) -> Int { x * x }\n\
+pure gate(a: Int) -> Bool { a > 3 and a < 10 }\n\
+pure half(x: Int) -> Result[Int, Str] { if x % 2 == 0 { Ok(x / 2) } else { Err(\"odd\") } }\n\
+proc lift(x: Int) -> Result[Int, Str] {\n  let h = half(x)?\n  Ok(h + 1)\n}\n\
+proc work(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    let t = i + 1\n    if t % 3 == 0 { x += 1 } else if t % 3 == 1 { x += 2 } else { x += 3 }\n\
+    match word { \"a\" => x += 1, \"b\" => x += 2, else => x += 4 }\n    x += sq(i)\n    if gate(i) { x += 1 }\n    let y = if i > 2 { i } else { 0 }\n    x += y\n  }\n\
+  var k = 0\n  while k < n { k += 1 }\n  x + k\n}\n\
+let piped = range(10) |> where { |v| v > 3 } |> map { |v| v * 2 } |> reduce(0) { |sum, v| sum + v }\n\
+assert piped == 78\nassert work(12, \"b\") == 635\nassert lift(4) is Ok(3)\nassert lift(3) is Err(_)\n"));
+            FullVerifier::verify(&program).unwrap();
+            let run = |force_frames: bool| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()).with_coverage();
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
+                }
+                evaluator.take_trace_events().into_iter().map(|event| {
+                    let crate::trace::TracePayload::Coverage { count, outcome } = event.payload else { panic!("coverage event") };
+                    (evaluator.sources.span_text(event.source_span.unwrap()).unwrap().to_owned(), outcome, count)
+                }).collect::<Vec<_>>()
+            };
+            let frames = run(true);
+            assert_eq!(run(false), frames);
+            for outcome in ["if:arm:1", "if:else", "match:key:b", "bool:true", "loop:false", "try:exit"] {
+                assert!(frames.iter().any(|(_, kind, count)| kind.as_deref() == Some(outcome) && *count > 0), "{outcome} in {frames:?}");
+            }
+        });
+    }
+
+    #[test]
     fn observed_loop_bodies_keep_the_immediate_route() {
         run_with_large_stack(|| {
             let program = Arc::new(fixture("observed-immediate-route.xsh", "pure sq(x: Int) -> Int { x * x }\n\
@@ -39812,7 +39857,11 @@ assert sum(64) == 2016\nassert branch(64) == 96\nassert count(64) == 64\nassert 
                 assert!(plain[*step] <= 1, "step {step}: frames opened {frames:?}, the immediate route {plain:?}");
             }
             assert!(plain[*calls] < frames[*calls], "the call loop runs its calls on their scalar plan: {plain:?}");
-            for (observer, observe) in [("profile", Evaluator::with_profiling as fn(Evaluator) -> Evaluator), ("trace", Evaluator::with_tracing)] {
+            for (observer, observe) in [
+                ("profile", Evaluator::with_profiling as fn(Evaluator) -> Evaluator),
+                ("trace", Evaluator::with_tracing),
+                ("coverage", Evaluator::with_coverage),
+            ] {
                 assert_eq!(run(observe), plain, "{observer} takes the unobserved route");
             }
         });
@@ -39940,6 +39989,7 @@ assert pick(2, \"b\") == 4\n");
                 let forged = &program.store.in_place.get().unwrap().immediate;
                 assert!((first..first + 3).all(|block| !forged.admits(block)), "a statement runs from one block's rows");
                 assert_eq!(forged.rows, honest.rows);
+                assert_eq!(forged.statements, honest.statements);
                 assert_eq!(forged.branches, honest.branches);
                 assert_eq!(forged.arms, honest.arms);
             }
@@ -39988,6 +40038,8 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             assert!(matches!(rows[1], in_place::ImmediateRow::Assign { singleton: false, span: Some(_), .. }), "{rows:?}");
             let in_place::ImmediateRow::If { branches, count: 1, else_body } = rows[2] else { panic!("{rows:?}") };
             assert_eq!(rows[3], in_place::ImmediateRow::End);
+            assert_eq!(marks.immediate.statements[start..start + 4], [let_int as u32, assign as u32, branch as u32, IR_NONE]);
+            assert_eq!(marks.immediate.statements.len(), marks.immediate.rows.len());
             for first in [marks.immediate.branches[branches as usize].body, else_body] {
                 assert!(matches!(marks.immediate.rows[first as usize], in_place::ImmediateRow::Assign { .. }));
                 assert_eq!(marks.immediate.rows[first as usize + 1], in_place::ImmediateRow::End);

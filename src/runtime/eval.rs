@@ -4436,10 +4436,35 @@ impl Evaluator {
     }
 
     /// Whether a scalar call's route must record the calls it runs: a
-    /// profile or a trace attributes each call to its own site.
+    /// profile or a trace attributes each call to its own site, and coverage
+    /// counts the statements of each plan it keeps.
     #[inline]
     pub(in crate::runtime::eval) fn observes_scalar_calls(&self) -> bool {
-        self.profile.is_some() || self.trace_enabled
+        self.profile.is_some() || self.trace_enabled || self.coverage.is_some()
+    }
+
+    /// Runs one scalar call on `plan` under observation. Under coverage a
+    /// plan whose branches or calls need their own events declines, and a
+    /// kept result counts each of the plan's statements once, as the frame
+    /// route does for a call that completes.
+    #[inline(never)]
+    pub(in crate::runtime::eval) fn observe_scalar_plan<T>(
+        &mut self,
+        sources: &SourceMap,
+        site: indexed::full::scalar_calls::ScalarCallSite,
+        (statement_spans, needs_frame_for_observation): (&[Span], bool),
+        evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, RuntimeError>,
+    ) -> Result<Option<T>, RuntimeError> {
+        if self.coverage.is_some() && needs_frame_for_observation {
+            return Ok(None);
+        }
+        let result = self.observe_scalar_call(sources, site, evaluate);
+        if let Ok(Some(_)) = &result {
+            for &span in statement_spans {
+                self.coverage_hit(sources, span, None);
+            }
+        }
+        result
     }
 
     /// Runs one scalar call on its plan and records it, with every call the
@@ -5016,12 +5041,14 @@ impl Evaluator {
                 .is_some_and(|abandoned| abandoned.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Whether the fast routes may run. Observation does not change the
+    /// answer: each route emits the profile, trace and coverage events the
+    /// frame route emits, or declines where it cannot.
     #[inline]
     pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.coverage.is_none()
             && self.within_deadlines.is_empty()
             && self.process_handles.is_empty()
             && self.live_process_streams == 0

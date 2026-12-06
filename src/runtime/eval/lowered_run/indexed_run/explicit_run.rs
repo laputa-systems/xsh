@@ -4530,12 +4530,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 InlineOperand::Pending => unreachable!("checked inline condition"),
                             };
                             if lowered_condition_bool(condition, if_span)? {
+                                if self.evaluator.coverage.is_some() {
+                                    self.evaluator.cover_expression_selection(&execution, instruction, value.raw(), if_span)?;
+                                }
                                 return self.eval_inline_child(index, value.raw(), if_span);
                             }
+                        }
+                        if self.evaluator.coverage.is_some() {
+                            self.evaluator.cover_expression_selection(&execution, instruction, else_value.raw(), if_span)?;
                         }
                         self.eval_inline_child(index, else_value.raw(), if_span)
                     }
                     ExprView::ValueBlock { body, span: block_span } => {
+                        if self.evaluator.coverage.is_some()
+                            && let Some(Ok(statement)) = body.clone().next()
+                            && let Some(statement_span) = execution.statement_span(statement.raw())
+                        {
+                            self.evaluator.coverage_hit(execution.sources(), statement_span, None);
+                        }
                         let value = single_value_block_tail(&execution, body, block_span)?
                             .expect("checked inline value block");
                         self.eval_inline_child(index, value, block_span)
@@ -5873,21 +5885,32 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(false);
         }
         let rows = self.calls[index].execution.immediate_block_rows(body).expect("the driver runs only admitted blocks");
-        Ok(match self.run_immediate_rows(index, rows)? {
+        let run = if self.evaluator.coverage.is_some() {
+            self.run_immediate_rows::<true>(index, rows)?
+        } else {
+            self.run_immediate_rows::<false>(index, rows)?
+        };
+        Ok(match run {
             BlockRun::Completed | BlockRun::Continued => true,
             BlockRun::Left => false,
         })
     }
 
-    fn run_immediate_rows(&mut self, index: usize, mut row: u32) -> Result<BlockRun, RuntimeError> {
+    /// Runs a block's rows; `COVERED` emits the coverage events the frame
+    /// route emits for the same statements.
+    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32) -> Result<BlockRun, RuntimeError> {
         let call_span = self.calls[index].call_span;
         loop {
             self.refresh_root_slots(index)?;
             self.check_statement_interruptions(call_span)?;
             let statement = self.calls[index].execution.immediate_row(row);
+            let covered = COVERED.then(|| self.calls[index].execution.immediate_statement(row));
             row += 1;
             if statement == ImmediateRow::End {
                 return Ok(BlockRun::Completed);
+            }
+            if let Some(instruction) = covered && let Some(span) = self.calls[index].execution.statement_span(instruction) {
+                self.evaluator.coverage_hit(self.calls[index].execution.sources(), span, None);
             }
             self.evaluator.pending_traceback = None;
             match statement {
@@ -5925,18 +5948,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 ImmediateRow::If { branches, count, else_body } => {
                     let mut selected = else_body;
+                    let mut arm = None;
                     for branch in branches..branches + count {
-                        let branch = self.calls[index].execution.immediate_branch(branch);
-                        let Some(condition) = self.eval_immediate_operand(index, branch.condition, call_span)? else {
+                        let branch_row = self.calls[index].execution.immediate_branch(branch);
+                        let Some(condition) = self.eval_immediate_operand(index, branch_row.condition, call_span)? else {
                             return Ok(BlockRun::Left);
                         };
                         if lowered_condition_bool(condition, call_span)? {
-                            selected = branch.body;
+                            selected = branch_row.body;
+                            arm = Some((branch - branches) as usize);
                             break;
                         }
                     }
+                    if let Some(instruction) = covered {
+                        self.cover_immediate_if(index, instruction, arm, call_span)?;
+                    }
                     if selected != NO_ELSE {
-                        match self.run_immediate_rows(index, selected)? {
+                        match self.run_immediate_rows::<COVERED>(index, selected)? {
                             BlockRun::Completed => {}
                             run => return Ok(run),
                         }
@@ -5951,7 +5979,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if selected == NO_ELSE {
                         return Err(lowered_match_no_arm(span));
                     }
-                    match self.run_immediate_rows(index, selected)? {
+                    if let Some(instruction) = covered {
+                        self.cover_immediate_select(index, instruction, key, span)?;
+                    }
+                    match self.run_immediate_rows::<COVERED>(index, selected)? {
                         BlockRun::Completed => {}
                         run => return Ok(run),
                     }
@@ -6746,6 +6777,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 match self.try_eval_fast_expr(index, condition, span, 6)? {
                     InlineOperand::Value(cond_val) => {
                         if lowered_condition_bool(cond_val, span)? {
+                            if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, Some(body), span)?; }
                             self.push_statement_block(index, body, span)?;
                             return Ok(());
                         }
@@ -6802,6 +6834,37 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             _ => unreachable!("if branch coverage requires an if statement"),
         }
         Ok(())
+    }
+
+    /// Covers an immediate `if` row that selected arm `arm`, or its else.
+    fn cover_immediate_if(&mut self, index: usize, instruction: u32, arm: Option<usize>, span: Span) -> Result<(), RuntimeError> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let missing = || RuntimeError::new("indexed-ir", "an immediate if row selected an arm its statement lacks").with_span(span);
+        let selected = match StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            StmtView::If { mut branches, else_body } => match arm {
+                Some(arm) => Some(branches.nth(arm).ok_or_else(missing)?.map_err(|error| indexed_error(error, span))?.1.block_id()),
+                None => else_body.map(|body| body.block_id()),
+            },
+            StmtView::IfBool { mut branches, else_body } => match arm {
+                Some(arm) => Some(branches.nth(arm).ok_or_else(missing)?.map_err(|error| indexed_error(error, span))?.1.block_id()),
+                None => else_body.map(|body| body.block_id()),
+            },
+            _ => return Err(missing()),
+        };
+        self.cover_statement_if(index, instruction, selected, span)
+    }
+
+    /// Covers an immediate string or tag `match` row on the arm `key` selects.
+    fn cover_immediate_select(&self, index: usize, instruction: u32, key: Option<&str>, span: Span) -> Result<(), RuntimeError> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let view = StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?;
+        if !matches!(view, StmtView::StrMatch { .. } | StmtView::TagMatch { .. }) {
+            return Err(RuntimeError::new("indexed-ir", "an immediate match row runs a string or tag match").with_span(span));
+        }
+        let selected = indexed_str_tag_statement_match_arm(view, key, span)?;
+        self.cover_statement_match(index, instruction, selected, span)
     }
 
     fn coverage_bool_left(&self, index: usize, op: BinaryOp, left: u32, right: u32, span: Span, next: FrameContinuation) -> FrameContinuation {
@@ -7268,7 +7331,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let evaluated = if evaluator.observes_scalar_calls() {
             let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
-            evaluator.observe_scalar_call(caller.sources(), call, |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
+            evaluator.observe_scalar_plan(caller.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
         } else {
             plan.evaluate_direct(caller.program(), slots)
         };
@@ -7298,7 +7361,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
                 .expect("callable identity is interned");
             let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
-            self.evaluator.observe_scalar_call(self.calls[index].execution.sources(), call, |calls| plan.evaluate_from_values_observed(program, args, calls))
+            self.evaluator.observe_scalar_plan(self.calls[index].execution.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_from_values_observed(program, args, calls))
         } else {
             plan.evaluate_from_values(program, args)
         };
@@ -7325,7 +7388,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let args = &int_args[..argc];
         let evaluated = if evaluator.observes_scalar_calls() {
             let call = site.observed_call(slots, plan).expect("callable identity is interned");
-            evaluator.observe_scalar_call(execution.sources(), call, |calls| plan.evaluate_int_args_observed(args, calls))
+            evaluator.observe_scalar_plan(execution.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_int_args_observed(args, calls))
         } else {
             plan.evaluate_int_args(args)
         };
@@ -7371,6 +7434,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
             InlineOperand::Pending => unreachable!("checked inline try operand"),
         };
+        if self.evaluator.coverage.is_some() {
+            self.evaluator.coverage_try(self.calls[index].execution.sources(), propagation, &operand);
+        }
         match self.evaluator.indexed_question_value(operand, propagation)? {
             Ok(value) => Ok(InlineOperand::Value(value)),
             Err(value) => {
@@ -7458,7 +7524,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(None);
         }
-        if plan.needs_frame_for_observation && self.evaluator.coverage.is_some() {
+        if self.evaluator.coverage.is_some() {
             return Ok(Some(next));
         }
         if plan.reads_slots() && self.evaluator.indexed_root_publication_pending() {
@@ -7474,11 +7540,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
         let result = self.check_statement_interruptions(span).and_then(|()| {
-            if self.evaluator.coverage.is_some() {
-                for &stmt_span in plan.statement_spans.iter() {
-                    self.evaluator.coverage_hit(caller.sources(), stmt_span, None);
-                }
-            }
             self.evaluator.pending_traceback = None;
             if self.evaluator.observes_scalar_calls() {
                 self.evaluator.observe_scalar_body(caller.sources(), |calls| {
@@ -7622,6 +7683,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     && let Ok((stag, spayload)) = execution.instruction_id(stmt_id.raw())
                     && let Ok(StmtView::Value { value }) = StmtView::decode(execution, stag, spayload)
                 {
+                    if self.evaluator.coverage.is_some() && let Some(statement_span) = execution.statement_span(stmt_id.raw()) {
+                        self.evaluator.coverage_hit(execution.sources(), statement_span, None);
+                    }
                     self.push_expr(index, value.raw(), span, next);
                     return Ok(());
                 }
@@ -12785,7 +12849,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if self.calls[index].execution.is_immediate_block(body) && self.scalar_fast_path_ready() {
                 match self.try_eval_fast_expr(index, condition, span, 6)? {
                     InlineOperand::Value(value) => {
-                        if !lowered_condition_bool(value, span)? {
+                        let passed = lowered_condition_bool(value, span)?;
+                        if self.evaluator.coverage.is_some()
+                            && let Some(source_span) = self.calls[index].execution.statement_span(condition)
+                        {
+                            self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "loop", passed);
+                        }
+                        if !passed {
                             return Ok(());
                         }
                         self.calls[index].work.push(FrameWork::While { condition, body, span });

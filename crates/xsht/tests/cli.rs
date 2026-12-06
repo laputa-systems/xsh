@@ -1972,6 +1972,34 @@ fn coverage_reports_match_loop_and_assertion_decisions() {
 }
 
 #[test]
+fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/routes.xsh");
+    let source = fs::read_to_string(&fixture).unwrap();
+    let report = |forced: bool| {
+        let root = cli_tempdir();
+        fs::create_dir(root.path().join("tests")).unwrap();
+        fs::copy(&fixture, root.path().join("tests/routes.xsh")).unwrap();
+        let report = root.path().join("report.json");
+        let mut command = Command::new(coverage_xsht_binary());
+        if forced { command.env("XSH_INTERNAL_TEST_FORCE_FRAMES", "1"); }
+        let output = command.args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(stdout.contains("tests/routes.xsh::fast_routes ... ok"), "{stdout}");
+        assert!(stdout.contains("tests/routes.xsh::failing_plan ... FAILED"), "{stdout}");
+        let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
+        let file = native_event_field(&parsed, "source_coverage").as_seq().unwrap().iter()
+            .find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/routes.xsh").unwrap().clone();
+        (format!("{:?}", native_event_field(&file, "line_tests")), format!("{:?}", native_event_field(&file, "branches")), coverage_line_sets(&file))
+    };
+    let frames = report(true);
+    assert_eq!(report(false), frames);
+    let line = |text: &str| source[..source.find(text).unwrap()].matches('\n').count() as u64 + 1;
+    let (covered, uncovered) = &frames.2;
+    assert!(covered.contains(&line("let b = a / (value - value)")), "{covered:?}");
+    assert!(uncovered.contains(&line("let c = b + 1")), "{uncovered:?}");
+}
+
+#[test]
 fn coverage_reports_fused_line_scan_decisions() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();
