@@ -80,7 +80,7 @@ test test_site_alternates_between_completable_and_transfer_branches {
 
 test test_site_with_only_transfer_branches_selects_each_row {
   let items = eligibility_items()
-  let fallback: Item = Item(name: "z", size: 0)
+  let fallback: Item = Item("z", 0)
   let picked = collect {
     for item in items {
       yield if item.size == 2 or item.size == 3 { fallback } else { item }

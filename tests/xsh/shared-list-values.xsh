@@ -188,7 +188,7 @@ test test_module_exports_receive_shared_lists { |ctx|
 type SharedListHolder = {items: List[Any], n: Int}
 
 test test_outward_list_assignment_keeps_a_child_among_scalars {
-  var holder: SharedListHolder = SharedListHolder(items: [], n: 0)
+  var holder: SharedListHolder = SharedListHolder([], 0)
   {
     let child = spawn run sleep 30 ?
     { holder = {...holder, items: [1, "two", 3.0, child, p"five"]} }
