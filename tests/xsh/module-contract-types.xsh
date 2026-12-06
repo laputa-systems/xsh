@@ -22,68 +22,6 @@ type Nested = module { export pure nested() -> Result[Unsigned, Error] }
 type Narrower = module { export pure nested() -> Result[Signed, Error] }
 """
 
-# Runs `source` with a loaded module with the prepared cache off, then with
-# a cache, cold and warm. Every run must print `stdout`. `xsht test
-# --force-frames` runs the same file on the frame route.
-proc expect_cached_and_uncached(ctx: TestContext, source: Str, root: Path, args: List[Str], stdout: Str) [fs, process, error] -> Result[Unit] {
-  let off = test.expect(ctx, source, status: 0, args:, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
-  assert off.stdout == stdout, f"cache off: {off.stdout}"
-  let cache = fp"{root}/cache".display()
-  for round in ["cold", "warm"] {
-    let cached = test.expect(ctx, source, status: 0, args:, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: cache})?
-    assert cached.stdout == stdout, f"{round} cache: {cached.stdout}"
-  }
-  Ok()
-}
-
-# Checks `source`, which binds a statically imported module to a contract,
-# and requires the check to refuse the binding of `name`.
-proc expect_static_refusal(ctx: TestContext, source: Str, root: Path, name: Str) [fs, process, error] -> Result[Unit] {
-  let stderr = ["check.type-mismatch", f"mismatched export `{name}`"]
-  test.expect(ctx, source, status: 2, stderr:, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
-  Ok()
-}
-
-test test_loaded_contract_refuses_an_int_return_where_it_promises_uint { |ctx|
-  let root = test.temp_dir(ctx, name: "contract-return-uint-loaded")?
-  fp"{root}/negatives.xsh".write(NEGATIVES)
-  let source = f"""{RETURN_CONTRACTS}
-let raw = module.load(Path(args[0]))?
-match raw.require(Top) {{
-  Ok(m) => print f"top accepted {{m.neg()}}"
-  Err(error) => {{ assert error is MismatchedExport; print "top refused" }}
-}}
-match raw.require(InResult) {{
-  Ok(_) => print "result accepted"
-  Err(error) => {{ assert error is MismatchedExport; print "result refused" }}
-}}
-match raw.require(InRecord) {{
-  Ok(_) => print "record accepted"
-  Err(error) => {{ assert error is MismatchedExport; print "record refused" }}
-}}
-match raw.require(InUnion) {{
-  Ok(_) => print "union accepted"
-  Err(error) => {{ assert error is MismatchedExport; print "union refused" }}
-}}
-match raw.require(Nested) {{
-  Ok(_) => print "nested accepted"
-  Err(error) => {{ assert error is MismatchedExport; print "nested refused" }}
-}}
-print f"narrower {{raw.require(Narrower)?.nested()?.a}}"
-"""
-  expect_cached_and_uncached(ctx, source, root, [f"{root}/negatives.xsh"], "top refused\nresult refused\nrecord refused\nunion refused\nnested refused\nnarrower -5\n")?
-}
-
-test test_static_contract_refuses_an_int_return_where_it_promises_uint { |ctx|
-  let root = test.temp_dir(ctx, name: "contract-return-uint-static")?
-  fp"{root}/negatives.xsh".write(NEGATIVES)
-  for entry in [{contract: "Top", name: "neg"}, {contract: "InResult", name: "res"}, {contract: "InRecord", name: "rec"}, {contract: "InUnion", name: "uni"}, {contract: "Nested", name: "nested"}] {
-    expect_static_refusal(ctx, f"use negatives\n{RETURN_CONTRACTS}\nlet m: {entry.contract} = negatives\n", root, entry.name)?
-  }
-  let kept = test.expect(ctx, f"use negatives\n{RETURN_CONTRACTS}\nlet m: Narrower = negatives\nprint f\"{{m.nested()?.a}}\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
-  assert kept.stdout == "-5\n", kept.stdout
-}
-
 const TOKENS = "##! Tokens.\n## Token.\nexport nominal type Token = {id: Int}\n"
 
 const KEEPER = """##! Keeper.
@@ -133,53 +71,6 @@ type Booms = module { export pure boom(r: Runs) -> Int }
 type Getter = module { export pure get() -> Wide }
 """
 
-proc module_contract_root(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
-  let root = test.temp_dir(ctx, name:)?
-  fp"{root}/tokens.xsh".write(TOKENS)
-  fp"{root}/keeper.xsh".write(KEEPER)
-  fp"{root}/runner.xsh".write(RUNNER)
-  fp"{root}/forge_parameter.xsh".write(FORGE_PARAMETER)
-  fp"{root}/callback_parameter.xsh".write(CALLBACK_PARAMETER)
-  fp"{root}/forge_return.xsh".write(FORGE_RETURN)
-  Ok(root)
-}
-
-test test_static_module_contract_compares_parameters_as_require_does { |ctx|
-  let root = module_contract_root(ctx, "static-contract-parameters")?
-  for entry in [
-    {contract: "type C = module { export pure keep(t: Id) -> tokens.Token }", uses: "", module: "keeper", name: "keep"},
-    {contract: "type C = module { export pure keep(token: tokens.Token) -> tokens.Token }", uses: "", module: "keeper", name: "keep"},
-    {contract: "type C = module { export pure step(x: Int, by: Int) -> Int }", uses: "", module: "keeper", name: "step"},
-    {contract: "type C = Forger", uses: "use forge_parameter", module: "forge_parameter", name: "forge"},
-    {contract: "type C = Booms", uses: "use callback_parameter", module: "callback_parameter", name: "boom"},
-    {contract: "type C = Getter", uses: "use forge_return", module: "forge_return", name: "get"},
-  ] {
-    expect_static_refusal(ctx, f"{MODULE_CONTRACTS}{entry.uses}\n{entry.contract}\nlet m: C = {entry.module}\n", root, entry.name)?
-  }
-  let kept = test.expect(ctx, f"{MODULE_CONTRACTS}\nlet m: Narrow = keeper\nprint f\"{{m.keep(tokens.Token(id: 4)).id}}\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
-  assert kept.stdout == "4\n", kept.stdout
-}
-
-test test_loaded_contract_checks_module_typed_parameters_and_returns { |ctx|
-  let root = module_contract_root(ctx, "loaded-contract-module-types")?
-  let source = f"""{MODULE_CONTRACTS}
-match module.load(Path(args[0]))?.require(Forger) {{
-  Ok(p) => print f"forged {{p.forge(keeper).id}}"
-  Err(error) => {{ assert error is MismatchedExport; print "parameter refused" }}
-}}
-match module.load(Path(args[1]))?.require(Booms) {{
-  Ok(p) => print f"boom {{p.boom(runner)}}"
-  Err(error) => {{ assert error is MismatchedExport; print "callback refused" }}
-}}
-match module.load(Path(args[2]))?.require(Getter) {{
-  Ok(p) => print f"forged {{p.get().keep({{id: 42}}).id}}"
-  Err(error) => {{ assert error is MismatchedExport; print "return refused" }}
-}}
-"""
-  let args = [f"{root}/forge_parameter.xsh", f"{root}/callback_parameter.xsh", f"{root}/forge_return.xsh"]
-  expect_cached_and_uncached(ctx, source, root, args, "parameter refused\ncallback refused\nreturn refused\n")?
-}
-
 const STREAMS = """##! Stream value exports.
 type Id = {id: Int}
 pure same(x: Int) -> Int { x }
@@ -212,6 +103,115 @@ let plain = raw.require(Plain)?
 print "declared accepted"
 """
 
+# Runs `source` with a loaded module with the prepared cache off, then with
+# a cache, cold and warm. Every run must print `stdout`. `xsht test
+# --force-frames` runs the same file on the frame route.
+proc expect_cached_and_uncached(ctx: TestContext, source: Str, root: Path, args: List[Str], stdout: Str) [fs, process, error] {
+  let off = test.expect(ctx, source, status: 0, args:, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  assert off.stdout == stdout, f"cache off: {off.stdout}"
+  let cache = fp"{root}/cache".display()
+  for round in ["cold", "warm"] {
+    let cached = test.expect(ctx, source, status: 0, args:, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: cache})?
+    assert cached.stdout == stdout, f"{round} cache: {cached.stdout}"
+  }
+  Ok()
+}
+
+# Checks `source`, which binds a statically imported module to a contract,
+# and requires the check to refuse the binding of `name`.
+proc expect_static_refusal(ctx: TestContext, source: Str, root: Path, name: Str) [fs, process, error] {
+  let stderr = ["check.type-mismatch", f"mismatched export `{name}`"]
+  test.expect(ctx, source, status: 2, stderr:, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  Ok()
+}
+
+test test_loaded_contract_refuses_an_int_return_where_it_promises_uint { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-return-uint-loaded")?
+  fp"{root}/negatives.xsh".write(NEGATIVES)
+  let source = f"""{RETURN_CONTRACTS}
+let raw = module.load(Path(args[0]))?
+match raw.require(Top) {{
+  Ok(m) => print f"top accepted {{m.neg()}}"
+  Err(error) => {{ assert error is MismatchedExport; print "top refused" }}
+}}
+match raw.require(InResult) {{
+  Ok(_) => print "result accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "result refused" }}
+}}
+match raw.require(InRecord) {{
+  Ok(_) => print "record accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "record refused" }}
+}}
+match raw.require(InUnion) {{
+  Ok(_) => print "union accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "union refused" }}
+}}
+match raw.require(Nested) {{
+  Ok(_) => print "nested accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "nested refused" }}
+}}
+print f"narrower {{raw.require(Narrower)?.nested()?.a}}"
+"""
+  expect_cached_and_uncached(ctx, source, root, [f"{root}/negatives.xsh"], "top refused\nresult refused\nrecord refused\nunion refused\nnested refused\nnarrower -5\n")
+}
+
+test test_static_contract_refuses_an_int_return_where_it_promises_uint { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-return-uint-static")?
+  fp"{root}/negatives.xsh".write(NEGATIVES)
+  for entry in [{contract: "Top", name: "neg"}, {contract: "InResult", name: "res"}, {contract: "InRecord", name: "rec"}, {contract: "InUnion", name: "uni"}, {contract: "Nested", name: "nested"}] {
+    expect_static_refusal(ctx, f"use negatives\n{RETURN_CONTRACTS}\nlet m: {entry.contract} = negatives\n", root, entry.name)
+  }
+  let kept = test.expect(ctx, f"use negatives\n{RETURN_CONTRACTS}\nlet m: Narrower = negatives\nprint f\"{{m.nested()?.a}}\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert kept.stdout == "-5\n", kept.stdout
+}
+
+proc module_contract_root(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
+  let root = test.temp_dir(ctx, name:)?
+  fp"{root}/tokens.xsh".write(TOKENS)
+  fp"{root}/keeper.xsh".write(KEEPER)
+  fp"{root}/runner.xsh".write(RUNNER)
+  fp"{root}/forge_parameter.xsh".write(FORGE_PARAMETER)
+  fp"{root}/callback_parameter.xsh".write(CALLBACK_PARAMETER)
+  fp"{root}/forge_return.xsh".write(FORGE_RETURN)
+  Ok(root)
+}
+
+test test_static_module_contract_compares_parameters_as_require_does { |ctx|
+  let root = module_contract_root(ctx, "static-contract-parameters")?
+  for entry in [
+    {contract: "type C = module { export pure keep(t: Id) -> tokens.Token }", uses: "", module: "keeper", name: "keep"},
+    {contract: "type C = module { export pure keep(token: tokens.Token) -> tokens.Token }", uses: "", module: "keeper", name: "keep"},
+    {contract: "type C = module { export pure step(x: Int, by: Int) -> Int }", uses: "", module: "keeper", name: "step"},
+    {contract: "type C = Forger", uses: "use forge_parameter", module: "forge_parameter", name: "forge"},
+    {contract: "type C = Booms", uses: "use callback_parameter", module: "callback_parameter", name: "boom"},
+    {contract: "type C = Getter", uses: "use forge_return", module: "forge_return", name: "get"},
+  ] {
+    expect_static_refusal(ctx, f"{MODULE_CONTRACTS}{entry.uses}\n{entry.contract}\nlet m: C = {entry.module}\n", root, entry.name)
+  }
+  let kept = test.expect(ctx, f"{MODULE_CONTRACTS}\nlet m: Narrow = keeper\nprint f\"{{m.keep(tokens.Token(id: 4)).id}}\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert kept.stdout == "4\n", kept.stdout
+}
+
+test test_loaded_contract_checks_module_typed_parameters_and_returns { |ctx|
+  let root = module_contract_root(ctx, "loaded-contract-module-types")?
+  let source = f"""{MODULE_CONTRACTS}
+match module.load(Path(args[0]))?.require(Forger) {{
+  Ok(p) => print f"forged {{p.forge(keeper).id}}"
+  Err(error) => {{ assert error is MismatchedExport; print "parameter refused" }}
+}}
+match module.load(Path(args[1]))?.require(Booms) {{
+  Ok(p) => print f"boom {{p.boom(runner)}}"
+  Err(error) => {{ assert error is MismatchedExport; print "callback refused" }}
+}}
+match module.load(Path(args[2]))?.require(Getter) {{
+  Ok(p) => print f"forged {{p.get().keep({{id: 42}}).id}}"
+  Err(error) => {{ assert error is MismatchedExport; print "return refused" }}
+}}
+"""
+  let args = [f"{root}/forge_parameter.xsh", f"{root}/callback_parameter.xsh", f"{root}/forge_return.xsh"]
+  expect_cached_and_uncached(ctx, source, root, args, "parameter refused\ncallback refused\nreturn refused\n")
+}
+
 test test_require_compares_a_stream_export_with_its_contract_item_type { |ctx|
   let root = test.temp_dir(ctx, name: "contract-stream-same-program")?
   fp"{root}/tokens.xsh".write(TOKENS)
@@ -231,5 +231,5 @@ test test_loaded_contract_compares_a_stream_export_with_its_item_type { |ctx|
   fp"{root}/streams.xsh".write(STREAMS)
   let source = f"""{STREAM_CONTRACTS}let raw = module.load(Path(args[0]))?
 {STREAM_CHECKS}"""
-  expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh"], "forged refused\nshout refused\ndeclared accepted\n")?
+  expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh"], "forged refused\nshout refused\ndeclared accepted\n")
 }
