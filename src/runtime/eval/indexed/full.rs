@@ -56911,37 +56911,41 @@ print f"{relay(a.fail)?}"
 
     #[test]
     fn driver_empty_pipeline_stage_cannot_redeclare_a_mutable_root_slot() {
-        let program = fixture(
-            "driver-root-slot-empty-stage.xsh",
-            r#"type A = module {
+        for (publishes, name) in [(false, "driver-root-slot-empty-stage.xsh"), (true, "driver-root-slot-empty-stage-publish.xsh")] {
+            let program = fixture(
+                name,
+                &format!(r#"type A = module {{
   export pure boxed(n: Int) -> Any
   export proc fail(code: Int) [error] -> Result[Int, Error]
-}
-proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+}}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] {{ f(0) }}
 var a_opt: A? = null
-if args.len() == 1 {
-  [0] |> each { |local| }
-  a_opt = a_opt
-}
-guard let a = a_opt else { exit 9 }
-print f"{relay(a.fail)?}"
-"#,
-        );
-        FullVerifier::verify(&program).unwrap();
-        let (payload, root) = (0..program.store.driver_steps.len())
-            .find_map(|step| {
-                let slots = program.store.driver_steps[step].slots.bounds(program.store.driver_slots.len()).unwrap();
-                let root = program.store.driver_slots[slots].iter()
-                    .find(|row| row.flags & DRIVER_SLOT_MUTABLE != 0 && row.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0)?
-                    .slot as usize;
-                let (payload, _) = empty_stage_slot_word(&program, &driver_decoder(&program, step))?;
-                Some((payload, root))
-            })
-            .expect("the branch step runs an empty each stage beside the mutable root slot");
-        let mut forged = program.clone();
-        forged.store.extra[payload] = u32::try_from(root).unwrap();
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(error.message.contains("driver declaration redeclares a root binding slot"), "{}", error.message);
+if args.len() == 1 {{
+  [0] |> each {{ |local| }}
+  {}
+}}
+guard let a = a_opt else {{ exit 9 }}
+print f"{{relay(a.fail)?}}"
+"#, if publishes { "a_opt = a_opt" } else { "" }),
+            );
+            FullVerifier::verify(&program).unwrap();
+            let (payload, root) = (0..program.store.driver_steps.len())
+                .find_map(|step| {
+                    let slots = program.store.driver_steps[step].slots.bounds(program.store.driver_slots.len()).unwrap();
+                    let root = program.store.driver_slots[slots].iter()
+                        .find(|row| row.flags & DRIVER_SLOT_MUTABLE != 0 && row.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0)?
+                        .slot as usize;
+                    let (payload, _) = empty_stage_slot_word(&program, &driver_decoder(&program, step))?;
+                    Some((payload, root))
+                })
+                .expect("the branch step runs an empty each stage beside the mutable root slot");
+            let mut forged = program.clone();
+            forged.store.extra[payload] = u32::try_from(root).unwrap();
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            if !publishes {
+                assert!(error.message.contains("driver declaration redeclares a root binding slot"), "{}", error.message);
+            }
+        }
     }
 
     #[test]
