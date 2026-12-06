@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 267
+Next: 268
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-267 · P3 · The gate has no verification owner for the Lean sources under `formal/`
+
+- **Area:** Tooling, gates, formal models
+- **Where:** the component catalogue in `dev/gates.xsh`; `formal/README.md`
+- **Problem:** `cargo dev gate PATH...` with a changed file under `formal/` (seen with `formal/Xsh/IR/Raw/Certificate.lean`, `FeaturesCertificate.lean`, `Conformance/Connected/RawRows.lean` and `RawRecordDocuments.lean`) stops at planning with "incomplete: unknown verification owner" and exits 2, so a change set that touches a Lean file cannot be gated by path at all; the batch gate of 2026-12-06 had to drop those paths and rely on a separate `lake build`. Twice in this campaign a Rust change shifted preloaded symbol IDs that a Lean document or certificate names, and only a manual `lake build` or a Rust conformance test found it.
+- **Recommendation:** Give `formal/` an owner whose Change case runs the lake build that `formal/README.md` documents (or the connected conformance tests that read those files, if the toolchain cannot be in the gate image), and select the same case for the Rust files whose constants the Lean documents mirror.
+- **Effort:** S
 
 ### XSH-266 · P3 · A curried callable returned across a module boundary fails IR verification
 
@@ -210,7 +218,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Runtime, performance
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`step_statements` publication before a statement) and `assign_binding_identity` in `src/runtime/eval.rs`
 - **Problem:** Appends to a list variable are linear inside procedures and at top level when the loop body's statements read only slots (`items = items.push(i)`, `.extend`, `+`, `+=`: -99% instructions at 8,000 and 16,000 appends). A top-level loop statement that may read published bindings (a call such as `items.push(line.trim())` or `x = x + f(i)`, a method other than `push`/`extend`, `print`, `run`, a pipeline or a `match`) still publishes the changed list first, and publishing converts and copies the whole list, so such loops stay quadratic (8,000 appends with a `match` in the body: 11.0 G instructions).
-- **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases.
+- **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Still open after the binding repair: with a signal hook armed (`on USR1 [] {}`), a top-level `xs += [i]` loop copies the list prefix on each append; the roadmap's hook publication item owns it and its growth test.
 - **Acceptance (2026-12-05 supplement):** a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Effort:** L
 
