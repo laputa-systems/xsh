@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 282
+Next: 283
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -414,6 +414,15 @@ match total() {
 - **Recommendation:** For (1), make admission itself reject an operand that can carry either wrapper, then delete the `Pending` hand-off from the driver so the rewinding path does not exist (roadmap item 17, lane 76). For (2), either reproduce it or record the verifier rule that makes slot reuse across the loop impossible as a test.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-282 · P3 · The IR verifier refuses a callable result whose type names its own callee's enum
+
+- **Area:** Runtime, IR verifier
+- **Where:** the `TypedCall` arm of `producer_target_walk` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` (the error "typed callable result depends on its own callee")
+- **Problem:** A valid program that calls a callable taken out of a recursive enum and feeds the result back to the same match (`enum Step { Next(pure(x: Int) -> Step), Done }` walked by a recursive `walk(f(1))` or by a loop that assigns `cur = f(1)`) fails to build with `err[compact.indexed-build]`. Before the XSH-266 fix it failed the same way with "ground callable has no resolved lexical function identity for ExprTypedCall", so this is a missing acceptance, not a regression; `test_recursive_enum_callable_result_is_refused_by_the_verifier` in `tests/xsh/module-returned-callables.xsh` pins the current diagnostic. The same review suspected that the nested producer-demand decoder inherited by `checked_binding_identity_writer_type` could skip a needed proof; it concluded the demand cannot reach an unchecked access, and no reproducer exists. Review: `.work/evidence/review-lane68-gemini.md`.
+- **Recommendation:** Accept the cycle co-inductively: assume the enum payload's declared callable type while proving the walk, and refuse a cycle whose producers disagree with that declaration. Land it with a forged-cycle test that the verifier must refuse, and turn the pinned test into an accepting one.
+- **Fix with:** root-cause
+- **Effort:** M
 
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
 

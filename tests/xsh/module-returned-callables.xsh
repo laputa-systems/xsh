@@ -211,3 +211,39 @@ test test_export_read_through_a_guarded_optional_module_variable { |ctx|
   assert output.stdout == "err bad 3\nrelay 0\n", output.stdout
   test.expect(ctx, GUARDED, status: 9, args: [f"{producer}"], env: {XSH_MODULE_PATH: root})?
 }
+
+test test_recursive_enum_callable_result_is_refused_by_the_verifier { |ctx|
+  let enum_source = """enum Step {
+  Next(pure(x: Int) -> Step),
+  Done
+}
+pure go(x: Int) -> Step { Done }
+"""
+  let recursive = enum_source + """pure walk(cur: Step) -> Int {
+  match cur {
+    Next(f) => walk(f(1))
+    Done => 0
+  }
+}
+print f"{walk(Next(go))}"
+"""
+  let looping = enum_source + """pure count() -> Int {
+  var cur: Step = Next(go)
+  var n = 0
+  while true {
+    match cur {
+      Next(f) => {
+        cur = f(1)
+        n += 1
+      }
+      Done => break
+    }
+  }
+  n
+}
+print f"{count()}"
+"""
+  for source in [recursive, looping] {
+    test.expect(ctx, source, status: 2, stderr: ["typed callable result depends on its own callee"])?
+  }
+}
