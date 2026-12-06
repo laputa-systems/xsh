@@ -397,15 +397,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-269 · P3 · Reading a list-valued record field copies the list, and a record spread deep-copies nested lists
-
-- **Area:** Runtime, value representation, performance
-- **Where:** `lowered_record_field_value` in `src/runtime/eval/lowered_run.rs` (`.cloned()`), `LoweredValue::List(Vec)` in `src/runtime/eval.rs`
-- **Problem:** `o.items.len()` costs 7.2K instructions with 16 items and 309K with 4,096; a spread of a record holding that list costs 19K against 546K. A record with large list fields that is read in a loop pays for the whole list on each read. Measured 2026-12-05 on `bcd270924` (verification build, `instructions:u`) with a standalone microprogram; small in `sort` and the Laputa catalog today because their lists are short.
-- **Recommendation:** Store list payloads in the shared representation everywhere a value can be aliased, and let method receivers borrow. This is the "shared collection representations" option of XSH-225; take it after the binding store repair lands so the two do not collide.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-270 · P3 · The IR verifier accepts a path literal of the wrong path type in a positional argument
 
 - **Area:** Runtime, IR verifier

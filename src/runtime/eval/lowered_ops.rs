@@ -1366,8 +1366,9 @@ fn needs_binding_normalization(value: &LoweredValue) -> bool {
         LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(needs_binding_normalization),
         LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| needs_binding_normalization(value)),
         LoweredValue::Map(fields) => fields.values().any(needs_binding_normalization),
-        LoweredValue::List(items) => items.iter().any(needs_binding_normalization),
-        LoweredValue::SharedList(items) => items.iter().any(needs_binding_normalization),
+        LoweredValue::List(items) => items.iter().any(|item| !item.is_inert_leaf() && needs_binding_normalization(item)),
+        LoweredValue::SharedList(items) => !super::shared_list_is_inert(items)
+            && items.iter().any(|item| !item.is_inert_leaf() && needs_binding_normalization(item)),
         LoweredValue::Tag(tag) => tag.fields.iter().any(needs_binding_normalization),
         LoweredValue::ResultOk(item) => needs_binding_normalization(item),
         _ => false,

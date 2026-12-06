@@ -3196,7 +3196,45 @@ mod semantic_float_equality_tests {
     }
 }
 
+const INERT_LIST_CACHE: usize = 16;
+const INERT_LIST_CACHE_MIN_LEN: usize = 64;
+
+thread_local! {
+    static INERT_SHARED_LISTS: std::cell::RefCell<[Option<std::sync::Weak<Vec<LoweredValue>>>; INERT_LIST_CACHE]> =
+        const { std::cell::RefCell::new([const { None }; INERT_LIST_CACHE]) };
+}
+
+/// Whether every item of a shared list is an inert leaf. A positive answer for
+/// a long list is remembered by identity: the weak entry keeps the address from
+/// being reused, and `Arc::make_mut` moves a list that has a weak reference, so
+/// a remembered identity always names the contents that were scanned.
+fn shared_list_is_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
+    if items.len() < INERT_LIST_CACHE_MIN_LEN {
+        return items.iter().all(LoweredValue::is_inert_leaf);
+    }
+    let address = Arc::as_ptr(items);
+    let entry = (address as usize >> 4) % INERT_LIST_CACHE;
+    INERT_SHARED_LISTS.with_borrow_mut(|cache| {
+        if cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address)) {
+            return true;
+        }
+        let inert = items.iter().all(LoweredValue::is_inert_leaf);
+        if inert {
+            cache[entry] = Some(Arc::downgrade(items));
+        }
+        inert
+    })
+}
+
 impl LoweredValue {
+    fn is_inert_leaf(&self) -> bool {
+        matches!(
+            self,
+            Self::Null | Self::Unit | Self::Int(_) | Self::Float(_) | Self::Duration(_) | Self::Bool(_)
+                | Self::Str(_) | Self::Bytes(_) | Self::Path(_)
+        )
+    }
+
     fn visit_children_mut(&mut self, visit: &mut impl FnMut(&mut LoweredValue), visit_runtime: &mut impl FnMut(&mut Value)) {
         match self {
             LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { visit(value); },
@@ -8035,10 +8073,10 @@ impl Evaluator {
             }
             LoweredValue::Stream(stream) => self.collect_stream_resources(stream, worklist),
             LoweredValue::List(values) => {
-                for value in values { self.collect_lowered_resources(value, worklist); }
+                for value in values.iter().filter(|value| !value.is_inert_leaf()) { self.collect_lowered_resources(value, worklist); }
             }
-            LoweredValue::SharedList(values) => {
-                for value in values.iter() { self.collect_lowered_resources(value, worklist); }
+            LoweredValue::SharedList(values) if !shared_list_is_inert(values) => {
+                for value in values.iter().filter(|value| !value.is_inert_leaf()) { self.collect_lowered_resources(value, worklist); }
             }
             LoweredValue::Map(values) => {
                 for value in values.values() { self.collect_lowered_resources(value, worklist); }
