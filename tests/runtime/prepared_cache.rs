@@ -1324,3 +1324,42 @@ fn prepared_cache_keeps_module_images_apart_for_text_and_byte_entries() {
     }
     assert_eq!(stored.len(), 2, "text and byte entries should store separate module images");
 }
+
+fn forge_definition_span(bytes: &mut [u8], from: usize, to: std::ops::Range<usize>) {
+    let word = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
+    let span = function_definition_spans(bytes).step_by(20).find(|&span| word(bytes, span + 4) == from)
+        .expect("a function defined at the forged offset");
+    bytes[span + 4..span + 12].copy_from_slice(&(to.start as u64).to_le_bytes());
+    bytes[span + 12..span + 20].copy_from_slice(&(to.end as u64).to_le_bytes());
+}
+
+#[test]
+fn prepared_cache_binds_script_main_to_its_declaration() {
+    let fixture = Fixture::new();
+    let first = "test main_helper { assert true }\n";
+    let suppressed = fixture.script("suppressed.xsh", &format!("{first}proc main(...xs: List[Str]) [io] {{ print \"main\" }}\nprint \"tail\"\n"));
+    assert_eq!(xsh(&suppressed, &["word"], None).stdout, b"tail\nmain\n");
+    assert_forged_entry_misses("proc main hidden behind a truncated test span", &suppressed, &fixture.cache("suppressed"), |bytes| {
+        let end = envelope(bytes).payload.end;
+        let mut bytes = bytes.to_vec();
+        forge_definition_span(&mut bytes, first.len(), 0..9);
+        let at = script_tail_offset(&bytes);
+        assert_eq!(&bytes[at - 9..at], &[1, 1, 0, 0, 0, 0, 0, 0, 0], "main is declared by the second statement");
+        bytes[end - 2] = 0;
+        bytes.splice(at - 9..at, [0]);
+        bytes
+    });
+    let first = "proc main-helper() [io] { print \"helper\" }";
+    let promoted = fixture.script("promoted.xsh", &format!("{first}\ntest main {{ print \"test ran\" }}\nprint \"tail\"\n"));
+    assert_eq!(xsh(&promoted, &["word"], None).stdout, b"tail\n");
+    assert_forged_entry_misses("test main promoted by a hyphenated procedure", &promoted, &fixture.cache("promoted"), |bytes| {
+        let end = envelope(bytes).payload.end;
+        let mut bytes = bytes.to_vec();
+        forge_definition_span(&mut bytes, first.len() + 1, 0..first.len());
+        let at = script_tail_offset(&bytes);
+        assert_eq!(bytes[at - 1], 0, "the script declares no proc main");
+        bytes[end - 2] = 1;
+        bytes.splice(at - 1..at, [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes
+    });
+}
