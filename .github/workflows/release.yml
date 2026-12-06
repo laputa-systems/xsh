@@ -55,7 +55,7 @@ jobs:
             arch: aarch64
             os: darwin
             target: aarch64-apple-darwin
-            runner: macos-26
+            runner: xcode-27
     runs-on: ${{ matrix.runner }}
     env:
       CFLAGS_x86_64_unknown_linux_musl: --target=x86_64-unknown-linux-musl
@@ -103,6 +103,11 @@ jobs:
         env:
           RELEASE_TARGET: ${{ matrix.target }}
         run: python3 -B dev/release_test_linux.py
+      - uses: laputa-systems/buildlib/setup@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+        if: matrix.os == 'darwin'
+        with:
+          tools: cpython
+          lock: .github/tools.lock.json
       - name: Test Darwin target
         if: matrix.os == 'darwin'
         env:
