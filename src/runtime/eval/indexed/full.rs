@@ -39586,6 +39586,78 @@ proc probe(s: Str, n: Int) -> Int {
     }
 
     #[test]
+    fn immediate_statement_nesting_above_the_height_limit_runs_on_frames() {
+        run_with_large_stack(|| {
+            let mut program = fixture("immediate-nesting.xsh",
+                "proc deep(n: Int, flag: Bool) -> Int {\n  var x = 0\n  for i in range(n) {\n    if flag { x += 1 }\n  }\n  x\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let function_index = program.store.functions.iter()
+                .position(|row| program.store.string(row.name).is_ok_and(|name| name == "deep"))
+                .unwrap();
+            assert_eq!(function_index + 1, program.store.functions.len());
+            let old_end = u32::try_from(program.store.tags.len()).unwrap();
+            assert!(program.store.driver_steps.iter().all(|step| step.instruction_start == old_end));
+            let mut ifs = function_instruction_indices(&program, "deep", FullTag::StmtIfBool);
+            ifs.extend(function_instruction_indices(&program, "deep", FullTag::StmtIf));
+            assert_eq!(ifs.len(), 1);
+            let first = ifs[0];
+            let loop_body = statement_blocks_of(&program, first);
+            assert_eq!(loop_body.len(), 1);
+            let loop_body = loop_body[0];
+            assert!(program.store.in_place.get().unwrap().immediate_blocks[loop_body]);
+            let template = payload_words(&program, first);
+            let (branch_block, branch_words) = block_words(&program, template[0]);
+            assert_eq!(branch_words.len(), 3);
+            assert_eq!(branch_words[0], 1);
+            let condition = branch_words[1] as usize;
+            let (inner_body, inner_words) = block_words(&program, branch_words[2]);
+            assert_eq!(inner_words.len(), 2);
+            let body_template = program.store.blocks[inner_body];
+            let branch_template = program.store.blocks[branch_block];
+            program.store.in_place.take();
+            let push_block = |program: &mut FullProgram, words: &[u32], template: FullBlock| {
+                let id = IrBlockId::new(program.store.blocks.len()).unwrap();
+                let start = u32::try_from(program.store.extra.len()).unwrap();
+                program.store.extra.extend_from_slice(words);
+                program.store.blocks.push(FullBlock { instructions: IrRange::new(start, words.len() as u32), ..template });
+                id.raw()
+            };
+            let mut child = first as u32;
+            for _ in 0..in_place::HEIGHT_LIMIT {
+                let body = push_block(&mut program, &[1, child], body_template);
+                let condition = duplicate_fixture_leaf_expression(&mut program, condition) as u32;
+                let branches = push_block(&mut program, &[1, condition, body], branch_template);
+                let mut payload = template.clone();
+                payload[0] = branches;
+                let start = u32::try_from(program.store.extra.len()).unwrap();
+                program.store.extra.extend_from_slice(&payload);
+                program.store.data.push(IrData::new(start, payload.len() as u32));
+                child = u32::try_from(program.store.tags.len()).unwrap();
+                program.store.tags.push(program.store.tags[first]);
+                program.store.resource_transfers.push(false);
+                program.store.checked_call_target_required.push(false);
+            }
+            let new_end = u32::try_from(program.store.tags.len()).unwrap();
+            for step in &mut program.store.driver_steps {
+                step.instruction_start = new_end;
+            }
+            let loop_words = program.store.blocks[loop_body].instructions.bounds(program.store.extra.len()).unwrap();
+            assert_eq!(&program.store.extra[loop_words.clone()], &[1, first as u32]);
+            program.store.extra[loop_words.start + 1] = child;
+            FullVerifier::verify(&program).unwrap();
+            let marks = program.store.in_place.get().unwrap();
+            assert!(marks.immediate_blocks[inner_body]);
+            assert!(!marks.immediate_blocks[loop_body], "immediate nesting is bounded like expression height");
+            let program = Arc::new(program);
+            for (flag, expected) in [(true, 3), (false, 0)] {
+                let outcomes = run_both_routes(&program, "deep", CallableKind::Proc, &[Value::Int(3), Value::Bool(flag)]);
+                assert_eq!(outcomes[0], outcomes[1]);
+                assert_eq!(outcomes[0], format!("{:?}", Ok::<_, (String, String)>(Value::Int(expected))));
+            }
+        });
+    }
+
+    #[test]
     fn immediate_let_slots_cannot_be_forged_into_producer_slots() {
         run_with_large_stack(|| {
             let program = fixture("immediate-context-slot.xsh",

@@ -16,7 +16,15 @@ pub(super) struct InstructionProof {
     parents: Vec<u32>,
     statements: Vec<u32>,
     immediate: Vec<bool>,
-    open: Vec<(usize, u16, bool, bool)>,
+    open: Vec<OpenInstruction>,
+}
+
+struct OpenInstruction {
+    local: usize,
+    height: u16,
+    depth: u16,
+    immediate: bool,
+    statement: bool,
 }
 
 impl InstructionProof {
@@ -35,36 +43,44 @@ impl InstructionProof {
     pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool) {
         debug_assert!(self.range.contains(&instruction));
         debug_assert!(!immediate || kind == InstructionKind::Stmt);
-        if let Some((parent, _, _, _)) = self.open.last() {
-            let parent = u32::try_from(*parent)
+        if let Some(parent) = self.open.last() {
+            let parent = u32::try_from(parent.local)
                 .expect("instruction owner range fits a u32 parent index");
             self.parents[instruction - self.range.start] = parent;
         }
-        self.statements[instruction - self.range.start] = if kind == InstructionKind::Stmt {
+        let statement = kind == InstructionKind::Stmt;
+        self.statements[instruction - self.range.start] = if statement {
             (instruction - self.range.start) as u32
         } else {
-            self.open.last().map_or(IR_NONE, |(parent, _, _, _)| self.statements[*parent])
+            self.open.last().map_or(IR_NONE, |parent| self.statements[parent.local])
         };
         let height = match class {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push((instruction - self.range.start, height, immediate, kind == InstructionKind::Stmt));
+        self.open.push(OpenInstruction { local: instruction - self.range.start, height, depth: 1, immediate, statement });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {
         let local = instruction - self.range.start;
-        let (finished, height, immediate, statement) = self.open.pop().expect("instruction proof was entered");
-        debug_assert_eq!(finished, local, "generated verification is properly nested");
+        let finished = self.open.pop().expect("instruction proof was entered");
+        debug_assert_eq!(finished.local, local, "generated verification is properly nested");
+        let height = finished.height;
         self.marks[local] = (1..=HEIGHT_LIMIT).contains(&height);
-        self.immediate[local] = immediate;
+        let (immediate, depth) = if finished.statement {
+            (finished.immediate && finished.depth <= HEIGHT_LIMIT, finished.depth)
+        } else {
+            (self.marks[local], height)
+        };
+        self.immediate[local] = finished.statement && immediate;
 
-        if let Some((_, parent, parent_immediate, _)) = self.open.last_mut() {
-            *parent_immediate &= if statement { immediate } else { self.marks[local] };
-            if *parent == UNMARKED || height == UNMARKED {
-                *parent = UNMARKED;
+        if let Some(parent) = self.open.last_mut() {
+            parent.immediate &= immediate;
+            parent.depth = parent.depth.max(depth.saturating_add(1).min(TOO_DEEP));
+            if parent.height == UNMARKED || height == UNMARKED {
+                parent.height = UNMARKED;
             } else {
-                *parent = (*parent).max(height.saturating_add(1).min(TOO_DEEP));
+                parent.height = parent.height.max(height.saturating_add(1).min(TOO_DEEP));
             }
         }
     }
