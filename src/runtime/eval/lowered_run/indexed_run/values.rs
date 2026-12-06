@@ -654,6 +654,8 @@ enum TypedScalarValue {
 
 enum TypedScalarWork {
     Int(u32),
+    /// An integer operand whose slot read reports at `span`.
+    IntRight { instruction: u32, span: Span },
     Bool(u32),
     ApplyIntBinary { op: BinaryOp, span: Span },
     ApplyBoolNot,
@@ -707,7 +709,10 @@ fn eval_typed_int_tree(
         IntView::Slot(slot) => typed_int_slot(slots, slot, call_span),
         IntView::Binary { op, left, right, span } => {
             let left = eval_typed_int_tree(execution, left.raw(), slots, call_span, coverage, depth - 1)?;
-            let right = eval_typed_int_tree(execution, right.raw(), slots, call_span, coverage, depth - 1)?;
+            let right = match eval_typed_int_tree(execution, right.raw(), slots, call_span, coverage, depth - 1) {
+                Ok(right) => right,
+                Err(error) => return Err(right_operand_failure(execution, right.raw(), error, span)),
+            };
             checked_int_binary(op, left, right, span)
         }
         IntView::StrByteLenSlot { slot, span } => lowered_str_byte_len_value(&slots[slot], span),
@@ -724,6 +729,15 @@ fn eval_typed_int_tree(
             let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
             typed_int_list_index(slots, slot, index, span)
         }
+    }
+}
+
+/// A right operand's slot read reports at its operator, as on the frame route.
+#[cold]
+fn right_operand_failure(execution: &FullExecution<'_>, right: u32, error: RuntimeError, span: Span) -> RuntimeError {
+    match execution.instruction_id(right).ok().map(|(tag, _)| tag) {
+        Some(FullTag::IntSlot) => error.with_span(span),
+        _ => error,
     }
 }
 
@@ -791,7 +805,7 @@ fn eval_typed_scalar_work(
                     IntView::Slot(slot) => values.push(TypedScalarValue::Int(typed_int_slot(slots, slot, call_span)?)),
                     IntView::Binary { op, left, right, span } => {
                         work.push(TypedScalarWork::ApplyIntBinary { op, span });
-                        work.push(TypedScalarWork::Int(right.raw()));
+                        work.push(TypedScalarWork::IntRight { instruction: right.raw(), span });
                         work.push(TypedScalarWork::Int(left.raw()));
                     }
                     IntView::StrByteLenSlot { slot, span } => {
@@ -824,6 +838,17 @@ fn eval_typed_scalar_work(
                         work.push(TypedScalarWork::ApplyIntListIndex { slot, span });
                         work.push(TypedScalarWork::Int(index.raw()));
                     }
+                }
+            }
+            TypedScalarWork::IntRight { instruction, span } => {
+                let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
+                if tag == FullTag::IntSlot {
+                    let IntView::Slot(slot) = IntView::decode(execution, tag, payload).map_err(|error| indexed_error(error, call_span))? else {
+                        unreachable!("an IntSlot row decodes to a slot read")
+                    };
+                    values.push(TypedScalarValue::Int(typed_int_slot(slots, slot, span)?));
+                } else {
+                    work.push(TypedScalarWork::Int(instruction));
                 }
             }
             TypedScalarWork::Bool(instruction) => {

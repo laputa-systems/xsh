@@ -742,3 +742,73 @@ fn a_forged_int_binary_operand_reading_a_str_slot_is_refused() {
         }
     });
 }
+
+fn route_outcome(program: &Arc<FullProgram>, force_frames: bool) -> Option<(String, String, Option<Span>)> {
+    run_installed(program, force_frames).err().map(|error| (error.kind.clone(), error.message.clone(), error.span))
+}
+
+fn reverified(mut forged: FullProgram) -> Arc<FullProgram> {
+    forged.store.in_place.take();
+    FullVerifier::verify(&forged).unwrap();
+    Arc::new(forged)
+}
+
+/// XSH-297, first form where nothing demands `x` afterwards: the producer
+/// proof follows demanded values only, so the forged `x += [2]` verifies, and
+/// both routes must re-wrap the singleton and raise the frame route's error.
+#[test]
+fn an_undemanded_forged_singleton_list_sum_onto_an_int_slot_fails_alike() {
+    run_with_large_stack(|| {
+        for (function, source) in [
+            ("grow", "proc grow(n: Int) -> Int {\n  var x = 1\n  var xs = [1]\n  for i in range(n) {\n    xs += [2]\n  }\n  xs.len()\n}\nassert grow(1) == 2\n"),
+            ("grow", "proc grow(n: Int) {\n  var x = 1\n  var xs = [1]\n  for i in range(n) {\n    xs += [2]\n  }\n}\ngrow(1)\n"),
+        ] {
+            let program = checked_program("singleton-sum-undemanded.xsh", source);
+            FullVerifier::verify(&program).unwrap();
+            let owner = function_index(&program, function);
+            let assign = rows(&program, owner, FullTag::StmtAssign);
+            assert_eq!(assign.len(), 1);
+            let assigned = program.store.extra[payload_start(&program, assign[0])];
+            let mut lets: Vec<_> = rows(&program, owner, FullTag::StmtLetInt).into_iter()
+                .map(|row| program.store.extra[payload_start(&program, row)]).filter(|&slot| slot != assigned).collect();
+            lets.sort_unstable();
+            lets.dedup();
+            let int_slot = lets[0];
+            let mut forged = program.clone();
+            forged.store.extra[payload_start(&program, assign[0])] = int_slot;
+            let forged = reverified(forged);
+            let frames = route_outcome(&forged, true);
+            assert_eq!(frames.as_ref().map(|(kind, _, _)| kind.as_str()), Some("type-error"), "{source}");
+            assert_eq!(route_outcome(&forged, false), frames, "{source}");
+        }
+    });
+}
+
+/// XSH-297, second form where nothing demands `x` afterwards: the forged
+/// `IntBinary` right operand reads a `Str` slot, and both routes must blame
+/// the operator.
+#[test]
+fn an_undemanded_forged_int_binary_operand_reading_a_str_slot_fails_alike() {
+    run_with_large_stack(|| {
+        let source = "proc add(a: Int, s: Str, n: Int) -> Int {\n  let t = s + \"!\"\n  var x = 0\n  for i in range(n) {\n    x = a + i\n  }\n  s.byte_len() + t.byte_len()\n}\nassert add(1, \"q\", 1) == 3\n";
+        let program = checked_program("int-binary-right-undemanded.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let owner = function_index(&program, "add");
+        let binary = rows(&program, owner, FullTag::IntBinary);
+        assert_eq!(binary.len(), 1, "the loop's sum is one IntBinary row");
+        let start = payload_start(&program, binary[0]);
+        let right = program.store.extra[start + 2] as usize;
+        assert_eq!(program.store.tags[right], FullTag::IntSlot);
+        let a_slot = program.store.extra[payload_start(&program, program.store.extra[start + 1] as usize)];
+        let t_slot = rows(&program, owner, FullTag::StmtLet).into_iter()
+            .map(|row| program.store.extra[payload_start(&program, row)]).next().expect("the Str local");
+        for str_slot in [a_slot + 1, t_slot] {
+            let mut forged = program.clone();
+            forged.store.extra[payload_start(&program, right)] = str_slot;
+            let forged = reverified(forged);
+            let frames = route_outcome(&forged, true);
+            assert_eq!(frames.as_ref().map(|(kind, _, _)| kind.as_str()), Some("type-error"), "slot {str_slot}");
+            assert_eq!(route_outcome(&forged, false), frames, "slot {str_slot}");
+        }
+    });
+}

@@ -7290,7 +7290,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             (AssignOp::Set, target, value) => {
                 *target = value;
             }
-            (AssignOp::Add, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) => {
+            (AssignOp::Add, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) if !singleton => {
                 *lhs = crate::runtime::eval::lowered_ops::checked_int_binary(BinaryOp::Add, *lhs, rhs, span)?;
             }
             (AssignOp::Sub, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) => {
