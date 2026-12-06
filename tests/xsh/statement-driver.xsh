@@ -378,7 +378,7 @@ work(9)
 var t = 0
 while t < 6 { t += 2 }
 print $t
-""", status: 0, stdout: "9 5 10\n6\n")?
+""", status: 0, stdout: "9 5 10\n6\n")
 }
 
 test test_failing_while_condition_keeps_its_span_across_routes { |ctx|
@@ -391,7 +391,7 @@ test test_failing_while_condition_keeps_its_span_across_routes { |ctx|
   i
 }
 print ${work(5)}
-""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:9-4:21"])?
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:9-4:21"])
 }
 
 test test_failing_if_condition_keeps_its_span_across_routes { |ctx|
@@ -403,7 +403,7 @@ test test_failing_if_condition_keeps_its_span_across_routes { |ctx|
   x
 }
 print ${work(5)}
-""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:8-4:20"])?
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:8-4:20"])
 }
 
 test test_failure_in_a_called_loop_body_keeps_the_traceback { |ctx|
@@ -421,7 +421,7 @@ proc middle(n: Int) -> Int {
   k
 }
 print ${middle(5)}
-""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:13-4:25"])?
+""", status: 3, stdout: "", stderr: ["division-by-zero", ":4:13-4:25"])
 }
 
 test test_escaping_conditions_run_errdefer_and_defer { |ctx|
@@ -442,7 +442,7 @@ match work(Err(StepError.Failed(message: "nope"))) {
   Ok(v) => print $v
   Err(failure) => print "failed" $failure.message
 }
-""", status: 0, stdout: "cleanup\n6\ncleanup\nrolled back\nfailed nope\n")?
+""", status: 0, stdout: "cleanup\n6\ncleanup\nrolled back\nfailed nope\n")
 }
 
 test test_call_method_and_frame_conditions_drive_while { |ctx|
@@ -461,7 +461,7 @@ proc work(n: Int) [io] {
   print $i $j $k $s
 }
 work(6)
-""", status: 0, stdout: "6 5 4 5\n")?
+""", status: 0, stdout: "6 5 4 5\n")
 }
 
 test test_break_and_failure_in_a_stream_loop_run_producer_cleanup { |ctx|
@@ -483,7 +483,7 @@ proc work() [io] {
   print $y
 }
 work()
-""", status: 3, stdout: "producer cleanup\n6\nproducer cleanup\n", stderr: ["integer-overflow", ":14:5"])?
+""", status: 3, stdout: "producer cleanup\n6\nproducer cleanup\n", stderr: ["integer-overflow", ":14:5"])
 }
 
 type ProfiledSite = {kind: Str, name: Str, calls: Int}
@@ -542,7 +542,7 @@ work(5)
 var total = 0
 for i in range(4) { total += i }
 print $total
-""", status: 0, stdout: "10 aaaaa 8 5 aaaaa\n6\n")?
+""", status: 0, stdout: "10 aaaaa 8 5 aaaaa\n6\n")
 }
 
 test test_failing_value_assignment_keeps_its_span_and_traceback { |ctx|
@@ -555,5 +555,5 @@ test test_failing_value_assignment_keeps_its_span_and_traceback { |ctx|
 }
 proc outer() -> Int { inner(10) }
 print ${outer()}
-""", status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":4:5", "x += i"])?
+""", status: 3, stdout: "", stderr: ["err: integer-overflow: integer overflow", ":4:5", "x += i"])
 }

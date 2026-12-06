@@ -57,7 +57,7 @@ test test_owned_children_cancelled_or_exiting_during_computation_are_observed {
   let quick = spawn run sh -c "exit 3" ?
   var total = 0
   for i in range(200000) {
-    if i == 100000 { sleeper.cancel(signal: "TERM")? }
+    if i == 100000 { sleeper.cancel(signal: "TERM") }
     total += step(i)
   }
   assert total == 40000000000

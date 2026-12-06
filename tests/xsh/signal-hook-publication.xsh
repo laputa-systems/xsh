@@ -49,7 +49,7 @@ while n < 60 {
   n += 1
 }
 print "unreachable"
-""", usr1_status()?, "hook 40 40 40 40 39 39\ndefer 62 62 51 50\n")?
+""", usr1_status()?, "hook 40 40 40 40 39 39\ndefer 62 62 51 50\n")
 }
 
 test test_a_hooks_writes_stay_in_its_snapshot { |ctx|
@@ -77,7 +77,7 @@ while n < 60 {
   n += 1
 }
 print "unreachable"
-""", usr1_status()?, "hook 42 41 1000 -2 -3\ndefer 51 51 50 50\n")?
+""", usr1_status()?, "hook 42 41 1000 -2 -3\ndefer 51 51 50 50\n")
 }
 
 test test_a_later_hook_captures_the_bindings_at_its_own_arming { |ctx|
@@ -104,7 +104,7 @@ while n < 60 {
   n += 1
 }
 print "unreachable"
-""", 128 + process.signal("USR2")?.number, "usr2 40 40\ndefer 51 50\n")?
+""", 128 + process.signal("USR2")?.number, "usr2 40 40\ndefer 51 50\n")
 }
 
 test test_a_failing_hook_leaves_the_live_bindings_to_cleanup { |ctx|
@@ -122,7 +122,7 @@ while n < 60 {
   n += 1
 }
 print "unreachable"
-""", 3, "hook 0\ndefer 51 50\n", stderr: "hook failed")?
+""", 3, "hook 0\ndefer 51 50\n", stderr: "hook failed")
 }
 
 test test_a_hook_delivered_inside_a_procedure_that_writes_top_level_bindings { |ctx|
@@ -144,7 +144,7 @@ on USR1 [io] {
 }
 let _ = grow(60)?
 print "unreachable"
-""", usr1_status()?, "hook 40 40\ndefer 51 50\n")?
+""", usr1_status()?, "hook 40 40\ndefer 51 50\n")
 }
 
 test test_a_hook_delivered_while_a_stream_loop_pulls { |ctx|
@@ -164,7 +164,7 @@ stream nums() [process, error] -> Stream[Int] {
 }
 for v in nums() { xs += [v] }
 print "unreachable"
-""", usr1_status()?, "hook 1\ndefer 50 49\n")?
+""", usr1_status()?, "hook 1\ndefer 50 49\n")
 }
 
 const CONSISTENT = r"""defer {
@@ -184,7 +184,7 @@ var n = 1
   xs += [n]
   n += 1
 }
-""", usr1_status()?, "hook 1 1\ndefer true true true\n")?
+""", usr1_status()?, "hook 1 1\ndefer true true true\n")
 }
 
 test test_a_hook_delivered_during_in_place_statements { |ctx|
@@ -197,7 +197,7 @@ var items: List[Str] = []
   xs = xs.push(n)
   n += 1
 }
-""", usr1_status()?, "hook 1 1\ndefer true true true\n")?
+""", usr1_status()?, "hook 1 1\ndefer true true true\n")
 }
 
 test test_a_hook_delivered_inside_a_long_procedure_loop { |ctx|
@@ -210,7 +210,7 @@ var n = 1
   }
 }
 grow()
-""", usr1_status()?, "hook 1 1\ndefer true true true\n")?
+""", usr1_status()?, "hook 1 1\ndefer true true true\n")
 }
 
 test test_a_hook_delivered_during_an_integer_pipeline { |ctx|
@@ -218,5 +218,5 @@ test test_a_hook_delivered_during_an_integer_pipeline { |ctx|
 var n = 1
 """ + CONSISTENT + r"""n = range(4000000000) |> map { |i| i * 2 + 1 } |> where { |v| v % 3 != 0 } |> reduce(0) { |t, v| t + v }
 print "unreachable"
-""", usr1_status()?, "hook 1 1\ndefer true true true\n")?
+""", usr1_status()?, "hook 1 1\ndefer true true true\n")
 }

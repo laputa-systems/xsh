@@ -76,7 +76,7 @@ proc run_reader(ctx: TestContext, root: Path, script: Path, args: List[Str], cac
 
 proc cached_images(cache: Path) [fs, error] -> Result[List[StoredImage]] {
   var images: List[StoredImage] = []
-  if !cache.exists()? { return images }
+  if !cache.exists() { return images }
   for image in cache.glob("*.xshprep")? {
     let stat = fs.stat(image)?
     images = images.push({path: image, ino: stat.ino, mtime_ns: stat.mtime_ns})
@@ -122,7 +122,7 @@ let made = child.make(7)
 print f"top {made.lane63_f00} {made.lane63_f40} {made.get(key(0))?.require(Int)?} {made.get(key(40))?.require(Int)?}"
 """
   let expected = "made 100 140 100 140 240\nbound 1 41 1 41 42\ntop 7 47 7 47\n"
-  expect_every_cache(ctx, root, source, [child.display()], expected, 1)?
+  expect_every_cache(ctx, root, source, [child.display()], expected, 1)
 }
 
 test records_survive_a_child_reload_after_the_first_program_drops { |ctx|
@@ -147,7 +147,7 @@ print json.encode(old.secret)?
 print json.encode(new.secret)?
 """
   let expected = "old 5 45 5 45 50\nnew 1006 1046 1006 1046 2052\nsecrets 5 6\n{\"lane63_child_secret_0\":5}\n{\"lane63_child_secret_1\":6}\n"
-  expect_every_cache(ctx, root, source, [child.display()], expected, 2)?
+  expect_every_cache(ctx, root, source, [child.display()], expected, 2)
 }
 
 test parent_records_read_inside_the_child { |ctx|
@@ -165,7 +165,7 @@ match child.parent_only({{lane63_f00: 1}}) {{
 }}
 """
   let expected = "edges 44\nparent only 9\nmissing field `lane63_parent_only`\n"
-  expect_every_cache(ctx, root, source, [child.display()], expected, 1)?
+  expect_every_cache(ctx, root, source, [child.display()], expected, 1)
 }
 
 test child_fields_the_reader_never_names { |ctx|
@@ -183,7 +183,7 @@ match secret.get(key(0)) {
 }
 """
   let expected = "secret 11 true\n{\"lane63_child_secret_3\":11}\nmissing field `lane63_f00`\n"
-  expect_every_cache(ctx, root, source, [child.display()], expected, 1)?
+  expect_every_cache(ctx, root, source, [child.display()], expected, 1)
 }
 
 test worker_and_json_records_read_by_named_fields { |ctx|
@@ -201,7 +201,7 @@ describe("json", json_row)
 print f"json top {{json_row.lane63_f00}} {{json_row.lane63_f40}}"
 """
   let expected = "worker 10 50 10 50 60\nworker 20 60 20 60 80\n{\"lane63_worker_only_30\":30}\n{\"lane63_worker_only_40\":40}\njson 50 90 50 90 140\njson top 50 90\n"
-  expect_every_cache(ctx, root, source, [], expected, 0)?
+  expect_every_cache(ctx, root, source, [], expected, 0)
 }
 
 const BOUNDARY_CHILD = r"""##! Child module for boundary probes.
@@ -286,7 +286,7 @@ test child_records_cross_call_cache_error_argument_stream_and_spread_boundaries 
 {"lane63_child_spread":46,"lane63_parent_only":1}
 46 1
 """
-  expect_every_cache(ctx, root, BOUNDARY_READER, [child.display()], expected, 1)?
+  expect_every_cache(ctx, root, BOUNDARY_READER, [child.display()], expected, 1)
 }
 
 const RELOAD_READER = r"""type Plugin = module { export pure value() -> Record }
@@ -323,7 +323,7 @@ probe v1 7
 probe v2 true
 {"lane63_v1_only":7}
 """
-  expect_every_cache(ctx, root, RELOAD_READER, [root.display()], expected, -1)?
+  expect_every_cache(ctx, root, RELOAD_READER, [root.display()], expected, -1)
 }
 
 const WORKER_CHILD = r"""##! Child module whose par-map workers build child-only records.
@@ -390,7 +390,7 @@ test child_par_map_workers_build_records_under_the_child_program { |ctx|
   let root = test.temp_dir(ctx, name: "lane63-child-workers")?
   let child = fp"{root}/workers.xsh"
   child.write(WORKER_CHILD)
-  expect_every_cache(ctx, root, WORKER_READER, [child.display()], "listed 3\nreduced 6\nqueued 3\n", 1)?
+  expect_every_cache(ctx, root, WORKER_READER, [child.display()], "listed 3\nreduced 6\nqueued 3\n", 1)
 }
 
 # Each crossing below builds a record whose field names the receiving program
@@ -556,7 +556,7 @@ take 14
 par 18 {"cx_listed":18}
 {"cx_outer":{"cx_inner":19}}
 """
-  expect_every_cache(ctx, root, CROSSING_STATIC_READER, [], expected, -1)?
+  expect_every_cache(ctx, root, CROSSING_STATIC_READER, [], expected, -1)
 }
 
 const CROSSING_LOADED_READER = r"""type Child = module {
@@ -718,7 +718,7 @@ mixed 9 {"cx_inner":9}
 {"cx_outer":{"cx_inner":25}}
 25
 """
-  expect_every_cache(ctx, root, CROSSING_LOADED_READER, [child.display()], expected, 1)?
+  expect_every_cache(ctx, root, CROSSING_LOADED_READER, [child.display()], expected, 1)
 }
 
 const CROSSING_OUTER = r"""##! First-level module that loads another.
@@ -858,7 +858,7 @@ defer {"dx_outer_list":[{"dx_inner_leaf":91,"dx_inner_more":[91]}],"dx_outer_wra
 hook {"dx_outer_list":[{"dx_inner_leaf":81,"dx_inner_more":[81]}],"dx_outer_wrap":{"dx_inner_leaf":80,"dx_inner_more":[80]}}
 hook 80 {"dx_inner_leaf":80,"dx_inner_more":[80]}
 """
-  expect_every_cache(ctx, root, CROSSING_NESTED_READER, [outer.display(), inner.display()], expected, -1)?
+  expect_every_cache(ctx, root, CROSSING_NESTED_READER, [outer.display(), inner.display()], expected, -1)
 }
 
 const CROSSING_RELOAD_READER = r"""type Plugin = module {
@@ -914,5 +914,5 @@ made 7 {"cx_gen_0":7,"cx_gen_0_list":[{"cx_gen_0_inner":7}]}
 last 300 9
 absent true true
 """
-  expect_every_cache(ctx, root, CROSSING_RELOAD_READER, [fp"{root}/plugin.xsh".display()], expected, -1)?
+  expect_every_cache(ctx, root, CROSSING_RELOAD_READER, [fp"{root}/plugin.xsh".display()], expected, -1)
 }

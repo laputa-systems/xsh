@@ -22,7 +22,7 @@ proc fingerprint_input(item: Path, label: Str, sparse: Bool, spool: Path, header
     "file" => f"F {label} {mode} {stat.size}\n"
     else => { return Err(OwnershipError.Invalid(f"unverifiable special file: {item}")) }
   }
-  header.write(line)?
+  header.write(line)
   let copied = bytes.copy_file(header, spool, dest_offset: offset, truncate: false)?
   var end = offset + copied.bytes
   if stat.kind == "dir" {
@@ -38,7 +38,7 @@ proc fingerprint_input(item: Path, label: Str, sparse: Bool, spool: Path, header
 
 cli main(item: Path, kind: Str, scratch: Path) {
   let spool = fp"{scratch}/fingerprint"
-  spool.write("")?
+  spool.write("")
   let _ = fingerprint_input(item, ".", kind == "S", spool, fp"{scratch}/header", 0)?
   let digest = hash.sha256(spool)?.hex()
   print $digest

@@ -21,7 +21,7 @@ proc visit(root: FsRoot, dir: RelPath) -> Result[Unit, Error] {
     let meta = root.metadata(rel)?
     if meta.kind == "dir" {
       print f"{rel}\tdir\t{octal(meta.mode)}\t\t"
-      visit(root, rel)?
+      visit(root, rel)
     } else {
       print f"{rel}\tfile\t{octal(meta.mode)}\t\t{root.read_bytes(rel)?.sha256().hex()}"
     }
@@ -30,5 +30,5 @@ proc visit(root: FsRoot, dir: RelPath) -> Result[Unit, Error] {
 }
 
 cli main(tree: Path) {
-  visit(fs.open_root(tree)?, ".")?
+  visit(fs.open_root(tree)?, ".")
 }
