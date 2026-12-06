@@ -604,7 +604,7 @@ impl Evaluator {
             slots[slot] = LoweredValue::List(Vec::new());
             if !has_edges && Arc::ptr_eq(items, &prefix) {
                 drop(prefix);
-                Arc::make_mut(items).append(&mut suffix);
+                crate::runtime::eval::append_shared_list(items, &mut suffix);
                 slots[slot] = LoweredValue::SharedList(Arc::clone(items));
             } else {
                 let mut internal = suffix.clone();

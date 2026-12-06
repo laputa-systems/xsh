@@ -4167,7 +4167,16 @@ impl CheckedRecordArguments {
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(items)) => return true,
             _ => {}
         }
-        if !check() { return false; }
+        let extension = match (previous.as_ref(), value, expected) {
+            (Some(CheckedRecord::List(prior)), LoweredValue::SharedList(items), Type::List(item)) =>
+                super::shared_list_extension(prior, items).map(|prefix| (&items[prefix..], item.as_ref())),
+            _ => None,
+        };
+        let accepted = match extension {
+            Some((suffix, item)) => suffix.iter().all(|value| value_matches_static_type(ValueView::Lowered(value), item)),
+            None => check(),
+        };
+        if !accepted { return false; }
         *previous = match value {
             LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
             LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
@@ -8694,6 +8703,41 @@ mod record_binding_tests {
         drop(accepted);
         Arc::make_mut(&mut owned)[0] = LoweredValue::Int(-5);
         assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&owned)), &positive));
+    }
+
+    #[test]
+    fn list_parameter_checks_only_the_items_appended_to_an_accepted_list() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        let mut items = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        assert!(call(&items));
+        let accepted = Arc::downgrade(&items);
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(4), LoweredValue::Int(5)]);
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
+        assert!(call(&items));
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(-6)]);
+        assert!(!call(&items));
+
+        let mut items = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        assert!(call(&items));
+        let accepted = Arc::downgrade(&items);
+        Arc::make_mut(&mut items)[0] = LoweredValue::Int(-1);
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), None);
+        assert!(!call(&items));
+
+        let mut items = Arc::new(vec![LoweredValue::Int(1)]);
+        assert!(call(&items));
+        let other = Arc::new(vec![LoweredValue::Int(-1)]);
+        let mut grown = Arc::clone(&other);
+        let _source = Arc::downgrade(&other);
+        super::super::append_shared_list(&mut grown, &mut vec![LoweredValue::Int(2)]);
+        assert!(!call(&grown));
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(2)]);
+        assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&items)), &Type::List(Box::new(Type::Str))));
     }
 
     #[test]

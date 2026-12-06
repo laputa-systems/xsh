@@ -3226,6 +3226,57 @@ fn shared_list_is_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
     })
 }
 
+const LIST_EXTENSION_CACHE: usize = 16;
+const LIST_EXTENSION_DEPTH: usize = 4;
+
+struct ListExtension {
+    source: std::sync::Weak<Vec<LoweredValue>>,
+    prefix: usize,
+    target: std::sync::Weak<Vec<LoweredValue>>,
+}
+
+thread_local! {
+    static LIST_EXTENSIONS: std::cell::RefCell<[Option<ListExtension>; LIST_EXTENSION_CACHE]> =
+        const { std::cell::RefCell::new([const { None }; LIST_EXTENSION_CACHE]) };
+}
+
+/// Append to a shared list. When another holder remembers the list by
+/// identity (it has a weak reference), the new identity is recorded as an
+/// extension of the old one, so a check that accepted the old contents need
+/// only examine the appended items. Both weak entries pin their addresses, and
+/// a list with a weak reference is moved by every write, so a recorded pair
+/// always names the old contents and a list that begins with them.
+fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<LoweredValue>) {
+    if std::sync::Arc::weak_count(items) == 0 {
+        Arc::make_mut(items).append(suffix);
+        return;
+    }
+    let source = Arc::downgrade(items);
+    let prefix = items.len();
+    Arc::make_mut(items).append(suffix);
+    let target = Arc::downgrade(items);
+    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
+}
+
+/// The length of the prefix that `items` shares with `accepted` when `items`
+/// was built from it by appends recorded through [`append_shared_list`].
+fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &Arc<Vec<LoweredValue>>) -> Option<usize> {
+    let goal = accepted.as_ptr();
+    let mut current = Arc::as_ptr(items);
+    let mut prefix = items.len();
+    LIST_EXTENSIONS.with_borrow(|cache| {
+        for _ in 0..LIST_EXTENSION_DEPTH {
+            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+                .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
+            prefix = prefix.min(entry.prefix);
+            current = entry.source.as_ptr();
+            if std::ptr::eq(current, goal) { return Some(prefix); }
+        }
+        None
+    })
+}
+
 impl LoweredValue {
     fn is_inert_leaf(&self) -> bool {
         matches!(

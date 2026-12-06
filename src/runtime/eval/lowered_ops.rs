@@ -1742,11 +1742,16 @@ pub(super) fn lowered_method_value(
         } => lowered_inline_stats_method_value(blanks, code, comments, name, args, span),
         LoweredValue::StatsBlob(stats) => lowered_stats_method_value(&stats, name, args, span),
         LoweredValue::List(items) => lowered_list_method_value(items, name, args, span),
-        LoweredValue::SharedList(items) => {
+        LoweredValue::SharedList(mut items) => {
             if let Some(value) =
                 lowered_list_method_ref(items.as_slice(), name, args.clone(), span)?
             {
                 Ok(value)
+            } else if std::sync::Arc::weak_count(&items) != 0
+                && let Some(mut suffix) = lowered_list_method_suffix(name, &args)
+            {
+                super::append_shared_list(&mut items, &mut suffix);
+                Ok(LoweredValue::SharedList(items))
             } else {
                 // The updating methods (`push`, `extend`) consume their
                 // receiver, and the caller has already given this value up:
@@ -3188,6 +3193,16 @@ pub(super) fn lowered_list_method_value(
             RuntimeError::new("unsupported-call", "unsupported lowered List method")
                 .with_span(span),
         ),
+    }
+}
+
+/// The items `push` or `extend` would append, when the call is well formed.
+fn lowered_list_method_suffix(name: &str, args: &[LoweredValue]) -> Option<Vec<LoweredValue>> {
+    match (name, args) {
+        ("push", [item]) => Some(vec![item.clone()]),
+        ("extend", [LoweredValue::List(items)]) => Some(items.clone()),
+        ("extend", [LoweredValue::SharedList(items)]) => Some(items.to_vec()),
+        _ => None,
     }
 }
 
