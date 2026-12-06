@@ -256,3 +256,44 @@ match raw.require(ForgedValue) { Err(error) => assert error is MismatchedExport;
 """, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "s row row\n", output.stdout
 }
+
+const INNER_CALLABLES = """##! Inner callables.
+## Increments.
+export pure inc(x: Int) -> Int { x + 1 }
+## Returns its argument.
+export pure wrap(x) { x }
+"""
+
+const FORWARDED = """##! Forwards a static namespace.
+use inner
+## The inner module.
+export let sub = inner
+## Handlers from the inner module.
+export let handlers = [inner.inc]
+"""
+
+const LOADED = """##! Forwards a loaded module.
+## The inner module.
+export let sub = module.load(Path("INNER"))?
+"""
+
+test test_nested_module_values_satisfy_their_contracts { |ctx|
+  let root = test.temp_dir(ctx, name: "module-nested-values")?
+  fp"{root}/inner.xsh".write(INNER_CALLABLES)
+  fp"{root}/forwarded.xsh".write(FORWARDED)
+  fp"{root}/loaded.xsh".write(LOADED.replace("INNER", with: f"{root}/inner.xsh"))
+  let output = test.expect(ctx, """type Inner = module {
+  export pure inc(x: Int) -> Int
+  export pure wrap(x: Int) -> Int
+}
+type Forwarded = module {
+  export let sub: Inner
+  export let handlers: List[pure(x: Int) -> Int]
+}
+type Loaded = module { export let sub: Inner }
+let forwarded = module.load(Path(args[0]))?.require(Forwarded)?
+let loaded = module.load(Path(args[1]))?.require(Loaded)?
+print f"{forwarded.sub.inc(1)} {forwarded.sub.wrap(2)} {forwarded.handlers[0](3)} {loaded.sub.inc(4)} {loaded.sub.wrap(5)}"
+""", status: 0, args: [f"{root}/forwarded.xsh", f"{root}/loaded.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "2 2 4 5 5\n", output.stdout
+}

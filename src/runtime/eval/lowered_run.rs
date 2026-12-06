@@ -8516,20 +8516,31 @@ impl Evaluator {
         Ok(record)
     }
 
+    /// The function a module's collection callable runs, when `program`
+    /// declares it: a local function by name or an imported one by its
+    /// qualified name.
+    fn module_collection_callable_target(callable: &crate::runtime::value::CallableValue, program: &Arc<super::indexed::full::FullProgram>) -> Option<LoweredFunctionKey> {
+        let (function, kind) = match callable.instance() {
+            Some(instance) if Arc::ptr_eq(&instance.program, program) => (instance.function, instance.kind),
+            Some(_) => return None,
+            None => {
+                let identity = callable.dispatch_identity();
+                let function = identity.as_name().map(LoweredFunctionKey::Name)
+                    .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))?;
+                (function, callable.kind())
+            }
+        };
+        program.contains_function(function, kind).then_some(function)
+    }
+
     fn has_module_collection_callables(value: &Value, program: &Arc<super::indexed::full::FullProgram>) -> bool {
         match value {
             Value::List(items) => items.iter().any(|item| Self::has_module_collection_callables(item, program)),
-            Value::Record(fields) => fields.values().any(|item| Self::has_module_collection_callables(item, program)),
+            Value::Record(fields) | Value::Module(fields) => fields.values().any(|item| Self::has_module_collection_callables(item, program)),
             Value::Map(items) => items.values().any(|item| Self::has_module_collection_callables(item, program)),
             Value::Result(ResultValue::Ok(item) | ResultValue::Err(item)) => Self::has_module_collection_callables(item, program),
             Value::Tag { fields, .. } => fields.iter().any(|item| Self::has_module_collection_callables(item, program)),
-            Value::Callable(callable) => {
-                if let Some(instance) = callable.instance() {
-                    Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind)
-                } else {
-                    callable.dispatch_identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
-                }
-            }
+            Value::Callable(callable) => Self::module_collection_callable_target(callable, program).is_some(),
             _ => false,
         }
     }
@@ -8549,7 +8560,7 @@ impl Evaluator {
             Value::List(items) => {
                 for item in items { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
-            Value::Record(fields) => {
+            Value::Record(fields) | Value::Module(fields) => {
                 fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts));
             }
             Value::Map(items) => {
@@ -8563,50 +8574,30 @@ impl Evaluator {
                 for item in fields { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Callable(callable) => {
-                if let Some(instance) = callable.instance() {
-                    if Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind) {
-                        if let LoweredFunctionKey::Name(name) = instance.function {
-                            let qualified = QualifiedName::new(namespace, name);
-                            self.dynamic_functions_mut().insert(qualified, DynamicFunction {
-                                scheme: schemes.get(&(name, instance.kind)).cloned(), checked_contract: contracts.get(&(None, name, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
-                                program: Arc::clone(program), function: instance.function, kind: instance.kind,
-                            });
-                        }
-                        let identity = match instance.function {
-                            LoweredFunctionKey::Name(name) => Some(crate::runtime::value::FunctionName::qualified(QualifiedName::new(namespace, name))),
-                            LoweredFunctionKey::Qualified(name) => Some(program.symbol_owner().with_current(|| {
-                                let imported_namespace = Name::intern(format!("{namespace}:{}", name.namespace));
-                                crate::runtime::value::FunctionName::qualified(QualifiedName::new(imported_namespace, name.member))
-                            })),
-                        };
-                        if let (LoweredFunctionKey::Qualified(name), Some(identity)) = (instance.function, identity)
-                            && let Some(key) = identity.as_qualified()
-                        {
-                            self.dynamic_functions_mut().insert(key, DynamicFunction {
-                                scheme: qualified_schemes.get(&name).cloned(), checked_contract: contracts.get(&(Some(name.namespace), name.member, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
-                                program: Arc::clone(program), function: instance.function, kind: instance.kind,
-                            });
-                        }
-                        callable.retain_module_generation(Arc::clone(generation), identity);
-                    }
-                    return;
-                }
-                let Some(name) = callable.dispatch_identity().as_name() else { return; };
+                let Some(function) = Self::module_collection_callable_target(callable, program) else { return; };
                 let kind = callable.kind();
-                let target = LoweredFunctionKey::Name(name);
-                if !program.contains_function(target, kind) { return; }
-                let qualified = QualifiedName::new(namespace, name);
+                let (qualified, scheme, checked_contract) = match function {
+                    LoweredFunctionKey::Name(name) => (
+                        QualifiedName::new(namespace, name),
+                        schemes.get(&(name, kind)).cloned(),
+                        contracts.get(&(None, name, kind)).cloned(),
+                    ),
+                    LoweredFunctionKey::Qualified(name) => (
+                        program.symbol_owner().with_current(|| QualifiedName::new(Name::intern(format!("{namespace}:{}", name.namespace)), name.member)),
+                        qualified_schemes.get(&name).cloned(),
+                        contracts.get(&(Some(name.namespace), name.member, kind)).cloned(),
+                    ),
+                };
                 self.dynamic_functions_mut().insert(qualified, DynamicFunction {
-                    scheme: schemes.get(&(name, kind)).cloned(),
-                    checked_contract: contracts.get(&(None, name, kind)).cloned(),
-                    generation: Some(Arc::downgrade(generation)),
-                    program: Arc::clone(program),
-                    function: target,
-                    kind,
+                    scheme, checked_contract, generation: Some(Arc::downgrade(generation)),
+                    program: Arc::clone(program), function, kind,
                 });
-                *callable = crate::runtime::value::CallableValue::module_export(
-                    kind, crate::runtime::value::FunctionName::qualified(qualified), crate::runtime::value::FunctionName::name(name), Arc::clone(generation),
-                );
+                let identity = crate::runtime::value::FunctionName::qualified(qualified);
+                if callable.instance().is_some() {
+                    callable.retain_module_generation(Arc::clone(generation), Some(identity));
+                } else {
+                    *callable = crate::runtime::value::CallableValue::module_export(kind, identity, callable.dispatch_identity(), Arc::clone(generation));
+                }
             }
             _ => {}
         }

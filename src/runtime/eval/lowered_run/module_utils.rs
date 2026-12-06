@@ -7,7 +7,6 @@ use crate::runtime::eval::lower::take_shared;
 use crate::runtime::eval::type_view::{CallableContractView, ContractPath, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
-use smallvec::smallvec;
 
 use crate::runtime::eval::indexed::full::{FullProgram, PreparedInvocationBindings};
 use std::sync::Arc;
@@ -538,8 +537,9 @@ impl Evaluator {
         contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
         path: &mut ContractPath, span: Span) -> Result<LoweredValue, RuntimeError> {
         use crate::sema::constants::SchemaComponent;
-        if !ty.contains_typed_callable() { return Ok(value); }
+        if !ty.contains_typed_callable() && !ty.reaches_module_callable_export() { return Ok(value); }
         Ok(match (value, ty) {
+            (LoweredValue::Module(module), Type::Module(contract)) => self.specialize_module_exports(&module, contract, instances, contracts, path, span)?,
             (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, contracts.get(path.as_slice()), instances, span)?),
             (LoweredValue::Record(fields), Type::Record(types)) => {
                 let mut fields = (*fields).clone();
@@ -598,23 +598,32 @@ impl Evaluator {
 
     pub(in crate::runtime::eval) fn specialize_module_contract(&self, value: LoweredValue, ty: &Type,
         contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>, span: Span) -> Result<LoweredValue, RuntimeError> {
-        let (LoweredValue::Module(module), Type::Module(contract)) = (&value, ty) else { return Ok(value); };
-        let mut module = (**module).clone();
-        let mut instances = Vec::new();
+        self.specialize_module_value(value, ty, &mut Vec::new(), contracts, &mut ContractPath::new(), span)
+    }
+
+    fn specialize_module_exports(&self, module: &std::collections::BTreeMap<Arc<str>, LoweredValue>, contract: &crate::sema::types::ModuleType,
+        instances: &mut Vec<ModuleCallableInstance>,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+        path: &mut ContractPath, span: Span) -> Result<LoweredValue, RuntimeError> {
+        use crate::sema::constants::SchemaComponent;
+        let mut module = module.clone();
         for (name, expected) in contract.iter() {
-            if let crate::sema::types::ModuleExportType::Value { ty, .. } = expected
-                && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
-            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut smallvec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
-            if let crate::sema::types::ModuleExportType::Callable { kind, sig, .. } = expected
-                && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
-                && matches!(value, LoweredValue::Callable(_))
-            {
-                let expected = crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() };
-                let requirement = self.module_export_schema_requirement(self.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([crate::sema::constants::SchemaComponent::Field(*name)].as_slice()), span)?;
-                if let LoweredValue::Callable(callable) = value {
-                    *callable = self.specialize_module_callable(callable.clone(), &expected, requirement, &mut instances, span)?;
+            let Some(value) = module.get_mut::<str>(name.as_str().as_str()) else { continue };
+            path.push(SchemaComponent::Field(*name));
+            match expected {
+                crate::sema::types::ModuleExportType::Value { ty, .. } => {
+                    *value = self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?;
                 }
+                crate::sema::types::ModuleExportType::Callable { kind, sig, .. } => {
+                    let expected = crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() };
+                    let requirement = self.module_export_schema_requirement(self.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get(path.as_slice()), span)?;
+                    if let LoweredValue::Callable(callable) = value {
+                        *callable = self.specialize_module_callable(callable.clone(), &expected, requirement, instances, span)?;
+                    }
+                }
+                crate::sema::types::ModuleExportType::GenericCallable { .. } => {}
             }
+            path.pop();
         }
         Ok(LoweredValue::Module(Arc::new(module)))
     }
