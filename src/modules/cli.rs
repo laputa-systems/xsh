@@ -1504,8 +1504,9 @@ fn parse_form_descriptor(
 }
 
 fn merge_arg_names(mut first: Vec<String>, second: Vec<String>) -> Vec<String> {
+    let mut seen = first.iter().cloned().collect::<FxHashSet<_>>();
     for name in second {
-        if !first.contains(&name) {
+        if seen.insert(name.clone()) {
             first.push(name);
         }
     }
@@ -2958,7 +2959,7 @@ impl CliDescriptorPlan {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArgTokenKind, ArgValueType, CliDescriptorPlan, ParsePolicy, parse_command_schema_at, parse_type_name};
+    use super::{ArgTokenKind, ArgValueType, CliDescriptorPlan, ParsePolicy, merge_arg_names, parse_command_schema_at, parse_type_name};
     use crate::runtime::value::{RecordMap, Value};
     use crate::sema::types::Type;
     use crate::source::{SourceId, Span};
@@ -3021,6 +3022,20 @@ mod tests {
         assert_eq!(specs.len(), count + 1);
         let run = &specs["run"];
         assert!(specs.values().all(|spec| Arc::ptr_eq(spec, run)), "an alias holds its own copy of the command");
+    }
+
+    #[test]
+    fn merged_option_names_take_time_linear_in_their_count() {
+        let count = 200_000;
+        let first = (0..count).map(|index| format!("a{index}")).collect::<Vec<_>>();
+        let second = (0..count).map(|index| format!("b{index}")).chain(first.iter().cloned()).collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        let merged = merge_arg_names(first.clone(), second);
+        let elapsed = started.elapsed();
+        assert_eq!(merged.len(), 2 * count);
+        assert_eq!(merged[..count], first[..]);
+        assert_eq!(merged[count], "b0");
+        assert!(elapsed < std::time::Duration::from_secs(10), "merging {count} names took {elapsed:?}");
     }
 
     #[test]
