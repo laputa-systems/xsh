@@ -32,11 +32,12 @@ pub(in crate::runtime::eval) struct ImmediateBranch {
     pub(in crate::runtime::eval) body: u32,
 }
 
-/// One string or tag `match` arm; `body` is a block or first row like a
+/// One string or tag `match` arm; `key` is the byte range of its verified
+/// key in the store's string pool and `body` is a block or first row like a
 /// branch body.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct ImmediateArm {
-    pub(in crate::runtime::eval) key: Box<str>,
+    pub(in crate::runtime::eval) key: (u32, u32),
     pub(in crate::runtime::eval) body: u32,
 }
 
@@ -66,19 +67,24 @@ pub(super) struct InstructionProof {
     marks: Vec<bool>,
     parents: Vec<u32>,
     statements: Vec<u32>,
-    immediate: Vec<bool>,
     open: Vec<OpenInstruction>,
-    rows: Vec<(u32, ImmediateRow)>,
+    rows: Vec<ImmediateRow>,
+    /// The local statement each row runs, `IR_NONE` once the statement is
+    /// found not to be immediate.
+    row_statements: Vec<u32>,
     branches: Vec<ImmediateBranch>,
     arms: Vec<ImmediateArm>,
 }
 
 struct OpenInstruction {
-    local: usize,
+    local: u32,
     height: u16,
     depth: u16,
     immediate: bool,
     statement: bool,
+    /// Inside a loop's body, where the driver may run this instruction.
+    looped: bool,
+    row: u32,
 }
 
 impl InstructionProof {
@@ -89,17 +95,25 @@ impl InstructionProof {
             marks: vec![false; len],
             parents: vec![IR_NONE; len],
             statements: vec![IR_NONE; len],
-            immediate: vec![false; len],
             open: Vec::new(),
             rows: Vec::new(),
+            row_statements: Vec::new(),
             branches: Vec::new(),
             arms: Vec::new(),
         }
     }
 
-    /// Records the row of a statement entered as an immediate candidate. It is
-    /// installed only if its block is admitted once the whole program verifies.
-    pub(super) fn record_row(&mut self, instruction: usize, row: ImmediateRow, branches: &[ImmediateBranch], arms: Vec<ImmediateArm>) {
+    /// Whether the instruction about to be entered lies in a loop body. Only
+    /// loop bodies and the branches inside them run on the driver, so only
+    /// their statements get rows.
+    pub(super) fn entering_loop_body(&self) -> bool {
+        self.open.last().is_some_and(|parent| parent.looped)
+    }
+
+    /// Records the row of the statement just entered as an immediate
+    /// candidate. It is installed only if its block is admitted once the whole
+    /// program verifies.
+    pub(super) fn record_row(&mut self, row: ImmediateRow, branches: &[ImmediateBranch], arms: &[ImmediateArm]) {
         let row = match row {
             ImmediateRow::If { else_body, .. } => {
                 let start = u32::try_from(self.branches.len()).expect("branch rows fit a u32 index");
@@ -108,61 +122,76 @@ impl InstructionProof {
             }
             ImmediateRow::Select { tag, value, fallback, span, .. } => {
                 let start = u32::try_from(self.arms.len()).expect("arm rows fit a u32 index");
-                let count = arms.len() as u32;
-                self.arms.extend(arms);
-                ImmediateRow::Select { tag, value, arms: start, count, fallback, span }
+                self.arms.extend_from_slice(arms);
+                ImmediateRow::Select { tag, value, arms: start, count: arms.len() as u32, fallback, span }
             }
             row => row,
         };
-        self.rows.push((instruction as u32, row));
+        let open = self.open.last_mut().expect("a row belongs to an entered statement");
+        debug_assert!(open.statement && open.row == IR_NONE);
+        open.row = u32::try_from(self.rows.len()).expect("statement rows fit a u32 index");
+        self.rows.push(row);
+        self.row_statements.push(IR_NONE);
     }
 
+    /// Appends this owner's rows to the program's and records, for each
+    /// admitted statement, its row in the program's numbering.
     pub(super) fn copy_rows_into(
-        &self, rows: &mut Vec<(u32, ImmediateRow)>, branches: &mut Vec<ImmediateBranch>, arms: &mut Vec<ImmediateArm>,
+        &self, immediate: &mut [u32], rows: &mut Vec<ImmediateRow>, branches: &mut Vec<ImmediateBranch>, arms: &mut Vec<ImmediateArm>,
     ) -> bool {
+        let Some(target) = immediate.get_mut(self.range.clone()) else { return false };
         if !self.complete() {
             return false;
         }
-        let (Ok(branch_base), Ok(arm_base)) = (u32::try_from(branches.len()), u32::try_from(arms.len())) else { return false };
-        if u32::try_from(branches.len() + self.branches.len()).is_err() || u32::try_from(arms.len() + self.arms.len()).is_err() {
+        let (Ok(row_base), Ok(branch_base), Ok(arm_base)) = (u32::try_from(rows.len()), u32::try_from(branches.len()), u32::try_from(arms.len())) else {
             return false;
+        };
+        if [rows.len() + self.rows.len(), branches.len() + self.branches.len(), arms.len() + self.arms.len()].into_iter().any(|len| u32::try_from(len).is_err()) {
+            return false;
+        }
+        for (row, &statement) in (row_base..).zip(&self.row_statements) {
+            if let Some(target) = target.get_mut(statement as usize) {
+                *target = row;
+            }
         }
         branches.extend_from_slice(&self.branches);
         arms.extend_from_slice(&self.arms);
-        rows.extend(self.rows.iter().map(|&(instruction, row)| match row {
-            ImmediateRow::If { branches, count, else_body } => (instruction, ImmediateRow::If { branches: branch_base + branches, count, else_body }),
+        rows.extend(self.rows.iter().map(|&row| match row {
+            ImmediateRow::If { branches, count, else_body } => ImmediateRow::If { branches: branch_base + branches, count, else_body },
             ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
-                (instruction, ImmediateRow::Select { tag, value, arms: arm_base + arms, count, fallback, span })
+                ImmediateRow::Select { tag, value, arms: arm_base + arms, count, fallback, span }
             }
-            row => (instruction, row),
+            row => row,
         }));
         true
     }
 
-    pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool) {
+    /// `looping` marks a loop statement, whose body the driver may run.
+    pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool) {
         debug_assert!(self.range.contains(&instruction));
+        let local = u32::try_from(instruction - self.range.start).expect("instruction owner range fits a u32 index");
+        let mut looped = looping;
         if let Some(parent) = self.open.last() {
-            let parent = u32::try_from(parent.local)
-                .expect("instruction owner range fits a u32 parent index");
-            self.parents[instruction - self.range.start] = parent;
+            self.parents[local as usize] = parent.local;
+            looped |= parent.looped;
         }
         let statement = kind == InstructionKind::Stmt;
-        self.statements[instruction - self.range.start] = if statement {
-            (instruction - self.range.start) as u32
+        self.statements[local as usize] = if statement {
+            local
         } else {
-            self.open.last().map_or(IR_NONE, |parent| self.statements[parent.local])
+            self.open.last().map_or(IR_NONE, |parent| self.statements[parent.local as usize])
         };
         let height = match class {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local: instruction - self.range.start, height, depth: 1, immediate, statement });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, row: IR_NONE });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {
         let local = instruction - self.range.start;
         let finished = self.open.pop().expect("instruction proof was entered");
-        debug_assert_eq!(finished.local, local, "generated verification is properly nested");
+        debug_assert_eq!(finished.local as usize, local, "generated verification is properly nested");
         let height = finished.height;
         self.marks[local] = (1..=HEIGHT_LIMIT).contains(&height);
         let (immediate, depth) = if finished.statement {
@@ -170,7 +199,9 @@ impl InstructionProof {
         } else {
             (self.marks[local] && finished.immediate, height)
         };
-        self.immediate[local] = finished.statement && immediate;
+        if immediate && let Some(statement) = self.row_statements.get_mut(finished.row as usize) {
+            *statement = finished.local;
+        }
 
         if let Some(parent) = self.open.last_mut() {
             parent.immediate &= immediate;
@@ -199,17 +230,6 @@ impl InstructionProof {
             return false;
         }
         target.copy_from_slice(&self.marks);
-        true
-    }
-
-    pub(super) fn copy_immediate_into(&self, output: &mut [bool]) -> bool {
-        let Some(target) = output.get_mut(self.range.clone()) else {
-            return false;
-        };
-        if !self.complete() || target.len() != self.immediate.len() {
-            return false;
-        }
-        target.copy_from_slice(&self.immediate);
         true
     }
 

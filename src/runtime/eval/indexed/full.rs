@@ -778,15 +778,16 @@ struct FullPatternVariantSchema {
 
 struct ProofMarks {
     in_place: Vec<bool>,
-    immediate: Vec<bool>,
-    rows: Vec<(u32, in_place::ImmediateRow)>,
+    /// The candidate row of each admitted statement, `IR_NONE` otherwise.
+    immediate: Vec<u32>,
+    rows: Vec<in_place::ImmediateRow>,
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
 }
 
 impl ProofMarks {
     fn new(instructions: usize) -> Self {
-        Self { in_place: vec![false; instructions], immediate: vec![false; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new() }
+        Self { in_place: vec![false; instructions], immediate: vec![IR_NONE; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new() }
     }
 }
 
@@ -815,7 +816,6 @@ impl ImmediateRows {
             + self.rows.capacity() * size_of::<in_place::ImmediateRow>()
             + self.statements.capacity() * size_of::<u32>()
             + self.branches.capacity() * size_of::<in_place::ImmediateBranch>()
-            + self.arms.iter().map(|arm| arm.key.len()).sum::<usize>()
             + self.arms.capacity() * size_of::<in_place::ImmediateArm>()
     }
 }
@@ -823,10 +823,7 @@ impl ImmediateRows {
 fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<ImmediateRows, IrVerifyError> {
     use in_place::ImmediateRow;
     let out_of_bounds = || IrVerifyError::new("full IR statement block entry is out of bounds");
-    marks.rows.sort_by_key(|&(instruction, _)| instruction);
-    marks.rows.dedup_by_key(|&mut (instruction, _)| instruction);
     let mut table = ImmediateRows { blocks: vec![IR_NONE; store.blocks.len()], ..ImmediateRows::default() };
-    let mut placed = vec![false; marks.rows.len()];
     for (index, block) in store.blocks.iter().enumerate() {
         if block.flags & BLOCK_SEQUENCE_KIND_MASK != BLOCK_STATEMENTS {
             continue;
@@ -838,20 +835,20 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
             .ok_or_else(|| IrVerifyError::new("full IR statement block length is out of bounds"))?;
         let mut admitted = true;
         for &statement in statements {
-            admitted &= *marks.immediate.get(statement as usize).ok_or_else(out_of_bounds)?;
+            admitted &= *marks.immediate.get(statement as usize).ok_or_else(out_of_bounds)? != IR_NONE;
         }
         if !admitted {
             continue;
         }
         let start = table.rows.len();
         for &statement in statements {
-            let row = marks.rows.binary_search_by_key(&statement, |&(instruction, _)| instruction)
-                .map_err(|_| IrVerifyError::new("full IR immediate statement has no row"))?;
-            if std::mem::replace(&mut placed[row], true) {
+            let row = std::mem::replace(&mut marks.immediate[statement as usize], IR_NONE);
+            if row == IR_NONE {
                 admitted = false;
                 break;
             }
-            table.rows.push(marks.rows[row].1);
+            let row = *marks.rows.get(row as usize).ok_or_else(|| IrVerifyError::new("full IR immediate statement has no row"))?;
+            table.rows.push(row);
             table.statements.push(statement);
         }
         if !admitted {
@@ -884,7 +881,7 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
         let start = u32::try_from(table.arms.len()).map_err(|_| out_of_bounds())?;
         for arm in candidates {
             let body = first_row(&table.blocks, arm.body)?;
-            table.arms.push(in_place::ImmediateArm { key: arm.key.clone(), body });
+            table.arms.push(in_place::ImmediateArm { body, ..*arm });
         }
         let fallback = if fallback == IR_NONE { IR_NONE } else { first_row(&table.blocks, fallback)? };
         table.rows[row] = ImmediateRow::Select { tag, value, arms: start, count, fallback, span };
@@ -1293,6 +1290,14 @@ impl FullStore {
                     && capture.slot_and_flags & (1 << 31) != 0
             }).map(|capture| (capture.name, capture.type_id)))
         }
+    }
+
+    /// The byte range in the string pool of `text`, a string this store
+    /// decoded.
+    fn string_pool_range(&self, text: &str) -> Option<(u32, u32)> {
+        let start = (text.as_ptr() as usize).checked_sub(self.string_bytes.as_ptr() as usize)?;
+        self.string_bytes.get(start..start.checked_add(text.len())?)?;
+        Some((u32::try_from(start).ok()?, u32::try_from(text.len()).ok()?))
     }
 
     #[inline(always)]
@@ -7963,8 +7968,12 @@ impl<'p> FullExecution<'p> {
     /// The first row of the arm whose key is `key`, among `count` arms.
     #[inline]
     pub(in crate::runtime::eval) fn immediate_arm(&self, arms: u32, count: u32, key: &str) -> Option<u32> {
-        let table = &self.store().in_place.get().expect("an admitted block has installed rows").immediate;
-        table.arms[arms as usize..(arms + count) as usize].iter().find(|arm| &*arm.key == key).map(|arm| arm.body)
+        let store = self.store();
+        let table = &store.in_place.get().expect("an admitted block has installed rows").immediate;
+        let key = key.as_bytes();
+        table.arms[arms as usize..(arms + count) as usize].iter()
+            .find(|arm| arm.key.1 as usize == key.len() && store.string_bytes[arm.key.0 as usize..][..key.len()] == *key)
+            .map(|arm| arm.body)
     }
 
     #[inline]
@@ -8929,21 +8938,23 @@ impl<'a> FullDecoder<'a> {
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
                 || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
-            let immediate = if tag.kind() == schema::InstructionKind::Stmt {
-                let row = if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
+            let looping = matches!(tag, FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile | FullTag::StmtFor
+                | FullTag::StmtForRecord | FullTag::StmtForStrLines | FullTag::StmtScanLines | FullTag::StmtScanBytes | FullTag::StmtLoop);
+            if tag.kind() == schema::InstructionKind::Stmt {
+                let row = if !proof.borrow().entering_loop_body() || self.store.resource_transfers.get(index).copied().unwrap_or(true) {
                     None
                 } else {
                     self.immediate_row(index, tag)?
                 };
-                let immediate = row.is_some();
+                let mut proof = proof.borrow_mut();
+                proof.enter(index, tag.kind(), class, row.is_some(), looping);
                 if let Some((row, branches, arms)) = row {
-                    proof.borrow_mut().record_row(index, row, &branches, arms);
+                    proof.record_row(row, &branches, &arms);
                 }
-                immediate
             } else {
-                !self.carries_scheme_callable_contract(index)?
-            };
-            proof.borrow_mut().enter(index, tag.kind(), class, immediate);
+                let immediate = proof.borrow().entering_loop_body() && !self.carries_scheme_callable_contract(index)?;
+                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping);
+            }
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
     }
@@ -8955,11 +8966,11 @@ impl<'a> FullDecoder<'a> {
         &self,
         index: usize,
         tag: FullTag,
-    ) -> Result<Option<(in_place::ImmediateRow, SmallVec<[in_place::ImmediateBranch; 2]>, Vec<in_place::ImmediateArm>)>, IrVerifyError> {
+    ) -> Result<Option<(in_place::ImmediateRow, SmallVec<[in_place::ImmediateBranch; 2]>, SmallVec<[in_place::ImmediateArm; 4]>)>, IrVerifyError> {
         use in_place::{ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
         let mut branches = SmallVec::new();
-        let mut arms = Vec::new();
+        let mut arms = SmallVec::new();
         let row = match tag {
             FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
             | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtStrMatch | FullTag::StmtTagMatch => {
@@ -9021,7 +9032,9 @@ impl<'a> FullDecoder<'a> {
                 | schema::StmtView::TagMatch { value, arms: mut candidates, fallback, span } => {
                     for candidate in &mut candidates {
                         let (key, body) = candidate?;
-                        arms.push(ImmediateArm { key: Box::from(key), body: body.block_identity().index() as u32 });
+                        let key = self.store.string_pool_range(key)
+                            .ok_or_else(|| IrVerifyError::new("immediate match arm key is outside the string pool"))?;
+                        arms.push(ImmediateArm { key, body: body.block_identity().index() as u32 });
                     }
                     let fallback = fallback.map_or(IR_NONE, |body| body.block_identity().index() as u32);
                     ImmediateRow::Select {
@@ -18609,8 +18622,8 @@ impl<'a> FullDecoder<'a> {
     fn copy_in_place_marks_into(&self, output: &mut ProofMarks) -> Result<(), IrVerifyError> {
         let complete = self.instruction_proof.as_ref().is_none_or(|proof| {
             let proof = proof.borrow();
-            proof.copy_marks_into(&mut output.in_place) && proof.copy_immediate_into(&mut output.immediate)
-                && proof.copy_rows_into(&mut output.rows, &mut output.branches, &mut output.arms)
+            proof.copy_marks_into(&mut output.in_place)
+                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms)
         });
         if complete {
             Ok(())
@@ -22082,10 +22095,12 @@ impl FullVerifier {
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
         let immediate = immediate_rows(store, &mut in_place_marks)?;
+        let mut proof = Some((in_place_marks.in_place, immediate));
         let marks = store.in_place.get_or_init(|| {
-            InstructionMarks::new(in_place_marks.in_place.clone(), immediate.clone(), Arc::new(PreparedFieldSpellings::collect(store)))
+            let (in_place, immediate) = proof.take().expect("the proof is installed once");
+            InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::collect(store)))
         });
-        if marks.in_place != in_place_marks.in_place || marks.immediate != immediate {
+        if let Some((in_place, immediate)) = proof && (marks.in_place != in_place || marks.immediate != immediate) {
             return Err(IrVerifyError::new(
                 "full IR in-place mark cache does not match verifier proof",
             ));
@@ -40156,21 +40171,43 @@ assert pick(2, \"b\") == 4\n");
     }
 
     #[test]
+    fn immediate_rows_cover_only_loop_bodies() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-rows-loops.xsh", "\
+proc straight(n: Int, word: Str) -> Int {\n  var x = n\n  x += 1\n  if x > 2 { x += 2 }\n  match word { \"a\" => x += 3, else => x += 4 }\n  x\n}\n\
+proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    x += 1\n    if x > 2 { x += 2 }\n    match word { \"a\" => x += 3, else => x += 4 }\n  }\n  x\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let table = &program.store.in_place.get().unwrap().immediate;
+            let admitted = |function: &str, tag: FullTag| function_instruction_indices(&program, function, tag).into_iter()
+                .flat_map(|site| statement_blocks_of(&program, site)).filter(|&block| table.admits(block)).count();
+            for tag in [FullTag::StmtAssignInt, FullTag::StmtStrMatch] {
+                assert_eq!(admitted("straight", tag), 0, "{tag:?} outside a loop has no rows");
+                assert!(admitted("looped", tag) > 0, "{tag:?} in a loop body has rows");
+            }
+            assert_eq!(table.arms.len(), 1);
+            let pool = |(start, len): (u32, u32)| std::str::from_utf8(&program.store.string_bytes[start as usize..][..len as usize]).unwrap().to_owned();
+            assert_eq!(pool(table.arms[0].key), "a", "an arm key refers to its verified spelling");
+        });
+    }
+
+    #[test]
     fn immediate_operands_with_scheme_callable_contracts_are_not_admitted() {
         use schema::{InPlaceClass, InstructionKind};
         for wrapped in [false, true] {
             let mut proof = in_place::InstructionProof::new(0..3);
-            proof.enter(0, InstructionKind::Stmt, InPlaceClass::Scheduled, true);
-            proof.enter(1, InstructionKind::Expr, InPlaceClass::Operands, true);
-            proof.enter(2, InstructionKind::Expr, InPlaceClass::Operands, !wrapped);
+            proof.enter(0, InstructionKind::Stmt, InPlaceClass::Scheduled, true, false);
+            proof.record_row(in_place::ImmediateRow::Break, &[], &[]);
+            proof.enter(1, InstructionKind::Expr, InPlaceClass::Operands, true, false);
+            proof.enter(2, InstructionKind::Expr, InPlaceClass::Operands, !wrapped, false);
             proof.finish(2);
             proof.finish(1);
             proof.finish(0);
             let mut in_place = [false; 3];
-            let mut immediate = [false; 3];
-            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_immediate_into(&mut immediate));
+            let mut immediate = [IR_NONE; 3];
+            let mut rows = Vec::new();
+            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new()));
             assert_eq!(in_place, [false, true, true], "a wrapper keeps the operand in place for frames");
-            assert_eq!(immediate[0], !wrapped, "an operand that may carry a scheme-callable wrapper keeps its statement on frames");
+            assert_eq!(immediate[0] != IR_NONE, !wrapped, "an operand that may carry a scheme-callable wrapper keeps its statement on frames");
         }
     }
 
