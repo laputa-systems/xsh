@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 263
+Next: 264
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -241,6 +241,15 @@ match total() {
 - **Where:** `direct_directory_entry_value` in `src/modules/fs.rs`, which calls `symlink_metadata` on each entry after `readdir` returned it and maps any error to `fs-ls`
 - **Problem:** Listing a directory while another process replaces files in it fails with `fs-ls: DIR: No such file or directory`, naming the directory although it exists: the entry `readdir` returned was renamed before the per-entry stat. Reproduced by the usr sync campaign on macOS arm64 on 2026-12-05 with a 40151e2be build: 3000 `fs.children(dir)` calls beside a loop of create plus `os.replace` in that directory fail, while `FsRoot.children`, which does not stat entries, survives the same churn. usr sync hit it when one task listed `~/.local/bin` as a parallel task published a launcher there and now uses the rooted listing. Any caller that lists a directory with concurrent atomic writers gets a spurious failure it cannot distinguish from a missing directory.
 - **Recommendation:** Treat ENOENT from the per-entry stat as that entry having left the directory and skip it; keep every other error, and make an error that does surface name the entry path, not the directory. Acceptance: the churn loop above completes, and a listing of a directory that is itself removed still fails.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-263 · P2 · A second SIGTERM about 1 ms after the first can hang a stalled `net.download`
+
+- **Area:** Runtime, signals, cancellation; `net.download`
+- **Where:** the cancellation path that SIGTERM takes while `net.download` waits on a stalled HTTPS body
+- **Problem:** An xsh process running `net.download` against an HTTPS server that sends headers and 1000 of 100000 body bytes, then stalls, normally exits 3 (`canceled ... by signal 15`) on SIGTERM. When a second SIGTERM follows the first by about 1 ms, it hung for over 40 s in 3 of 40 runs; gaps of 0 and 10 ms exited 3 in 40 of 40 each. Measured on linux/arm64 Alpine with the `tip-master` test build at `91046e622`, `timeout: 120s`, `body_idle_timeout: 30s`. Delivering TERM to a process group whose parent also forwards TERM to xsh produces this pair, which is how usr's `bootstrap/xsh-library-run` hit it; usr now sends HUP before TERM to avoid it.
+- **Recommendation:** Reproduce with a loopback HTTPS server that stalls the body and a driver that sends SIGTERM twice with a 1 ms gap, 40 times; find where the second signal is lost or deadlocks against the cancellation already in progress, and add that driver as a runtime test that requires exit 3 within the cancellation bound.
 - **Fix with:** root-cause
 - **Effort:** S
 
