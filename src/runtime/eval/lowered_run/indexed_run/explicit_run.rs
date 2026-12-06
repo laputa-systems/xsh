@@ -4442,10 +4442,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if tag == FullTag::ExprParam {
             return self.eval_inline_operand(index, instruction, span);
         }
-        if call.execution.is_in_place(instruction) {
+        if call.execution.is_in_place(instruction) && !self.inline_tree_evaluates_in_place(index, tag) {
             return self.eval_inline_in_place(index, instruction, span);
         }
         self.eval_inline_tree(index, instruction, span)
+    }
+
+    fn inline_tree_evaluates_in_place(&self, index: usize, tag: FullTag) -> bool {
+        matches!(tag, FullTag::ExprBinary | FullTag::ExprMethod | FullTag::ExprStrByteLen)
+            && self.evaluator.route_witness_sink.is_none()
+            && self.evaluator.pending_value_block_flow.is_none()
+            && !self.calls[index].execution.program().has_scheme_callable_values()
     }
 
     fn eval_inline_in_place(
@@ -6803,7 +6810,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let appends_to_receiver = in_place && tag == FullTag::ExprBinary && matches!(&next,
             FrameContinuation::Assign(state) if state.op == AssignOp::Set && state.check.is_none()
                 && self.list_sum_overwrites_left(index, &execution, instruction, state.slot, span)?.is_some());
-        if in_place && !appends_to_receiver {
+        let in_place = in_place && !appends_to_receiver;
+        if in_place && self.inline_tree_evaluates_in_place(index, tag) {
+            match self.eval_inline_tree(index, instruction, span)? {
+                InlineOperand::Value(value) => self.push_value(index, FrameValue::Value(value), next),
+                InlineOperand::Escaped => {}
+                InlineOperand::Pending => unreachable!("in-place operands complete inline"),
+            }
+            return Ok(());
+        }
+        if in_place {
             let flow = {
                 let call = &mut self.calls[index];
                 self.evaluator.eval_indexed_expr(
