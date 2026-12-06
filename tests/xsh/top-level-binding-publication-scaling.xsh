@@ -375,3 +375,19 @@ print ${snap.len() - 1}
 """.replace("FIRST", with: a.display()).replace("SECOND", with: b.display()).replace("UPDATE", with: update))
   }
 }
+
+test test_top_level_growth_with_an_armed_signal_hook { |ctx|
+  for form in [
+    {declare: "var xs: List[Int] = []", update: "xs += [i]", size: "xs.len()"},
+    {declare: "var xs: List[Int] = []", update: "xs = xs.push(i)", size: "xs.len()"},
+    {declare: "var table: Map[Str, Int] = {}", update: "table[f\"k{i}\"] = i", size: "table.len()"},
+    {declare: "var table: Map[Str, Int] = {}", update: "table = table.set(f\"k{i}\", i)", size: "table.len()"},
+    {declare: "var seen: Set[Int] = set.empty()", update: "seen = seen.add(i)", size: "seen.len()"},
+  ] {
+    check_publication_growth(ctx, r"""on USR1 [] {}
+DECLARE
+for i in range(SIZE) { UPDATE }
+print ${COUNT}
+""".replace("DECLARE", with: form.declare).replace("UPDATE", with: form.update).replace("COUNT", with: form.size))
+  }
+}
