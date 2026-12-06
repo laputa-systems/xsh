@@ -1,6 +1,6 @@
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct SourceId(u32);
@@ -129,7 +129,7 @@ pub struct SourceFile {
 struct SourceContents {
     name: String,
     text: String,
-    line_starts: Vec<usize>,
+    line_starts: OnceLock<Vec<usize>>,
 }
 
 impl SourceFile {
@@ -148,18 +148,18 @@ impl SourceFile {
     }
 
     pub fn new(id: SourceId, name: impl Into<String>, text: impl Into<String>) -> Self {
-        let text = text.into();
-        let mut line_starts = vec![0];
-        for (offset, byte) in text.bytes().enumerate() {
-            if byte == b'\n' {
-                line_starts.push(offset + 1);
-            }
-        }
-
         Self {
             id,
-            contents: Arc::new(SourceContents { name: name.into(), text, line_starts }),
+            contents: Arc::new(SourceContents { name: name.into(), text: text.into(), line_starts: OnceLock::new() }),
         }
+    }
+
+    fn line_starts(&self) -> &[usize] {
+        self.contents.line_starts.get_or_init(|| {
+            std::iter::once(0)
+                .chain(memchr::memchr_iter(b'\n', self.contents.text.as_bytes()).map(|newline| newline + 1))
+                .collect()
+        })
     }
 
     pub fn id(&self) -> SourceId {
@@ -187,18 +187,18 @@ impl SourceFile {
             + 2 * std::mem::size_of::<usize>()
             + self.contents.name.capacity()
             + self.contents.text.capacity()
-            + self.contents.line_starts.capacity() * std::mem::size_of::<usize>()
+            + self.contents.line_starts.get().map_or(0, |starts| starts.capacity() * std::mem::size_of::<usize>())
     }
 
     pub fn line_count(&self) -> usize {
-        self.contents.line_starts.len()
+        self.line_starts().len()
     }
 
     pub fn line_text(&self, one_based_line: usize) -> Option<&str> {
         let index = one_based_line.checked_sub(1)?;
-        let start = *self.contents.line_starts.get(index)?;
-        let end = self.contents
-            .line_starts
+        let starts = self.line_starts();
+        let start = *starts.get(index)?;
+        let end = starts
             .get(index + 1)
             .copied()
             .unwrap_or(self.contents.text.len());
@@ -210,11 +210,12 @@ impl SourceFile {
             return None;
         }
 
-        let line_index = match self.contents.line_starts.binary_search(&offset) {
+        let starts = self.line_starts();
+        let line_index = match starts.binary_search(&offset) {
             Ok(index) => index,
             Err(index) => index.saturating_sub(1),
         };
-        let line_start = self.contents.line_starts[line_index];
+        let line_start = starts[line_index];
         let column = self.contents.text[line_start..offset].chars().count() + 1;
 
         Some(SourceLocation {
