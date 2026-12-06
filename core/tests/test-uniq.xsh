@@ -152,3 +152,13 @@ test test_uniq_help_and_version_go_to_stdout { |ctx|
   let version = uniq_run(ctx, root, ["--version"])?
   assert version.stdout.utf8()?.starts_with("uniq")
 }
+
+test test_uniq_records_keep_undecodable_bytes_and_an_unterminated_tail { |ctx|
+  let root = test.temp_dir(ctx, name: "uniq")?
+  fp"{root}/zero".write(b"x\xff\0x\xff\0\0\0y\xfe\0y\xfe")
+  fp"{root}/lines".write(b"p\xff\np\xff\nq\n\nq")
+  assert uniq_run(ctx, root, ["-c", "-z", "zero"])?.stdout == b"      2 x\xff\0      2 \0      2 y\xfe\0"
+  assert uniq_run(ctx, root, ["-z", "zero"])?.stdout == b"x\xff\0\0y\xfe\0"
+  assert uniq_run(ctx, root, ["-c", "lines"])?.stdout == b"      2 p\xff\n      1 q\n      1 \n      1 q\n"
+  assert uniq_run(ctx, root, ["lines"])?.stdout == b"p\xff\nq\n\nq\n"
+}
