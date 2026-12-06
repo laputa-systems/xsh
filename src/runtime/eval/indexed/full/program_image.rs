@@ -181,6 +181,7 @@ raw_full_rows! {
     binary_ops: Vec<BinaryOp>,
     run_kinds: Vec<RunKind>,
     redirection_kinds: Vec<RedirectionKind>,
+    links: Vec<FullLink>,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +227,7 @@ impl RawFullProgram {
             function_definition_spans: self.function_definition_spans,
             headers,
             identities: std::sync::OnceLock::new(),
+            links: ProgramLinks::default(),
         }
     }
 }
@@ -1031,6 +1033,7 @@ image_structs! {
     FullParam { name, flags, reserved }
     FullParamCold { param, default, validation }
     FullCapture { name, type_id, slot_and_flags, binding_identity, owner, use_location }
+    FullLink { namespace, member, contract }
     FullValidation { type_id, name }
     FullSchemeTypeNode { first, second, children, tag, reserved }
     schemes::FullScheme {
@@ -2282,14 +2285,30 @@ pub(crate) struct ModuleImageLayout {
 
 impl ModuleImageLayout {
     pub(crate) fn new(program: &crate::syntax::arena::ArenaProgram, entry: SourceId, sources: &SourceMap) -> Option<Self> {
+        Self::with_modules(program, (entry, program.statements), program.modules.iter(), sources)
+    }
+
+    /// The layout of a unit: its root module first, then the rest of the
+    /// closure it was lowered from, in source name order.
+    pub(crate) fn for_unit<'a>(
+        program: &crate::syntax::arena::ArenaProgram, root: &crate::syntax::arena::ArenaUserModule,
+        closure: impl Iterator<Item = &'a crate::syntax::arena::ArenaUserModule>, sources: &SourceMap,
+    ) -> Option<Self> {
+        Self::with_modules(program, (root.source_id, root.statements), closure.filter(|module| module.key != root.key), sources)
+    }
+
+    fn with_modules<'a>(
+        program: &crate::syntax::arena::ArenaProgram, entry: (SourceId, crate::syntax::arena::ArenaRange),
+        modules: impl Iterator<Item = &'a crate::syntax::arena::ArenaUserModule>, sources: &SourceMap,
+    ) -> Option<Self> {
         use crate::syntax::arena::ArenaStmtKind;
-        let mut units = program.modules.iter().map(|module| {
+        let mut units = modules.map(|module| {
             Some((sources.get(module.source_id)?.name(), module.source_id, module.statements))
         }).collect::<Option<Vec<_>>>()?;
         units.sort_unstable_by_key(|unit| unit.0);
         if units.windows(2).any(|pair| pair[0].0 == pair[1].0) { return None; }
         let mut layout = Self { sources: Vec::new(), definitions: Vec::new() };
-        for (source, statements) in std::iter::once((entry, program.statements)).chain(
+        for (source, statements) in std::iter::once(entry).chain(
             units.into_iter().map(|(_, source, statements)| (source, statements)),
         ) {
             layout.sources.push(source);

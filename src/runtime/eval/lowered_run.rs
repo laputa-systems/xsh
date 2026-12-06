@@ -80,6 +80,7 @@ mod module_sqlite;
 #[cfg(feature = "native-tests")]
 mod module_test;
 mod module_unix;
+mod units;
 pub(super) mod module_utils;
 pub(super) use module_utils::UtilsCacheKey;
 use module_linux::with_linux_call_rows;
@@ -1666,11 +1667,13 @@ fn prepare_dynamic_module(
             }
             Ok((checked, contracts))
         };
+        let units = units::Units::new(program, &module_sources, module_roots, &owner, byte_script_arguments, cache);
         let hit = image.and_then(|bytes| profile_accepted_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
             let (store, layout) = publication.as_ref()?;
             let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
             ).ok()?;
+            if !units.link_root(&decoded) { return None; }
             let tail = match tail.map(|tail| (module_tail_binding(&tail, &decoded, program, &exported_functions), tail)) {
                 Some((ModuleTailBinding::Disagrees, _)) => return None,
                 Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
@@ -1745,7 +1748,7 @@ fn prepare_dynamic_module(
                 let canonical = publication.is_some();
                 let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
                 let (built, interface) = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                    let built = super::indexed::full::FullBuilder::build_compact_with_scope(
+                    let build = |scope: &super::lower::CompactRootScope<'_>| super::indexed::full::FullBuilder::build_compact_with_scope(
                         program,
                         &declarations,
                         module_text,
@@ -1753,8 +1756,18 @@ fn prepare_dynamic_module(
                         module_source_id,
                         false,
                         super::lower::StdlibLowerLinkage::External,
-                        &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
-                    )?;
+                        scope,
+                    );
+                    let root_units = units.root_units(module_source_id, &declarations);
+                    let linked = (!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
+                        .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
+                        .flatten()
+                        .and_then(|scope| build(&scope).ok())
+                        .filter(|built| root_units.install(built));
+                    let built = match linked {
+                        Some(built) => built,
+                        None => build(&super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources))?,
+                    };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
                     let store = if let Some((store, layout)) = publication
@@ -9856,7 +9869,8 @@ export let tuned = tune
             let warm = assert_warm_interface(GROUND_PLUGIN, true);
             assert!(!warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
             let warm = assert_warm_interface(IDENT_PLUGIN, true);
-            assert!(warm.checked_contracts.len() == 2 && warm.qualified_schemes.len() == 1);
+            assert!(warm.checked_contracts.len() == 1 && warm.qualified_schemes.is_empty() && warm.module_program.has_links(),
+                "a stateless import is linked, so its function is neither copied nor bound into the importer");
             for plugin in [SCHEMA_PLUGIN, SCHEMA_EXPORT_PLUGIN] {
                 let warm = assert_warm_interface(plugin, true);
                 assert!(warm.checked_contracts.values().any(|contract| !crate::sema::check::scheme_schema_definitions(contract.scheme()).is_empty()));
@@ -10316,6 +10330,124 @@ export let tuned = tune
             assert_eq!(tail_hits(), hits + 1, "the warm preparation ran the checker");
             let warm = run_host(&plugin, &roots, FORMAT_HOST, &cache);
             assert_eq!((warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (b"label:x\n".as_slice(), 0, true), "{:?}", warm.traceback);
+        });
+    }
+
+    const LINK_HELPER: &str = "##! Linked helper.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n";
+    const LINK_STATEFUL_HELPER: &str = "##! Stateful helper.\n\nlet base = 2\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * base }\n";
+    const LINK_PLUGIN: &str = "##! Plugin.\nuse lhelper\n\n## Value.\nexport pure value(x: Int) -> Int { lhelper.twice(x) + 1 }\n";
+    const LINK_HOST: &str = "type Plugin = module {\n  export pure value(x: Int) -> Int\n}\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (p.value(5))\n";
+
+    fn link_fixture(directory: &std::path::Path, helper: &str) -> (PathBuf, PathBuf, Arc<[PathBuf]>) {
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join("lhelper.xsh"), helper).unwrap();
+        let (first, second) = (directory.join("plugin.xsh"), directory.join("other.xsh"));
+        std::fs::write(&first, LINK_PLUGIN).unwrap();
+        std::fs::write(&second, LINK_PLUGIN).unwrap();
+        (first, second, Arc::from(vec![directory.to_path_buf()]))
+    }
+
+    fn units_verified() -> usize {
+        units::UNITS_VERIFIED.with(std::cell::Cell::get)
+    }
+
+    fn stored_units(cache: &std::path::Path) -> Vec<PathBuf> {
+        let mut units = std::fs::read_dir(cache).expect("read the module cache").map(|entry| entry.expect("read a cache entry").path())
+            .filter(|path| path.as_os_str().as_bytes().ends_with(b".unit.xshprep")).collect::<Vec<_>>();
+        units.sort();
+        units
+    }
+
+    #[test]
+    fn a_stateless_import_is_verified_once_and_linked_by_every_importer() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (first, second, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let before = units_verified();
+            let cold = prepare(&first, &roots, &cache);
+            assert!(cold.module_program.has_links(), "the importer calls its stateless import through a link");
+            assert_eq!(units_verified(), before + 1, "the import was verified once");
+            let shared = prepare(&second, &roots, &cache);
+            assert!(shared.module_program.has_links());
+            assert_eq!(units_verified(), before + 1, "a second importer verified the shared import again");
+            assert_eq!(stored_units(&root.path().join("cache")).len(), 1, "one unit image is stored");
+            forget_workspace(&roots);
+            let hits = tail_hits();
+            let warm = prepare(&first, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!(tail_hits(), hits + 1, "the warm importer image was not installed");
+            assert_eq!(units_verified(), before + 2, "a new workspace verifies the stored unit once");
+            assert!(warm.module_program.has_links());
+            assert_same_interface("warm", &warm, &cold);
+            let output = run_host(&first, &roots, LINK_HOST, &root.path().join("cache"));
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    #[test]
+    fn an_import_with_module_state_is_never_linked() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (first, _, roots) = link_fixture(&root.path().join("modules"), LINK_STATEFUL_HELPER);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let prepared = prepare(&first, &roots, &cache);
+            forget_workspace(&roots);
+            assert!(!prepared.module_program.has_links(), "a load linked an import whose initialization it owns");
+            assert!(stored_units(&root.path().join("cache")).is_empty());
+        });
+    }
+
+    #[test]
+    fn forged_link_contracts_are_never_installed() {
+        on_large_stack(|| {
+            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
+                ("a dropped link table", |program, _| program.forge_dropped_links()),
+                ("a renamed parameter", |program, _| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
+                ("another return type", |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
+                ("a proc contract", |program, _| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
+                ("a defaulted parameter", |program, _| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
+            ];
+            for (label, forge) in forgeries {
+                let root = tempfile::tempdir().unwrap();
+                let (plugin, _, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
+                let cache_directory = root.path().join("cache");
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                forge_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, forge);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert!(warm.module_program.has_links(), "{label}: the rebuilt importer does not link");
+                assert_same_interface(label, &warm, &cold);
+            }
+        });
+    }
+
+    #[test]
+    fn a_damaged_unit_image_is_rebuilt() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (plugin, _, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
+            let cache_directory = root.path().join("cache");
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            let cold = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            let [unit] = &stored_units(&cache_directory)[..] else { panic!("one unit image") };
+            let original = std::fs::read(unit).unwrap();
+            let mut damaged = original.clone();
+            let middle = damaged.len() / 2;
+            damaged[middle] ^= 0x40;
+            std::fs::write(unit, &damaged).unwrap();
+            let before = units_verified();
+            let warm = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!(units_verified(), before + 1, "the unit was not rebuilt once");
+            assert!(warm.module_program.has_links());
+            assert_same_interface("rebuilt", &warm, &cold);
+            assert_eq!(std::fs::read(unit).unwrap(), original, "the damaged unit image was not replaced");
         });
     }
 }

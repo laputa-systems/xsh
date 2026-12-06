@@ -520,16 +520,16 @@ fn external_stdlib_calls_authenticate_actual_callee_effects() {
             let call = program.store.function_instruction_range(owner).unwrap()
                 .find(|instruction| program.store.tags[*instruction] == FullTag::ExprExternalCall).unwrap();
             let words = program.store.data[call].range().bounds(program.store.extra.len()).unwrap();
-            for (namespace, member) in [
-                ("<xsh-stdlib:hash>", "verify_file"),
-                ("<xsh-stdlib:tui>", "missing"),
-                ("user-module", "bold"),
+            for (namespace, member, refusal) in [
+                ("<xsh-stdlib:hash>", "verify_file", "pure executable body contains an impure operation"),
+                ("<xsh-stdlib:tui>", "missing", "pure executable body contains an impure operation"),
+                ("user-module", "bold", "external call to a user module names no link"),
             ] {
                 let mut forged = program.clone();
                 forged.store.extra[words.start] = Name::intern(namespace).symbol().raw();
                 forged.store.extra[words.start + 1] = Name::intern(member).symbol().raw();
                 let error = FullVerifier::verify(&forged).unwrap_err();
-                assert!(error.message.contains("pure executable body contains an impure operation"), "{error:?}");
+                assert!(error.message.contains(refusal), "{namespace}.{member}: {error:?}");
             }
         });
     });

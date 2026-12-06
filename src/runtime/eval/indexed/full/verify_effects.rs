@@ -273,6 +273,11 @@ pub(super) fn verify_owner(decoder: &FullDecoder<'_>, index: usize, scopes: &Ver
             FullTag::ExprDynamicCall => {}
             FullTag::ExprExternalCall => {
                 let schema::ExprView::ExternalCall { function, .. } = decoder.expression_view(instruction)? else { unreachable!() };
+                if let Some((kind, sig)) = decoder.store.link_contract(function)? {
+                    let effects = sig.effects.concrete().map_err(|_| IrVerifyError::new("link effect contract is unresolved"))?;
+                    require(instruction, effects.as_deref(), kind == CallableKind::Pure, &mut captured)?;
+                    continue;
+                }
                 let rule = crate::stdlib::find_by_namespace(&function.namespace.as_str())
                     .and_then(|module| crate::modules::signature::script_implementation_effect_rule(module.identity, &function.member.as_str()));
                 match rule {

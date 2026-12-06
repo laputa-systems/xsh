@@ -357,6 +357,19 @@ struct FullDriverWriter {
     slot: u32,
 }
 
+/// A function of another verified unit that this program calls by name.
+///
+/// `contract` is the semantic `Type::Callable` the program was verified
+/// against; a loader installs a target only where the unit's own verified
+/// signature equals it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+struct FullLink {
+    namespace: u32,
+    member: u32,
+    contract: u32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(C)]
 struct FullFunction {
@@ -1124,6 +1137,7 @@ struct FullStore {
     binary_ops: Vec<BinaryOp>,
     run_kinds: Vec<RunKind>,
     redirection_kinds: Vec<RedirectionKind>,
+    links: Vec<FullLink>,
     semantic: SemanticPools,
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
     in_place: std::sync::OnceLock<InstructionMarks>,
@@ -1249,6 +1263,7 @@ impl Default for FullStore {
             binary_ops: Vec::new(),
             run_kinds: Vec::new(),
             redirection_kinds: Vec::new(),
+            links: Vec::new(),
             semantic: SemanticPools::default(),
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
@@ -1257,7 +1272,43 @@ impl Default for FullStore {
     }
 }
 
+/// Whether a callable contract can cross from one unit to another: a ground
+/// pure or proc signature with known effects over plain data.
+pub(in crate::runtime::eval) fn link_plain_contract(kind: CallableKind, sig: &CallableType) -> bool {
+    kind != CallableKind::Stream
+        && sig.effects.concrete().is_ok_and(|effects| effects.is_some())
+        && sig.params.iter().map(|parameter| &parameter.ty).chain(std::iter::once(&*sig.return_ty)).all(link_plain_type)
+}
+
+/// A type a link contract may carry: data whose meaning does not depend on
+/// the program that owns it.
+fn link_plain_type(ty: &Type) -> bool {
+    if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::Any | Type::EnvPathList
+        | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
+        | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb) || ty.contains_inference() || ty.contains_recovery() {
+        return false;
+    }
+    let mut plain = true;
+    ty.for_each_child(|child| plain &= link_plain_type(child));
+    plain
+}
+
 impl FullStore {
+    /// The contract a program assumes for a function of another unit, or
+    /// `None` when the name is not one of its links.
+    fn link_contract(&self, function: QualifiedName) -> Result<Option<(CallableKind, CallableType)>, IrVerifyError> {
+        for link in &self.links {
+            if self.string(link.namespace)? == function.namespace.as_str().as_str() && self.string(link.member)? == function.member.as_str().as_str() {
+                let contract = TypeId::from_raw(link.contract).ok_or_else(|| IrVerifyError::new("link contract type id is invalid"))?;
+                let Type::Callable(callable) = self.semantic.to_type(contract)? else {
+                    return Err(IrVerifyError::new("link contract is not a callable type"));
+                };
+                return Ok(Some((callable.kind, callable.sig.clone())));
+            }
+        }
+        Ok(None)
+    }
+
     fn is_script_main(&self, function: usize) -> Result<bool, IrVerifyError> {
         let metadata = self.function_metadata.get(function)
             .ok_or_else(|| IrVerifyError::new("script entry target is out of bounds"))?;
@@ -1628,6 +1679,7 @@ impl FullStore {
             + self.binary_ops.capacity() * size_of::<BinaryOp>()
             + self.run_kinds.capacity() * size_of::<RunKind>()
             + self.redirection_kinds.capacity() * size_of::<RedirectionKind>()
+            + self.links.capacity() * size_of::<FullLink>()
             + self.in_place.get().map_or(0, InstructionMarks::retained_bytes)
             + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
             + self.fast_pattern_ifs.get().map_or(0, scalar_calls::FastPatternIfSites::retained_bytes)
@@ -1753,6 +1805,7 @@ impl FullStore {
         self.binary_ops.shrink_to_fit();
         self.run_kinds.shrink_to_fit();
         self.redirection_kinds.shrink_to_fit();
+        self.links.shrink_to_fit();
         self.semantic.shrink_to_fit();
     }
 }
@@ -1844,9 +1897,37 @@ pub(in crate::runtime::eval) struct FullProgram {
     /// fallback scan reports its original verification error.
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
+    links: ProgramLinks,
 }
 
 const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
+
+/// The installed targets of a program's link rows, keyed by the qualified
+/// name each `ExternalCall` names.
+#[derive(Clone, Default)]
+pub(in crate::runtime::eval) struct ProgramLinks(std::sync::OnceLock<Arc<FxHashMap<QualifiedName, LinkedFunction>>>);
+
+impl std::fmt::Debug for ProgramLinks {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ProgramLinks").field("installed", &self.0.get().map(|links| links.len())).finish()
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::runtime::eval) struct LinkedFunction {
+    pub(in crate::runtime::eval) program: Arc<FullProgram>,
+    pub(in crate::runtime::eval) function: LoweredFunctionKey,
+    pub(in crate::runtime::eval) kind: CallableKind,
+    pub(in crate::runtime::eval) index: usize,
+}
+
+/// What a program assumes about one function of another unit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct LinkRequirement {
+    pub(in crate::runtime::eval) function: QualifiedName,
+    pub(in crate::runtime::eval) kind: CallableKind,
+    pub(in crate::runtime::eval) sig: CallableType,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PreparedTypeConstructor { Optional, Result, Other }
@@ -2269,6 +2350,7 @@ impl FullProgram {
             function_definition_spans: self.function_definition_spans.clone(),
             headers: (0..self.headers.len()).map(|_| std::sync::OnceLock::new()).collect(),
             identities: std::sync::OnceLock::new(),
+            links: ProgramLinks::default(),
         };
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&temporary.store);
         let caller = PreparedInvocationBindings::default();
@@ -3152,6 +3234,10 @@ impl FullProgram {
         (0..self.store.functions.len()).map(|index| self.function_identity(index)).collect()
     }
 
+    pub(in crate::runtime::eval) fn function_is_ground(&self, index: usize) -> bool {
+        self.store.functions.get(index).is_some_and(|function| matches!(function.contract, FullCallableContract::Ground(_)))
+    }
+
     pub(in crate::runtime::eval) fn has_scheme_contracts(&self) -> bool {
         self.store.functions.iter().any(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
     }
@@ -3167,6 +3253,26 @@ impl FullProgram {
             let result = verify_schemes::invocation_return_schema(&self.store, index, &substitution).ok()?;
             Some((parameters, result))
         })
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn forge_dropped_links(&mut self) {
+        assert!(!self.store.links.is_empty(), "the program has links");
+        self.store.links.clear();
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn forge_link_contracts(&mut self, forge: impl Fn(&mut CallableKind, &mut CallableType)) {
+        assert!(!self.store.links.is_empty(), "the program has links");
+        let mut builder = SemanticPoolBuilder::default();
+        for index in 0..self.store.links.len() {
+            let contract = TypeId::from_raw(self.store.links[index].contract).expect("a link contract id");
+            let Ok(Type::Callable(callable)) = self.store.semantic.to_type(contract) else { panic!("a callable link contract") };
+            let (mut kind, mut sig) = (callable.kind, callable.sig.clone());
+            forge(&mut kind, &mut sig);
+            let forged = Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig }));
+            self.store.links[index].contract = builder.intern_type(&mut self.store.semantic, &forged).expect("intern the forged contract").raw();
+        }
     }
 
     #[cfg(test)]
@@ -3193,6 +3299,28 @@ impl FullProgram {
 
     pub(in crate::runtime::eval) fn owned_schema_identity(&self, definition: crate::syntax::arena::TypeDefId) -> Option<&crate::sema::check::SchemaIdentity> {
         self.store.schema_identities.get(&definition)
+    }
+
+    pub(in crate::runtime::eval) fn link_requirements(&self) -> Result<Vec<LinkRequirement>, IrVerifyError> {
+        self.symbols.with_current(|| self.store.links.iter().map(|link| {
+            let function = QualifiedName::new(Name::intern(self.store.string(link.namespace)?), Name::intern(self.store.string(link.member)?));
+            let (kind, sig) = self.store.link_contract(function)?.ok_or_else(|| IrVerifyError::new("link row is not found by its name"))?;
+            Ok(LinkRequirement { function, kind, sig })
+        }).collect())
+    }
+
+    pub(in crate::runtime::eval) fn has_links(&self) -> bool {
+        !self.store.links.is_empty()
+    }
+
+    /// Installs the target of every link row; a program whose links are not
+    /// all installed cannot call another unit.
+    pub(in crate::runtime::eval) fn install_links(&self, targets: FxHashMap<QualifiedName, LinkedFunction>) -> bool {
+        targets.len() == self.store.links.len() && self.links.0.set(Arc::new(targets)).is_ok()
+    }
+
+    pub(in crate::runtime::eval) fn linked_function(&self, function: QualifiedName) -> Option<&LinkedFunction> {
+        self.links.0.get()?.get(&function)
     }
 
     pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {
@@ -5318,6 +5446,7 @@ impl FullBuilder {
             function_definition_spans: self.function_definition_spans,
             headers,
             identities: std::sync::OnceLock::new(),
+            links: ProgramLinks::default(),
         };
         let contexts = if self.producer_contexts.is_empty() {
             FullVerifier::verify(&program).map(|()| Vec::new())
@@ -5603,12 +5732,39 @@ impl FullBuilder {
         builder.store.schema_identities = (*crate::sema::check::schema_identities(
             program, &declarations.record_constructors, &declarations.wire_enums, definitions,
         )).clone();
+        let unit_schemas = scope.unit_schemas(program);
         for (definition, identity) in &declarations.callable_schema_identities {
+            if unit_schemas.as_ref().is_some_and(|owned| !owned.contains(definition)) { continue; }
             if builder.store.schema_identities.insert(*definition, identity.clone()).is_some_and(|previous| previous != *identity) {
                 return Err(IrBuildError::format("schema_identity_conflict", None, 0, 0));
             }
         }
+        builder.intern_links(scope)?;
         builder.finish(sources, symbols)
+    }
+
+    /// Records the contract of every other-unit function an external call of
+    /// this program names.
+    fn intern_links(&mut self, scope: &super::super::lower::CompactRootScope<'_>) -> Result<(), IrBuildError> {
+        if scope.links().is_empty() { return Ok(()); }
+        let mut linked = BTreeMap::new();
+        for (instruction, tag) in self.store.tags.iter().enumerate() {
+            if *tag != FullTag::ExprExternalCall { continue; }
+            let payload = self.store.payload(self.store.data[instruction].range())
+                .map_err(|_| IrBuildError::format("external_call_payload", None, 0, instruction))?;
+            let [namespace, member, ..] = *payload else { return Err(IrBuildError::format("external_call_payload", None, 0, instruction)) };
+            let function = QualifiedName::new(Name::from_symbol(Symbol::from_raw(namespace)), Name::from_symbol(Symbol::from_raw(member)));
+            if let Some(contract) = scope.link(function) {
+                linked.entry((function.namespace.as_str().to_string(), function.member.as_str().to_string())).or_insert_with(|| contract.clone());
+            }
+        }
+        for ((namespace, member), (kind, sig)) in linked {
+            let namespace = self.intern_string(&namespace)?.raw();
+            let member = self.intern_string(&member)?.raw();
+            let contract = self.semantic.intern_type(&mut self.store.semantic, &Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig })))?.raw();
+            self.store.links.push(FullLink { namespace, member, contract });
+        }
+        Ok(())
     }
 
     fn predeclare(&mut self, units: &[&LoweredFunctionUnit]) -> Result<(), IrBuildError> {
@@ -21532,6 +21688,39 @@ impl FullVerifier {
         Ok(())
     }
 
+    /// A link names a function of a user module by its qualified name and
+    /// carries the plain-data callable contract this program was verified
+    /// against. Every external call outside the standard library must name a
+    /// link, so a call can reach another unit only through a checked contract.
+    fn verify_links(store: &FullStore, tables: &VerificationTables) -> Result<(), IrVerifyError> {
+        let mut names = BTreeSet::new();
+        for link in &store.links {
+            let (namespace, member) = (store.string(link.namespace)?, store.string(link.member)?);
+            if namespace.is_empty() || member.is_empty() || crate::stdlib::find_by_namespace(namespace).is_some() || !names.insert((namespace, member)) {
+                return Err(IrVerifyError::new("link names no unique user module function"));
+            }
+            let contract = TypeId::from_raw(link.contract).ok_or_else(|| IrVerifyError::new("link contract type id is invalid"))?;
+            let Type::Callable(callable) = &*tables.semantic_type(contract)? else {
+                return Err(IrVerifyError::new("link contract is not a callable type"));
+            };
+            if !link_plain_contract(callable.kind, &callable.sig) {
+                return Err(IrVerifyError::new("link contract is not a plain ground signature"));
+            }
+        }
+        for (instruction, tag) in store.tags.iter().enumerate() {
+            if *tag != FullTag::ExprExternalCall { continue; }
+            let payload = store.payload(store.data[instruction].range())?;
+            let [namespace, member, ..] = *payload else {
+                return Err(IrVerifyError::new("external call has no target name"));
+            };
+            let function = QualifiedName::new(Name::from_symbol(Symbol::from_raw(namespace)), Name::from_symbol(Symbol::from_raw(member)));
+            if crate::stdlib::find_by_namespace(&function.namespace.as_str()).is_none() && store.link_contract(function)?.is_none() {
+                return Err(IrVerifyError::new("external call to a user module names no link"));
+            }
+        }
+        Ok(())
+    }
+
     fn verify(program: &FullProgram) -> Result<(), IrVerifyError> {
         Self::verify_with_contexts(program, verify_schemes::ProducerContexts::Published).map(|_| ())
     }
@@ -21577,6 +21766,7 @@ impl FullVerifier {
             return Err(IrVerifyError::new("full IR tag/data columns differ"));
         }
         store.semantic.verify()?;
+        Self::verify_links(store, &tables)?;
         producer_index.scheme_scopes(store)?;
         for (key, schema) in &store.checked_pattern_variants {
             if key.owner.as_str().is_empty() || key.variant.as_str().is_empty() {
@@ -61156,6 +61346,7 @@ let rejected = captured(stopped)
             function_definition_spans: Vec::new(),
             headers: Vec::new(),
             identities: std::sync::OnceLock::new(),
+            links: ProgramLinks::default(),
         };
         FullVerifier::verify(&program).unwrap();
 
