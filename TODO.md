@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 278
+Next: 280
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -432,4 +432,22 @@ match total() {
 - **Recommendation:** Record the proven argument type of a direct call as a verifier fact, so a call whose argument type the checker already proved skips the dynamic check without trusting the image beyond verification. For publication, derive from the static type whether a value can hold a resource or a detachable view (`may_hold_resource` on a record of plain fields is false), and skip both walks for such a binding; price both on the list rows in `.work/evidence/lane71/micro` and on both Laputa oracles.
 - **Fix with:** make-it-fast
 - **Effort:** M
+
+### XSH-278 · P3 · Two crafted-image differences in the immediate statement driver are unproven and unfixed
+
+- **Area:** Runtime, IR verifier, evaluator routes
+- **Where:** `run_immediate_statements` and `run_immediate_block` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `InstructionProof` in `src/runtime/eval/indexed/full/in_place.rs`; `FullDecoder::instruction` and `expr_wrappers`
+- **Problem:** Unproven; from the read-only review of the driver (`.work/evidence/review-lane67-gemini.md`, findings 1 and 3). (1) A multi-branch `if` in an immediate loop body whose later condition returns `Pending` hands the whole statement back to frames, which evaluates the earlier conditions a second time. Source programs cannot reach it; the review's shape is a crafted image whose condition is a variable read carrying a generic callable contract, which `expr_wrappers` answers with `Pending`. Two forgeries with such a contract on other condition shapes were refused by the verifier (`immediate_conditions_cannot_carry_forged_scheme_callable_contracts`); the variable-read shape was not tried. (2) An immediate `let` inside `env` or `cd` records the enclosing context scope as the slot's scope, so a crafted image that reuses the slot for a live resource after the loop could pass where frames raise `context-scope-escape`. Two forgeries were refused (`immediate_let_slots_cannot_be_forged_into_producer_slots`). Fixes for both were written and not committed because nothing reproduced: `.work/evidence/lane67/prepared-fixes-findings-1-3.diff`.
+- **Recommendation:** Build the variable-read forgery for (1). If the verifier accepts it, make admission prove that an immediate operand cannot return `Pending` and treat the hand-off as unreachable; if it refuses it, add the refusal as a test and delete the `Pending` hand-off from the driver so the rewinding path does not exist. For (2), either reproduce it or record the verifier rule that makes slot reuse across the loop impossible as a test.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
+
+- **Area:** Tests, process
+- **Where:** `tests/xsh/run.xsh`; `process.spawn` error mapping in `src/runtime/process.rs`
+- **Problem:** Unproven cause. In one full native sweep on a loaded host (2026-12-06, default route) the spawn of a script written a moment earlier with a missing interpreter did not fail with `NotFound` (`assertion failed: failure is NotFound`); eight reruns passed, on the same binary and on master. A just-written executable can report `ETXTBSY` when another test thread forks while the file is still open for writing, which would map to a different error kind.
+- **Recommendation:** Print the failure's kind and message in the assertion so the next occurrence names the errno. If it is `ETXTBSY`, retry the exec for that errno in the spawn path as other runtimes do, or close the race in the test by writing the script before any sibling test can fork.
+- **Fix with:** root-cause
+- **Effort:** S
 
