@@ -407,7 +407,7 @@ pub(super) fn semantic_symbol_positions(tables: &RawSemanticTables) -> Result<Ve
         let [_, effects, params, ..] = payload else { return Err(format!("signature {index} has no header")) };
         let effects = if *effects == IR_NONE { 0 } else { *effects as usize };
         let params = *params as usize;
-        if 3 + effects + 3 * params != payload.len() {
+        if params.checked_mul(3).and_then(|words| words.checked_add(effects)).and_then(|words| words.checked_add(3)) != Some(payload.len()) {
             return Err(format!("signature {index} has {} words for {effects} effects and {params} parameters", payload.len()));
         }
         positions.extend((0..params).map(|param| SemanticSymbol::SignatureWord(start + 3 + effects + 3 * param)));
