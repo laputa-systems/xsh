@@ -30,7 +30,7 @@ let _ = trigger([])?
         status: 3,
         stderr: ["cleanup failed", "err: validation: primary"],
       )?
-      if "(ctx: leaked-ctx)" in output.stderr { yield body }
+      yield body when "(ctx: leaked-ctx)" in output.stderr
     }
   }
   assert failures == [], failures.join("\n")
