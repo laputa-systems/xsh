@@ -56823,18 +56823,26 @@ print f"{relay(a.fail)?} {xm.fail(1)}"
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert!(error.message.contains("ground producer value disagrees with its checked contract"), "{}", error.message);
         let mut forged = program.clone();
-        let mut renamed = 0;
+        let mut renamed = Vec::new();
         for row in &mut forged.store.driver_slots {
             if row.flags & (DRIVER_SLOT_DEFINITION | DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_MUTABLE) == 0
                 && program.store.semantic.to_type(row.type_id).is_ok_and(|ty| &ty == wanted_type)
             {
                 row.type_id = other;
-                renamed += 1;
+                renamed.push(row.name);
             }
         }
-        assert!(renamed > 0, "a later step reads the guarded module binding");
+        assert!(!renamed.is_empty(), "a later step reads the guarded module binding");
+        let mut synced = 0;
+        for row in &mut forged.store.driver_sync {
+            if renamed.contains(&row.name) && row.type_id == wanted {
+                row.type_id = other;
+                synced += 1;
+            }
+        }
+        assert!(synced > 0, "the guarded module binding has a driver sync row");
         let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(error.message.contains("driver sync rows are not exact"), "{}", error.message);
+        assert!(error.message.contains("driver slot type differs from its defining binding writer"), "{}", error.message);
     }
 
     #[test]

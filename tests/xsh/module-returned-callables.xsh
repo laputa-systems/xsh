@@ -247,3 +247,23 @@ print f"{count()}"
     test.expect(ctx, source, status: 2, stderr: ["typed callable result depends on its own callee"])?
   }
 }
+
+test test_export_read_through_a_guarded_require_result { |ctx|
+  let root = test.temp_dir(ctx, name: "module-guarded-require")?
+  let producer = fp"{root}/producer.xsh"
+  let consumer = fp"{root}/consumer.xsh"
+  producer.write(PRODUCER)
+  consumer.write(CONSUMER)
+  let source = """type A = module {
+  export pure boxed(n: Int) -> Any
+  export proc fail(code: Int) [error] -> Result[Int, Error]
+}
+proc relay(f: proc(code: Int) [error] -> Result[Int, Error]) [error] -> Result[Int, Error] { f(0) }
+let raw = module.load(Path(args[0]))?
+guard let m = raw.require(A) else { exit 9 }
+print f"relay {relay(m.fail)?}"
+"""
+  let output = test.expect(ctx, source, status: 0, args: [f"{producer}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "relay 0\n", output.stdout
+  test.expect(ctx, source, status: 9, args: [f"{consumer}"], env: {XSH_MODULE_PATH: root})?
+}
