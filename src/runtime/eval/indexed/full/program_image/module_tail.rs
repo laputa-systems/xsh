@@ -1,4 +1,6 @@
 use super::*;
+use crate::sema::check::SchemaIdentity;
+use crate::syntax::arena::TypeDefId;
 use crate::sema::check::{CheckedCallableContract, StaticCallableAlias};
 use crate::sema::effects::{CheckedEffects, EffectContract, EffectExpr, EffectSet};
 use crate::sema::schemes::{
@@ -19,11 +21,88 @@ pub(in crate::runtime::eval) struct ModuleImageTail {
     pub(in crate::runtime::eval) error_families: Vec<Name>,
 }
 
-image_structs! {
-    ModuleImageTail {
-        exported_functions, exported_let_names, export_signatures, export_callable_aliases, local_schemes,
-        qualified_schemes, checked_contracts, tag_variants, error_families,
+type SchemaIdentities = Arc<BTreeMap<TypeDefId, SchemaIdentity>>;
+
+struct SharedTable<'a, T> {
+    entries: Vec<&'a Arc<T>>,
+    indices: FxHashMap<*const T, u32>,
+}
+
+impl<'a, T> SharedTable<'a, T> {
+    fn new() -> Self {
+        Self { entries: Vec::new(), indices: FxHashMap::default() }
     }
+
+    fn index(&mut self, value: &'a Arc<T>) -> ImageResult<u32> {
+        if let Some(&index) = self.indices.get(&Arc::as_ptr(value)) {
+            return Ok(index);
+        }
+        let Ok(index) = u32::try_from(self.entries.len()) else { return unsupported("a module tail table exceeds its index space") };
+        self.entries.push(value);
+        self.indices.insert(Arc::as_ptr(value), index);
+        Ok(index)
+    }
+}
+
+fn shared<T>(table: &[Arc<T>], index: u32) -> ImageResult<Arc<T>> {
+    table.get(index as usize).cloned().map_or_else(|| malformed(format!("module tail table index {index} is out of bounds")), Ok)
+}
+
+impl ImageCodec for ModuleImageTail {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        let mut schemes = SharedTable::new();
+        let mut identities = SharedTable::<BTreeMap<TypeDefId, SchemaIdentity>>::new();
+        let local = self.local_schemes.iter().map(|(key, scheme)| Ok((*key, schemes.index(scheme)?))).collect::<ImageResult<Vec<_>>>()?;
+        let qualified = self.qualified_schemes.iter().map(|(name, scheme)| Ok((*name, schemes.index(scheme)?))).collect::<ImageResult<Vec<_>>>()?;
+        let contracts = self.checked_contracts.iter().map(|(key, contract)| {
+            let Some((scheme, schema)) = contract.image_parts() else {
+                return unsupported("a module tail contract carries scheme callables");
+            };
+            Ok((*key, (schemes.index(scheme)?, identities.index(schema)?)))
+        }).collect::<ImageResult<Vec<_>>>()?;
+        self.exported_functions.put(output)?;
+        self.exported_let_names.put(output)?;
+        self.export_signatures.put(output)?;
+        self.export_callable_aliases.put(output)?;
+        u32::try_from(schemes.entries.len()).map_or_else(|_| unsupported("a module tail table exceeds its index space"), Ok)?.put(output)?;
+        for scheme in &schemes.entries {
+            scheme.put(output)?;
+        }
+        u32::try_from(identities.entries.len()).map_or_else(|_| unsupported("a module tail table exceeds its index space"), Ok)?.put(output)?;
+        for schema in &identities.entries {
+            schema.put(output)?;
+        }
+        local.put(output)?;
+        qualified.put(output)?;
+        contracts.put(output)?;
+        self.tag_variants.put(output)?;
+        self.error_families.put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        let exported_functions = ImageCodec::take(input)?;
+        let exported_let_names = ImageCodec::take(input)?;
+        let export_signatures = ImageCodec::take(input)?;
+        let export_callable_aliases = ImageCodec::take(input)?;
+        let schemes = (0..u32::take(input)?).map(|_| TypeScheme::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
+        let identities: Vec<SchemaIdentities> = (0..u32::take(input)?)
+            .map(|_| BTreeMap::<TypeDefId, SchemaIdentity>::take(input).map(Arc::new)).collect::<ImageResult<Vec<_>>>()?;
+        let local_schemes = Vec::<((Name, CallableKind), u32)>::take(input)?.into_iter()
+            .map(|(key, index)| Ok((key, shared(&schemes, index)?))).collect::<ImageResult<Vec<_>>>()?;
+        let qualified_schemes = Vec::<(QualifiedName, u32)>::take(input)?.into_iter()
+            .map(|(name, index)| Ok((name, shared(&schemes, index)?))).collect::<ImageResult<Vec<_>>>()?;
+        let owner = SymbolOwner::current().map_or_else(|| malformed("module tail contracts decode without a symbol owner"), Ok)?;
+        let checked_contracts = Vec::<((Option<Name>, Name, CallableKind), (u32, u32))>::take(input)?.into_iter()
+            .map(|(key, (scheme, schema))| Ok((key, CheckedCallableContract::from_image_parts(shared(&schemes, scheme)?, owner.clone(), shared(&identities, schema)?))))
+            .collect::<ImageResult<Vec<_>>>()?;
+        Ok(Self {
+            exported_functions, exported_let_names, export_signatures, export_callable_aliases, local_schemes,
+            qualified_schemes, checked_contracts, tag_variants: ImageCodec::take(input)?, error_families: ImageCodec::take(input)?,
+        })
+    }
+}
+
+image_structs! {
     crate::runtime::eval::ModuleExportSignature { kind, sig }
     StaticCallableAlias { name, method_call, signature, kind, definition }
     SchemeRowParameter { id, lacks }
@@ -177,22 +256,6 @@ impl ImageCodec for TypeScheme {
         let inferred = ImageCodec::take(input)?;
         Self::with_callable(kind, Arc::new(callable), effects, inferred)
             .map_err(|error| ImageError::Malformed(format!("module tail scheme is invalid: {error:?}")))
-    }
-}
-
-impl ImageCodec for CheckedCallableContract {
-    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        let Some((scheme, identities)) = self.image_parts() else {
-            return unsupported("a module tail contract carries scheme callables");
-        };
-        scheme.put(output)?;
-        identities.put(output)
-    }
-    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        let scheme = ImageCodec::take(input)?;
-        let identities = ImageCodec::take(input)?;
-        let owner = SymbolOwner::current().map_or_else(|| malformed("module tail contracts decode without a symbol owner"), Ok)?;
-        Ok(Self::from_image_parts(scheme, owner, identities))
     }
 }
 
