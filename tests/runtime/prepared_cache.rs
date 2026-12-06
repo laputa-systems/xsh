@@ -1220,3 +1220,106 @@ fn prepared_cache_initializes_a_module_once_under_every_spelling() {
     assert_eq!(stored.len(), 1, "the cold run should store one module image");
 }
 
+const CHILD_RECORDS: &str = r#"##! Records.
+
+## A row.
+export type Row = {lane57_row_a: Int, lane57_row_b: Int}
+
+## Builds a row.
+export pure make(n: Int) -> Row { {lane57_row_a: n, lane57_row_b: n * 10} }
+
+## Builds a record whose field only this module names.
+export pure secret(n: Int) -> Record { {lane57_child_secret: n} }
+
+## A held row.
+export let row: Row = make(4)
+
+## A held record whose field only this module names.
+export let hidden: Record = {lane57_child_hidden: 9}
+"#;
+
+const RECORD_READER: &str = r#"type Row = {lane57_row_a: Int, lane57_row_b: Int}
+type Records = module {
+  export pure make(n: Int) -> Row
+  export pure secret(n: Int) -> Record
+  export let row: Row
+  export let hidden: Record
+}
+let child = module.load(Path(args[0]))?.require(Records)?
+let made = child.make(2)
+print f"{child.row.lane57_row_a} {child.row.lane57_row_b} {made.lane57_row_a} {made.lane57_row_b}"
+let secret_key = ["lane57", "child", "secret"].join("_")
+let hidden_key = ["lane57", "child", "hidden"].join("_")
+let secret = child.secret(3).get(secret_key)?.require(Int)?
+let hidden = child.hidden.get(hidden_key)?.require(Int)?
+print f"{secret} {hidden} {child.hidden.keys().join(",")}"
+"#;
+
+#[test]
+fn prepared_cache_reads_module_records_by_field_from_the_image_tail() {
+    let fixture = Fixture::new();
+    let child = fixture.script("records.xsh", CHILD_RECORDS);
+    let reader = fixture.script("record-reader.xsh", RECORD_READER);
+    let child = child.to_str().expect("utf-8 fixture path");
+    let off = xsh(&reader, &[child], None);
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "4 40 2 20
+3 9 lane57_child_hidden
+", "{off:?}");
+    let stored = assert_cached_runs_match("module records", &reader, &[child], &fixture.cache("records"));
+    assert_eq!(stored.keys().filter(|name| name.ends_with(MODULE_SUFFIX)).count(), 1, "the cold run should store one module image");
+}
+
+const ARGUMENT_READER: &str = r#"##! Script argument reader.
+
+## Names the script argument element type and the first argument.
+export proc describe() -> Str {
+  let a: Any = args
+  match a {
+    words is List[Bytes] => f"bytes {words.len()} {words[0].utf8() ?? "invalid"}"
+    words is List[Str] => f"strs {words.len()} {words[0]}"
+    else => "other"
+  }
+}
+"#;
+
+const TEXT_ARGUMENT_ENTRY: &str = r#"type Reader = module { export proc describe() -> Str }
+let reader = module.load(Path(args[0]))?.require(Reader)?
+print reader.describe()
+"#;
+
+const BYTE_ARGUMENT_ENTRY: &str = r#"type Reader = module { export proc describe() -> Str }
+proc main(...argv: List[Bytes]) {
+  let reader = module.load(Path(argv[0].utf8()?))?.require(Reader)?
+  print reader.describe()
+}
+"#;
+
+#[test]
+fn prepared_cache_keeps_module_images_apart_for_text_and_byte_entries() {
+    let fixture = Fixture::new();
+    let reader = fixture.script("argument-reader.xsh", ARGUMENT_READER);
+    let text = fixture.script("text-entry.xsh", TEXT_ARGUMENT_ENTRY);
+    let bytes = fixture.script("byte-entry.xsh", BYTE_ARGUMENT_ENTRY);
+    let path = reader.to_str().expect("utf-8 fixture path");
+    let cache = fixture.cache("arguments");
+    let expected = [(&text, format!("strs 2 {path}
+")), (&bytes, format!("bytes 2 {path}
+"))];
+    for (entry, output) in &expected {
+        let off = xsh(entry, &[path, "x"], None);
+        assert_eq!(String::from_utf8_lossy(&off.stdout), *output, "{off:?}");
+    }
+    let mut stored = BTreeMap::new();
+    for state in ["cold", "warm"] {
+        for (entry, output) in &expected {
+            let run = xsh(entry, &[path, "x"], Some(&cache));
+            assert!(run.status.success(), "{state} {}: {run:?}", entry.display());
+            assert_eq!(String::from_utf8_lossy(&run.stdout), *output, "{state} {}", entry.display());
+        }
+        match state {
+            "cold" => stored = module_images(&cache),
+            _ => assert_eq!(module_images(&cache), stored, "a warm run rebuilt a module image"),
+        }
+    }
+    assert_eq!(stored.len(), 2, "text and byte entries should store separate module images");
+}
