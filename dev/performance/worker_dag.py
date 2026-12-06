@@ -178,6 +178,7 @@ ROWS = (Row('source-preparation', 'off', ()),
         Row('edited-import', 'primed', (), edit=True))
 ROW_NAMES = {row.name: row for row in ROWS}
 IMAGE_SUFFIX = '.xshprep'
+MANIFEST_SUFFIX = '.manifest.xshprep'
 RECEIPT_ENV = 'XSH_PREPARED_CACHE_RECEIPT'
 
 
@@ -266,7 +267,8 @@ def snapshot(directory: Path) -> dict[str, tuple[int, int, int]]:
 
 
 def images(entries: dict[str, tuple[int, int, int]]) -> dict[str, tuple[int, int, int]]:
-    return {name: entry for name, entry in entries.items() if name.endswith(IMAGE_SUFFIX)}
+    return {name: entry for name, entry in entries.items()
+            if name.endswith(IMAGE_SUFFIX) and not name.endswith(MANIFEST_SUFFIX)}
 
 
 def read_receipts(path: Path) -> list[dict] | None:
@@ -399,7 +401,10 @@ def private_directory(path: Path) -> Path:
 
 
 def prepare(root: Path, row: Row, xsh: Path) -> dict[str, Path]:
-    """Build one sample outside timing: program, inputs, cache and current outputs for the row."""
+    """Build one sample outside timing: program, inputs, cache and current outputs for the row.
+
+    The primed cache is filled from the sample's own work directory, because prepared-program keys include the
+    working directory; the priming run's results then move aside and the row starts from fresh inputs."""
     program, work, xdg = root / 'program', root / 'work', private_directory(root / 'xdg')
     write_program(program, 'A')
     write_inputs(work)
@@ -407,9 +412,10 @@ def prepare(root: Path, row: Row, xsh: Path) -> dict[str, Path]:
     if row.cache == 'primed':
         private_directory(cache)
         prime = root / 'prime'
-        write_inputs(prime)
-        done = launch_driver(xsh, program, prime, 1, str(cache), xdg, False)
-        verify(observe(prime, done.status, done.stdout, done.stderr), 'A', 1, TASKS, (), False)
+        done = launch_driver(xsh, program, work, 1, str(cache), xdg, False)
+        verify(observe(work, done.status, done.stdout, done.stderr), 'A', 1, TASKS, (), False)
+        work.rename(prime)
+        write_inputs(work)
         for task in row.current:
             for directory, suffix in (('outputs', '.txt'), ('receipts', '.json')):
                 shutil.copyfile(prime / directory / f'{task}{suffix}', work / directory / f'{task}{suffix}')

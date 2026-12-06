@@ -137,6 +137,13 @@ class CacheEvidenceTest(unittest.TestCase):
         self.assertEqual(len(cache_evidence('edited', primed, edited, {})['images_added']), 1)
         self.assertIsNone(cache_evidence('off', {}, {}, {})['runtime_receipt'])
 
+    def test_manifests_are_not_counted_as_images(self):
+        manifests = {'m' * 64 + '.manifest.xshprep': (50, 4, 9), 'n' * 64 + '.manifest.xshprep': (50, 5, 9)}
+        primed = {**dict([self.driver, self.worker]), **manifests}
+        self.assertEqual(cache_evidence('empty', {}, primed, {})['images_before'], 0)
+        self.assertEqual(len(cache_evidence('empty', {}, primed, {})['images_added']), 2)
+        self.assertEqual(cache_evidence('primed', primed, dict(primed), {})['images_before'], 2)
+
     def test_rejects_a_label_the_directory_contradicts(self):
         primed = dict([self.driver, self.worker])
         with self.assertRaisesRegex(ValueError, 'replaced'):
