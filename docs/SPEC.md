@@ -1438,7 +1438,9 @@ plugin.build(root)
 
 A module contract describes a runtime module's exports. Each entry's kind and
 full signature, including which parameters have defaults, must match exactly;
-`optional` entries may be absent, and extra exports are allowed. An entry's effect clause matches the export's declared or
+`optional` entries may be absent, and extra exports are allowed. A value whose
+type marks an entry `optional` does not satisfy a contract that requires the
+entry, because the value may lack it. An entry's effect clause matches the export's declared or
 inferred effects as a set; an entry without a clause is unrestricted and
 accepts any effects. Parameter names and rest markers match too. A contract
 parameter may be wider than the

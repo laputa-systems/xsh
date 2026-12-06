@@ -1907,7 +1907,12 @@ fn module_export_any_flows_to_concrete(
     }
 }
 
+/// An entry the actual type marks optional may be absent, so it never
+/// satisfies a required entry.
 fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleExportType) -> bool {
+    if actual.optional() && !expected.optional() {
+        return false;
+    }
     match (actual, expected) {
         (
             ModuleExportType::Value { ty: actual, .. },

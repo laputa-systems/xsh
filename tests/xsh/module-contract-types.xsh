@@ -233,3 +233,17 @@ test test_loaded_contract_compares_a_stream_export_with_its_item_type { |ctx|
 {STREAM_CHECKS}"""
   expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh"], "forged refused\nshout refused\ndeclared accepted\n")
 }
+
+test test_optional_contract_entry_does_not_fit_a_required_one { |ctx|
+  let root = module_contract_root(ctx, "contract-optional-entry")?
+  let contracts = """type Opt = module { export optional pure step(x: Int, by: Int = 1) -> Int }
+type Req = module { export pure step(x: Int, by: Int = 1) -> Int }
+type AlsoOpt = module { export optional pure step(x: Int, by: Int = 1) -> Int }
+let raw = module.load(Path(args[0]))?.require(Opt)?
+"""
+  let stderr = ["check.type-mismatch", "mismatched export `step`"]
+  test.expect(ctx, f"{contracts}let required: Req = raw\n", status: 2, stderr:, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  test.expect(ctx, f"{contracts}proc need(m: Req) -> Int {{ m.step(1) }}\nprint need(raw)\n", status: 2, stderr:, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  let kept = test.expect(ctx, f"{contracts}let optional: AlsoOpt = raw\nprint \"kept\"\n", status: 0, args: [f"{root}/keeper.xsh"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  assert kept.stdout == "kept\n", kept.stdout
+}
