@@ -134,7 +134,7 @@ fn export_mismatch(
         }
         (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(_)) => {
             let component = crate::sema::constants::SchemaComponent::Field(name);
-            if contracts.get([component].as_slice()).is_some_and(|requirement| requirement.names_schema_instance_arguments()) {
+            if evaluator.module_export_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?.is_some() {
                 let ty = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }));
                 if evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), &ty, contracts, &mut smallvec![component], span)? {
                     None

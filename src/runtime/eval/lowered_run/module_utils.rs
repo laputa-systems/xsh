@@ -427,6 +427,20 @@ impl Evaluator {
         target.program.function_requires_invocation(target.function).map_err(|error| super::indexed_run::indexed_error(error, span))
     }
 
+    pub(in crate::runtime::eval) fn module_export_schema_requirement<'r>(
+        &self, context: Option<&FullProgram>, value: ValueView<'_>, requirement: Option<&'r crate::sema::check::CheckedCallableContract>, span: Span,
+    ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
+        let Some(requirement) = requirement else { return Ok(None) };
+        if requirement.names_schema_instance_arguments() { return Ok(Some(requirement)); }
+        let (ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))) = value else { return Ok(None) };
+        let Some(target) = self.actual_callable_target(context, value, span)? else { return Ok(None) };
+        if !target.program.function_requires_invocation(target.function).map_err(|error| super::indexed_run::indexed_error(error, span))? {
+            return Ok(None);
+        }
+        let scheme = callable.identity().as_qualified().and_then(|name| self.indexed_dynamic_functions.get(&name)).and_then(|dynamic| dynamic.scheme.as_deref());
+        Ok(specialization_retains_schema(requirement, scheme).then_some(requirement))
+    }
+
     pub(in crate::runtime::eval) fn retained_callable_type(
         &self, context: Option<&FullProgram>, value: super::ValueView<'_>, span: Span,
     ) -> Result<Option<crate::sema::types::TypedCallable>, RuntimeError> {
@@ -471,9 +485,7 @@ impl Evaluator {
             || dynamic.function != function || dynamic.kind != kind
         { return Ok(callable); }
         let scheme = dynamic.scheme.as_ref();
-        let requirement = requirement.filter(|requirement| requirement.requires_retained_schema()
-            || scheme.is_some_and(|scheme| scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
-                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))));
+        let requirement = requirement.filter(|requirement| specialization_retains_schema(requirement, scheme.map(Arc::as_ref)));
         let identity = match function {
             LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
             LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
@@ -594,11 +606,13 @@ impl Evaluator {
             { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut smallvec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
             if let crate::sema::types::ModuleExportType::Callable { kind, sig, .. } = expected
                 && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
-                && let LoweredValue::Callable(callable) = value
+                && matches!(value, LoweredValue::Callable(_))
             {
                 let expected = crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() };
-                let requirement = contracts.get([crate::sema::constants::SchemaComponent::Field(*name)].as_slice());
-                *callable = self.specialize_module_callable(callable.clone(), &expected, requirement, &mut instances, span)?;
+                let requirement = self.module_export_schema_requirement(self.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([crate::sema::constants::SchemaComponent::Field(*name)].as_slice()), span)?;
+                if let LoweredValue::Callable(callable) = value {
+                    *callable = self.specialize_module_callable(callable.clone(), &expected, requirement, &mut instances, span)?;
+                }
             }
         }
         Ok(LoweredValue::Module(Arc::new(module)))
@@ -918,6 +932,12 @@ impl Evaluator {
             .with_span(span)
         })
     }
+}
+
+fn specialization_retains_schema(requirement: &crate::sema::check::CheckedCallableContract, scheme: Option<&crate::sema::schemes::TypeScheme>) -> bool {
+    requirement.names_schema_instance_arguments() || requirement.requires_retained_schema()
+        || scheme.is_some_and(|scheme| scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
+            || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous())))
 }
 
 #[cfg(test)]

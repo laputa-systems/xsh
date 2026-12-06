@@ -119,3 +119,44 @@ match raw.require(Forged) { Err(error) => assert error is MismatchedExport; Ok(_
 """, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "1\n", output.stdout
 }
+
+const SELECT_ITEM = """##! Item exports.
+use item
+## Returns its payload.
+export pure select(payload, row: item.Item) {
+  let _ = row
+  payload
+}
+## Returns its row.
+export pure same(row: item.Item) -> item.Item { row }
+"""
+
+const SELECT_ITEM_CALLER = """use item
+type Select = module {
+  export pure select(payload: Str, row: item.Item) -> Str
+  export pure same(row: item.Item) -> item.Item
+}
+let m = module.load(Path(args[0]))?.require(Select)?
+let row: item.Item = ROW
+print f"{m.select("kept", row)} {m.same(row).value}"
+"""
+
+test test_generalized_export_names_a_plain_schema_of_another_module { |ctx|
+  let cases = [
+    {name: "plain", item: "##! Item.\n## Row.\nexport type Item = {value: Int}\n", row: "{value: 3}"},
+    {name: "nominal", item: "##! Item.\n## Row.\nexport nominal type Item = {value: Int}\n", row: "item.Item(value: 3)"},
+    {name: "defaulted", item: "##! Item.\n## Row.\nexport type Item = {value: Int = 0}\n", row: "{value: 3}"},
+    {name: "enum", item: "##! Item.\nuse states\n## Row.\nexport type Item = {value: Int, s: states.State}\n", row: "{value: 3, s: states.On}"},
+  ]
+  for case in cases {
+    let root = test.temp_dir(ctx, name: f"module-generalized-plain-{case.name}")?
+    fp"{root}/states.xsh".write(STATES)
+    fp"{root}/item.xsh".write(case.item)
+    let plugin = fp"{root}/plugin.xsh"
+    plugin.write(SELECT_ITEM)
+    let source = SELECT_ITEM_CALLER.replace("ROW", with: case.row)
+    let caller = if case.name == "enum" { f"use states\n{source}" } else { source }
+    let output = test.expect(ctx, caller, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+    assert output.stdout == "kept 3\n", f"{case.name}: {output.stdout}"
+  }
+}
