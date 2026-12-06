@@ -1018,7 +1018,7 @@ impl Checker {
             && let Some(signature) = self.declaration_inference.pending_mut(declaration)
             && let Some(shape) = signature.provisional_mut()
         {
-            shape.return_schema = schema;
+            shape.return_schema = schema.filter(|schema| !schema.is_vacuous());
         }
     }
 
