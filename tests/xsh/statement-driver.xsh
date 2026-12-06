@@ -623,3 +623,78 @@ proc inner(n: Int, mode: Mode) -> Int {
 print ${inner(4, Fast)}
 """, status: 3, stdout: "", stderr: ["division-by-zero", ":6:20"])
 }
+
+test test_plain_data_lets_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""type Pair = {left: Int, right: Int}
+proc work(n: Int, words: List[Str]) [io] {
+  var total = 0
+  var text = ""
+  var f = 0.0
+  for i in range(n) {
+    let value: Int = i * 2 + 1
+    let pair = Pair(left: i, right: i + 1)
+    let word = words[i % words.len()].trim()
+    let scaled = f + 0.5
+    let maybe: Int? = if i % 2 == 0 { i } else { null }
+    let parts = [i, value]
+    total += value + pair.left + pair.right + parts.len() + (maybe ?? 0)
+    text = text + word
+    f = scaled
+    if i > 1 {
+      let late = word + "!"
+      text = text + late
+    }
+  }
+  print $total $text $f
+}
+work(4, [" a", "b "])
+var top = 0
+for i in range(3) {
+  let doubled: Int = i + i
+  let label = "x"
+  top += doubled + label.byte_len()
+}
+print $top
+""", status: 0, stdout: "42 abaa!bb! 2\n9\n")
+}
+
+test test_failing_and_escaping_lets_keep_their_spans_across_routes { |ctx|
+  compare_routes(ctx, r"""proc pick(items: List[Int], n: Int) -> Int {
+  var total = 0
+  for i in range(n) {
+    let item = items[i]
+    total += item
+  }
+  total
+}
+print ${pick([1, 2], 2)}
+print ${pick([1, 2], 3)}
+""", status: 3, stdout: "3\n", stderr: ["index-out-of-range", ":4:16"])
+  compare_routes(ctx, r"""proc parse_all(words: List[Str]) [io, error] -> Result[Int] {
+  defer { print "deferred" }
+  errdefer { print "failed" }
+  var total = 0
+  for i in range(words.len()) {
+    let value = words[i].parse_int()?
+    total += value
+  }
+  Ok(total)
+}
+print ${parse_all(["1", "2"])?}
+print ${parse_all(["1", "x"]) is Err(_)}
+""", status: 0, stdout: "deferred\n3\nfailed\ndeferred\ntrue\n")
+}
+
+test test_lets_of_streams_and_handles_stay_on_frames { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) [io] {
+  var total = 0
+  for i in range(n) {
+    let s = range(i)
+    let t = s.collect()
+    total += t.len()
+  }
+  print $total
+}
+work(4)
+""", status: 0, stdout: "6\n")
+}

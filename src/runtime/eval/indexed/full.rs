@@ -8972,9 +8972,15 @@ impl<'a> FullDecoder<'a> {
         let mut branches = SmallVec::new();
         let mut arms = SmallVec::new();
         let row = match tag {
-            FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
+            FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
             | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtStrMatch | FullTag::StmtTagMatch => {
                 match self.statement_view(index)? {
+                schema::StmtView::Let { slot: target, value, .. } => {
+                    if !self.slot_holds_plain_data(target)? {
+                        return Ok(None);
+                    }
+                    ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
+                }
                 schema::StmtView::LetInt { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::AssignInt { slot: target, op, value, span } => ImmediateRow::Assign {
@@ -9049,6 +9055,25 @@ impl<'a> FullDecoder<'a> {
             _ => return Ok(None),
         };
         Ok(Some((row, branches, arms)))
+    }
+
+    /// Whether the slot's verified type is data that owns no stream, handle or
+    /// callable, so a block-local binding of it needs no block scope to
+    /// release it.
+    fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
+        fn plain(ty: &Type) -> bool {
+            match ty {
+                Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes => true,
+                Type::List(item) | Type::Set(item) | Type::Optional(item) => plain(item),
+                Type::Map(key, value) => plain(key) && plain(value),
+                Type::Record(fields) => fields.values().all(plain),
+                _ => false,
+            }
+        }
+        Ok(match self.slot_type_fact(slot)? {
+            Some(fact) => plain(&self.semantic_type(fact)?),
+            None => false,
+        })
     }
 
     fn immediate_operand(&self, instruction: u32) -> Result<in_place::ImmediateOperand, IrVerifyError> {
@@ -40187,6 +40212,27 @@ proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n   
             assert_eq!(table.arms.len(), 1);
             let pool = |(start, len): (u32, u32)| std::str::from_utf8(&program.store.string_bytes[start as usize..][..len as usize]).unwrap().to_owned();
             assert_eq!(pool(table.arms[0].key), "a", "an arm key refers to its verified spelling");
+        });
+    }
+
+    #[test]
+    fn plain_data_lets_are_admitted_and_stream_lets_are_not() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-lets.xsh", "\
+type Pair = {left: Int, right: Int}\n\
+proc plain(n: Int, words: List[Str]) -> Int {\n  var total = 0\n  for i in range(n) {\n    let value: Int = i * 2\n    let pair = Pair(left: i, right: value)\n    let word = words[0]\n    total += pair.right + word.byte_len()\n  }\n  total\n}\n\
+proc streams(n: Int) -> Int {\n  var total = 0\n  for i in range(n) {\n    let s = range(i)\n    total += 1\n  }\n  total\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let table = &program.store.in_place.get().unwrap().immediate;
+            let lets = |function: &str| function_instruction_indices(&program, function, FullTag::StmtLet);
+            assert!(lets("plain").len() >= 2, "the plain lets lower to generic let rows");
+            for site in lets("plain") {
+                let blocks = statement_blocks_of(&program, site);
+                assert!(blocks.iter().any(|&block| table.admits(block)), "a plain data let is admitted");
+            }
+            for site in lets("streams") {
+                assert!(statement_blocks_of(&program, site).iter().all(|&block| !table.admits(block)), "a stream let keeps its body on frames");
+            }
         });
     }
 
