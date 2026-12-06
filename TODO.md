@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 321
+Next: 322
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -575,5 +575,14 @@ match total() {
 - **Problem:** `let f = render; utils.cache(f, [null])` with a generic `render` checks, because the parameter is `Any`, and fails at run time. Since lane 82 it fails with "generic callable has no checked invocation instance" instead of running the scheme body with empty bindings.
 - **Recommendation:** Have the checker instantiate the callable at the call or refuse a generic callable where the parameter type gives no instance.
 - **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** S
+
+### XSH-321 · P4 · A failed slot read deep in a right operand is blamed on the statement on the driver and on the operator on frames
+
+- **Area:** Evaluator
+- **Where:** `eval_typed_int_tree`, `right_operand_failure` and `TypedScalarWork::IntRight` in `src/runtime/eval/lowered_run/indexed_run/values.rs`
+- **Problem:** Frames evaluate a right child with its operator's span and a left child with its parent's, so a slot read anywhere in a right subtree reports at the deepest operator it sits to the right of. The driver remaps the span only when the direct right child is an `IntSlot` (lane 88, `0bd8c10a5`). On a forged image that verifies (XSH-313: slot facts of undemanded values are unchecked), `x = a + (b + c)` with `b` pointed at a Str slot, or `x = a + s.byte_at(k)` with `k` forged, raises the same error kind at different spans on the two routes. No honest program reaches it. From the review of lane 88 on 2026-12-06 (finding 3), by reading; not reproduced with a forged store.
+- **Recommendation:** Pass the effective span down the tree (a left child inherits, a right child gets the operator's span) instead of remapping after the failure, with forged-store tests for the nested and `byte_at` index forms in `arith_route_tests.rs`. Closing XSH-313 makes the images unverifiable and this ticket moot; check that first.
+- **Fix with:** reference-parity
 - **Effort:** S
 
