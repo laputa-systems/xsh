@@ -567,8 +567,8 @@ test test_net_sockets_cgroup_names_skip_a_directory_that_cannot_be_listed { |ctx
   let root = test.temp_dir(ctx, name: "cgroups")?
   let nested = fp"{root}/open/nested"
   let hidden = fp"{root}/locked/inner"
-  nested.mkdir(parents: true)
-  hidden.mkdir(parents: true)
+  nested.mkdir()
+  hidden.mkdir()
   let locked = fp"{root}/locked"
   locked.chmod(0o000)
   defer { let _ = locked.chmod(0o700) }
