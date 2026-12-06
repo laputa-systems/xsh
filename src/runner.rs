@@ -6,7 +6,8 @@ use crate::loader::{
     EntryOperand, EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, replay_manifest};
+use crate::prepared_cache::receipt::{self, Lookup, Store};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, Unread, replay_manifest};
 use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
@@ -240,9 +241,14 @@ pub fn run_script_with_shared_stdio(options: RunOptions) -> ScriptOutput {
             prepared.run()
         }
         Ok(Err(attempt)) => attempt,
-        Err(err) => return read_error_output(&options, err),
+        Err(err) => {
+            receipt::write_if_requested();
+            return read_error_output(&options, err);
+        }
     };
-    finish_run_attempt(&options, attempt)
+    let output = finish_run_attempt(&options, attempt);
+    receipt::write_if_requested();
+    output
 }
 
 /// Run one script like [`run_script_with_shared_stdio`] with the `linux` and
@@ -690,15 +696,28 @@ fn prepare_entry_source(
         let locator = cache.as_ref().and_then(|cache| {
             cache.manifest(operand, &module_roots, requested, &entry_source.sources)
         });
-        let stored = locator.as_ref().and_then(PreparedCacheEntry::read_manifest);
+        let mut lookup = if cache.is_some() { Lookup::Miss } else { Lookup::Disabled };
+        let stored = match locator.as_ref().map(PreparedCacheEntry::read_manifest) {
+            Some(Ok(manifest)) => Some(manifest),
+            Some(Err(Unread::Refused)) => {
+                lookup = Lookup::Rejected;
+                None
+            }
+            Some(Err(Unread::Absent)) | None => None,
+        };
         if let (Some(locator), Some(manifest), Some(cache)) = (&locator, &stored, &cache)
             && let Some((sources, scope)) = replay_manifest(entry_source.sources.clone(), manifest, requested)
         {
             let entry = locator.closure_entry(&sources, manifest);
-            if let Some(prepared) = prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
-                return (scope, true, Ok(prepared));
+            match prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
+                Ok(prepared) => {
+                    receipt::entry(Lookup::Hit, Store::Unattempted);
+                    return (scope, true, Ok(prepared));
+                }
+                Err(missed) => lookup = missed,
             }
         }
+        receipt::entry(lookup, if cache.is_some() { Store::Declined } else { Store::Unattempted });
         let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
         let (sources, parsed, scope) = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
@@ -816,7 +835,7 @@ fn prepare_parsed_entry(
     if let Some(store) = store
         && let Some(prepared) = evaluator.prepared_image(&plan, byte_arguments)
     {
-        store.store(prepared);
+        receipt::entry_store(if store.store(prepared) { Store::Stored } else { Store::Failed });
     }
     drop(arena);
     Ok(PreparedRun {
@@ -836,7 +855,7 @@ fn prepared_from_cache(
     module_roots: &[PathBuf],
     source_id: crate::source::SourceId,
     cache: &Arc<PreparedCache>,
-) -> Option<PreparedRun> {
+) -> Result<PreparedRun, Lookup> {
     let cached_evaluator = |byte_arguments| {
         evaluator_with_script_arguments(&options.args, byte_arguments, Arc::clone(sources), script_command_name(&options.script))
             .ok()
@@ -845,21 +864,27 @@ fn prepared_from_cache(
                     .with_module_cache(Some(Arc::clone(cache)))
             })
     };
+    let unread = |unread| match unread {
+        Unread::Absent => Lookup::Miss,
+        Unread::Refused => Lookup::Rejected,
+    };
     let (image, mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
-        Some(bytes) => {
-            let image = PreparedImage::decode(&bytes, sources, entry.digests())?;
-            let evaluator = cached_evaluator(image.byte_arguments())?;
+        Ok(bytes) => {
+            let image = PreparedImage::decode(&bytes, sources, entry.digests()).ok_or(Lookup::Rejected)?;
+            let evaluator = cached_evaluator(image.byte_arguments()).ok_or(Lookup::Rejected)?;
             (image, evaluator)
         }
-        None => {
-            let index = PreparedCliIndex::decode(&entry.read_cli_index()?)?;
-            let evaluator = cached_evaluator(index.byte_arguments())?;
-            let image = PreparedImage::decode(&entry.read_image(index.selection(&evaluator)?)?, sources, entry.digests())?;
-            (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator))?
+        Err(whole) => {
+            let index = entry.read_cli_index().map_err(|index| unread(if whole == Unread::Refused { whole } else { index }))?;
+            let index = PreparedCliIndex::decode(&index).ok_or(Lookup::Rejected)?;
+            let evaluator = cached_evaluator(index.byte_arguments()).ok_or(Lookup::Rejected)?;
+            let selection = index.selection(&evaluator).ok_or(Lookup::Rejected)?;
+            let image = PreparedImage::decode(&entry.read_image(selection).map_err(unread)?, sources, entry.digests()).ok_or(Lookup::Rejected)?;
+            (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator)).ok_or(Lookup::Rejected)?
         }
     };
-    let plan = evaluator.install_prepared_image(image, source_id)?;
-    Some(PreparedRun {
+    let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
+    Ok(PreparedRun {
         evaluator,
         plan,
         source_id,

@@ -1410,3 +1410,132 @@ fn prepared_cache_initializes_a_module_in_a_non_utf8_directory_once() {
         assert!(run.status.success(), "{label}: {run:?}");
     }
 }
+
+const RECEIPT_ENV: &str = "XSH_PREPARED_CACHE_RECEIPT";
+
+fn xsh_with_receipt(script: &Path, args: &[&str], cache: Option<&Path>, receipt: &Path) -> (Output, String) {
+    let _ = std::fs::remove_file(receipt);
+    let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    command.arg(script).args(args).env(CACHE_ENV, cache.map_or(Path::new("off"), |cache| cache)).env(RECEIPT_ENV, receipt).stdin(Stdio::null());
+    let output = command.output().expect("run xsh");
+    let text = std::fs::read_to_string(receipt).unwrap_or_default();
+    let [line] = text.lines().collect::<Vec<_>>()[..] else { panic!("expected one receipt line, got {text:?}") };
+    let pid = format!("\"pid\":{},", output_pid(line));
+    (output, line.replacen(&pid, "", 1))
+}
+
+fn output_pid(line: &str) -> u32 {
+    let start = line.find("\"pid\":").expect("receipt names its process") + 6;
+    line[start..].split(',').next().and_then(|pid| pid.parse().ok()).expect("numeric pid")
+}
+
+fn receipt(policy: &str, lookup: &str, store: &str, modules: &[(&str, u32)]) -> String {
+    let names = ["disabled", "hit", "hit_checked", "miss", "rejected", "none", "stored", "store_failed", "store_declined"];
+    let counts = names.iter().map(|name| {
+        format!("\"{name}\":{}", modules.iter().find(|(key, _)| key == name).map_or(0, |(_, count)| *count))
+    }).collect::<Vec<_>>().join(",");
+    format!("{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\"}},\"modules\":{{{counts}}}}}")
+}
+
+#[test]
+fn prepared_cache_receipt_reports_each_entry_outcome() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let expected = xsh(&greet, &[], None);
+    let run = |label: &str, cache: Option<&Path>, lookup: &str, store: &str| {
+        let (output, line) = xsh_with_receipt(&greet, &[], cache, &receipt_path);
+        assert_same_run(label, &expected, &output);
+        let policy = if cache.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt(policy, lookup, store, &[]), "{label}");
+    };
+    run("off", None, "disabled", "none");
+    let cache = fixture.cache("receipt");
+    run("cold", Some(&cache), "miss", "stored");
+    assert_eq!(std::fs::metadata(&receipt_path).expect("stat receipt").permissions().mode() & 0o777, 0o600);
+    let stored = stored_entries(&cache);
+    run("warm", Some(&cache), "hit", "none");
+    assert_eq!(stored_entries(&cache), stored);
+
+    for suffix in [".whole.xshprep", ".manifest.xshprep"] {
+        let (name, original) = stored.iter().find(|(name, _)| name.ends_with(suffix)).expect("stored entry");
+        let mut damaged = original.bytes.clone();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0x40;
+        std::fs::write(cache.join(name), damaged).expect("damage entry");
+        run(&format!("damaged {suffix}"), Some(&cache), "rejected", "stored");
+        assert_eq!(stored_entries(&cache)[name].bytes, original.bytes, "{suffix}: the rejected entry was not rebuilt");
+    }
+
+    let unwritable = fixture.cache("unwritable");
+    std::fs::create_dir_all(&unwritable).expect("create cache directory");
+    std::fs::set_permissions(&unwritable, std::fs::Permissions::from_mode(0o500)).expect("make cache read-only");
+    run("unwritable", Some(&unwritable), "miss", "store_failed");
+    std::fs::set_permissions(&unwritable, std::fs::Permissions::from_mode(0o700)).expect("restore cache directory");
+    assert!(stored_entries(&unwritable).is_empty());
+
+    let rejected = fixture.script("rejected.xsh", "let count: Int = \"many\"\nprint count\n");
+    let (output, line) = xsh_with_receipt(&rejected, &[], Some(&cache), &receipt_path);
+    assert_same_run("declined", &xsh(&rejected, &[], None), &output);
+    assert_eq!(line, receipt("directory", "miss", "store_declined", &[]));
+}
+
+#[test]
+fn prepared_cache_receipt_counts_module_images() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
+    let loader = recipe_loader(&fixture, "loader.xsh", "");
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let expected = xsh(&loader, &[], None);
+    let cache = fixture.cache("module-receipt");
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 1), ("none", 1)]),
+    ];
+    for (label, setting, lookup, store, modules) in cases {
+        let (output, line) = xsh_with_receipt(&loader, &[], setting, &receipt_path);
+        assert_same_run(label, &expected, &output);
+        let policy = if setting.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt(policy, lookup, store, modules), "{label}");
+    }
+    let [(name, original)] = module_images(&cache).into_iter().collect::<Vec<_>>().try_into().expect("one module image");
+    let mut damaged = original.bytes.clone();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0x40;
+    std::fs::write(cache.join(&name), damaged).expect("damage module image");
+    let (output, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("damaged module", &expected, &output);
+    assert_eq!(line, receipt("directory", "hit", "none", &[("rejected", 1), ("stored", 1)]));
+    assert_eq!(module_images(&cache)[&name].bytes, original.bytes, "the rejected module image was not rebuilt");
+}
+
+#[test]
+fn prepared_cache_receipt_changes_neither_the_run_nor_the_cache() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
+    let loader = recipe_loader(&fixture, "loader.xsh", "");
+    let plain = fixture.cache("plain");
+    let observed = fixture.cache("observed");
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    for label in ["cold", "warm"] {
+        let without = xsh(&loader, &[], Some(&plain));
+        let (with, _) = xsh_with_receipt(&loader, &[], Some(&observed), &receipt_path);
+        assert_same_run(label, &without, &with);
+        let names = |cache: &Path| stored_entries(cache).into_iter().map(|(name, entry)| (name, entry.bytes)).collect::<BTreeMap<_, _>>();
+        assert_eq!(names(&observed), names(&plain), "{label}: the receipt changed what the cache holds");
+    }
+
+    let inside = observed.join("receipt.jsonl");
+    let before = stored_entries(&observed);
+    let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    let output = command.arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &inside).stdin(Stdio::null()).output().expect("run xsh");
+    assert_same_run("receipt inside the cache", &xsh(&loader, &[], None), &output);
+    assert!(!inside.exists(), "a receipt was written inside the cache directory");
+    assert_eq!(stored_entries(&observed), before);
+
+    let unwritable = fixture.root.path().join("missing-directory/receipt.jsonl");
+    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &unwritable)
+        .stdin(Stdio::null()).output().expect("run xsh");
+    assert_same_run("unwritable receipt", &xsh(&loader, &[], None), &output);
+}

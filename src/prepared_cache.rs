@@ -11,6 +11,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
+pub(crate) mod receipt;
+
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
 
 const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
@@ -44,6 +46,12 @@ impl EntryKind {
             Self::Module => MODULE_TAG.to_owned(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Unread {
+    Absent,
+    Refused,
 }
 
 pub(crate) struct PreparedCache {
@@ -137,26 +145,26 @@ fn create_private_directory(directory: &CacheDirectory) -> Option<OwnedFd> {
     open_private_directory(&directory.path)
 }
 
-fn read_private_file(directory: &OwnedFd, name: &str) -> Option<Vec<u8>> {
+fn read_private_file(directory: &OwnedFd, name: &str) -> Result<Vec<u8>, Unread> {
     let file = rustix::fs::openat(
         directory,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    ).ok()?;
-    let stat = rustix::fs::fstat(&file).ok()?;
-    let size = u64::try_from(stat.st_size).ok()?;
+    ).map_err(|error| if error == rustix::io::Errno::NOENT { Unread::Absent } else { Unread::Refused })?;
+    let stat = rustix::fs::fstat(&file).map_err(|_| Unread::Refused)?;
+    let size = u64::try_from(stat.st_size).map_err(|_| Unread::Refused)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != rustix::process::geteuid().as_raw()
         || stat.st_mode & 0o022 != 0
         || stat.st_nlink != 1
         || size > ENTRY_LIMIT_BYTES
     {
-        return None;
+        return Err(Unread::Refused);
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
-    File::from(file).take(ENTRY_LIMIT_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(|_| Unread::Refused)?);
+    File::from(file).take(ENTRY_LIMIT_BYTES + 1).read_to_end(&mut bytes).map_err(|_| Unread::Refused)?;
+    Ok(bytes)
 }
 
 fn unseal(bytes: &[u8]) -> Option<&[u8]> {
@@ -399,7 +407,7 @@ pub(crate) struct PreparedCacheEntry<'cache> {
 }
 
 impl<'cache> PreparedCacheEntry<'cache> {
-    pub(crate) fn read_manifest(&self) -> Option<Vec<u8>> {
+    pub(crate) fn read_manifest(&self) -> Result<Vec<u8>, Unread> {
         self.read(EntryKind::Manifest)
     }
 
@@ -456,15 +464,15 @@ impl<'cache> PreparedCacheEntry<'cache> {
         &self.digests
     }
 
-    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Option<Vec<u8>> {
+    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Result<Vec<u8>, Unread> {
         self.read(EntryKind::Image(selection))
     }
 
-    pub(crate) fn read_cli_index(&self) -> Option<Vec<u8>> {
+    pub(crate) fn read_cli_index(&self) -> Result<Vec<u8>, Unread> {
         self.read(EntryKind::CliIndex)
     }
 
-    pub(crate) fn read_module_image(&self) -> Option<Vec<u8>> {
+    pub(crate) fn read_module_image(&self) -> Result<Vec<u8>, Unread> {
         self.read(EntryKind::Module)
     }
 
@@ -489,13 +497,13 @@ impl<'cache> PreparedCacheEntry<'cache> {
         header
     }
 
-    fn read(&self, kind: EntryKind) -> Option<Vec<u8>> {
-        let directory = self.cache.open_directory()?;
+    fn read(&self, kind: EntryKind) -> Result<Vec<u8>, Unread> {
+        let directory = self.cache.open_directory().ok_or(Unread::Absent)?;
         let bytes = read_private_file(&directory, &self.file_name(kind))?;
-        let body = unseal(&bytes)?;
-        let payload_len = body.len().checked_sub(self.header(kind, 0).len())?;
-        let payload = body.strip_prefix(self.header(kind, payload_len as u64).as_slice())?;
-        Some(payload.to_vec())
+        let body = unseal(&bytes).ok_or(Unread::Refused)?;
+        let payload_len = body.len().checked_sub(self.header(kind, 0).len()).ok_or(Unread::Refused)?;
+        let payload = body.strip_prefix(self.header(kind, payload_len as u64).as_slice()).ok_or(Unread::Refused)?;
+        Ok(payload.to_vec())
     }
 
     fn write(&self, directory: &OwnedFd, kind: EntryKind, payload: &[u8]) -> bool {
@@ -520,30 +528,25 @@ impl PreparedEntryStore<'_> {
         }
     }
 
-    pub(crate) fn store_module(self, image: &[u8]) {
-        let Some(directory) = self.image.cache.create_directory() else { return };
-        if self.image.write(&directory, EntryKind::Module, image) {
-            self.publish_manifest(&directory);
-        }
+    pub(crate) fn store_module(self, image: &[u8]) -> bool {
+        let Some(directory) = self.image.cache.create_directory() else { return false };
+        self.image.write(&directory, EntryKind::Module, image) && self.publish_manifest(&directory)
     }
 
-    fn publish_manifest(self, directory: &OwnedFd) {
-        if let Some((locator, bytes)) = self.manifest {
-            locator.write(directory, EntryKind::Manifest, &bytes);
-        }
+    fn publish_manifest(self, directory: &OwnedFd) -> bool {
+        let published = self.manifest.is_none_or(|(locator, bytes)| locator.write(directory, EntryKind::Manifest, &bytes));
         evict_oldest(directory, DIRECTORY_LIMIT_BYTES);
+        published
     }
 
-    pub(crate) fn store(self, prepared: PreparedImageBytes) {
-        let Some(directory) = self.image.cache.create_directory() else { return };
+    pub(crate) fn store(self, prepared: PreparedImageBytes) -> bool {
+        let Some(directory) = self.image.cache.create_directory() else { return false };
         if let Some(index) = &prepared.cli_index
             && !self.image.write(&directory, EntryKind::CliIndex, index)
         {
-            return;
+            return false;
         }
-        if self.image.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) {
-            self.publish_manifest(&directory);
-        }
+        self.image.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) && self.publish_manifest(&directory)
     }
 }
 
@@ -639,7 +642,7 @@ fn memoized_executable_digest(mut file: File, directory: &CacheDirectory) -> Opt
     }
     let name = format!("{}{EXECUTABLE_SUFFIX}", hex(stamp.finalize().as_bytes()));
     if let Some(directory) = open_private_directory(&directory.path)
-        && let Some(bytes) = read_private_file(&directory, &name)
+        && let Ok(bytes) = read_private_file(&directory, &name)
         && let Some(digest) = unseal(&bytes).and_then(|body| <[u8; 32]>::try_from(body).ok())
     {
         return Some(digest);

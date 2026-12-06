@@ -23,6 +23,8 @@ use crate::runtime::process::{
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed,
 };
 use crate::runtime::run::execute_run_with_policy;
+use crate::prepared_cache::Unread;
+use crate::prepared_cache::receipt::{self, Lookup, Store};
 use crate::runtime::value::{
     CommandPlan, CommandRedirection, CommandRedirectionMode, CommandRedirectionStream,
     DurationValue, FunctionName, LiveStream, PathValue, ProcessHandleValue, RecordMap, RegexValue,
@@ -1553,7 +1555,15 @@ fn prepare_dynamic_module(
         ));
     }
     let locator = cache.and_then(|cache| cache.module_manifest(operand, module_roots, byte_script_arguments, &entry_source.sources));
-    let manifest = locator.as_ref().and_then(crate::prepared_cache::PreparedCacheEntry::read_manifest);
+    let mut lookup = if cache.is_some() { Lookup::Miss } else { Lookup::Disabled };
+    let manifest = match locator.as_ref().map(crate::prepared_cache::PreparedCacheEntry::read_manifest) {
+        Some(Ok(manifest)) => Some(manifest),
+        Some(Err(Unread::Refused)) => {
+            lookup = Lookup::Rejected;
+            None
+        }
+        Some(Err(Unread::Absent)) | None => None,
+    };
     let early_image = locator.as_ref().zip(manifest.as_deref()).and_then(|(locator, manifest)| {
         let sources = crate::prepared_cache::replay_module_manifest(entry_source.sources.clone(), manifest, reads)?;
         let image = locator.closure_entry(&sources, manifest);
@@ -1626,7 +1636,10 @@ fn prepare_dynamic_module(
         let image = publication.as_ref().and_then(|(store, _)| match early_image {
             Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
             _ => store.image.read_module_image(),
-        });
+        }.inspect_err(|unread| if *unread == Unread::Refused { lookup = Lookup::Rejected }).ok());
+        if image.is_some() {
+            lookup = Lookup::Rejected;
+        }
         let check = |profile: &mut Option<Box<ProfileState>>| {
             let (checked, contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
                 let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
@@ -1669,6 +1682,7 @@ fn prepare_dynamic_module(
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
+                receipt::module(Lookup::HitChecked, Store::Unattempted);
                 let (checked, contracts) = check(profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
@@ -1680,6 +1694,7 @@ fn prepare_dynamic_module(
                 }
             }
             Some((decoded, Some(tail))) => {
+                receipt::module(Lookup::Hit, Store::Unattempted);
                 #[cfg(test)]
                 MODULE_TAIL_HITS.with(|hits| hits.set(hits.get() + 1));
                 let export_signatures = exported_functions.iter().map(|&(name, kind)| {
@@ -1728,11 +1743,16 @@ fn prepare_dynamic_module(
                     )?;
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
-                    if let Some((store, layout)) = publication
+                    let store = if let Some((store, layout)) = publication
                         && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout, tail)
                     {
-                        store.store_module(&bytes);
-                    }
+                        if store.store_module(&bytes) { Store::Stored } else { Store::Failed }
+                    } else if lookup == Lookup::Disabled {
+                        Store::Unattempted
+                    } else {
+                        Store::Declined
+                    };
+                    receipt::module(lookup, store);
                     Ok((built, interface))
                 })
                 .map_err(|error: super::indexed::IrBuildError| {
@@ -9451,10 +9471,10 @@ mod module_image_cache_tests {
                 file.read_to_end(&mut bytes).ok()?;
                 let source = crate::loader::entry_source_from_bytes(module.to_str()?, bytes);
                 let locator = cache.module_manifest(&operand, &roots, false, &source.sources)?;
-                let manifest = locator.read_manifest()?;
+                let manifest = locator.read_manifest().ok()?;
                 let reads = crate::loader::ModuleSourceReads::default();
                 let sources = crate::prepared_cache::replay_module_manifest(source.sources, &manifest, &reads)?;
-                locator.closure_entry(&sources, &manifest).read_module_image()
+                locator.closure_entry(&sources, &manifest).read_module_image().ok()
             };
             let image = lookup().expect("replay the cold manifest without a workspace or checker");
             let modified = helper.metadata().unwrap().modified().unwrap();

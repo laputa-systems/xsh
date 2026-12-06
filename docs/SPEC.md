@@ -410,6 +410,28 @@ directory touches only names `xsh` generates there. A default location under
 `HOME` requires an existing home directory. If it is missing, `xsh` skips
 the cache and leaves the home path absent.
 
+When `XSH_PREPARED_CACHE_RECEIPT` holds an absolute path, `xsh` appends one
+JSON line to that file as the run finishes, saying what the cache actually did:
+`{"receipt":"xsh-prepared-cache","version":1,"pid":…,"policy":…,"entry":{"lookup":…,"store":…},"modules":{…}}`.
+`policy` is `default` (setting unset), `directory` (an absolute setting) or
+`off`. The entry `lookup` is `disabled` (no cache was used), `hit` (a stored
+program ran), `miss` (no stored program matched, including a stored source
+list whose files have since changed), `rejected` (a stored entry was damaged
+or failed validation and the program was prepared again) or
+`unreached` (the run ended before preparation). The entry `store` is `none`
+(nothing to store), `stored`, `store_failed` (the directory or file could not
+be written) or `store_declined` (the program is not cacheable, for example
+because it has errors). `modules` counts the `module.load` preparations of the
+run under the same names, where `hit` reused the image with its checked
+interface and `hit_checked` reused the image but checked the module again.
+Loads that fail are not counted. The file is created with mode `0600`; an
+existing file must be a regular file of the same user that grants group and
+others no access. A relative path, a path inside the cache directory, or a
+file that cannot be written yields no receipt and no diagnostic: requesting a
+receipt never changes the run, its output, its exit status, or what the cache
+reads and writes. Child `xsh` processes that inherit the variable append their
+own lines; a process that replaces itself with `exec` writes none.
+
 ### 3.2 Script arguments, `main`, and `cli main`
 
 Ordinary script arguments are available as the immutable `args: List[Str]`.
