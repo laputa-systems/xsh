@@ -440,6 +440,9 @@ fn verify_function_schemes(store: &FullStore, effects: &mut effects::EffectCover
         {
             return Err(IrVerifyError::new("generic function contract is invalid"));
         }
+        if !scheme.is_quantified(store)? {
+            return Err(IrVerifyError::new("generic function contract quantifies nothing"));
+        }
         let mut type_parameters = mark_range(
             scheme.type_parameters,
             &store.scheme_type_parameters,

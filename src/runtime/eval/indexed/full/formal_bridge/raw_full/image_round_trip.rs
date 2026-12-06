@@ -719,3 +719,33 @@ fn an_image_whose_command_table_names_other_functions_or_statements_is_not_insta
         }));
     });
 }
+
+#[test]
+fn a_generic_contract_that_quantifies_nothing_is_refused() {
+    use crate::runtime::eval::indexed::full::schema::FullSchemeTypeTag;
+    super::super::super::tests::run_with_large_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, "let wide: Any = 1\npure keep(value) { value }\n").unwrap();
+        let entry = prepare_checked(&path.to_string_lossy(), &[]);
+        let mut program = FullProgram::clone(entry.evaluator.indexed_program.as_ref().unwrap());
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbols.enter();
+        let keep = (0..program.store.functions.len())
+            .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == "keep").expect("keep is lowered");
+        let FullCallableContract::Scheme(scheme) = program.store.functions[keep].contract else { panic!("keep is generic") };
+        let any = (0..program.store.semantic.type_count()).map(|index| TypeId::new(index).unwrap())
+            .find(|&id| program.store.semantic.to_type(id).is_ok_and(|ty| ty == Type::Any)).expect("the program interns Any");
+        assert_eq!(program.store.scheme_type_parameters.len(), 1);
+        program.store.scheme_type_parameters.clear();
+        program.store.schemes[scheme.index()].type_parameters = IrRange::new(0, 0);
+        for node in &mut program.store.scheme_types {
+            if node.tag == FullSchemeTypeTag::Parameter {
+                node.tag = FullSchemeTypeTag::Ground;
+                node.first = any.raw();
+            }
+        }
+        let error = FullVerifier::verify(&program).expect_err("a scheme contract without binders verifies");
+        assert!(error.message.contains("quantifies nothing"), "{}", error.message);
+    });
+}
