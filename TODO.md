@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 315
+Next: 320
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -118,15 +118,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-243 · P2 · A cached image's run state and CLI plan are used without verification
-
-- **Area:** Runner, verified execution boundary
-- **Where:** `decode_image` and `ImageRunState` in `src/runtime/eval/indexed/full/program_image.rs`; `PreparedCliIndex::decode`, `PreparedSignatureCli` and `CliDescriptorPlan::take` in `src/runtime/eval/prepared_image.rs` and `src/modules/cli.rs`; their uses in `src/runtime/eval.rs` and `explicit_run.rs`
-- **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. `FullVerifier::verify` covers the `FullProgram` only. The run state decoded beside it (signature CLI commands with their statement and function tables, parameter lists, byte-argument flags) and the separate CLI index are installed as read. A sealed entry whose command table names a statement or function index out of range, repeats a parameter name, or lists more parameters than the target has slots panics on an index or an `expect`; a `CliDescriptorPlan` that skips `normalize` can hand back a default of the wrong type for a return type the verifier trusted. Reaching this needs a writer with access to the private directory (XSH-242) or an encoder bug, but the documented contract is that a cached image is untrusted and a rejected one falls back.
-- **Recommendation:** Validate the run state and the CLI index against the verified program before installing them: index ranges, unique parameter names, slot counts and types against the target function, byte-argument flags against the entry's `args` type, and `CliDescriptorPlan` through the same normalization as a fresh build. Any failure is a miss. Add resealed-image tests for each. Do this with XSH-235, which makes verified provenance a type.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-254 · P2 · A SIGTERM that lands as `main` finishes exits 3 with the error cleanup skipped
 
 - **Area:** Runtime, signals, cleanup order; runtime integration tests
@@ -203,7 +194,7 @@ match total() {
 
 - **Area:** Prepared cache, modules, memory
 - **Where:** the module image tail in `src/runtime/eval/indexed/full/program_image/module_tail.rs` and where it is installed in `prepare_dynamic_module` (`src/runtime/eval/lowered_run.rs`)
-- **Problem:** A warm `module.load` installs the module's checked interface from its image tail instead of running the checker. Each plugin's tail carries the qualified schemes and checked contracts of every function in its import closure that the image contains, and decoding allocates them again for each plugin. Before the tail, the checker shared one `Arc` per imported function through the workspace's module records. Measured when the lane wrote the tail (2026-12-05, warm Laputa rows, measured alone): peak RSS about 70 MB without the tail and about 82 MB with it (catalog 68.4 to 82.4 MB, plan 75.0 to 82.9 MB); sharing within one tail recovered about 5 MB and the rest is duplication across plugins. Later interleaved samples under load were bimodal (about 70 and 95 MB) and showed no clear difference, so measure again before acting.
+- **Problem:** A warm `module.load` installs the module's checked interface from its image tail instead of running the checker. Each plugin's tail carries the qualified schemes and checked contracts of every function in its import closure that the image contains, and decoding allocates them again for each plugin. Before the tail, the checker shared one `Arc` per imported function through the workspace's module records. Measured when the lane wrote the tail (2026-12-05, warm Laputa rows, measured alone): peak RSS about 70 MB without the tail and about 82 MB with it (catalog 68.4 to 82.4 MB, plan 75.0 to 82.9 MB); sharing within one tail recovered about 5 MB and the rest is duplication across plugins. Later interleaved samples under load were bimodal (about 70 and 95 MB) and showed no clear difference, so measure again before acting. Lane 89 measured the duplication on lane 87's build (2026-12-06): functions already decoded and verified for an earlier preparation in the same process are 80% of the rows and image bytes of the 64-plugin fixture and 54% and 52% of the warm Laputa catalog (1,466 functions in images, 400 unique; `make.xsh` is copied into 31 images, `util.xsh` into 41), and re-decoding, re-verifying and re-deriving them is 54.4% of the instructions of the 64-plugin hit, 27.5% of the warm catalog and 12.1% of the warm plan. Peak RSS on a loaded host: warm catalog 85.5 to 87.6 MB, warm plan 108.5 to 110.3 MB.
 - **Recommendation:** Intern decoded schemes and contracts across preparations, scoped to the symbol owner (symbol identities can be owner-relative, so a process-wide map keyed only by name is unsafe). The unit images of roadmap item 13 remove the duplication instead, by loading each shared import closure once per process; prefer that if it lands first.
 - **Fix with:** make-it-fast
 - **Effort:** M
@@ -298,15 +289,6 @@ match total() {
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-244 · P3 · A sealed image can demand unbounded work before the verifier runs
-
-- **Area:** Runner, image decoding
-- **Where:** `PayloadScan` and `extra_symbol_positions` in `src/runtime/eval/indexed/full/program_image/shapes.rs`; `Vec<T>::take` and `ImageReader::len` in `program_image.rs`; prepared regex compilation in the same file
-- **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. The seal is an unkeyed BLAKE3 checksum, so it stops damage but not a writer with access to the directory. Before `FullVerifier` runs: `PayloadScan` follows shared blocks with no visited set or step budget, so a small image whose rows all name the same nested blocks costs the product of their lengths; `Vec::take` reserves `len` elements when `len` is bounded only by the remaining byte count, so a 64 MiB entry can request gigabytes and abort; every prepared regex is compiled with no aggregate cap. Reaching this needs write access to the private directory (see XSH-242), so it is defense in depth for the claim that a cached image is untrusted.
-- **Recommendation:** Give the scan a visited set or a budget proportional to the image size, bound each reservation by the bytes that remain divided by the element's minimum encoded size, and cap total regex compilation. Each rejection falls back to preparation. Test with resealed images built to hit each bound.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
 
 - **Area:** Runtime, signals, filesystem
@@ -374,8 +356,8 @@ match total() {
 
 - **Area:** Runtime, IR verifier
 - **Where:** argument and export type checks in `src/runtime/eval/indexed/full.rs`; found through a resealed module image in `tests/runtime/prepared_cache.rs` on `perf/lane40-module-load-cache`
-- **Problem:** A stored image whose path literal was changed so that a `Path` reaches a positional `RelPath` parameter, or a typed `RelPath` export, passes verification and fails at run time with "lowered call expected RelPath, found Path". The same literal passed as a named argument is refused by the verifier. The run-time check catches it, so nothing unchecked is reached, and only a writer of the user's own 0700 cache directory can produce such an image; entry images are probably exposed the same way. Reported by the lane author 2026-12-05; not yet reduced to a verifier unit test.
-- **Recommendation:** Reduce to a verifier unit test with a hand-built program, then make the positional and export checks apply the rule the named-argument check applies. Take it with the decode hardening of XSH-243 and XSH-244.
+- **Problem:** A stored image whose path literal was changed so that a `Path` reaches a positional `RelPath` parameter, or a typed `RelPath` export, passes verification and fails at run time with "lowered call expected RelPath, found Path". The same literal passed as a named argument is refused by the verifier. The run-time check catches it, so nothing unchecked is reached, and only a writer of the user's own 0700 cache directory can produce such an image; entry images are probably exposed the same way. Lane 82 narrowed it (2026-12-06): the gap exists only when the call's result is not demanded. A forged `RelPath` positional literal passes when the result goes to a `let`; the named form, and the same call inside `assert`, are refused, because the producer proof follows demanded values (the same cause as XSH-313). The reduced test `positional_relative_path_arguments_preserve_their_literal_origins` was written and left out of the lane.
+- **Recommendation:** Add a proof demand at each ground call argument whose parameter is a validated type, or give positional arguments the checked-type fact named ones get; take it with XSH-313. Land the reduced test with the fix.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -414,15 +396,6 @@ match total() {
 - **Recommendation:** Make `external_schema_invocation` instantiate retained schemas from the requirement alone when the export's own scheme names none.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-297 · P3 · Two forged-image differences between the immediate rows and the frame route
-
-- **Area:** Runtime, IR verifier
-- **Where:** `immediate_row` in `src/runtime/eval/indexed/full.rs` (`singleton`); `apply_fast_slot_assignment` and the `IntBinary` right operand in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** From the review of the driver rows (`.work/evidence/review-lane76-gemini.md`, findings 3 and 4), read against the code, not run; neither is reachable from checked XSH and both are older than the rows. (1) A forged `StmtAssign` with `op: Add` on an `Int` slot whose value is `ExprList([ExprInt(2)])` verifies; the row carries `singleton: true`, `apply_fast_slot_assignment` adds the integers and stores 3, and the frame route re-wraps the item as a list and raises a type error. (2) A forged `IntBinary` whose right operand is an `IntSlot` holding a non-`Int` reports its error at the statement span on the in-place route and at the operator span on frames. Under the cache trust boundary a forged image that runs a different valid program is out of scope, so these are equivalence debts, not safety defects. Lane 86 pinned that both images as written here are refused by the producer proof (`a_forged_singleton_list_sum_onto_an_int_slot_is_refused`, `a_forged_int_binary_operand_reading_a_str_slot_is_refused` in `full/arith_route_tests.rs`). Its review (`.work/evidence/review-lane86-gemini.md`, finding 2; read, not run) reports that the proof follows demanded values only: with the return changed so that nothing reads `x`, or in a function that demands no producers, both images verify and the routes still differ.
-- **Recommendation:** First reproduce the undemanded variants as forged-store tests that compare routes. Then guard the integer arm of `apply_fast_slot_assignment` with `!singleton` and pass the operator span to the right operand read; the verifier-side fix belongs to XSH-313.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-299 · P3 · A loaded module's stream value export passes `require` but cannot be consumed
 
@@ -487,13 +460,22 @@ match total() {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-314 · P3 · Destructuring targets are not counted against the nesting limit, and a deep one overflows the stack
+### XSH-315 · P3 · Nested phantom type applications cost the checker exponential time
 
-- **Area:** Parser
-- **Where:** `parse_destructure_target_arena_only` in the statement parser; `MAX_NESTING_DEPTH` in the arena
-- **Problem:** Expressions, types and blocks stop at 128 levels with a diagnostic. A record destructuring target recurses without opening a nesting level, so `let {a: {a: ... x}} = r` with 200,000 levels ends the process with a segmentation fault (run on master `d67ee72e6`, cache off; 300 levels parse and reach the checker). The image payload scan refuses shapes nested past 256 on the premise that the parser stops at 128, so an honest program with 255 or more target levels is also never stored.
-- **Recommendation:** Count each target level against the nesting limit and report the same diagnostic other nesting reports. Test 128 and 129 levels, and the 200,000-level source.
-- **Fix with:** make-invalid-states-unrepresentable
+- **Area:** Sema
+- **Where:** `RecordConstructors::expectation_definition` and `expectation_annotation` in `src/sema/check/constants.rs`
+- **Problem:** `type P0[T] = {n: Int}` followed by `type Pk[T] = Pk-1[Pk-1[T]]` and one function that takes `Pn[Int]` checks in 0.2 s at n = 16 and 11.3 s at n = 22 on master `d67ee72e6` (verification build, cache off): each level expands the outer application and its argument again, with no memo and no step budget, while type instantiation itself is cached and linear. From the review of lane 87 (`.work/evidence/review-lane87-gemini.md`, finding 6); a warm module hit that derives contracts calls the same function.
+- **Recommendation:** Memoize the expectation of an application by definition and arguments, as instantiation does, or bound the expansion with the type-size budget and report the diagnostic that budget reports. Test n = 30 under a time bound.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-319 · P3 · Binding a warm module's interface spends as much outside contract derivation as inside it
+
+- **Area:** Prepared cache, modules
+- **Where:** `module_tail_binding`, `source_function_definition` and the function identity lookups around `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
+- **Problem:** Measured by lane 89 with per-phase instruction counters on lane 87's build (2026-12-06, warm, all hits): the 64-plugin fixture spends 399M instructions in tail binding, of which 201M is `derived_ground_contract`; the Laputa catalog 106M, of which 83M. The rest, about 5% of the 64-plugin run and 1.7% of the warm catalog, is per-function lookup around the derivation, not derivation. Unit images (roadmap item 13) remove the repeats across importers but not the per-function overhead.
+- **Recommendation:** Profile the per-function lookups and index the source definitions and function identities once per module instead of searching per function. Measure the 64-plugin hit and the warm catalog.
+- **Fix with:** make-it-fast
 - **Effort:** S
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
@@ -557,5 +539,32 @@ match total() {
 - **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.py` and `worker_dag.py` label a selected-command row from the second preparation alone.
 - **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-316 · P4 · A command group's usage listing pads every line to the longest path
+
+- **Area:** CLI
+- **Where:** `PreparedSignatureCommands::group_usage` in `src/modules/cli.rs`; `PreparedCliIndex::selection` in `src/runtime/eval/prepared_image.rs`
+- **Problem:** The listing pads each line to the width of the longest remaining command path, so N entries with one W-byte path cost N times W bytes per listing. A `.cli-index` builds the listing during selection, before any program is verified, even when the error it belongs to is discarded. A fresh build does the same work for `--help`, so this is a cost of the listing, not of the cache (review of lane 82, `.work/evidence/review-lane82b-gemini.md`, finding 4; read, not run).
+- **Recommendation:** Build the listing only when it is shown, and cap the padding width.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-317 · P4 · A regex constant used several times is compiled once per use when its image is decoded
+
+- **Area:** Prepared cache
+- **Where:** the `LoweredValue::Regex` image codec and `prepared_constants` in `src/runtime/eval/indexed/full/program_image.rs`
+- **Problem:** A fresh build compiles `const R = rx"..."` once and shares it. The image stores each use inline, so `const A = [R, R, R, R]` compiles the pattern four times on decode. Each compile is bounded by the limit a fresh build uses (lane 82 removed the shared budget that refused such images), so the cost is time on a warm start, not a refusal.
+- **Recommendation:** Store each regex constant once in the image and refer to it by index, as strings are.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-318 · P4 · A generic function passed to `utils.cache` as a value passes the checker and fails when called
+
+- **Area:** Sema, runtime
+- **Where:** `step_utils_cache_after_trace` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; the checker's handling of the `fn` parameter of `utils.cache`
+- **Problem:** `let f = render; utils.cache(f, [null])` with a generic `render` checks, because the parameter is `Any`, and fails at run time. Since lane 82 it fails with "generic callable has no checked invocation instance" instead of running the scheme body with empty bindings.
+- **Recommendation:** Have the checker instantiate the callable at the call or refuse a generic callable where the parameter type gives no instance.
+- **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** S
 
