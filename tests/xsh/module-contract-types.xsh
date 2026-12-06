@@ -179,3 +179,57 @@ match module.load(Path(args[2]))?.require(Getter) {{
   let args = [f"{root}/forge_parameter.xsh", f"{root}/callback_parameter.xsh", f"{root}/forge_return.xsh"]
   expect_cached_and_uncached(ctx, source, root, args, "parameter refused\ncallback refused\nreturn refused\n")?
 }
+
+const STREAMS = """##! Stream value exports.
+type Id = {id: Int}
+pure same(x: Int) -> Int { x }
+stream raw_ids() [] -> Stream[Id] { yield {id: 42} }
+stream callbacks() [] -> Stream[pure(x: Int) -> Int] { yield same }
+## Records that are not tokens.
+export let ids = raw_ids()
+## Callbacks over integers.
+export let cbs = callbacks()
+"""
+
+const STREAM_CONTRACTS = """use tokens
+type Id = {id: Int}
+type Forged = module { export let ids: Stream[tokens.Token] }
+type Plain = module { export let ids: Stream[Id] }
+type Shout = module { export let cbs: Stream[pure(x: Str) -> Str] }
+type Calls = module { export let cbs: Stream[pure(x: Int) -> Int] }
+"""
+
+const STREAM_CHECKS = """match raw.require(Forged) {
+  Ok(m) => print "forged accepted"
+  Err(error) => { assert error is MismatchedExport; print "forged refused" }
+}
+match raw.require(Shout) {
+  Ok(m) => print "shout accepted"
+  Err(error) => { assert error is MismatchedExport; print "shout refused" }
+}
+let calls = raw.require(Calls)?
+let plain = raw.require(Plain)?
+print "declared accepted"
+"""
+
+test test_require_compares_a_stream_export_with_its_contract_item_type { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-stream-same-program")?
+  fp"{root}/tokens.xsh".write(TOKENS)
+  fp"{root}/streams.xsh".write(STREAMS)
+  let source = f"""{STREAM_CONTRACTS}use streams
+let raw: Any = streams
+{STREAM_CHECKS}let items = plain.ids |> collect
+print f"{{items[0].id}}"
+"""
+  let output = test.expect(ctx, source, status: 0, env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "forged refused\nshout refused\ndeclared accepted\n42\n", output.stdout
+}
+
+test test_loaded_contract_compares_a_stream_export_with_its_item_type { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-stream-loaded")?
+  fp"{root}/tokens.xsh".write(TOKENS)
+  fp"{root}/streams.xsh".write(STREAMS)
+  let source = f"""{STREAM_CONTRACTS}let raw = module.load(Path(args[0]))?
+{STREAM_CHECKS}"""
+  expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh"], "forged refused\nshout refused\ndeclared accepted\n")?
+}

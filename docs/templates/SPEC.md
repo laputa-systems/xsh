@@ -1196,7 +1196,10 @@ return inside a contract entry is compared by them as well. A test
 `value is Contract` confirms only the kind of each callable export, so a type
 pattern `name is Contract` cannot bind a contract with a callable export or a
 value export of a callable type (`check.callable-type`); bind the result of
-`.require(Contract)` instead. Streams are not contract members. Loading the same file again returns the same exports
+`.require(Contract)` instead. Streams are not contract members. A value
+entry that holds a stream, such as `export let s: Stream[T]`, is satisfied at
+`.require` only by a stream whose producer's item type fits `T` by the rule
+for stream types (5.2), or whose items have all been produced and fit `T`. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of

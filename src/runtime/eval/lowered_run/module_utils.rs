@@ -640,7 +640,7 @@ impl Evaluator {
                     Some(program) => self.prepared_scheme_callable_matches(program, value, id, span),
                     None => Ok(false),
                 },
-                RetainedValueContract::Stream(_) => Ok(value.stream().is_some()),
+                RetainedValueContract::Stream(item) => self.module_stream_matches(value, item, span),
                 RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
             };
             match result {
@@ -649,6 +649,22 @@ impl Evaluator {
             }
         });
         if matches { Ok(true) } else { proof_error.map_or(Ok(false), Err) }
+    }
+
+    fn module_stream_matches(&self, value: ValueView<'_>, expected: &Type, span: Span) -> Result<bool, RuntimeError> {
+        let Some(stream) = value.stream() else { return Ok(false); };
+        if let Some(contract) = &stream.contract {
+            return contract.matches(expected).map_err(|error| super::indexed_run::indexed_error(error, span));
+        }
+        if stream.script.is_some() || stream.source.is_some() {
+            return Ok(false);
+        }
+        for item in &stream.items {
+            if !self.module_value_matches(ValueView::Runtime(&item.value), expected, span)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn checked_callable_matches(
