@@ -8324,11 +8324,21 @@ impl Evaluator {
                 };
                 let value = if let Some((original, target, kind, sig)) = alias {
                     let qualified = QualifiedName::new(dynamic_namespace, name);
+                    let (scheme, checked_contract) = match target {
+                        LoweredFunctionKey::Name(target) => (
+                            prepared.local_schemes.get(&(target, kind)).cloned(),
+                            prepared.checked_contracts.get(&(None, target, kind)).cloned(),
+                        ),
+                        LoweredFunctionKey::Qualified(target) => (
+                            prepared.qualified_schemes.get(&target).cloned(),
+                            prepared.checked_contracts.get(&(Some(target.namespace), target.member, kind)).cloned(),
+                        ),
+                    };
                     self.dynamic_functions_mut().insert(
                         qualified,
                         DynamicFunction {
-                            scheme: None,
-                            checked_contract: None,
+                            scheme,
+                            checked_contract,
                             generation: Some(Arc::downgrade(&generation)),
                             program: Arc::clone(module_program),
                             function: target,
@@ -9954,6 +9964,24 @@ export let handlers = [bad]
                 let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
                 assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
                     "{label}: the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
+            }
+        });
+    }
+
+    #[test]
+    fn a_module_exports_a_schema_callable_let_under_its_checked_contract() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let source = "##! Plugin.\nuse shared\n\npure step(x: shared.Raw) -> shared.Raw { shared.Raw(n: x.n + 1) }\n\n## Annotated callable export.\nexport let work: pure(x: shared.Raw) -> shared.Raw = step\n";
+            let (plugin, roots) = module_fixture(&directory, source);
+            std::fs::write(directory.join("shared.xsh"), "##! Shared schema.\n\n## Defaulted record schema.\nexport type Raw = {n: Int = 0}\n").unwrap();
+            let host = "use shared\ntype Plugin = module {\n    export let work: pure(x: shared.Raw) -> shared.Raw\n}\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint ${p.work(shared.Raw(n: 1)).n}\n";
+            let cache = root.path().join("cache");
+            for run in ["cold", "warm"] {
+                let output = run_host(&plugin, &roots, host, &cache);
+                assert_eq!((output.status, output.stdout.as_slice(), output.diagnostics.len(), output.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
+                    "{run}: {:?} {:?}", output.diagnostics, output.traceback);
             }
         });
     }
