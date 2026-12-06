@@ -1022,6 +1022,7 @@ fn prepared_cache_preserves_terminal_main_dispatch() {
         ("forward", "proc main(...xs: List[Str]) [io] { print xs.join(\",\") }\nmain(@args)\n", "word\n"),
         ("exported", "export proc main(...xs: List[Str]) [io] { print xs.join(\",\") }\nprint \"tail\"\n", "tail\nword\n"),
         ("test", "test main { print \"inactive\" }\nprint \"tail\"\n", "tail\n"),
+        ("empty-splice", "proc main(...xs: List[Str]) [io] { print \"main\" }\nmain(@[])\n", "main\nmain\n"),
     ] {
         let script = fixture.script(&format!("{name}.xsh"), source);
         assert_eq!(xsh(&script, &["word"], None).stdout, expected.as_bytes());

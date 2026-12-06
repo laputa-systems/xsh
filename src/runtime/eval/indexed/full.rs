@@ -1731,7 +1731,7 @@ impl std::fmt::Debug for ExternalScopes {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 enum ScriptTail {
     #[default]
@@ -1740,10 +1740,26 @@ enum ScriptTail {
     ForwardScriptArgs,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ScriptDriver {
     main_declaration: Option<usize>,
     tail: ScriptTail,
+}
+
+fn script_driver(arena: &ArenaProgram, root: &[StmtId]) -> ScriptDriver {
+    use super::super::{compact_is_main_at_args_call, compact_root_proc_main_exists, compact_should_skip_auto_main_stmt};
+    let main_declaration = root.iter().position(|&stmt| compact_root_proc_main_exists(arena, stmt));
+    let tail = match root.last() {
+        Some(&stmt) if compact_is_main_at_args_call(arena, stmt) => {
+            if compact_should_skip_auto_main_stmt(arena, root, root.len() - 1, true) {
+                ScriptTail::ForwardScriptArgs
+            } else {
+                ScriptTail::MainCall
+            }
+        }
+        _ => ScriptTail::Ordinary,
+    };
+    ScriptDriver { main_declaration, tail }
 }
 
 pub(in crate::runtime::eval) struct ScriptDispatch {
@@ -3211,59 +3227,47 @@ impl FullProgram {
     }
 
     pub(in crate::runtime::eval) fn lower_script_driver(&mut self, arena: &ArenaProgram, root: &[StmtId]) {
-        use super::super::{compact_is_main_at_args_call, compact_root_proc_main_exists, compact_should_skip_auto_main_stmt};
-        let main_declaration = root.iter().position(|&stmt| compact_root_proc_main_exists(arena, stmt));
-        let tail = match root.last() {
-            Some(&stmt) if compact_is_main_at_args_call(arena, stmt) => {
-                if compact_should_skip_auto_main_stmt(arena, root, root.len() - 1, true) {
-                    ScriptTail::ForwardScriptArgs
-                } else {
-                    ScriptTail::MainCall
-                }
-            }
-            _ => ScriptTail::Ordinary,
-        };
-        self.script_driver = ScriptDriver { main_declaration, tail };
+        self.script_driver = script_driver(arena, root);
     }
 
-    fn verify_script_main_declaration(&self, signature_cli: bool) -> Result<(), IrVerifyError> {
-        let index = self.script_driver.main_declaration;
-        if signature_cli && index.is_none() {
+    fn verify_script_driver(&self, signature_cli: bool) -> Result<(), IrVerifyError> {
+        let steps = self.driver_step_count()?;
+        if steps == 0 {
+            return (self.script_driver == ScriptDriver::default()).then_some(())
+                .ok_or_else(|| IrVerifyError::new("an empty script declares a script driver"));
+        }
+        let entry = self.driver_step_view(0)?.source_span()?.source_id;
+        let source = self.sources.get(entry).ok_or_else(|| IrVerifyError::new("the script entry has no source"))?;
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(entry, source.text()).arena;
+        let mut statements = parsed.statement_ids();
+        let mut root = Vec::with_capacity(steps);
+        for step in 0..steps {
+            let span = self.driver_step_view(step)?.source_span()?;
+            let statement = statements.find(|&statement| parsed.arena.stmt(statement).span == span)
+                .ok_or_else(|| IrVerifyError::new("a driver step disagrees with the entry source statements"))?;
+            root.push(statement);
+        }
+        if !signature_cli && parsed.statement_ids().count() != steps {
+            return Err(IrVerifyError::new("driver steps omit an entry source statement"));
+        }
+        let (derived, declaration) = parsed.symbol_owner().with_current(|| {
+            let derived = script_driver(&parsed, &root);
+            let declaration = derived.main_declaration
+                .and_then(|index| super::super::compact_root_proc_main_span(&parsed, root[index]));
+            (derived, declaration)
+        });
+        if derived != self.script_driver {
+            return Err(IrVerifyError::new("script driver disagrees with the entry source"));
+        }
+        let Some(declaration) = declaration else {
             return Ok(());
-        }
-        let Some(main) = self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)? else {
-            return match index {
-                None => Ok(()),
-                Some(_) => Err(IrVerifyError::new("script driver disagrees with the lowered main procedure")),
-            };
         };
-        let span = main.definition_span()?;
-        let source = self.sources.get(span.source_id)
-            .ok_or_else(|| IrVerifyError::new("script main declaration has no source"))?;
-        let mut declaration = None;
-        for step in 0..self.driver_step_count()? {
-            let view = self.driver_step_view(step)?;
-            let enclosing = view.source_span()?;
-            if view.tag() == FullDriverTag::Skip && enclosing.source_id == span.source_id
-                && enclosing.start() <= span.start() && span.end() <= enclosing.end()
-            {
-                declaration = Some((step, enclosing));
-                break;
+        match self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)? {
+            Some(main) if main.definition_span()? != declaration => {
+                Err(IrVerifyError::new("the lowered main procedure is not the declared script main"))
             }
+            _ => Ok(()),
         }
-        let Some((step, enclosing)) = declaration else {
-            return Err(IrVerifyError::new("script main does not refer to a driver declaration"));
-        };
-        let prefix = source.text().get(enclosing.start()..span.start());
-        let text = source.text().get(enclosing.start()..span.end());
-        let declared_proc = prefix.zip(text)
-            .filter(|(prefix, _)| prefix.is_empty() || prefix.strip_prefix("export").is_some_and(|rest| !rest.is_empty() && rest.trim_start().is_empty()))
-            .and_then(|(_, text)| script_main_declaration_kind(text))
-            .ok_or_else(|| IrVerifyError::new("script main span is not a main declaration"))?;
-        if declared_proc != index.is_some() || index.is_some_and(|index| index != step) {
-            return Err(IrVerifyError::new("script driver disagrees with the callable declaration"));
-        }
-        Ok(())
     }
 
     pub(in crate::runtime::eval) fn script_dispatch(&self, signature_cli: bool) -> Result<ScriptDispatch, IrVerifyError> {
@@ -3281,26 +3285,15 @@ impl FullProgram {
     }
 
     pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool) -> Result<ScriptDispatch, IrVerifyError> {
-        self.verify_script_main_declaration(signature_cli)?;
+        self.verify_script_driver(signature_cli)?;
         let dispatch = self.script_dispatch(signature_cli)?;
-        let declared = self.script_driver.main_declaration.is_some();
         let last = self.driver_step_count()?.checked_sub(1).map(|last| self.driver_step_view(last)).transpose()?;
         match (self.script_driver.tail, last) {
-            (ScriptTail::Ordinary, None) => {}
-            (ScriptTail::Ordinary, Some(step)) => {
-                if declared && step.is_terminal_main_call()? {
-                    return Err(IrVerifyError::new("script dispatch omits its terminal main call"));
-                }
-            }
+            (ScriptTail::Ordinary, _) => {}
             (_, None) => return Err(IrVerifyError::new("script main call has no driver step")),
             (_, Some(step)) => {
-                if step.tag() != FullDriverTag::Skip {
-                    if step.tag() != FullDriverTag::Expr || dispatch.forward_arguments {
-                        return Err(IrVerifyError::new("script dispatch disagrees with the executable final step"));
-                    }
-                    if declared && !step.is_terminal_main_call()? {
-                        return Err(IrVerifyError::new("terminal main call targets another expression"));
-                    }
+                if step.tag() != FullDriverTag::Skip && (step.tag() != FullDriverTag::Expr || dispatch.forward_arguments) {
+                    return Err(IrVerifyError::new("script dispatch disagrees with the executable final step"));
                 }
             }
         }
@@ -4617,54 +4610,7 @@ impl<'a> FullFunctionView<'a> {
     }
 }
 
-fn script_main_declaration_kind(text: &str) -> Option<bool> {
-    fn keyword<'t>(text: &'t str, word: &str) -> Option<&'t str> {
-        text.strip_prefix(word).filter(|rest| rest.starts_with(char::is_whitespace)).map(str::trim_start)
-    }
-    let (declared_proc, rest) = match keyword(text, "export").unwrap_or(text) {
-        exported if exported.len() != text.len() => (true, keyword(exported, "proc")?),
-        text => keyword(text, "proc").map(|rest| (true, rest)).or_else(|| keyword(text, "test").map(|rest| (false, rest)))?,
-    };
-    let after = rest.strip_prefix("main")?;
-    (!after.starts_with(|next: char| next.is_alphanumeric() || next == '_')).then_some(declared_proc)
-}
-
 impl<'a> FullDriverStepView<'a> {
-    fn is_terminal_main_call(&self) -> Result<bool, IrVerifyError> {
-        if self.tag() != FullDriverTag::Expr {
-            return Ok(false);
-        }
-        let execution = self.execution()?;
-        let schema::DriverPayloadView::Expr { value } = self.decode_payload(&execution, self.payload()?)? else {
-            return Err(IrVerifyError::new("an expression step has no expression"));
-        };
-        let decoder = execution.decoder();
-        let arguments = Name::intern("args");
-        let argument_slots = self.slots()?.iter().filter(|slot| slot.name == arguments).map(|slot| slot.slot).collect::<Vec<_>>();
-        let mut operand = value.raw();
-        loop {
-            match decoder.expression_view(operand as usize)? {
-                schema::ExprView::Try { value, .. } => operand = value.raw(),
-                schema::ExprView::Call { function, args, .. } if self.program.function_identity(function.id.index())?
-                    == (LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc) =>
-                {
-                    let mut supplied = 0;
-                    for argument in args {
-                        let (decode::CallArgView::Single(value) | decode::CallArgView::Splice(value)) = argument? else { continue };
-                        supplied += 1;
-                        let reads_arguments = matches!(decoder.expression_view(value.raw() as usize)?,
-                            schema::ExprView::Param(slot) if argument_slots.contains(&slot));
-                        if supplied > 1 || !reads_arguments {
-                            return Ok(false);
-                        }
-                    }
-                    return Ok(true);
-                }
-                _ => return Ok(false),
-            }
-        }
-    }
-
     pub(in crate::runtime::eval) fn index(&self) -> usize {
         self.index
     }
