@@ -567,6 +567,31 @@ fn printed(evaluator: Evaluator, plan: CompactIndexedRunPlan) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
+fn function_index(program: &FullProgram, name: &str) -> usize {
+    (0..program.store.functions.len())
+        .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == name)
+        .expect("the named function is lowered")
+}
+
+fn drop_parameter_validation(program: &mut FullProgram, function: &str) {
+    let params = program.store.functions[function_index(program, function)].params;
+    let mut dropped = 0;
+    for cold in &mut program.store.param_cold {
+        if (params.start..params.start + params.len).contains(&cold.param) && cold.validation != IR_NONE {
+            cold.validation = IR_NONE;
+            dropped += 1;
+        }
+    }
+    assert_ne!(dropped, 0, "{function} validates a parameter");
+}
+
+fn rename_function(program: &mut FullProgram, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let name = program.store.functions[function_index(program, from)].name;
+    let range = program.store.strings[IrStringId::from_raw(name).unwrap().index()];
+    program.store.string_bytes[range.start as usize..][..to.len()].copy_from_slice(to.as_bytes());
+}
+
 fn root_steps(program: &FullProgram) -> std::ops::Range<usize> {
     program.driver_root_steps().unwrap()
 }
@@ -888,6 +913,53 @@ fn an_image_that_runs_a_generic_main_automatically_is_not_installed() {
         program.sources = Arc::new(load_entry(&path).sources);
         let image = encode_image(&program, &state).unwrap().bytes;
         assert!(prepare_from_image(&path, &[], &image, ImageStage::Install).is_err(), "the generic main installs as the declared one");
+    });
+}
+
+#[test]
+fn a_stored_subcommand_binds_only_what_its_parameter_types_admit() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let script = "cli main sub(xs: List[Int] = [1]) [io] { print ${xs.len()} }\n";
+        let files = [("entry.xsh", script)];
+        assert_eq!(forged_entry_run(&files, None, &["sub", "--xs", "2"], |_, _| {}, printed).as_deref(), Some("2\n"));
+        fn optional_value(program: &mut FullProgram, state: &mut ImageRunState) {
+            forge_first_command(program, state, |parameters| parameters[0].metadata.form = Some("--xs[=N]".into()));
+        }
+        let run = forged_entry_run(&files, None, &["sub", "--xs"], |program, state| {
+            drop_parameter_validation(program, "main sub");
+            optional_value(program, state);
+        }, printed);
+        assert_eq!(run, None, "a forged optional value binds the default list as an element");
+        assert_eq!(forged_entry_run(&files, None, &["sub", "--xs"], optional_value, printed), None, "a malformed stored form is read");
+        assert_eq!(forged_entry_run(&files, None, &["sub", "--xs", "2"], |program, _| drop_parameter_validation(program, "main sub"), printed), None,
+            "a subcommand runs without its parameter validation");
+    });
+}
+
+#[test]
+fn a_stored_group_entry_with_parameters_no_fresh_build_accepts_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let group = |rest: &str| format!("cli main sub({rest}) [io] {{ print \"sub\" }}\ncli main sux leaf() [io] {{ print \"leaf\" }}\n");
+        let forge = |rename: bool| move |program: &mut FullProgram, state: &mut ImageRunState| {
+            if rename {
+                rename_function(program, "main sux leaf", "main sub leaf");
+            }
+            let _symbols = program.symbols.enter();
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.functions[1] = Name::intern("main sub leaf");
+            cli.commands.commands[1].path = vec!["sub".into(), "leaf".into()];
+        };
+        let empty = group("");
+        let renamed = empty.replace("sux", "sub");
+        assert_eq!(forged_entry_run(&[("entry.xsh", &empty)], Some(&renamed), &["sub", "leaf"], forge(true), printed).as_deref(), Some("leaf\n"));
+        let paths = group("...xs: List[Path]");
+        let renamed = paths.replace("sux", "sub");
+        assert_eq!(forged_entry_run(&[("entry.xsh", &paths)], Some(&renamed), &["sub", "evil"], forge(true), printed), None,
+            "a group entry binds its unmatched words as a List[Path]");
+        assert_eq!(forged_entry_run(&[("entry.xsh", &paths)], Some(&renamed), &["sub", "evil"], |program, state| {
+            drop_parameter_validation(program, "main sub");
+            forge(true)(program, state);
+        }, printed), None, "a group entry binds its unmatched words without validation");
     });
 }
 

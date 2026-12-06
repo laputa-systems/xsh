@@ -164,8 +164,7 @@ pub(crate) fn validate_cli_entry(
             }
             let metadata = parameter_metadata.get(&parameter.name).cloned().unwrap_or_default();
             if let Some(form) = &metadata.form {
-                if let Err(message) = validate_form(form) { error(span, &message); }
-                if parameter.rest && form.starts_with('-') { error(span, "a CLI rest parameter must be positional"); }
+                for message in form_spelling_errors(form, parameter.rest) { error(span, &message); }
             }
             if metadata.min.is_some() && !matches!(ty, Type::Int | Type::UInt)
                 && !matches!(&ty, Type::List(item) if matches!(item.as_ref(), Type::Int | Type::UInt))
@@ -201,14 +200,7 @@ pub(crate) fn validate_cli_entry(
                 scalar(&ty)
             };
             if let Some(form) = &metadata.form {
-                let option = form.starts_with('-');
-                let metavar = form.split_whitespace().any(|word| !word.starts_with('-'));
-                if option && !metavar && !matches!(ty, Type::Bool) {
-                    error(span, "a value option form requires a metavar");
-                }
-                if form.starts_with("...") && !matches!(ty, Type::List(_)) {
-                    error(span, "a repeated CLI form requires a List parameter");
-                }
+                for message in form_type_errors(form, match ty { Type::Bool => FormValue::Bool, Type::List(_) => FormValue::List, _ => FormValue::Other }) { error(span, message); }
             }
             if !supported || parser_type.is_empty() {
                 error(
@@ -263,10 +255,10 @@ pub(crate) fn validate_cli_entry(
     }
     for entry in &entries {
         let span = program.arena.stmt_span(entry.statement);
-        if entries.iter().any(|other| other.path.len() > entry.path.len() && other.path.starts_with(&entry.path))
-            && !(entry.parameters.is_empty() || entry.parameters.len() == 1 && entry.parameters[0].rest && entry.parameters[0].ty == Type::List(Box::new(Type::Str)))
+        if is_group_entry(&entry.path, entries.iter().map(|other| other.path.as_slice()))
+            && !group_entry_accepts(entry.parameters.iter().map(|parameter| parameter.rest && parameter.ty == Type::List(Box::new(Type::Str))))
         {
-            diagnostics.push(Diagnostic::new(Severity::Error, "a CLI group entry requires no parameters or one rest List[Str]")
+            diagnostics.push(Diagnostic::new(Severity::Error, GROUP_ENTRY_PARAMETERS)
                 .with_code(DiagnosticCode::CheckCliEntry).with_label(Label::primary(span, "invalid CLI group signature")));
         }
         let parameters = entry.parameters.iter().map(|parameter| {
@@ -346,6 +338,55 @@ fn read_metadata(value: &LiteralConstant) -> Result<(CliEntryMetadata, std::coll
         }
     }
     Ok((metadata, parameters))
+}
+
+/// The faults a parameter's `form` shows by its spelling alone.
+pub(crate) fn form_spelling_errors(form: &str, rest: bool) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Err(message) = validate_form(form) { errors.push(message); }
+    if rest && form.starts_with('-') { errors.push("a CLI rest parameter must be positional".into()); }
+    errors
+}
+
+/// The kind of value a parameter with a `form` declares, as far as the
+/// form's checks depend on it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FormValue {
+    Bool,
+    List,
+    Other,
+}
+
+/// The faults of a parameter's `form` against the kind of value the
+/// parameter declares.
+pub(crate) fn form_type_errors(form: &str, value: FormValue) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let option = form.starts_with('-');
+    let metavar = form.split_whitespace().any(|word| !word.starts_with('-'));
+    if option && !metavar && value != FormValue::Bool {
+        errors.push("a value option form requires a metavar");
+    }
+    if form.starts_with("...") && value != FormValue::List {
+        errors.push("a repeated CLI form requires a List parameter");
+    }
+    errors
+}
+
+pub(crate) const GROUP_ENTRY_PARAMETERS: &str = "a CLI group entry requires no parameters or one rest List[Str]";
+
+/// Whether other entries extend the command path `path`.
+pub(crate) fn is_group_entry<'a>(path: &[String], mut paths: impl Iterator<Item = &'a [String]>) -> bool {
+    paths.any(|other| other.len() > path.len() && other.starts_with(path))
+}
+
+/// Whether a group entry's parameters, each given as whether it is a rest
+/// `List[Str]`, can take the words no entry under it matches.
+pub(crate) fn group_entry_accepts(mut rest_str_lists: impl Iterator<Item = bool>) -> bool {
+    match (rest_str_lists.next(), rest_str_lists.next()) {
+        (None, _) => true,
+        (Some(only), None) => only,
+        (Some(_), Some(_)) => false,
+    }
 }
 
 fn validate_form(form: &str) -> Result<(), String> {

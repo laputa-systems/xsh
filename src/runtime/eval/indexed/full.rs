@@ -3366,6 +3366,14 @@ impl FullProgram {
             {
                 return Err(disagrees());
             }
+            let unchecked_form = parameters.iter().any(|parameter| parameter.metadata.form.as_deref().is_some_and(|form| {
+                !crate::sema::cli_entry::form_spelling_errors(form, parameter.rest).is_empty()
+                    || !crate::sema::cli_entry::form_type_errors(form, stored_form_value(&parameter.type_name)).is_empty()
+            }));
+            let group = crate::sema::cli_entry::is_group_entry(&command.path, commands.iter().map(|other| other.path.as_slice()));
+            if unchecked_form || group && !crate::sema::cli_entry::group_entry_accepts(parameters.iter().map(|parameter| parameter.rest && parameter.type_name == "List[Str]")) {
+                return Err(IrVerifyError::new("a stored command line has a form or group entry no fresh build accepts"));
+            }
             if typed.contains(&index) {
                 self.verify_signature_cli_entry(function, parameters)?;
             }
@@ -3388,6 +3396,11 @@ impl FullProgram {
                 || crate::sema::cli_entry::inferred_parser_type(&parameter.ty).as_deref() != Some(stored.type_name.as_str())
         }) {
             return Err(IrVerifyError::new("a command line parameter disagrees with its entry signature"));
+        }
+        let params = self.store.functions[view.index].params.bounds(self.store.params.len())
+            .ok_or_else(|| IrVerifyError::new("a command line entry's parameter range is invalid"))?;
+        for (offset, parameter) in signature.params.iter().enumerate() {
+            verify_script_entry_parameter_runtime_validation(&self.store, params.start + offset, &parameter.ty)?;
         }
         Ok(())
     }
@@ -7324,6 +7337,11 @@ fn verify_driver_annotation(
         ));
     }
     Ok(())
+}
+
+fn stored_form_value(type_name: &str) -> crate::sema::cli_entry::FormValue {
+    use crate::sema::cli_entry::FormValue;
+    if type_name == "Bool" { FormValue::Bool } else if type_name.starts_with("List[") { FormValue::List } else { FormValue::Other }
 }
 
 fn verify_script_entry_parameter_runtime_validation(
