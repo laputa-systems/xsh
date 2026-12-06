@@ -1860,23 +1860,18 @@ fn descriptor_usize(
 }
 
 fn parse_type_name(name: &str, span: Span) -> Result<(ArgValueType, bool), RuntimeError> {
-    let trimmed = name.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("List[")
-        .and_then(|value| value.strip_suffix(']'))
-    {
-        let (inner, inner_repeated) = parse_type_name(inner, span)?;
-        if inner_repeated {
-            return Err(cli_error(
-                "nested List option types are not supported",
-                span,
-            ));
-        }
-        return Ok((inner, true));
+    let mut lists = 0usize;
+    let mut inner = name.trim();
+    while let Some(item) = inner.strip_prefix("List[").and_then(|value| value.strip_suffix(']')) {
+        lists += 1;
+        inner = item.trim();
     }
-    ArgValueType::parse_scalar(trimmed)
-        .map(|ty| (ty, false))
-        .ok_or_else(|| cli_error(format!("unsupported option type `{trimmed}`"), span))
+    let ty = ArgValueType::parse_scalar(inner)
+        .ok_or_else(|| cli_error(format!("unsupported option type `{inner}`"), span))?;
+    if lists > 1 {
+        return Err(cli_error("nested List option types are not supported", span));
+    }
+    Ok((ty, lists == 1))
 }
 
 fn normalize_default(
@@ -3011,6 +3006,17 @@ mod tests {
         assert!(ArgValueType::parse_scalar("Dir").is_none());
         assert!(ArgValueType::parse_scalar("List[Str]").is_none());
         assert!(ArgValueType::parse_scalar("Nope").is_none());
+    }
+
+    #[test]
+    fn parse_type_name_refuses_deep_list_nesting_without_recursing() {
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let depth = 1_000_000;
+        let name = format!("{}Str{}", "List[".repeat(depth), "]".repeat(depth));
+        let error = parse_type_name(&name, span).expect_err("a nested List type parses");
+        assert_eq!(error.message, "nested List option types are not supported");
+        let error = parse_type_name("List[List[Nope]]", span).expect_err("an unknown nested type parses");
+        assert_eq!(error.message, "unsupported option type `Nope`");
     }
 
     #[test]
