@@ -3894,47 +3894,175 @@ struct CoverageData {
     hits: BTreeMap<Span, CoverageSpan>,
 }
 
-type CoverageCounts = Arc<Mutex<CoverageData>>;
+impl CoverageSpan {
+    fn merge(&mut self, other: CoverageSpan) {
+        if let Some(count) = other.statement { *self.statement.get_or_insert(0) += count; }
+        for (outcome, count) in other.outcomes { *self.outcomes.entry(outcome).or_default() += count; }
+        for (key, count) in other.match_keys { *self.match_keys.entry(key).or_default() += count; }
+    }
+}
 
-thread_local! {
-    static COVERAGE_REGISTERED: RefCell<(std::sync::Weak<Mutex<CoverageData>>, FxHashSet<(usize, Span, CoverageOutcome<'static>)>)> = RefCell::new((std::sync::Weak::new(), FxHashSet::default()));
+impl CoverageData {
+    /// The collector's id for `file`, registering the file and keeping
+    /// `sources` alive the first time it is seen.
+    fn source_id(&mut self, identity: usize, file: &crate::source::SourceFile, sources: &SourceMap) -> SourceId {
+        if let Some(&id) = self.source_ids.get(&identity) { return id; }
+        let id = match self.sources.files().iter().find(|candidate| candidate.name() == file.name() && candidate.text() == file.text()) {
+            Some(candidate) => candidate.id(),
+            None => self.sources.add_file(file.name(), file.text()),
+        };
+        self.source_snapshots.push(sources.clone());
+        self.source_ids.insert(identity, id);
+        id
+    }
+}
+
+/// One evaluator's handle on the shared coverage collector. Counts gather
+/// in the handle and merge into the collector when it is flushed or
+/// dropped, so a counted event takes no lock.
+struct CoverageCounts {
+    shared: Arc<Mutex<CoverageData>>,
+    local: RefCell<CoverageLocal>,
+}
+
+#[derive(Default)]
+struct CoverageLocal {
+    last_source: Option<(usize, SourceId)>,
+    source_ids: FxHashMap<usize, SourceId>,
+    index: FxHashMap<Span, u32>,
+    recent: [Option<(Span, u32)>; 4],
+    spans: Vec<(Span, LocalCoverageSpan)>,
+}
+
+/// A span's counts in one handle. Boolean and loop decisions, the counts
+/// a loop updates on every pass, are held apart from the other outcomes.
+#[derive(Default)]
+struct LocalCoverageSpan {
+    decisions: [[Option<u64>; 2]; 2],
+    counts: CoverageSpan,
+}
+
+impl LocalCoverageSpan {
+    fn into_counts(self) -> CoverageSpan {
+        let mut counts = self.counts;
+        for (kind, values) in self.decisions.into_iter().enumerate() {
+            for (value, count) in values.into_iter().enumerate() {
+                let Some(count) = count else { continue };
+                let value = value == 1;
+                let outcome = if kind == CoverageDecision::Bool as usize { CoverageOutcome::Bool(value) } else { CoverageOutcome::Loop(value) };
+                *counts.outcomes.entry(outcome).or_default() += count;
+            }
+        }
+        counts
+    }
+}
+
+impl CoverageLocal {
+    fn span(&mut self, span: Span) -> &mut LocalCoverageSpan {
+        let slot = (span.start() ^ span.end().rotate_left(2)) as usize & 3;
+        let index = match self.recent[slot] {
+            Some((recent, index)) if recent == span => index,
+            _ => {
+                let next = self.spans.len() as u32;
+                let index = *self.index.entry(span).or_insert(next);
+                if index == next {
+                    self.spans.push((span, LocalCoverageSpan::default()));
+                }
+                self.recent[slot] = Some((span, index));
+                index
+            }
+        };
+        &mut self.spans[index as usize].1
+    }
+}
+
+impl CoverageCounts {
+    fn new(shared: Arc<Mutex<CoverageData>>) -> Self {
+        Self { shared, local: RefCell::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CoverageData> {
+        self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn flush(&self) {
+        let spans = {
+            let mut local = self.local.borrow_mut();
+            local.index.clear();
+            local.recent = Default::default();
+            std::mem::take(&mut local.spans)
+        };
+        if spans.is_empty() { return; }
+        let mut data = self.lock();
+        for (span, counts) in spans {
+            data.hits.entry(span).or_default().merge(counts.into_counts());
+        }
+    }
+}
+
+impl Clone for CoverageCounts {
+    fn clone(&self) -> Self {
+        Self::new(Arc::clone(&self.shared))
+    }
+}
+
+impl Drop for CoverageCounts {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+impl CoverageCounts {
+    /// The handle's counts for `span`, registering its source file with the
+    /// collector the first time the handle sees it.
+    fn span_counts<'a>(&self, local: &'a mut CoverageLocal, sources: &SourceMap, span: Span) -> &'a mut LocalCoverageSpan {
+        let file = sources.get(span.source_id).expect("coverage span source is missing");
+        let identity = file as *const _ as usize;
+        let id = match local.last_source {
+            Some((last, id)) if last == identity => id,
+            _ => {
+                let id = match local.source_ids.get(&identity) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.lock().source_id(identity, file, sources);
+                        local.source_ids.insert(identity, id);
+                        id
+                    }
+                };
+                local.last_source = Some((identity, id));
+                id
+            }
+        };
+        local.span(Span::new(id, span.start(), span.end()))
+    }
+
+    /// Counts a two-way decision: `taken` once, the other outcome zero times.
+    fn decide(&self, sources: &SourceMap, span: Span, kind: CoverageDecision, taken: bool) {
+        let mut local = self.local.borrow_mut();
+        let counts = &mut self.span_counts(&mut local, sources, span).decisions[kind as usize];
+        *counts[usize::from(taken)].get_or_insert(0) += 1;
+        counts[usize::from(!taken)].get_or_insert(0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CoverageDecision {
+    Bool = 0,
+    Loop = 1,
 }
 
 fn coverage_count(coverage: &CoverageCounts, sources: &SourceMap, span: Span, outcome: Option<CoverageOutcome<'_>>, count: u64) {
-    let file = sources.get(span.source_id).expect("coverage span source is missing");
-    let identity = file as *const _ as usize;
-    if count == 0 && let Some(outcome) = &outcome {
-        let registered = COVERAGE_REGISTERED.with_borrow_mut(|cache| {
-            if !std::sync::Weak::ptr_eq(&cache.0, &Arc::downgrade(coverage)) {
-                cache.0 = Arc::downgrade(coverage);
-                cache.1.clear();
-            }
-            if cache.1.contains(&(identity, span, outcome.clone())) { true } else {
-                cache.1.insert((identity, span, outcome.owned()));
-                false
-            }
-        });
-        if registered { return; }
-    }
-    let mut coverage = coverage.lock().expect("coverage collector poisoned");
-    let id = if let Some(&id) = coverage.source_ids.get(&identity) { id } else {
-        let id = match coverage.sources.files().iter().find(|candidate| candidate.name() == file.name() && candidate.text() == file.text()) {
-            Some(candidate) => candidate.id(),
-            None => coverage.sources.add_file(file.name(), file.text()),
-        };
-        coverage.source_snapshots.push(sources.clone());
-        coverage.source_ids.insert(identity, id);
-        id
-    };
-    let span = Span::new(id, span.start(), span.end());
-    let hits = coverage.hits.entry(span).or_default();
+    let mut local = coverage.local.borrow_mut();
+    let hits = coverage.span_counts(&mut local, sources, span);
     match outcome {
-        None => *hits.statement.get_or_insert(0) += count,
+        None => *hits.counts.statement.get_or_insert(0) += count,
+        Some(CoverageOutcome::Bool(value)) => *hits.decisions[CoverageDecision::Bool as usize][usize::from(value)].get_or_insert(0) += count,
+        Some(CoverageOutcome::Loop(value)) => *hits.decisions[CoverageDecision::Loop as usize][usize::from(value)].get_or_insert(0) += count,
         Some(CoverageOutcome::MatchKey(key)) => {
-            if let Some(value) = hits.match_keys.get_mut(key.as_ref()) { *value += count; }
-            else { hits.match_keys.insert(key.into_owned(), count); }
+            if let Some(value) = hits.counts.match_keys.get_mut(key.as_ref()) { *value += count; }
+            else { hits.counts.match_keys.insert(key.into_owned(), count); }
         }
-        Some(outcome) => *hits.outcomes.entry(outcome.owned()).or_default() += count,
+        Some(outcome) => *hits.counts.outcomes.entry(outcome.owned()).or_default() += count,
     }
 }
 
@@ -3945,7 +4073,7 @@ struct LoweredSharedState {
     /// owns the scope.
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
-    coverage: Option<CoverageCounts>,
+    coverage: Option<Arc<Mutex<CoverageData>>>,
     module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     command_name: String,
     script_operand: Option<Arc<str>>,
@@ -4548,7 +4676,7 @@ impl Evaluator {
     }
 
     pub fn with_coverage(mut self) -> Self {
-        self.coverage = Some(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() })));
+        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() }))));
         self
     }
 
@@ -4560,9 +4688,8 @@ impl Evaluator {
 
     fn coverage_decision(&self, sources: &SourceMap, span: Span, kind: &str, taken: bool) {
         if let Some(coverage) = &self.coverage {
-            for value in [false, true] {
-                coverage_count(coverage, sources, span, Some(match kind { "bool" => CoverageOutcome::Bool(value), "loop" => CoverageOutcome::Loop(value), _ => unreachable!() }), u64::from(taken == value));
-            }
+            let kind = match kind { "bool" => CoverageDecision::Bool, "loop" => CoverageDecision::Loop, _ => unreachable!() };
+            coverage.decide(sources, span, kind, taken);
         }
     }
 
@@ -4581,7 +4708,8 @@ impl Evaluator {
 
     fn take_trace_events(&mut self) -> Vec<TraceEvent> {
         if let Some(coverage) = self.coverage.take() {
-            let mut coverage = coverage.lock().expect("coverage collector poisoned");
+            coverage.flush();
+            let mut coverage = coverage.lock();
             self.sources = Arc::new(coverage.sources.clone());
             let mut hits = Vec::new();
             for (span, counts) in std::mem::take(&mut coverage.hits) {
@@ -4689,7 +4817,7 @@ impl Evaluator {
             par_map_depth: self.par_map_depth(),
             within_deadlines: self.within_deadlines.clone(),
             sources: self.sources.clone(),
-            coverage: self.coverage.clone(),
+            coverage: self.coverage.as_ref().map(|coverage| Arc::clone(&coverage.shared)),
             module_cache: self.module_cache.clone(),
             command_name: self.command_name.clone(),
             script_operand: self.script_operand.clone(),
@@ -4772,7 +4900,7 @@ impl Evaluator {
             trace_enabled: false,
             profile: None,
             scalar_call_recorder: Default::default(),
-            coverage: shared.coverage.clone(),
+            coverage: shared.coverage.clone().map(CoverageCounts::new),
             module_cache: shared.module_cache.clone(),
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
