@@ -1,4 +1,4 @@
-error Producer = Stopped(message: Str)
+error Producer = Stopped
 
 stream header_then_body(root: FsRoot, rel: RelPath, header: Str) [fs, error] -> Stream[Bytes] {
   yield bytes.from_text(header)
