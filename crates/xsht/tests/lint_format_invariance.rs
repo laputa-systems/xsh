@@ -705,6 +705,33 @@ print ${parse("0")}
     assert_same_diagnostics("shadowing fixture", &before, &after);
 }
 
+/// Reduced from `tests/xsh/stdlib/hash_stream.xsh` at `a7c0f6b0b`: the layout
+/// perturbation wraps comparison operands in parentheses, and a checker error
+/// for them hid the finding on the declaration.
+#[test]
+fn layout_perturbation_keeps_implicit_message_findings() {
+    const SOURCE: &str = "error Producer = Stopped(message: Str)\n\nproc fail() -> Result[Int] {\n  return Err(Producer.Stopped(\"gone\"))\n}\nlet total = 1 + 2 == 3\nprint \"${total}\"\n";
+    let scratch = TempDir::new().expect("scratch directory");
+    let baseline = scratch.path().join("baseline");
+    let perturbed = scratch.path().join("perturbed");
+    fs::create_dir_all(&baseline).expect("create baseline directory");
+    fs::create_dir_all(&perturbed).expect("create perturbed directory");
+    fs::write(baseline.join("main.xsh"), SOURCE).expect("write baseline source");
+    let source = perturb_layout(SOURCE).expect("fixture accepts layout perturbations");
+    assert!(source.contains("(1 + 2)") || source.contains("(3)"), "{source}");
+    fs::write(perturbed.join("main.xsh"), source).expect("write perturbed source");
+
+    let before = lint_tree(&baseline, false);
+    let finding = (
+        String::from("main.xsh"),
+        String::from("warn[lint.prefer-implicit-message]"),
+    );
+    assert!(before.contains_key(&finding), "{:?}", before.keys());
+    let mut after = lint_tree(&perturbed, false);
+    without_redundant_parens(&mut after);
+    assert_same_diagnostics("implicit message fixture", &before, &after);
+}
+
 #[test]
 fn redundant_parentheses_preserve_default_parameter_and_close_lints() {
     const SOURCE: &str = "proc check(dir: Path, value: Int = 0) [fs, error] -> Result[Bool] {\n  let root = fs.open_root(dir)?\n  defer root.close()\n  let is_zero = value == 0\n  if is_zero { root.exists(p\".\") } else { root.exists(p\".\") }\n}\n";

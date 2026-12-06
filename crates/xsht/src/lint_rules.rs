@@ -522,7 +522,10 @@ fn run_implicit_message_finalizer(
         checked
             .diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.severity != Severity::Error)
+            .all(|diagnostic| {
+                diagnostic.severity != Severity::Error
+                    || diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
+            })
             .then_some(&checked.message_payload_constructors)
     });
     #[cfg(test)]
