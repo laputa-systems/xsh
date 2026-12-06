@@ -32,6 +32,16 @@ match module.load(Path(args[0]))?.require(Bad) {
 }
 """
 
+const SELECT_ITEM_CALLER = """use item
+type Select = module {
+  export pure select(payload: Str, row: item.Item) -> Str
+  export pure same(row: item.Item) -> item.Item
+}
+let m = module.load(Path(args[0]))?.require(Select)?
+let row: item.Item = ROW
+print f"{m.select("kept", row)} {m.same(row).value}"
+"""
+
 test test_generalized_export_satisfies_concrete_contracts { |ctx|
   let root = test.temp_dir(ctx, name: "module-generalized-export")?
   let wrapper = fp"{root}/wrapper.xsh"
@@ -129,16 +139,6 @@ export pure select(payload, row: item.Item) {
 }
 ## Returns its row.
 export pure same(row: item.Item) -> item.Item { row }
-"""
-
-const SELECT_ITEM_CALLER = """use item
-type Select = module {
-  export pure select(payload: Str, row: item.Item) -> Str
-  export pure same(row: item.Item) -> item.Item
-}
-let m = module.load(Path(args[0]))?.require(Select)?
-let row: item.Item = ROW
-print f"{m.select("kept", row)} {m.same(row).value}"
 """
 
 test test_generalized_export_names_a_plain_schema_of_another_module { |ctx|
