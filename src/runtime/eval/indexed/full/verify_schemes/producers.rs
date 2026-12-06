@@ -2421,9 +2421,14 @@ impl GroundProducerIndex {
                 work.borrow_mut().charge(all.len() + reduced.len())?;
                 for is_reduced in [false, true] {
                     let roots = all.iter().copied().filter(|root| reduced.contains(root) == is_reduced).collect::<Vec<_>>();
-                    let Some(&anchor) = roots.iter().min() else { continue };
-                    owner.pipeline_groups.insert((instruction, position, is_reduced), anchor);
-                    for &root in &roots { callback_anchors.insert(root, anchor); }
+                    let anchor = match roots.iter().min() {
+                        Some(&anchor) => {
+                            owner.pipeline_groups.insert((instruction, position, is_reduced), anchor);
+                            for &root in &roots { callback_anchors.insert(root, anchor); }
+                            anchor
+                        }
+                        None => instruction,
+                    };
                     for (slot, role) in FullDecoder::pipeline_stage_slots(&stage) {
                         if matches!(role, super::super::PipelineStageSlotRole::ReducedItem { .. }) != is_reduced { continue; }
                         let binding = ProducerBinding::ScopedDeclaration(anchor, slot);
