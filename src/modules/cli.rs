@@ -500,7 +500,7 @@ pub(crate) struct CliDescriptorPlan {
     specs: BTreeMap<String, OptionSpec>,
     gnu: Option<GnuConfig>,
     policy: ParsePolicy,
-    commands: Option<(BTreeMap<String, CommandSpec>, Option<CommandSpec>)>,
+    commands: Option<(BTreeMap<String, Arc<CommandSpec>>, Option<CommandSpec>)>,
     types: OnceLock<CliDescriptorTypes>,
 }
 
@@ -593,6 +593,7 @@ impl CliDescriptorPlan {
         if let Some((commands, fallback)) = &self.commands {
             let mut shapes = commands
                 .values()
+                .map(Arc::as_ref)
                 .chain(fallback.iter())
                 .map(command_value_type);
             let mut common = shapes.next().unwrap_or_else(|| {
@@ -1200,17 +1201,17 @@ fn parse_command_schema_at(
     schema: RecordMap,
     span: Span,
     origins: &BTreeMap<String, Span>,
-) -> Result<BTreeMap<String, CommandSpec>, RuntimeError> {
+) -> Result<BTreeMap<String, Arc<CommandSpec>>, RuntimeError> {
     let mut specs = BTreeMap::new();
     for (name, descriptor) in schema {
-        let spec = parse_command_descriptor(
+        let spec = Arc::new(parse_command_descriptor(
             &name,
             descriptor,
             origins.get(name.as_ref()).copied().unwrap_or(span),
-        )?;
+        )?);
         for alias in &spec.aliases {
             let key = command_key(alias);
-            if specs.insert(key, spec.clone()).is_some() {
+            if specs.insert(key, Arc::clone(&spec)).is_some() {
                 return Err(cli_commands_error(
                     format!("duplicate command alias `{alias}`"),
                     span,
@@ -2314,7 +2315,7 @@ fn push_positional_value(
 fn parse_command_values(
     argv: &[String],
     rootless_default: &str,
-    specs: &BTreeMap<String, CommandSpec>,
+    specs: &BTreeMap<String, Arc<CommandSpec>>,
     fallback: Option<&CommandSpec>,
     span: Span,
 ) -> Result<RecordMap, RuntimeError> {
@@ -2957,7 +2958,7 @@ impl CliDescriptorPlan {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArgTokenKind, ArgValueType, CliDescriptorPlan, ParsePolicy, parse_type_name};
+    use super::{ArgTokenKind, ArgValueType, CliDescriptorPlan, ParsePolicy, parse_command_schema_at, parse_type_name};
     use crate::runtime::value::{RecordMap, Value};
     use crate::sema::types::Type;
     use crate::source::{SourceId, Span};
@@ -3006,6 +3007,20 @@ mod tests {
         assert!(ArgValueType::parse_scalar("Dir").is_none());
         assert!(ArgValueType::parse_scalar("List[Str]").is_none());
         assert!(ArgValueType::parse_scalar("Nope").is_none());
+    }
+
+    #[test]
+    fn command_aliases_share_one_parsed_command() {
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let symbols = SymbolOwner::new();
+        let _current = symbols.enter();
+        let count = 2_000;
+        let aliases = (0..count).map(|index| Value::Str(format!("a{index}").into())).collect::<Vec<_>>();
+        let schema = RecordMap::from([(Arc::from("run"), Value::Record(RecordMap::from([(Arc::from("aliases"), Value::List(aliases))])))]);
+        let specs = parse_command_schema_at(schema, span, &BTreeMap::new()).expect("the aliases parse");
+        assert_eq!(specs.len(), count + 1);
+        let run = &specs["run"];
+        assert!(specs.values().all(|spec| Arc::ptr_eq(spec, run)), "an alias holds its own copy of the command");
     }
 
     #[test]
