@@ -1658,9 +1658,11 @@ fn prepare_dynamic_module(
             let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
             ).ok()?;
-            if tail.as_ref().is_some_and(|tail| !module_tail_agrees(tail, &decoded, &exported_functions, &exported_let_names)) {
-                return None;
-            }
+            let tail = match tail.as_ref().map(|tail| module_tail_binding(tail, &decoded, program, &exported_functions, &exported_let_names)) {
+                Some(ModuleTailBinding::Disagrees) => return None,
+                Some(ModuleTailBinding::Bound) => tail,
+                Some(ModuleTailBinding::Unbound) | None => None,
+            };
             store.restore_manifest();
             Some((decoded, tail))
         }));
@@ -1837,24 +1839,24 @@ fn checked_module_tail(
     }
 }
 
-fn module_tail_agrees(
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ModuleTailBinding {
+    Bound,
+    Unbound,
+    Disagrees,
+}
+
+fn module_tail_binding(
     tail: &ModuleImageTail,
     program: &super::indexed::full::FullProgram,
+    source: &ArenaProgram,
     exported_functions: &[(Name, CallableKind)],
     exported_let_names: &[Name],
-) -> bool {
+) -> ModuleTailBinding {
     fn strictly_sorted<K: Ord, V>(entries: &[(K, V)]) -> bool {
         entries.windows(2).all(|pair| pair[0].0 < pair[1].0)
     }
     let verified = |key: LoweredFunctionKey, kind: CallableKind| program.verified_callable_type(key, kind);
-    let signature_agrees = |kind: CallableKind, checked: &crate::sema::types::CallableType, verified: &crate::sema::types::CallableType| {
-        checked == verified
-            || (kind == CallableKind::Pure
-                && !matches!(checked.effects.concrete(), Ok(Some(_)))
-                && verified.effects == crate::sema::types::CallableEffects::finite([])
-                && checked.params == verified.params
-                && checked.return_ty == verified.return_ty)
-    };
     let scheme_agrees = |key: LoweredFunctionKey, kind: CallableKind, scheme: &crate::sema::schemes::TypeScheme| {
         scheme.kind() == kind
             && verified(key, kind).is_none_or(|signature| {
@@ -1866,7 +1868,7 @@ fn module_tail_agrees(
         None => LoweredFunctionKey::Name(name),
         Some(namespace) => LoweredFunctionKey::Qualified(QualifiedName::new(namespace, name)),
     };
-    tail.exported_functions == exported_functions
+    let agrees = tail.exported_functions == exported_functions
         && tail.exported_let_names == exported_let_names
         && strictly_sorted(&tail.export_callable_aliases)
         && strictly_sorted(&tail.local_schemes)
@@ -1879,14 +1881,106 @@ fn module_tail_agrees(
                 && tail.export_signatures[..index].iter().all(|(earlier, other)| (earlier, other.kind) != (name, signature.kind))
                 && verified(LoweredFunctionKey::Name(*name), signature.kind).is_some_and(|verified| signature_agrees(signature.kind, &signature.sig, &verified))
         })
-        && tail.export_callable_aliases.iter().all(|(name, alias)| exported_let_names.contains(name)
-            && verified(LoweredFunctionKey::Name(alias.name), alias.kind).is_none_or(|signature| signature_agrees(alias.kind, &alias.signature, &signature)))
         && tail.local_schemes.iter().all(|((name, kind), scheme)| scheme_agrees(LoweredFunctionKey::Name(*name), *kind, scheme))
         && tail.qualified_schemes.iter().all(|(name, scheme)| scheme_agrees(LoweredFunctionKey::Qualified(*name), scheme.kind(), scheme))
         && tail.checked_contracts.iter().all(|((namespace, name, kind), contract)| {
             contract.image_parts().is_some_and(|(scheme, _)| scheme_agrees(key_of(*namespace, *name), *kind, scheme))
-        })
+        });
+    if !agrees {
+        return ModuleTailBinding::Disagrees;
+    }
+    let aliases_bound = exported_let_names.iter().all(|&name| {
+        let alias = tail.export_callable_aliases.iter().find(|(alias, _)| *alias == name).map(|(_, alias)| alias);
+        let target = source_export_let_initializer(source, name).and_then(|initializer| {
+            [program.let_function_reference(name).ok().flatten(), source_module_function_path(source, initializer)].into_iter().flatten().find_map(|(key, kind)| {
+                let (namespace, member) = match key {
+                    LoweredFunctionKey::Name(name) => (None, name),
+                    LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
+                };
+                let (definition, _) = source_function_definition(source, namespace, member, kind)?;
+                Some((kind, verified(key, kind)?, source.arena.span(source.arena.block(definition.body).span)))
+            })
+        });
+        match (alias, target) {
+            (None, None) => true,
+            (Some(alias), Some((kind, signature, body))) => {
+                alias.name == name && alias.kind == kind && !alias.method_call && alias.definition == Some(body)
+                    && signature_agrees(kind, &alias.signature, &signature)
+            }
+            _ => false,
+        }
+    }) && tail.export_callable_aliases.iter().all(|(name, _)| exported_let_names.contains(name));
+    if aliases_bound {
+        ModuleTailBinding::Bound
+    } else {
+        ModuleTailBinding::Unbound
+    }
 }
+
+fn signature_agrees(kind: CallableKind, checked: &crate::sema::types::CallableType, verified: &crate::sema::types::CallableType) -> bool {
+    checked == verified
+        || (kind == CallableKind::Pure
+            && !matches!(checked.effects.concrete(), Ok(Some(_)))
+            && verified.effects == crate::sema::types::CallableEffects::finite([])
+            && checked.params == verified.params
+            && checked.return_ty == verified.return_ty)
+}
+
+fn source_function_definition(
+    source: &ArenaProgram,
+    namespace: Option<Name>,
+    name: Name,
+    kind: CallableKind,
+) -> Option<(&crate::syntax::arena::ArenaFunctionDef, bool)> {
+    use crate::syntax::arena::ArenaStmtKind;
+    let statements = match namespace {
+        None => source.statement_ids().collect::<Vec<_>>(),
+        Some(namespace) => source.module_statements(source.modules.iter().find(|module| module.name == namespace)?).collect(),
+    };
+    statements.into_iter().find_map(|statement| {
+        let statement = source.arena.core_stmt_id(statement);
+        let (statement, exported) = match source.arena.stmt_kind(statement) {
+            ArenaStmtKind::Export(inner) => (source.arena.core_stmt_id(inner), true),
+            _ => (statement, false),
+        };
+        let definition = match (source.arena.stmt_kind(statement), kind) {
+            (ArenaStmtKind::PureDef(definition), CallableKind::Pure)
+            | (ArenaStmtKind::ProcDef(definition), CallableKind::Proc)
+            | (ArenaStmtKind::StreamDef(definition), CallableKind::Stream) => source.arena.function_def(definition),
+            _ => return None,
+        };
+        (definition.name == name && !definition.test_declaration).then_some((definition, exported))
+    })
+}
+
+fn source_export_let_initializer(source: &ArenaProgram, name: Name) -> Option<crate::syntax::arena::ExprId> {
+    use crate::syntax::arena::{ArenaBindingTargetKind, ArenaExprOrRun, ArenaStmtKind};
+    source.statement_ids().find_map(|statement| {
+        let ArenaStmtKind::Export(inner) = source.arena.stmt(statement).kind else { return None };
+        let ArenaStmtKind::Let { target, ty: None, initializer: ArenaExprOrRun::Expr(initializer) } = source.arena.stmt(inner).kind else { return None };
+        matches!(source.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(binding) if binding == name).then_some(initializer)
+    })
+}
+
+fn source_module_function_path(source: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(LoweredFunctionKey, CallableKind)> {
+    use crate::syntax::arena::{ArenaExprKind, ArenaStmtKind};
+    let ArenaExprKind::Field { base, name } = source.arena.expr_kind(expression) else { return None };
+    let ArenaExprKind::Ident(binding) = source.arena.expr_kind(base) else { return None };
+    let mut imports = source.statement_ids().filter_map(|statement| {
+        let ArenaStmtKind::Use(import) = source.arena.stmt_kind(source.arena.core_stmt_id(statement)) else { return None };
+        let import = source.arena.use_stmt(import);
+        (import.alias.or(source.arena.names(import.path).last()) == Some(binding)).then(|| import.resolved.clone())
+    });
+    let key = imports.next()??;
+    if imports.next().is_some() {
+        return None;
+    }
+    let namespace = source.modules.iter().find(|module| *module.key == *key)?.name;
+    [CallableKind::Pure, CallableKind::Proc, CallableKind::Stream].into_iter()
+        .find(|&kind| source_function_definition(source, Some(namespace), name, kind).is_some_and(|(_, exported)| exported))
+        .map(|kind| (LoweredFunctionKey::Qualified(QualifiedName::new(namespace, name)), kind))
+}
+
 
 fn validate_dynamic_module_top_level(
     program: &ArenaProgram,
@@ -9455,51 +9549,157 @@ export proc fail_with(detail: Str) -> Result[Int, Error] {
 }
 "#;
 
-    fn tail_fixture() -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
+    const GROUND_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## A value.\nexport pure value() -> Int { 1 }\n";
+    const GROUND_PLUGIN: &str = r#"##! Plugin.
+use ground
+
+proc real_work(x: Int) [fs] -> Str { f"secret {x}" }
+
+## Exported alias.
+export let work = real_work
+
+## A formatting alias.
+export let format = ground.render
+
+## A number.
+export let number = 1
+
+## Doubles.
+export pure double(n: Int) -> Int { n * 2 }
+
+## Greets.
+export proc greet(name: Str) [io] { print f"hi {name}" }
+"#;
+
+    fn tail_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let modules = root.path().join("modules");
         std::fs::create_dir(&modules).unwrap();
         std::fs::write(modules.join("helper.xsh"), TAIL_HELPER).unwrap();
+        std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
         let plugin = modules.join("plugin.xsh");
-        std::fs::write(&plugin, TAIL_PLUGIN).unwrap();
+        std::fs::write(&plugin, plugin_source).unwrap();
         let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
         let cache = root.path().join("cache");
         (root, plugin, roots, cache)
+    }
+
+    fn tail_fixture() -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
+        tail_fixture_with(TAIL_PLUGIN)
     }
 
     fn tail_hits() -> usize {
         MODULE_TAIL_HITS.with(std::cell::Cell::get)
     }
 
+    fn assert_same_interface(label: &str, warm: &PreparedDynamicModule, cold: &PreparedDynamicModule) {
+        assert_eq!(warm.exported_functions, cold.exported_functions, "{label}");
+        assert_eq!(warm.exported_let_names, cold.exported_let_names, "{label}");
+        let signatures = |prepared: &PreparedDynamicModule| prepared.export_signatures.iter().map(|(name, signature)| ((*name, signature.kind), signature.sig.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(signatures(warm), signatures(cold), "{label}");
+        let positioned = |prepared: &PreparedDynamicModule| prepared.export_callable_aliases.iter().map(|(name, alias)| {
+            let mut alias = alias.clone();
+            let position = alias.definition.take().map(|span| (span.start(), span.end()));
+            (*name, (alias, position))
+        }).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(positioned(warm), positioned(cold), "{label}");
+        assert_eq!(warm.local_schemes, cold.local_schemes, "{label}");
+        assert_eq!(warm.qualified_schemes, cold.qualified_schemes, "{label}");
+        assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
+        assert_eq!(warm.harvest.tag_variants, cold.harvest.tag_variants, "{label}");
+        assert_eq!(warm.harvest.error_families.keys().collect::<std::collections::BTreeSet<_>>(), cold.harvest.error_families.keys().collect(), "{label}");
+    }
+
+    fn assert_warm_interface(plugin_source: &str, from_tail: bool) -> PreparedDynamicModule {
+        let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+        let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+        let hits = tail_hits();
+        let cold = prepare(&plugin, &roots, &cache);
+        assert_eq!(tail_hits(), hits, "the cold preparation used an image tail");
+        forget_workspace(&roots);
+        let stored = stored_images(&cache_directory);
+        assert_eq!(stored.len(), 1);
+        let warm = prepare(&plugin, &roots, &cache);
+        assert_eq!(tail_hits(), hits + usize::from(from_tail), "the warm preparation installed the image tail: {}", tail_hits() > hits);
+        assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
+        assert_same_interface("warm", &warm, &cold);
+        forget_workspace(&roots);
+        warm
+    }
+
     #[test]
     fn a_warm_module_installs_its_checked_interface_from_the_image_tail() {
         on_large_stack(|| {
-            let (_root, plugin, roots, cache_directory) = tail_fixture();
-            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
-            let cold = prepare(&plugin, &roots, &cache);
-            assert_eq!(tail_hits(), 0, "the cold preparation used an image tail");
-            forget_workspace(&roots);
-            let stored = stored_images(&cache_directory);
-            assert_eq!(stored.len(), 1);
-            let warm = prepare(&plugin, &roots, &cache);
-            assert_eq!(tail_hits(), 1, "the warm preparation did not install the image tail");
-            assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
-            assert_eq!(warm.exported_functions, cold.exported_functions);
-            assert_eq!(warm.exported_let_names, cold.exported_let_names);
-            assert_eq!(warm.export_signatures, cold.export_signatures);
-            let positioned = |prepared: &PreparedDynamicModule| prepared.export_callable_aliases.iter().map(|(name, alias)| {
-                let mut alias = alias.clone();
-                let position = alias.definition.take().map(|span| (span.start(), span.end()));
-                (*name, (alias, position))
-            }).collect::<std::collections::BTreeMap<_, _>>();
-            assert_eq!(positioned(&warm), positioned(&cold));
-            assert_eq!(warm.local_schemes, cold.local_schemes);
-            assert_eq!(warm.qualified_schemes, cold.qualified_schemes);
-            assert_eq!(warm.checked_contracts, cold.checked_contracts);
-            assert_eq!(warm.harvest.tag_variants, cold.harvest.tag_variants);
-            assert_eq!(warm.harvest.error_families.keys().collect::<std::collections::BTreeSet<_>>(), cold.harvest.error_families.keys().collect());
-            assert!(!warm.export_callable_aliases.is_empty() && !warm.local_schemes.is_empty() && !warm.export_signatures.is_empty());
-            forget_workspace(&roots);
+            let warm = assert_warm_interface(GROUND_PLUGIN, true);
+            assert!(warm.export_callable_aliases.len() == 2 && !warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
+        });
+    }
+
+    fn forge_module_tail(plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path, forge: fn(&mut ModuleImageTail)) -> (PathBuf, Vec<u8>) {
+        let [(name, ..)] = &stored_images(cache_directory)[..] else { panic!("the preparation stores one module image") };
+        let path = cache_directory.join(name);
+        let original = std::fs::read(&path).unwrap();
+        let range = sealed_payload(&original);
+        let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+        let loaded = workspace.load_entry(plugin.to_str().unwrap(), plugin, plugin_source.as_bytes().to_vec(), roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
+        let sources = Arc::new(loaded.sources);
+        let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
+        let digests = super::super::prepared_image::source_digests(&sources);
+        let owner = loaded.parsed.arena.symbol_owner().clone();
+        let forged = owner.with_current(|| {
+            let (program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
+                &original[range.clone()], Arc::clone(&sources), &digests, owner.clone(), &layout,
+            ).expect("decode the stored image");
+            let mut tail = tail.expect("the stored image has a tail");
+            forge(&mut tail);
+            super::super::indexed::full::program_image::encode_module_image(&program, &digests, Arc::clone(&layout), Some(&tail)).expect("encode the forged tail")
+        });
+        let mut sealed = original[..range.start - 8].to_vec();
+        sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
+        sealed.extend_from_slice(&forged);
+        let checksum = *blake3::hash(&sealed).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        std::fs::write(&path, &sealed).unwrap();
+        (path, original)
+    }
+
+    fn named(name: Name, spelling: &str) -> bool {
+        name.with_str(|name| name == spelling)
+    }
+
+    #[test]
+    fn forged_tail_facts_the_program_does_not_bind_are_never_installed() {
+        on_large_stack(|| {
+            let forgeries: [(&str, &str, fn(&mut ModuleImageTail)); 4] = [
+                ("alias signature", GROUND_PLUGIN, |tail| {
+                    let (_, alias) = tail.export_callable_aliases.iter_mut().find(|(name, _)| named(*name, "work")).expect("work is an alias");
+                    alias.signature.return_ty = Box::new(crate::sema::types::Type::Int);
+                    alias.signature.effects = crate::sema::types::CallableEffects::finite([]);
+                }),
+                ("alias kind", GROUND_PLUGIN, |tail| {
+                    let (_, alias) = tail.export_callable_aliases.iter_mut().find(|(name, _)| named(*name, "work")).expect("work is an alias");
+                    alias.kind = CallableKind::Pure;
+                }),
+                ("alias for a value", GROUND_PLUGIN, |tail| {
+                    let (_, alias) = tail.export_callable_aliases.iter().find(|(name, _)| named(*name, "work")).cloned().expect("work is an alias");
+                    let number = tail.exported_let_names.iter().copied().find(|name| named(*name, "number")).expect("number is exported");
+                    tail.export_callable_aliases.push((number, alias));
+                    tail.export_callable_aliases.sort_by_key(|(name, _)| *name);
+                }),
+                ("omitted alias", GROUND_PLUGIN, |tail| tail.export_callable_aliases.retain(|(name, _)| !named(*name, "work"))),
+            ];
+            for (label, plugin_source, forge) in forgeries {
+                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                forge_module_tail(&plugin, plugin_source, &roots, &cache_directory, forge);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged tail was installed");
+                assert_same_interface(label, &warm, &cold);
+            }
         });
     }
 
@@ -9510,16 +9710,6 @@ export proc fail_with(detail: Str) -> Result[Int, Error] {
             let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
             drop(prepare(&plugin, &roots, &cache));
             forget_workspace(&roots);
-            let [(name, ..)] = &stored_images(&cache_directory)[..] else { panic!("the preparation stores one module image") };
-            let path = cache_directory.join(name);
-            let original = std::fs::read(&path).unwrap();
-            let range = sealed_payload(&original);
-            let mut workspace = crate::loader::DynamicLoadWorkspace::default();
-            let loaded = workspace.load_entry(plugin.to_str().unwrap(), &plugin, TAIL_PLUGIN.as_bytes().to_vec(), &roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
-            let sources = Arc::new(loaded.sources);
-            let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
-            let digests = super::super::prepared_image::source_digests(&sources);
-            let owner = loaded.parsed.arena.symbol_owner().clone();
             let forgeries: [(&str, fn(&mut ModuleImageTail)); 3] = [
                 ("export return type", |tail| {
                     let (_, signature) = tail.export_signatures.iter_mut().find(|(name, _)| name.with_str(|name| name == "shift")).expect("shift is exported");
@@ -9529,20 +9719,7 @@ export proc fail_with(detail: Str) -> Result[Int, Error] {
                 ("unordered contracts", |tail| tail.checked_contracts.reverse()),
             ];
             for (label, forge) in forgeries {
-                let forged = owner.with_current(|| {
-                    let (program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
-                        &original[range.clone()], Arc::clone(&sources), &digests, owner.clone(), &layout,
-                    ).expect("decode the stored image");
-                    let mut tail = tail.expect("the stored image has a tail");
-                    forge(&mut tail);
-                    super::super::indexed::full::program_image::encode_module_image(&program, &digests, Arc::clone(&layout), Some(&tail)).expect("encode the forged tail")
-                });
-                let mut sealed = original[..range.start - 8].to_vec();
-                sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
-                sealed.extend_from_slice(&forged);
-                let checksum = *blake3::hash(&sealed).as_bytes();
-                sealed.extend_from_slice(&checksum);
-                std::fs::write(&path, &sealed).unwrap();
+                let (path, original) = forge_module_tail(&plugin, TAIL_PLUGIN, &roots, &cache_directory, forge);
                 let forged_inode = std::fs::metadata(&path).unwrap().ino();
                 let hits = tail_hits();
                 drop(prepare(&plugin, &roots, &cache));

@@ -3096,6 +3096,31 @@ impl FullProgram {
             .map(Some)
     }
 
+    pub(in crate::runtime::eval) fn let_function_reference(&self, name: Name) -> Result<Option<(LoweredFunctionKey, CallableKind)>, IrVerifyError> {
+        let mut reference = None;
+        for step in 0..self.driver_step_count()? {
+            let view = self.driver_step_view(step)?;
+            if view.tag() != FullDriverTag::Let {
+                continue;
+            }
+            let execution = view.execution()?;
+            let schema::DriverPayloadView::Let { target, value, .. } = view.decode_payload(&execution, view.payload()?)? else {
+                return Err(IrVerifyError::new("a let step has no let payload"));
+            };
+            if target != name {
+                continue;
+            }
+            reference = match execution.decoder().expression_view(value.raw() as usize)? {
+                schema::ExprView::FunctionRef { function, kind } => Some((match function {
+                    decode::FunctionNameView::Name(name) => LoweredFunctionKey::Name(name),
+                    decode::FunctionNameView::Qualified(name) => LoweredFunctionKey::Qualified(name),
+                }, kind)),
+                _ => None,
+            };
+        }
+        Ok(reference)
+    }
+
     pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {
         let view = self.function_view(key, kind).ok()??;
         let signature = self.symbols.with_current(|| {
