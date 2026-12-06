@@ -1516,6 +1516,15 @@ fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteK
     result
 }
 
+fn profile_accepted_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> Option<T>) -> Option<T> {
+    let started = profile.is_some().then(super::profile::SiteStart::now);
+    let result = operation()?;
+    if let (Some(profile), Some(started)) = (profile.as_mut(), started) {
+        profile.record_completed(SiteKey { kind, definition: None, call_site: Some(span), module: module.clone(), function_name: None }, started);
+    }
+    Some(result)
+}
+
 fn prepare_dynamic_module(
     operand: &crate::loader::EntryOperand<'_>,
     display_path: &str,
@@ -1644,7 +1653,7 @@ fn prepare_dynamic_module(
             }
             Ok((checked, contracts))
         };
-        let hit = image.and_then(|bytes| profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+        let hit = image.and_then(|bytes| profile_accepted_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
             let (store, layout) = publication.as_ref()?;
             let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
@@ -9387,6 +9396,31 @@ mod module_image_cache_tests {
                 assert_eq!(prepare_profiled(&checked, &roots, cache), (true, expected.clone()), "{label}: a prepared module");
                 assert_eq!(prepare_profiled(&rejected, &roots, cache), (false, failed.clone()), "{label}: a module that fails to check");
             }
+            plant_refused_module_image(&checked, &roots, &cache);
+            assert_eq!(prepare_profiled(&checked, &roots, Some(&cache)), (true, prepared.clone()), "a refused image of a prepared module");
+            plant_refused_module_image(&rejected, &roots, &cache);
+            assert_eq!(prepare_profiled(&rejected, &roots, Some(&cache)), (false, failed.clone()), "a refused image of a module that fails to check");
+        });
+    }
+
+    fn plant_refused_module_image(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) {
+        let display_path = path.to_string_lossy().into_owned();
+        let file = std::fs::File::open(path).unwrap();
+        let operand = crate::loader::EntryOperand::for_module(path, &file);
+        let bytes = std::fs::read(path).unwrap();
+        let entry_source = crate::loader::entry_source_from_bytes(&display_path, bytes.clone());
+        let locator = cache.module_manifest(&operand, roots, false, &entry_source.sources).expect("a module locator");
+        let mut probes = crate::loader::EntryProbes::default();
+        let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+        let loaded = workspace.load_entry(&display_path, &operand.importer, bytes, roots, &crate::loader::ModuleSourceReads::default(), Some(&mut probes)).ok().unwrap();
+        let mut arena = loaded.parsed.arena;
+        let owner = arena.symbol_owner().clone();
+        owner.with_current(|| {
+            arena.root_nominal_namespace = Some(Name::intern(operand.resolved_path().to_string_lossy().as_ref()));
+            let sources = Arc::new(loaded.sources);
+            let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&arena, loaded.entry_id, &sources).unwrap();
+            let store = locator.prepare_module_store(&sources, &arena, &layout.sources, &probes, &loaded.import_resolutions, None).expect("a module image store");
+            store.store_module(b"a sealed payload that is not a module image");
         });
     }
 

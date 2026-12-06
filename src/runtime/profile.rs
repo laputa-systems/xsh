@@ -198,6 +198,19 @@ impl PathParent {
     }
 }
 
+pub struct SiteStart {
+    at: Instant,
+    alloc_count: usize,
+    alloc_bytes: usize,
+}
+
+impl SiteStart {
+    pub fn now() -> Self {
+        let alloc = crate::mem_track::snapshot();
+        Self { at: Instant::now(), alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ProfileState {
     pub dropped: u64,
@@ -337,6 +350,12 @@ impl ProfileState {
 
     pub fn enter(&mut self, key: SiteKey) {
         self.enter_with_clock(key, Instant::now);
+    }
+
+    pub fn record_completed(&mut self, key: SiteKey, started: SiteStart) {
+        let site = self.site_id(key);
+        self.push_frame(site, CallRoute::Frame, || (started.at, started.alloc_count, started.alloc_bytes));
+        self.exit();
     }
 
     fn call_site_id(&mut self, kind: SiteKind, function: LoweredFunctionKey, definition: Span, call: Span, sources: &SourceMap) -> u32 {
