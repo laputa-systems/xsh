@@ -2043,6 +2043,13 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
                 open("[1] |> map { "),
                 open(" }")
             ),
+            "destructure" => {
+                let mut source = "let r0 = 1\n".to_string();
+                for level in 1..=levels {
+                    source.push_str(&format!("let r{level} = {{a: r{}}}\n", level - 1));
+                }
+                format!("{source}let {}x{} = r{levels}\nprint \"ok\"\n", open("{a: "), open("}"))
+            }
             "interpolation" => {
                 let mut value = "1".to_string();
                 for _ in 0..levels {
@@ -2095,6 +2102,7 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
             ("if", 63),
             ("if value", 62),
             ("stage block", 42),
+            ("destructure", 127),
         ] {
             let name = family.replace(' ', "-");
             let output = run_on_fixed_stack(&name, &nested_source(family, at_limit));
@@ -2208,6 +2216,17 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
     // The parser stops at the limit instead of recursing through the whole
     // input, in a string's interpolations as in the file itself, so input far
     // past the limit costs no more stack than input just past it.
+    #[test]
+    fn a_destructuring_target_far_past_the_limit_is_the_nesting_diagnostic() {
+        let levels = 200_000;
+        let source = format!("let r = {{a: 1}}\nlet {}x{} = r\n", "{a: ".repeat(levels), "}".repeat(levels));
+        let output = run_on_fixed_stack("far-destructure", &source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status, 2, "{}", &stderr[..stderr.len().min(300)]);
+        assert!(stderr.starts_with("err[parse.nesting-depth]"), "{}", &stderr[..stderr.len().min(300)]);
+        assert_eq!(stderr.matches("err[").count(), 1);
+    }
+
     #[test]
     fn nesting_far_past_the_limit_is_the_same_diagnostic() {
         for family in ["list", "call", "if", "sum", "method", "interpolation"] {
