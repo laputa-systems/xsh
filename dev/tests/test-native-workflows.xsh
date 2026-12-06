@@ -1,5 +1,6 @@
 use fixtures
 use fs
+use gates
 use test_workflows
 use unix
 
@@ -242,4 +243,31 @@ p"{log}".write(f"{{unix.id()?.euid}}|{{home}}")?
   let observed = log.read_text()?
   assert observed.starts_with("1000|")
   assert fixture_root.display() not in observed
+}
+
+test test_gate_native_scratch_is_private_under_a_setgid_parent { |ctx|
+  if system.uname()?.sysname != "Linux" or unix.id()?.euid != 0 {
+    test.skip("requires a root Linux test process")
+    return
+  }
+
+  let fixture_root = test.temp_dir(ctx, name: "gate-native-scratch")?
+  fixture_root.chmod(0o777)
+  let work_root = fp"{fixture_root}/.work"
+  work_root.mkdir()
+  work_root.chmod(0o2777)
+  let host_uid = 10001
+  let host_gid = 10002
+  let scratch = fp"{work_root}/tmp/native-tests-{host_uid}-{host_gid}"
+
+  env ({HOST_UID: f"{host_uid}", HOST_GID: f"{host_gid}"}) {
+    let account = gates.native_user(fixtures.linux_context(fixture_root, "verification")?)?
+    assert account != null
+  }
+
+  for directory in [scratch, fp"{scratch}/home", fp"{scratch}/tmp"] {
+    let status = fs.stat(directory)?
+    assert status.uid == host_uid, f"{directory}"
+    assert status.mode.bit_and(0o7777) == 0o700, f"{directory}: {status.mode}"
+  }
 }

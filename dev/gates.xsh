@@ -2380,9 +2380,11 @@ proc inspect_evidence(ctx: context.Context, profile: tests.TestProfile, plan: Ca
   print f"Full: {evidence_label(full)?}"
 }
 
-type NativeUser = {uid: Int, gid: Int, home: Path, temp: Path}
+## The host account native tests run as inside the gate container, with its private home and temporary directory.
+export type NativeUser = {uid: Int, gid: Int, home: Path, temp: Path}
 
-proc native_user(ctx: context.Context) [fs, process, env, error, io] -> Result[NativeUser?, Error] {
+## Creates the private scratch of the host account named by `HOST_UID` and `HOST_GID`; `null` when the gate does not run as root on Linux.
+export proc native_user(ctx: context.Context) [fs, process, env, error, io] -> Result[NativeUser?, Error] {
   return null when ctx.target.os != "linux" or unix.id()?.euid != 0
   let uid = env.get("HOST_UID")?.trim() as Int
   let gid = env.get("HOST_GID")?.trim() as Int
@@ -2394,7 +2396,10 @@ proc native_user(ctx: context.Context) [fs, process, env, error, io] -> Result[N
   let home = fp"{scratch}/home"
   let temp = fp"{scratch}/tmp"
   stages.execute(stages.command("native-user-scratch", ctx.target.triple, "setpriv",
-    ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "/bin/mkdir", "-p", "-m", "700",
+    ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "/bin/mkdir", "-p",
+      scratch.display(), home.display(), temp.display()], ctx.root, {}))
+  stages.execute(stages.command("native-user-scratch-mode", ctx.target.triple, "setpriv",
+    ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "/bin/chmod", "u=rwx,go=,g-s",
       scratch.display(), home.display(), temp.display()], ctx.root, {}))
   stages.execute(stages.command("native-user-config-root", ctx.target.triple, "setpriv",
     ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
