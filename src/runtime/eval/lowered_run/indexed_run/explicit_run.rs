@@ -11743,7 +11743,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<Option<(LoweredValue, FrameContinuation)>, RuntimeError> {
         let (callee, mut call_values, encoded) = super::super::module_utils::utils_cache_arguments(values, span)?;
         let resolved = self.resolve_callable_value(index, &callee, span)?;
-        if matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none())
+        if matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none_or(|instance| matches!(instance.state, crate::runtime::eval::PreparedCallableState::SchemeValue(_))))
             && resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
         { return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span)); }
         self.retain_cross_program_arguments(index, &resolved, &mut call_values, span)?;

@@ -1140,6 +1140,18 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_generic_callable_value_is_refused_like_a_direct_one() {
+        for (name, callee) in [("cache-direct", "render"), ("cache-value", "f")] {
+            let source = format!("use utils\npure render(value) -> Str {{ if value == null {{ \"\" }} else {{ f\"{{value}}\" }} }}\nlet f = render\nprint ${{utils.cache({callee}, [null]).require(Str)?}}\n");
+            let path = temp_script(name, &source);
+            let output = run_script(RunOptions { script: path.to_string_lossy().into_owned(), args: Vec::new(), coverage_trace_dir: None });
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_ne!(output.status, 0, "{callee}");
+            assert!(stderr.contains("generic callable has no checked invocation instance"), "{callee}: {stderr}");
+        }
+    }
+
+    #[test]
     fn phase_observation_preserves_output_and_failed_preparation_boundaries() {
         for (name, source, status, stdout, checked) in [
             ("phase-success", "print \"phase output\"\n", 0, b"phase output\n".as_slice(), true),
