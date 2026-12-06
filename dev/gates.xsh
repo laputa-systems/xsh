@@ -286,8 +286,8 @@ const ratchet_native_files = [
 ]
 
 const manual_lean_conformance = "production_matches_lean_"
-const manual_program_image_measurements = "formal_bridge::raw_full::program_image::awk_program_image_"
-const manual_raw_ir_module_writer = "formal_bridge::raw_full::program_image::write_lean_raw_ir_modules"
+const manual_program_image_measurements = "formal_bridge::raw_full::image_round_trip::measure_awk_program_image_"
+const manual_raw_ir_module_writer = "formal_bridge::raw_full::image_round_trip::write_lean_raw_ir_modules"
 const lint_format_corpus_filter = "lint_format_invariance::"
 const laputa_case_id = "laputa/pm.make/plan"
 const laputa_kbuild_case_id = "laputa/kbuild/discovery"

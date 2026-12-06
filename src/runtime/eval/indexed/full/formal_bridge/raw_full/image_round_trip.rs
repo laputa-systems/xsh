@@ -460,7 +460,7 @@ fn signature_cli_program_image_reconstructs_its_entry_plan() {
 
 #[test]
 #[ignore = "writes the AWK program image named by XSH_PROGRAM_IMAGE for the startup measurement"]
-fn awk_program_image_write() {
+fn measure_awk_program_image_write() {
     let path = std::env::var_os(IMAGE_PATH_ENV).expect("XSH_PROGRAM_IMAGE names the image to write");
     super::super::super::tests::run_with_large_stack(move || {
         let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
@@ -475,7 +475,7 @@ fn awk_program_image_write() {
 
 #[test]
 #[ignore = "runs the ordinary checked AWK start for the program image measurement"]
-fn awk_program_image_checked_start() {
+fn measure_awk_program_image_checked_start() {
     super::super::super::tests::run_with_large_stack(|| {
         let output = crate::runner::run_script(awk_options());
         assert_eq!((output.status, output.stdout.as_slice(), output.stderr.as_slice()), (0, b"1\n".as_slice(), b"".as_slice()));
@@ -496,24 +496,24 @@ fn cached_start(through: ImageStage) {
 
 #[test]
 #[ignore = "runs the AWK start from the image named by XSH_PROGRAM_IMAGE for the program image measurement"]
-fn awk_program_image_cached_start() {
+fn measure_awk_program_image_cached_start() {
     cached_start(ImageStage::Install);
 }
 
 #[test]
 #[ignore = "loads the AWK closure for the program image phase measurement"]
-fn awk_program_image_cached_load() {
+fn measure_awk_program_image_cached_load() {
     cached_start(ImageStage::Load);
 }
 
 #[test]
 #[ignore = "loads and decodes the AWK image for the program image phase measurement"]
-fn awk_program_image_cached_decode() {
+fn measure_awk_program_image_cached_decode() {
     cached_start(ImageStage::Decode);
 }
 
 #[test]
 #[ignore = "loads, decodes and verifies the AWK image for the program image phase measurement"]
-fn awk_program_image_cached_verify() {
+fn measure_awk_program_image_cached_verify() {
     cached_start(ImageStage::Verify);
 }
