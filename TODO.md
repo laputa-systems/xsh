@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 299
+Next: 301
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -226,15 +226,6 @@ match total() {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-285 · P2 · Module types compare callable parameters in one direction only
-
-- **Area:** Sema, modules
-- **Where:** `callable_matches_expected` and `module_export_matches_expected` in `src/sema/types.rs`; `signature_mismatch` in `src/runtime/eval/module_contract.rs` delegates `Type::Module` parameters and returns to them
-- **Problem:** A module whose export takes a wider parameter fits a module type whose entry takes a narrower one, and parameter names and defaults are not compared. Shown on the lane 68 binary for a static import: `use plugin; let m: Forged = plugin; m.keep({id: 42})` yields a forged `tokens.Token`. A review (not reproduced) reports the same through a module-typed parameter or return of a loaded export (`forge(k: Narrow)` required where the export takes `k: Wide`), which also lets a `pure(x: Str) -> Str` run where `pure(x: Int) -> Int` was promised. Programs are in `.work/evidence/review-lane68c-gemini.md`, finding 2.
-- **Recommendation:** Give `callable_matches_expected` the parameter rule the runtime `signature_mismatch` applies, so static and loaded modules agree (see `test_static_and_loaded_modules_reject_the_same_contract_mismatches`). Prove each program with a failing test first, then check Laputa still type-checks. A stricter static rule is a contract change.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-288 · P2 · The IR verifier does not protect driver-step local slots from a later declaration
 
 - **Area:** Runtime, IR verifier
@@ -244,30 +235,12 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-289 · P2 · A `Stream[T]` value export is not checked against its contract
-
-- **Area:** Modules
-- **Where:** `module_value_matches_with_contracts` in `src/runtime/eval/lowered_run/module_utils.rs` (`RetainedValueContract::Stream(_) => Ok(value.stream().is_some())`); `module_requirement_contracts` in `src/sema/check/callable_contract.rs` and `specialize_module_value` have no `Type::Stream` arm
-- **Problem:** From review, not reproduced. `export let s = raw_ids()` (a `Stream[{id: Int}]`) is reported to satisfy `module { export let s: Stream[tokens.Token] }`, forging the nominal type on `collect`, and a stream of callables is accepted at any item signature. Older than lane 68. Programs are in `.work/evidence/review-lane68c-gemini.md`, finding 4.
-- **Recommendation:** Failing test first. Then either compare the stream's own item contract with the required item type and schema requirement at `require`, or refuse `Stream` value entries in module contracts as `export stream` already is.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-290 · P2 · A same-program scalar call may skip the parameter checks a widened contract relies on
 
 - **Area:** Runtime, scalar routes
 - **Where:** `try_eval_callable_scalar_direct` in `explicit_run.rs`; `ScalarBodyPlan::header_eligible` and `load_value_args` in `scalar_calls.rs`
 - **Problem:** From review, not reproduced. With `use plugin; let m = plugin.require(Narrow)?` where `Narrow` widens `pick_a(r: Pair)` to `r: {a: Int}` and `ignore_pair(r: Pair)` to `r: Any`, `m.pick_a({a: 1})` is reported to return 1 and `m.ignore_pair("not a record")` 7, because the scalar plan checks only the fields the body reads. SPEC 4.9 lets `require` accept a wider parameter only because the call checks the argument. Program in `.work/evidence/review-lane68c-gemini.md`, finding 5.
 - **Recommendation:** Reproduce on both routes; the frame route is the oracle. If the scalar route differs, make plan eligibility refuse a callable whose header carries parameter checks the plan does not run.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-291 · P2 · `require` accepts an `Int` return where the contract returns `UInt`
-
-- **Area:** Modules
-- **Where:** `signature_mismatch` in `src/runtime/eval/module_contract.rs` (`found.return_ty.matches_expected(&expected.return_ty)`); `Type::matches_expected` treats `(Int, UInt)` as a fit
-- **Problem:** Reproduced on the lane 68 branch and older than it: `export pure neg() -> Int { -1 }` satisfies `module { export pure neg() -> UInt }`, and `print m.neg()` prints `-1`. The same holds inside `Result`, records and unions. Switching the return check to `callable_return_fits` fixed it but broke `tests/xsh/system-report.xsh` (`parse_proc_stat` returns a `Result[Record, Error]` with a narrower record), so that fix was reverted.
-- **Recommendation:** Refuse `Int` where a contract returns `UInt`, at any depth, with a dedicated check that keeps record width subtyping, rather than reusing `matches_stored`.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -514,6 +487,15 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
+### XSH-299 · P3 · A loaded module's stream value export passes `require` but cannot be consumed
+
+- **Area:** Modules
+- **Where:** `validate_stream_owner` in `src/runtime/eval.rs`; `module_value_matches_with_contracts` in `src/runtime/eval/lowered_run/module_utils.rs`
+- **Problem:** `module.load(p)?.require(module { export let s: Stream[Id] })?` succeeds, then `m.s |> collect` fails with `stream-owner: stream belongs to another evaluator`. The contract promises a value the loaded form can never deliver. Found by lane 78 on 2026-12-06 while closing XSH-289; the same-program form (`let raw: Any = streams; raw.require(...)`) works and is checked against the item type.
+- **Recommendation:** Either refuse stream-holding value entries when `require` runs on a module from another evaluator, with a clear reason, or hand the stream to the requiring evaluator at `require`. State the rule in SPEC 4.9. Also add the missing test for a live stream that carries no item contract (a host stream such as `fs.files`), which `require` now refuses.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### XSH-279 · P4 · `test_spawn_identifies_the_target_when_its_interpreter_is_missing` failed once under load
 
 - **Area:** Tests, process
@@ -575,5 +557,14 @@ match total() {
 - **Problem:** With a Laputa checkout beside this one, the test fails in `xsht fmt` of the copied corpus: `guest/asterinas/clock/entry.xsh` imports `lib.nettools_fixture`, which lives in this repository at `core/lib/nettools_fixture.xsh` and is found by Laputa through `XSH_MODULE_PATH`. The test does not set a module path for the copy (`check.unknown-module`, then `check.unresolved-name` for `fixture`). CI filters the test out, so only local runs see it. Observed at `92044479f` against Laputa `b0258d17`.
 - **Recommendation:** Give the copied corpus the module path Laputa runs with (this checkout's `core`), or skip entries whose imports resolve outside the corpus.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-300 · P4 · A static module contract mismatch does not say what differs
+
+- **Area:** Sema, diagnostics
+- **Where:** `ModuleType::unmet_by` in `src/sema/types.rs`
+- **Problem:** `let m: C = mod` reports only "its kind or signature differs from the contract", while `.require` names the parameter, effects or return that differs. Both use `contract_signature_mismatch` since lane 78.
+- **Recommendation:** Include the reason from `contract_signature_mismatch` in the static note.
+- **Fix with:** root-cause
 - **Effort:** S
 
