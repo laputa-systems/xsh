@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 322
+Next: 326
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -197,15 +197,6 @@ match total() {
 - **Problem:** A warm `module.load` installs the module's checked interface from its image tail instead of running the checker. Each plugin's tail carries the qualified schemes and checked contracts of every function in its import closure that the image contains, and decoding allocates them again for each plugin. Before the tail, the checker shared one `Arc` per imported function through the workspace's module records. Measured when the lane wrote the tail (2026-12-05, warm Laputa rows, measured alone): peak RSS about 70 MB without the tail and about 82 MB with it (catalog 68.4 to 82.4 MB, plan 75.0 to 82.9 MB); sharing within one tail recovered about 5 MB and the rest is duplication across plugins. Later interleaved samples under load were bimodal (about 70 and 95 MB) and showed no clear difference, so measure again before acting. Lane 89 measured the duplication on lane 87's build (2026-12-06): functions already decoded and verified for an earlier preparation in the same process are 80% of the rows and image bytes of the 64-plugin fixture and 54% and 52% of the warm Laputa catalog (1,466 functions in images, 400 unique; `make.xsh` is copied into 31 images, `util.xsh` into 41), and re-decoding, re-verifying and re-deriving them is 54.4% of the instructions of the 64-plugin hit, 27.5% of the warm catalog and 12.1% of the warm plan. Peak RSS on a loaded host: warm catalog 85.5 to 87.6 MB, warm plan 108.5 to 110.3 MB.
 - **Recommendation:** Intern decoded schemes and contracts across preparations, scoped to the symbol owner (symbol identities can be owner-relative, so a process-wide map keyed only by name is unsafe). The unit images of roadmap item 13 remove the duplication instead, by loading each shared import closure once per process; prefer that if it lands first.
 - **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-308 · P2 · Warm module hits whose import closure has schema-typed signatures still run the checker
-
-- **Area:** Prepared cache, modules, checker
-- **Where:** `module_tail_binding` and `ground_scheme_agrees` in `src/runtime/eval/lowered_run.rs`; `CheckedCallableContract` in `src/sema/check/callable_contract.rs`
-- **Problem:** A tail fact is installed only when it is bound to the verified program. Contracts and qualified schemes that reference a schema definition carry schema expectations and identities that cannot be derived without the checker, so the whole tail is refused; an example is a record type in a signature, such as `export pure reading(x: Int) -> Reading`. The image is still reused, but the checker runs. Measured when filed (2026-12-05): on the 64-plugin fixture every plugin's closure contains such a function, so 0 of 64 install from the tail and the hit row gains 2.95% against 34.85% for the static hit; on Laputa 32 of 105 module preparations are refused the same way.
-- **Recommendation:** Bind non-vacuous schema expectations to the verified IR's function parameter and return schemas, and bind identities to the image's `schema_identities` with module and name derived from the parsed source. That needs a verified source for the structural schema semantics, which today come from the checker's record constructors; the verifier also does not yet require a ground function to carry its schemas (it checks the ones present), so close that first.
-- **Fix with:** architect
 - **Effort:** M
 
 ### XSH-320 · P2 · A signal that arrives while a program is checked waits for the checker, and SIGINT is then dropped
@@ -482,10 +473,19 @@ match total() {
 
 - **Area:** Prepared cache, modules
 - **Where:** `module_tail_binding`, `source_function_definition` and the function identity lookups around `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Measured by lane 89 with per-phase instruction counters on lane 87's build (2026-12-06, warm, all hits): the 64-plugin fixture spends 399M instructions in tail binding, of which 201M is `derived_ground_contract`; the Laputa catalog 106M, of which 83M. The rest, about 5% of the 64-plugin run and 1.7% of the warm catalog, is per-function lookup around the derivation, not derivation. Unit images (roadmap item 13) remove the repeats across importers but not the per-function overhead.
-- **Recommendation:** Profile the per-function lookups and index the source definitions and function identities once per module instead of searching per function. Measure the 64-plugin hit and the warm catalog.
+- **Problem:** Measured by lane 89 with per-phase instruction counters on lane 87's build (2026-12-06, warm, all hits): the 64-plugin fixture spends 399M instructions in tail binding, of which 201M is `derived_ground_contract`; the Laputa catalog 106M, of which 83M. The rest, about 5% of the 64-plugin run and 1.7% of the warm catalog, is per-function lookup around the derivation, not derivation. Unit images (roadmap item 13) remove the repeats across importers but not the per-function overhead. The review of lane 87's delta (2026-12-06) showed the cost is quadratic: `source_function_definition` in `src/runtime/eval/lowered_run.rs` is called once per image function from `module_tail_binding` and each call collects and scans every top-level statement of the module. A generated plugin of N one-line pure exports loads warm and bound in 0.05 s at N = 2,000, 0.54 s at 8,000 and 1.98 s at 16,000, against 0.58 s with no cache at 16,000; with a `test` declaration first (so the loop stops at once and the checker runs) the warm load takes 0.58 s.
+- **Recommendation:** Index the source's top-level definitions by namespace, name and kind once per binding, and the function identities once per module, instead of searching per function. Test that a 16,000-function module binds warm in less time than it loads with the cache off. Measure the 64-plugin hit and the warm catalog.
 - **Fix with:** make-it-fast
 - **Effort:** S
+
+### XSH-322 · P3 · A `test` declaration in a loaded module makes every warm load of it run the checker
+
+- **Area:** Prepared cache
+- **Where:** `module_tail_binding` in `src/runtime/eval/lowered_run.rs` (returns `Unbound` at a `test` declaration or an image function with no source definition)
+- **Problem:** A warm `module.load` binds the module's interface from the verified program only when every image function is a top-level source definition the derivation covers. A module that declares a `test` itself is `hit_checked`: the image verifies and then the checker runs anyway. Lane 87 counted 544 of 954 loadable modules under `core/` in that state; in Laputa 12 of 342 exporting files have tests and all are test files, so the oracles do not show it. Tests in imports are pruned from the image and do not prevent binding.
+- **Recommendation:** Leave `test` bodies out of a module image the way imported tests are pruned, or bind the non-test functions and treat a test as absent from the interface. Assert through the receipt that a module with a test is `hit`, and that `xsht test` of that module still runs its tests.
+- **Fix with:** make-it-fast
+- **Effort:** M
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
@@ -584,5 +584,32 @@ match total() {
 - **Problem:** Frames evaluate a right child with its operator's span and a left child with its parent's, so a slot read anywhere in a right subtree reports at the deepest operator it sits to the right of. The driver remaps the span only when the direct right child is an `IntSlot` (lane 88, `0bd8c10a5`). On a forged image that verifies (XSH-313: slot facts of undemanded values are unchecked), `x = a + (b + c)` with `b` pointed at a Str slot, or `x = a + s.byte_at(k)` with `k` forged, raises the same error kind at different spans on the two routes. No honest program reaches it. From the review of lane 88 on 2026-12-06 (finding 3), by reading; not reproduced with a forged store.
 - **Recommendation:** Pass the effective span down the tree (a left child inherits, a right child gets the operator's span) instead of remapping after the failure, with forged-store tests for the nested and `byte_at` index forms in `arith_route_tests.rs`. Closing XSH-313 makes the images unverifiable and this ticket moot; check that first.
 - **Fix with:** reference-parity
+- **Effort:** S
+
+### XSH-323 · P4 · Three honest signature shapes keep a warm module hit on the checker
+
+- **Area:** Prepared cache
+- **Where:** `derived_ground_contract` and `SourceSchemas::identities` in `src/runtime/eval/lowered_run.rs`
+- **Problem:** A warm module hit falls back to the checker (`hit_checked`) for: (1) an unannotated return whose inferred schema is not vacuous; (2) a signature that names an imported error facet, because the source spells it `errhelper.Timeout` and the verified program `Timeout`; (3) any wire enum in the closure whose value is a `const` and not a literal, even one no requested schema reaches. Each is correct and only loses the speed of a bound hit. From lane 87 and the review of its delta (2026-12-06).
+- **Recommendation:** Count how many modules of `core/` and Laputa each shape keeps unbound before doing anything. For (2) canonicalize the facet spelling on one side; for (3) limit the refusal to enums the requested schemas reach, or evaluate the constant; for (1) derive the schema with the checker's own inference helper if it can be shared without running the checker.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-324 · P4 · The module image tail still stores tag variants and error families nothing reads
+
+- **Area:** Prepared cache
+- **Where:** `ModuleImageTail` in `src/runtime/eval/indexed/full/program_image/module_tail.rs`
+- **Problem:** Since lane 87 a warm hit derives the interface from the verified program and the parsed source; the tail's two remaining fields, `tag_variants` and `error_families`, are written and decoded but have no reader that affects a result (lane 87's report, 2026-12-06).
+- **Recommendation:** Confirm there is no reader, delete the tail and its codec, and bump the module image magic. Cache bytes and decode instructions should fall slightly; the oracle sweeps cold and warm must stay clean.
+- **Fix with:** delete
+- **Effort:** S
+
+### XSH-325 · P4 · The prepared-cache oracle does not compare a contract's symbol owner
+
+- **Area:** Prepared cache
+- **Where:** `impl PartialEq for CheckedCallableContract` in `src/sema/check/callable_contract.rs`; the oracle comparison in `src/runtime/eval/lowered_run.rs`
+- **Problem:** `XSH_PREPARED_CACHE_ORACLE=1` compares a derived contract with the checker's through `PartialEq`, which leaves out `symbol_owner`. A derived contract takes it from the source's owner, so a difference would only change how names are spelled when a contract is rendered, and the oracle would not see it. No difference was found (review of lane 87's delta, 2026-12-06).
+- **Recommendation:** Compare `symbol_owner` in the oracle (not in `PartialEq`, whose other users may rely on it), or render both contracts and compare the text.
+- **Fix with:** test-audit
 - **Effort:** S
 
