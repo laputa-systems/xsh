@@ -1109,6 +1109,167 @@ fn prepared_cache_reports_module_failures_at_the_load_site() {
 }
 
 #[test]
+fn prepared_cache_follows_a_dynamic_plugin_through_edits_and_build_errors_under_a_warm_entry() {
+    let fixture = Fixture::new();
+    let plugin = fixture.root.path().join("plugin.xsh");
+    let source = |value: u32, unused: &str| format!("##! Plugin.\n## Value.\nexport pure value() -> Int {{ {value} }}\n\npure unused() -> Int {{ {unused} }}\n");
+    let loader = fixture.script("plugin-loader.xsh", &format!(
+        "type Plugin = module {{ export pure value() -> Int }}\nprint \"entry-start\"\nmatch module.load(p{plugin:?}) {{\n  Ok(loaded) => {{\n    print \"loaded\"\n    print (loaded.require(Plugin)?.value())\n  }}\n  Err(error) => print f\"recovered {{error.message}}\"\n}}\nprint \"entry-end\"\n",
+    ));
+    let cache = fixture.cache("plugin");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, plugin_source: &str, entry: (&str, &str), modules: &[(&str, u32)]| {
+        std::fs::write(&plugin, plugin_source).expect("write plugin");
+        let fresh = xsh(&loader, &[], None);
+        let (cached, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt);
+        assert_same_run(label, &fresh, &cached);
+        assert_outcome(label, &line, entry.0, entry.1);
+        for &(name, count) in modules {
+            assert_eq!(module_count(&line, name), count, "{label}: {line}");
+        }
+        (String::from_utf8(cached.stdout).expect("UTF-8 output"), module_images(&cache))
+    };
+    let loaded = |value: u32| format!("entry-start\nloaded\n{value}\nentry-end\n");
+    let (stdout, first) = run("first load", &source(7, "1"), ("miss", "stored"), &[("miss", 1), ("stored", 1)]);
+    assert_eq!(stdout, loaded(7));
+    assert_eq!(first.len(), 1);
+    let (stdout, images) = run("warm", &source(7, "1"), ("hit", "none"), &[("hit", 1), ("none", 1)]);
+    assert_eq!((stdout, &images), (loaded(7), &first));
+
+    let (stdout, edited) = run("edited plugin under a warm entry", &source(8, "1"), ("hit", "none"), &[("miss", 1), ("stored", 1)]);
+    assert_eq!(stdout, loaded(8));
+    assert_eq!(edited.len(), 2);
+    for (label, broken, diagnostic) in [
+        ("type error in an uncalled function", source(8, "\"text\""), "failed to check"),
+        ("syntax error in an uncalled function", source(8, "["), "failed to parse"),
+    ] {
+        for state in ["cold", "warm"] {
+            let (stdout, images) = run(&format!("{label} ({state})"), &broken, ("hit", "none"), &[("hit", 0), ("miss", 0), ("stored", 0)]);
+            assert!(stdout.starts_with("entry-start\nrecovered module ") && stdout.ends_with("\nentry-end\n"), "{label}: {stdout}");
+            assert!(stdout.contains(diagnostic) && !stdout.contains("loaded"), "{label}: {stdout}");
+            assert_eq!(images, edited, "{label}: a plugin that failed to build changed the stored images");
+        }
+    }
+    let (stdout, repaired) = run("repaired plugin", &source(8, "1"), ("hit", "none"), &[("hit", 1), ("none", 1)]);
+    assert_eq!((stdout, &repaired), (loaded(8), &edited));
+    let (stdout, next) = run("plugin edited again", &source(9, "1"), ("hit", "none"), &[("miss", 1), ("stored", 1)]);
+    assert_eq!(stdout, loaded(9));
+    assert_eq!(next.len(), 3);
+}
+
+fn refuses_writes(directory: &Path) -> bool {
+    let probe = directory.join("probe");
+    let writable = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    !writable
+}
+
+#[test]
+fn prepared_cache_serves_concurrent_misses_a_killed_writer_and_an_unwritable_directory() {
+    const WRITERS: usize = 6;
+    let fixture = Fixture::new();
+    let body = (0..300).map(|n| format!("proc step{n}(value: Int) -> Int {{\n  value + {n}\n}}\n")).collect::<String>();
+    let script = fixture.script("busy.xsh", &format!("use helper\n{body}print f\"total {{step299(helper.value())}} {{step0(2)}}\"\n"));
+    let expected = xsh(&script, &[], None);
+    assert_eq!(expected.stdout, b"total 300 2\n", "{expected:?}");
+    let reference = fixture.cache("reference");
+    assert_cached_runs_match("reference", &script, &[], &reference);
+    let reference = stored_entries(&reference).into_iter().map(|(name, entry)| (name, entry.bytes)).collect::<BTreeMap<_, _>>();
+
+    let cache = fixture.cache("concurrent");
+    let receipt = receipt_path(&cache);
+    std::fs::create_dir_all(&cache).expect("create cache directory");
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).expect("make cache private");
+    let orphan = cache.join(format!(".{}.whole{ENTRY_SUFFIX}.99999.1.tmp", "ab".repeat(32)));
+    std::fs::write(&orphan, b"XSHPREP1 half of a prepared program").expect("plant the leftover of a killed writer");
+    let published = |cache: &Path| entries_matching(cache, |name| !name.ends_with(".tmp")).into_iter().map(|(name, entry)| (name, entry.bytes)).collect::<BTreeMap<_, _>>();
+    let launch = |round: usize| -> Vec<(Child, PathBuf, PathBuf)> {
+        (0..WRITERS).map(|index| {
+            let out = fixture.root.path().join(format!("round{round}-{index}.out"));
+            let err = fixture.root.path().join(format!("round{round}-{index}.err"));
+            let child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(&script).env(CACHE_ENV, &cache).env(RECEIPT_ENV, &receipt)
+                .stdin(Stdio::null()).stdout(std::fs::File::create(&out).expect("create stdout file")).stderr(std::fs::File::create(&err).expect("create stderr file"))
+                .spawn().expect("spawn xsh");
+            (child, out, err)
+        }).collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut killed = Vec::new();
+    let mut writers = launch(0);
+    let mut running = writers.iter().map(|(child, ..)| child.id()).collect::<Vec<_>>();
+    let mut exits = BTreeMap::new();
+    while exits.len() < WRITERS {
+        if Instant::now() > deadline {
+            for (child, ..) in &mut writers {
+                let _ = child.kill();
+            }
+            panic!("the concurrent writers did not finish within the bound");
+        }
+        if killed.is_empty() {
+            let victim = std::fs::read_dir(&cache).into_iter().flatten().filter_map(|entry| {
+                let name = entry.ok()?.file_name().into_string().ok()?;
+                let mut parts = name.strip_suffix(".tmp")?.rsplitn(3, '.');
+                let (_nonce, pid) = (parts.next()?, parts.next()?.parse::<u32>().ok()?);
+                running.contains(&pid).then_some(pid)
+            }).next();
+            if let Some(pid) = victim
+                && let Some((child, ..)) = writers.iter_mut().find(|(child, ..)| child.id() == pid)
+                && child.kill().is_ok()
+            {
+                killed.push(pid);
+            }
+        }
+        for (child, ..) in &mut writers {
+            if !exits.contains_key(&child.id()) && let Some(status) = child.try_wait().expect("poll writer") {
+                exits.insert(child.id(), status);
+            }
+        }
+        running.retain(|pid| !exits.contains_key(pid));
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let lines = std::fs::read_to_string(&receipt).expect("read receipts");
+    for (child, out, err) in &writers {
+        let status = exits[&child.id()];
+        if killed.contains(&child.id()) && !status.success() {
+            continue;
+        }
+        assert!(status.success(), "writer {} failed: {status:?}", child.id());
+        assert_eq!(std::fs::read(out).expect("read stdout"), expected.stdout, "writer {} printed partial or wrong output", child.id());
+        assert_eq!(std::fs::read(err).expect("read stderr"), expected.stderr);
+        let line = lines.lines().find(|line| output_pid(line) == child.id()).unwrap_or_else(|| panic!("writer {} left no receipt", child.id()));
+        assert!(matches!(entry_outcome(line), ("miss", "stored") | ("hit", "none")), "writer {} observed partial state: {line}", child.id());
+    }
+    let after_race = published(&cache);
+    assert!(!after_race.is_empty(), "no concurrent writer published a program");
+    for (name, bytes) in &after_race {
+        assert_eq!(reference.get(name), Some(bytes), "{name} differs from a single run's program");
+    }
+    assert_eq!(std::fs::read(&orphan).expect("read leftover"), b"XSHPREP1 half of a prepared program", "a run touched the leftover of a killed writer");
+
+    let (retry, line) = xsh_with_receipt(&script, &[], Some(&cache), &receipt);
+    assert_same_run("retry after the race", &expected, &retry);
+    assert!(matches!(entry_outcome(&line), ("miss", "stored") | ("hit", "none")), "{line}");
+    assert_eq!(published(&cache), reference, "the retry did not complete the program set");
+    let (warm, line) = xsh_with_receipt(&script, &[], Some(&cache), &receipt);
+    assert_same_run("warm after the race", &expected, &warm);
+    assert_outcome("warm after the race", &line, "hit", "none");
+
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).expect("make cache read-only");
+    if refuses_writes(&cache) {
+        let (warm, line) = xsh_with_receipt(&script, &[], Some(&cache), &receipt);
+        assert_same_run("warm in a read-only directory", &expected, &warm);
+        assert_outcome("warm in a read-only directory", &line, "hit", "none");
+        let other = fixture.script("other.xsh", &format!("use helper\n{body}print f\"other {{step1(helper.value())}}\"\n"));
+        let (output, line) = xsh_with_receipt(&other, &[], Some(&cache), &receipt);
+        assert_same_run("miss in a read-only directory", &xsh(&other, &[], None), &output);
+        assert_eq!(output.stdout, b"other 2\n");
+        assert_outcome("miss in a read-only directory", &line, "miss", "store_failed");
+        assert_eq!(published(&cache), reference, "a read-only directory changed");
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).expect("restore cache directory");
+}
+
+#[test]
 fn prepared_cache_rebuilds_damaged_module_images() {
     let fixture = Fixture::new();
     std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
@@ -1230,6 +1391,66 @@ fn prepared_cache_validates_manifest_resolution_before_reuse() {
     let renamed = root.join("renamed");
     std::fs::rename(&entry_dir, &renamed).unwrap();
     run("renamed entry directory", &renamed.join("main.xsh"), &first, "lib:missing", good, true);
+}
+
+#[test]
+fn prepared_cache_follows_a_nearer_import_candidate_through_unreadable_and_removed_states() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let entry_dir = root.join("bin");
+    let far = root.join("far");
+    for dir in [&entry_dir, &far] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let script = entry_dir.join("main.xsh");
+    std::fs::write(&script, "use shared\nprint (shared.value())\n").unwrap();
+    std::fs::write(far.join("shared.xsh"), HELPER).unwrap();
+    let near = entry_dir.join("shared.xsh");
+    let cache = fixture.cache("candidates");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, expected: Result<&[u8], ()>, outcome: (&str, &str)| {
+        let invoke = |policy: &Path, receipt: Option<&Path>| {
+            let _ = receipt.map(std::fs::remove_file);
+            let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+            command.arg(&script).env("XSH_MODULE_PATH", &far).env(CACHE_ENV, policy).stdin(Stdio::null());
+            if let Some(receipt) = receipt {
+                command.env(RECEIPT_ENV, receipt);
+            }
+            command.output().expect("run xsh")
+        };
+        let fresh = invoke(Path::new("off"), None);
+        match expected {
+            Ok(stdout) => assert_eq!((fresh.status.code(), fresh.stdout.as_slice()), (Some(0), stdout), "{label}: {fresh:?}"),
+            Err(()) => assert!(fresh.status.code() == Some(2) && fresh.stdout.is_empty() && !fresh.stderr.is_empty(), "{label}: {fresh:?}"),
+        }
+        let cached = invoke(&cache, Some(&receipt));
+        assert_same_run(label, &fresh, &cached);
+        let line = std::fs::read_to_string(&receipt).expect("read receipt");
+        assert_outcome(label, &line, outcome.0, outcome.1);
+        stored_entries(&cache)
+    };
+    run("far winner", Ok(b"1\n"), ("miss", "stored"));
+    let far_only = run("far winner warm", Ok(b"1\n"), ("hit", "none"));
+    std::fs::write(&near, HELPER.replace("{ 1 }", "{ 2 }")).unwrap();
+    std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::File::open(&near).is_err();
+    if unreadable {
+        assert_eq!(run("unreadable nearer candidate over a warm far winner", Err(()), ("miss", "store_declined")), far_only);
+    }
+    std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o600)).unwrap();
+    run("nearer candidate", Ok(b"2\n"), ("miss", "stored"));
+    let near_stored = run("nearer candidate warm", Ok(b"2\n"), ("hit", "none"));
+    if unreadable {
+        std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(run("unreadable nearer candidate over a warm nearer winner", Err(()), ("miss", "store_declined")), near_stored);
+        std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::remove_file(&near).unwrap();
+    let restored = run("nearer candidate removed", Ok(b"1\n"), ("miss", "stored"));
+    for (name, entry) in far_only.iter().filter(|(name, _)| name.ends_with(".whole.xshprep")) {
+        assert_eq!(restored.get(name).map(|entry| &entry.bytes), Some(&entry.bytes), "the far winner's program was not rebuilt identically: {name}");
+    }
+    run("nearer candidate removed warm", Ok(b"1\n"), ("hit", "none"));
 }
 
 #[test]
