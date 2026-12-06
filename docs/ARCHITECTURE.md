@@ -1478,29 +1478,33 @@ An entry image's command line binds to the parsed entry. It has one command for
 each `cli main` statement, in order, with that statement's span, function name
 and path, and with each parameter's name, rest flag and whether it has a
 default. Each command the image prepared names a lowered procedure with a
-ground contract whose verified parameters have the plan's parser types.
-Decoding prepares each command's parser again, which refuses a repeated
-parameter name and a default that does not fit the parser type. A prepared
-`cli.parse`, `cli.applet`, `cli.parse_full` or `cli.commands` plan is stored as
-its descriptor and normalized again on decode, so a decoded plan is one a fresh
-build produces. An automatically invoked `proc main` has a ground contract, and
-a function with a scheme contract has no ground signature. Decoding work is
-bounded by the image length: payload scans charge a word budget and refuse
-named shapes nested deeper than twice the parser's nesting limit, and regexes
-compile within a budget of regex-lite's default size limit plus 4 KiB per image
-byte. Anything else is a miss.
+ground contract whose verified parameters have the plan's parser types and
+carry the runtime validation their types require, as a script `main`'s do.
+Every stored `form` passes the checks a fresh build applies, and an entry that
+other entries extend takes no parameters or one rest `List[Str]`; the checker
+and the verifier call the same functions for both rules. Decoding prepares
+each command's parser again, which refuses a repeated parameter name and a
+default that does not fit the parser type. A prepared `cli.parse`,
+`cli.applet`, `cli.parse_full` or `cli.commands` plan is stored as its
+descriptor and normalized again on decode, so a decoded plan is one a fresh
+build produces. A decoded `Path` holds no NUL byte. An automatically invoked
+`proc main` has a ground contract, and a function with a scheme contract has no
+ground signature. Anything else is a miss.
+
+Decoding an image costs no more than a fresh build of a source of the same
+size. Work a fresh build does on the same descriptor, such as normalizing a
+stored CLI plan or compiling a stored regex once under regex-lite's default
+size limit, is not an image defect. Payload scans charge a word budget and
+refuse named shapes nested deeper than twice the parser's nesting limit, and
+decoders that recurse do so through a depth-limited reader or a loop.
 
 Some stored fields are installed as read, because no forgery of them yields a
-value of the wrong type, a panic or unbounded work. The run state's tag
-variants and error families are never read by execution. A command line's
-descriptions and summaries, its name and help text, a computed default's source
-text and the value of a stored default change only help output, the `help`
-word, or a default within the parameter's parser type. A parameter's `min`
-bound only narrows the integers the parser accepts. Neither a parameter's
-`form` nor the rule that a group entry takes no parameters or one rest
-`List[Str]` is checked. Either can make the parser hand an entry a value of the
-wrong shape; the entry's argument binding refuses it and the run stops with
-`compact-unsupported-main`.
+value of the wrong type or a panic. The run state's tag variants and error
+families are never read by execution. A command line's descriptions and
+summaries, its name and help text, a computed default's source text and the
+value of a stored default change only help output, the `help` word, or a
+default within the parameter's parser type. A parameter's `min` bound only
+narrows the integers the parser accepts.
 
 A dynamic module hit parses the source for its
 exported names, export forms and implicit `pure` effects. It derives each
