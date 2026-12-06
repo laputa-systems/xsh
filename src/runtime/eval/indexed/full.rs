@@ -39586,6 +39586,57 @@ proc probe(s: Str, n: Int) -> Int {
     }
 
     #[test]
+    fn immediate_later_conditions_cannot_carry_forged_scheme_callable_contracts() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-scheme-read.xsh", r#"pure items(maybe) { maybe?.items ?? [] }
+pure relay(maybe) { let lookup = items; lookup(maybe) }
+proc probe(s: Str, b: Bool, n: Int) -> Int {
+  var x = 0
+  for i in range(n) {
+    if s.trim().count_chars() > 2 { x += 1 } else if b { x += 2 }
+  }
+  x
+}
+"#);
+            FullVerifier::verify(&program).unwrap();
+            assert!(program.has_scheme_callable_values());
+            let marks = program.store.in_place.get().unwrap();
+            let mut ifs = function_instruction_indices(&program, "probe", FullTag::StmtIf);
+            ifs.extend(function_instruction_indices(&program, "probe", FullTag::StmtIfBool));
+            assert_eq!(ifs.len(), 1);
+            let loop_body = statement_blocks_of(&program, ifs[0]);
+            assert_eq!(loop_body.len(), 1);
+            assert!(marks.immediate_blocks[loop_body[0]]);
+            let (_, branches) = block_words(&program, payload_words(&program, ifs[0])[0]);
+            assert_eq!(branches[0], 2);
+            let first = branches[1] as usize;
+            let later = branches[3] as usize;
+            assert!(marks.in_place[first] && program.store.tags[first].kind() == schema::InstructionKind::Expr);
+            assert_eq!(program.store.tags[later], FullTag::ExprParam);
+            assert!(marks.in_place[later]);
+            let scheme_fact = *program.store.checked_expr_types.iter().find(|fact| fact.is_contract()
+                && program.store.semantic.type_tag(fact.type_id).unwrap() == crate::runtime::eval::indexed::semantic::TypeTag::SchemeCallable)
+                .unwrap();
+            for function_ref in [scheme_fact.function_ref(), None] {
+                let mut forged = program.clone();
+                let position = forged.store.checked_expr_types.partition_point(|fact| (fact.instruction as usize) < later);
+                let fact = FullCheckedExprType {
+                    instruction: later as u32,
+                    type_id: scheme_fact.type_id,
+                    purpose: FullCheckedExprPurpose::CheckedContract { function_ref },
+                };
+                if forged.store.checked_expr_types.get(position).is_some_and(|fact| fact.instruction as usize == later) {
+                    forged.store.checked_expr_types[position] = fact;
+                } else {
+                    forged.store.checked_expr_types.insert(position, fact);
+                }
+                forged.store.in_place.take();
+                assert!(FullVerifier::verify(&forged).is_err(), "a scheme-callable contract on a later immediate condition must not verify ({function_ref:?})");
+            }
+        });
+    }
+
+    #[test]
     fn immediate_statement_nesting_above_the_height_limit_runs_on_frames() {
         run_with_large_stack(|| {
             let mut program = fixture("immediate-nesting.xsh",
