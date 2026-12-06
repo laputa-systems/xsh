@@ -1433,7 +1433,7 @@ struct ModuleSearchContext {
 impl ModuleSearchContext {
     fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
         Self {
-            roots, byte_script_arguments, importer_directory: operand.importer.parent().and_then(|directory| directory.canonicalize().ok()),
+            roots, byte_script_arguments, importer_directory: operand.resolved_path().parent().and_then(|directory| directory.canonicalize().ok()),
             working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
         }
     }

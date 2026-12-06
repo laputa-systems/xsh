@@ -1386,3 +1386,27 @@ fn prepared_cache_derives_a_skipped_final_step_from_the_entry_source() {
     assert_forged_entry_misses("final declaration claimed a main call", &declared, &fixture.cache("declared"), flags(MAIN_CALL, 1, 0));
     assert_forged_entry_misses("final declaration claimed forwarding", &declared, &fixture.cache("declared-forward"), flags(FORWARD, 1, 1));
 }
+
+#[test]
+fn prepared_cache_initializes_a_module_in_a_non_utf8_directory_once() {
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = Fixture::new();
+    let count = fixture.root.path().join("COUNT");
+    let directory = fixture.root.path().join(std::ffi::OsStr::from_bytes(b"plugins-\xff"));
+    std::fs::create_dir(&directory).expect("create a directory whose name is not UTF-8");
+    std::fs::write(directory.join("counted.xsh"), format!(
+        "##! Counted.\n\nproc bump() [fs, error] -> Result[Int] {{\n  let file = p{count:?}\n  let count = if file.exists() {{ file.read_text()? as Int }} else {{ 0 }}\n  file.write(f\"{{count + 1}}\")?\n  Ok(count + 1)\n}}\n\n## Times initialized.\nexport let value: Int = bump()?\n",
+    )).expect("write the module");
+    std::fs::write(directory.join("loader.xsh"),
+        "type Counted = module { export let value: Int }\nfor file in [p\"counted.xsh\", p\"./counted.xsh\"] {\n  print module.load(file)?.require(Counted)?.value\n}\n",
+    ).expect("write the loader");
+    let cache = fixture.cache("non-utf8");
+    for (label, setting) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
+        let _ = std::fs::remove_file(&count);
+        let run = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg("loader.xsh").current_dir(&directory)
+            .env(CACHE_ENV, setting.map_or(Path::new("off"), PathBuf::as_path)).stdin(Stdio::null())
+            .output().expect("run xsh");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n", "{label}: the module initialized more than once: {run:?}");
+        assert!(run.status.success(), "{label}: {run:?}");
+    }
+}
