@@ -335,19 +335,11 @@ pub(super) struct ImageReader<'a> {
     symbols: Option<Vec<Name>>,
     sources: Option<&'a SourceMap>,
     module_layout: Option<&'a ModuleImageLayout>,
-    regex_budget: usize,
 }
-
-/// regex-lite's default `size_limit`, under which a fresh build compiles each
-/// regex literal.
-const FRESH_REGEX_SIZE_LIMIT: usize = 10 << 20;
-const FIRST_REGEX_CHARGE: usize = 16 << 10;
-const REGEX_BUDGET_PER_IMAGE_BYTE: usize = 4 << 10;
 
 impl<'a> ImageReader<'a> {
     pub(super) fn new(input: &'a [u8]) -> Self {
-        let regex_budget = input.len().saturating_mul(REGEX_BUDGET_PER_IMAGE_BYTE).saturating_add(FRESH_REGEX_SIZE_LIMIT);
-        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None, module_layout: None, regex_budget }
+        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None, module_layout: None }
     }
 
     fn with_sources(input: &'a [u8], sources: &'a SourceMap) -> Self {
@@ -408,21 +400,6 @@ impl<'a> ImageReader<'a> {
         let value = read(self);
         self.depth -= 1;
         value
-    }
-
-    fn regex(&mut self, pattern: &str) -> ImageResult<regex_lite::Regex> {
-        let ceiling = FRESH_REGEX_SIZE_LIMIT.min(self.regex_budget);
-        let mut limit = FIRST_REGEX_CHARGE.min(ceiling);
-        loop {
-            match regex_lite::RegexBuilder::new(pattern).size_limit(limit).build() {
-                Ok(regex) => {
-                    self.regex_budget -= limit;
-                    return Ok(regex);
-                }
-                Err(error) if limit == ceiling => return malformed(format!("image regex does not compile within its budget: {error}")),
-                Err(_) => limit = limit.saturating_mul(2).min(ceiling),
-            }
-        }
     }
 
     pub(super) fn finish(self) -> ImageResult<()> {
@@ -1236,7 +1213,7 @@ impl ImageCodec for RegexValue {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let pattern = String::take(input)?;
-        let regex = input.regex(&pattern)?;
+        let regex = regex_lite::Regex::new(&pattern).or_else(|error| malformed(format!("image regex does not compile: {error}")))?;
         Ok(RegexValue { pattern, regex: Arc::new(regex) })
     }
 }
@@ -2537,13 +2514,14 @@ fn module_tail_tables_are_no_longer_than_the_image() {
 }
 
 #[test]
-fn image_regexes_compile_within_a_budget_of_the_image_length() {
+fn image_regexes_compile_once_each_under_the_fresh_build_limit() {
     let decode = |patterns: Vec<String>| {
         let mut output = ImageWriter::default();
         patterns.put(&mut output).unwrap();
         Vec::<RegexValue>::take(&mut ImageReader::new(&output.bytes)).map(|regexes| regexes.len())
     };
     assert_eq!(decode(vec![r"[a-z]+\d{2}".to_owned(); 64]), Ok(64));
-    assert_eq!(decode(vec!["a{200}{200}".to_owned()]), Ok(1));
-    assert!(matches!(decode(vec!["a{300}{300}".to_owned(); 4]), Err(ImageError::Malformed(_))));
+    assert_eq!(decode(vec!["a{300}{300}".to_owned(); 4]), Ok(4));
+    assert!(regex_lite::Regex::new("a{1000}{400}").is_err(), "a fresh build compiles the over-limit pattern");
+    assert!(matches!(decode(vec!["a{1000}{400}".to_owned()]), Err(ImageError::Malformed(_))));
 }

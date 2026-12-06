@@ -532,6 +532,16 @@ fn awk_program_image_cached_verify() {
 }
 
 fn forged_entry_installs(files: &[(&str, &str)], entry: Option<&str>, forge: impl FnOnce(&mut FullProgram, &mut ImageRunState)) -> bool {
+    forged_entry_run(files, entry, &[], forge, |_, _| ()).is_some()
+}
+
+fn forged_entry_run<T>(
+    files: &[(&str, &str)],
+    entry: Option<&str>,
+    args: &[&str],
+    forge: impl FnOnce(&mut FullProgram, &mut ImageRunState),
+    run: impl FnOnce(Evaluator, CompactIndexedRunPlan) -> T,
+) -> Option<T> {
     let directory = tempfile::tempdir().unwrap();
     for (name, text) in files {
         std::fs::write(directory.path().join(name), text).unwrap();
@@ -547,7 +557,14 @@ fn forged_entry_installs(files: &[(&str, &str)], entry: Option<&str>, forge: imp
     forge(&mut program, &mut state);
     FullVerifier::verify(&program).expect("the forged program is well formed");
     let forged = encode_image(&program, &state).unwrap().bytes;
-    prepare_from_image(&path, &[], &forged, ImageStage::Install).is_ok()
+    let installed = prepare_from_image(&path, args, &forged, ImageStage::Install).ok()?;
+    let (evaluator, plan) = installed.expect("installation returns the prepared run");
+    Some(run(evaluator, plan))
+}
+
+fn printed(evaluator: Evaluator, plan: CompactIndexedRunPlan) -> String {
+    let output = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("the installed image failed to run"));
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
 fn root_steps(program: &FullProgram) -> std::ops::Range<usize> {
@@ -871,5 +888,16 @@ fn an_image_that_runs_a_generic_main_automatically_is_not_installed() {
         program.sources = Arc::new(load_entry(&path).sources);
         let image = encode_image(&program, &state).unwrap().bytes;
         assert!(prepare_from_image(&path, &[], &image, ImageStage::Install).is_err(), "the generic main installs as the declared one");
+    });
+}
+
+#[test]
+fn honest_images_with_large_regexes_install() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let aliased = "const R = rx\"a{500}{600}\"\nconst A = [R, R, R, R]\nprint ${A.len()}\n";
+        let distinct = "let xs = [rx\"a{500}{600}\", rx\"b{500}{600}\", rx\"c{500}{600}\", rx\"d{500}{600}\"]\nprint ${xs.len()}\n";
+        for script in [aliased, distinct] {
+            assert_eq!(forged_entry_run(&[("entry.xsh", script)], None, &[], |_, _| {}, printed).as_deref(), Some("4\n"), "{script}");
+        }
     });
 }
