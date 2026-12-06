@@ -40,6 +40,25 @@ two
   assert squeezed == "no way"
 }
 
+test test_bytes_split_matches_text_split_and_keeps_every_byte {
+  for case in ["a,b,c", ",a,,b,", "", ",", "é::🌍::", "abab", "aaa"] {
+    for separator in [",", "::", "a", "aa", "ab", "missing", ",a,,b,,"] {
+      let pieces = bytes.from_text(case).split(bytes.from_text(separator))
+      assert [piece.utf8()? for piece in pieces] == case.split(separator), f"{case} {separator}"
+    }
+  }
+  assert b"abc".split(b"") == [b"a", b"b", b"c"]
+  assert bytes.from_text("é").split(b"") == [b"\xc3", b"\xa9"]
+  assert b"".split(b"") == []
+  assert b"".split(b",") == [b""]
+  assert b"\xff,\xfe\0,".split(b",") == [b"\xff", b"\xfe\0", b""]
+  assert b"a\0b\0".split(b"\0") == [b"a", b"b", b""]
+  assert b"\xc3\xa9\xc3".split(b"\xc3") == [b"", b"\xa9", b""]
+  assert b"x,y,z"[2..].split(b",") == [b"y", b"z"]
+  let rows: List[Bytes] = b"k\tv\n".split(b"\t")
+  assert rows.len() == 2
+}
+
 test test_text_replace_preserves_noops_and_applies_unicode_matches {
   let name = "café🌍"
   assert name.replace("éz", with: "") == name

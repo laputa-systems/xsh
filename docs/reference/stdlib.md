@@ -745,6 +745,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Bytes.count_lines() -> Int` — Counts line separators in bytes.
 - `Bytes.dump(format: Str = default) -> Str` — Formats bytes as a diagnostic dump.
 - `Bytes.ends_with(suffix: Bytes) -> Bool` — Checks a byte-prefix or suffix relationship.
+- `Bytes.find(needle: Bytes, start: Int = default) -> Int?` — Finds a byte substring position.
 - `Bytes.is_empty() -> Bool` — Tests whether a value has no elements.
 - `Bytes.len() -> Int` — Returns the number of bytes.
 - `Bytes.lines() -> List[Bytes]` — Splits bytes into line-oriented chunks.
@@ -754,6 +755,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Bytes.sha256() -> Digest` — Calculates a digest for the byte value.
 - `Bytes.sha512() -> Digest` — Calculates a digest for the byte value.
 - `Bytes.slice(offset: Int, length: Int = default) -> Bytes` — Returns a byte range.
+- `Bytes.split(separator: Bytes) -> List[Bytes]` — Splits bytes at an explicit separator.
 - `Bytes.starts_with(prefix: Bytes) -> Bool` — Checks a byte-prefix or suffix relationship.
 - `Bytes.strings(min_len: Int = default) -> List[Str]` — Extracts printable strings from bytes.
 - `Bytes.trim() -> Bytes` — Trims the byte boundary.

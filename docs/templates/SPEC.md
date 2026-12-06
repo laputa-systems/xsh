@@ -846,7 +846,9 @@ convert computed integers by clamping negatives to zero and saturating; write
 `Str` is valid UTF-8. `Bytes` is arbitrary data; `.utf8()` decodes it with a
 `Result`. Text methods count Unicode scalar values (`.count_chars()`) unless
 their name says bytes (`.byte_len()`, `.byte_at()`, `.byte_slice()`, `.find()`
-returns a byte offset). There is no `Str.len()`.
+returns a byte offset). There is no `Str.len()`. `Bytes.find(needle, start:)`
+and `Bytes.split(separator)` search bytewise with the results of `Str.find` and
+`Str.split` and accept any bytes; an empty separator yields each byte.
 
 `Path` stores native Unix path bytes and may hold names that are not valid
 UTF-8. It never contains NUL. `fp"..."` and compound process words append
@@ -986,7 +988,7 @@ one behaves as a copy, so mutating a `var` never changes another binding
 `List.get(index)` and `Map.get(key)` return `Result[T]`. A present `null`
 value is `Ok(null)`; `??` handles only the missing case. A list that is known
 to hold an element has the type `NonEmpty[T]` (4.13), whose `first()` and
-`last()` cannot fail. `Str.find`,
+`last()` cannot fail. `Str.find`, `Bytes.find`,
 `Str.byte_at`, and `Bytes.byte_at` return `Int?` and use `null` for absence.
 
 ### 4.6 Optional values

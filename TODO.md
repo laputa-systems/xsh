@@ -91,14 +91,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Check element types only at boundaries where the verifier has no proof (`module.load` exports, untyped callbacks, `Any`), or memoize the accepted type on the shared list identity as records do. Keep the dynamic-boundary negative tests exact.
 - **Effort:** M
 
-### XSH-252 · P3 · `Bytes` has no `find` or `split`, so byte-safe scanning is a per-byte script loop
-
-- **Area:** Standard library, bytes, performance
-- **Where:** the `Bytes` methods in `crates/xsh-registry/src/signature/methods.rs`; consumer `core/sort.xsh` field scanning
-- **Problem:** Code that must stay byte-exact (invalid UTF-8 input) cannot use `Str.find` or `Str.split`. `core/sort.xsh` finds fields by comparing a slice at each byte: 415K instructions per line, against 44K for `Str.find` and 35K for `Str.split` on the same text. Measured 2026-12-05 on `bcd270924` with a standalone microprogram.
-- **Recommendation:** Add `Bytes.find(needle, start:)` and `Bytes.split(separator)` with the semantics of their `Str` counterparts, then use them in the core commands that scan bytes. A standard-library addition: update the SPEC template and generated references. Decide after the in-place evaluation of pure builtins lands, which lowers the per-byte loop cost and may make this smaller.
-- **Effort:** S
-
 ### XSH-246 · P3 · Prepared-cache tests claim more than they check
 
 - **Area:** Runner, tests

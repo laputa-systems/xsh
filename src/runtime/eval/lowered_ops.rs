@@ -1016,11 +1016,13 @@ fn compare_lowered_record_keys(
 }
 
 pub(super) fn lowered_find_text_bytes(text: &str, needle: &str, start: i64) -> i64 {
+    lowered_find_bytes(text.as_bytes(), needle.as_bytes(), start)
+}
+
+fn lowered_find_bytes(haystack: &[u8], needle: &[u8], start: i64) -> i64 {
     let Ok(start) = usize::try_from(start) else {
         return -1;
     };
-    let haystack = text.as_bytes();
-    let needle = needle.as_bytes();
     if start > haystack.len() {
         return -1;
     }
@@ -2275,6 +2277,31 @@ pub(super) fn lowered_bytes_lines(
     lines
 }
 
+fn lowered_bytes_split(
+    bytes: &Arc<[u8]>,
+    start: usize,
+    end: usize,
+    separator: &[u8],
+) -> Vec<LoweredValue> {
+    if separator.is_empty() {
+        return (start..end)
+            .map(|at| lowered_bytes_view_value(bytes.clone(), at, at + 1))
+            .collect();
+    }
+    let mut pieces = Vec::new();
+    let mut cursor = start;
+    let mut push = |at: usize| {
+        pieces.push(lowered_bytes_view_value(bytes.clone(), cursor, at));
+        cursor = at + separator.len();
+    };
+    match separator {
+        [byte] => memchr::memchr_iter(*byte, &bytes[start..end]).for_each(|found| push(start + found)),
+        _ => memchr::memmem::find_iter(&bytes[start..end], separator).for_each(|found| push(start + found)),
+    }
+    pieces.push(lowered_bytes_view_value(bytes.clone(), cursor, end));
+    pieces
+}
+
 pub(super) fn lowered_bytes_method_value(
     receiver: &LoweredValue,
     name: &str,
@@ -2365,6 +2392,29 @@ pub(super) fn lowered_bytes_method_value(
                 .and_then(|index| bytes.get(index))
                 .map(|value| LoweredValue::Int(i64::from(*value)))
                 .unwrap_or(LoweredValue::Null))
+        }
+        "find" if args.len() == 1 || args.len() == 2 => {
+            let needle = lowered_bytes_arg(&args[0], "find", span)?;
+            let start = match args.get(1) {
+                Some(LoweredValue::Int(value)) => *value,
+                Some(_) => {
+                    return Err(
+                        RuntimeError::new("type-error", "find start expected Int").with_span(span)
+                    );
+                }
+                None => 0,
+            };
+            let position = lowered_find_bytes(bytes, needle, start);
+            Ok(if position < 0 {
+                LoweredValue::Null
+            } else {
+                LoweredValue::Int(position)
+            })
+        }
+        "split" if args.len() == 1 => {
+            let separator = lowered_bytes_arg(&args[0], "split", span)?;
+            let (backing, start, end) = lowered_bytes_parts(receiver).expect("checked bytes receiver");
+            Ok(LoweredValue::List(lowered_bytes_split(&backing, start, end, separator)))
         }
         "slice" if args.len() == 1 || args.len() == 2 => {
             let LoweredValue::Int(offset) = &args[0] else {

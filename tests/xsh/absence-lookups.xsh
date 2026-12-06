@@ -12,6 +12,28 @@ test test_absence_lookup_find_preserves_zero_byte_offsets_and_empty_needles {
   assert "a:b".find(":", start: 0) == 1
 }
 
+test test_absence_lookup_bytes_find_matches_text_find_on_any_bytes {
+  for case in ["a:b", "é:x", "", "aaaa", "abab"] {
+    let data = bytes.from_text(case)
+    for needle in ["a", ":", "", "b", "missing", "aa", "aaaaa", "ab", "é"] {
+      for start in [-1, 0, 1, 2, 3, 4, 5, 6] {
+        assert data.find(bytes.from_text(needle), start) == case.find(needle, start), f"{case} {needle} {start}"
+      }
+    }
+  }
+  assert b"aaaa".find(b"aa", start: 1) == 1
+  assert b"aaa".find(b"aaaa") == null
+  assert b"\xff\0\xfe\0".find(b"\0") == 1
+  assert b"\xff\0\xfe\0".find(b"\0", start: 2) == 3
+  assert b"\xff\0\xfe\0".find(b"\xfe\0") == 2
+  assert b"\xff\0\xfe\0".find(b"\xff", 1) == null
+  assert b"\xc3".find(b"\xc3\xa9") == null
+  assert bytes.from_text("é").find(b"\xa9") == 1
+  assert b"x\xff\xfey"[1..].find(b"y") == 2
+  let position: Int? = b"".find(b"")
+  assert position == 0
+}
+
 test test_absence_lookup_byte_at_returns_null_outside_byte_domain {
   assert "é".byte_at(index: 0) == 195
   assert "é".byte_at(1) == 169

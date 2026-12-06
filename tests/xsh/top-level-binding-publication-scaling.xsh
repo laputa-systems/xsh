@@ -300,6 +300,42 @@ test test_published_byte_bracket_headers_release_backing { |ctx|
   check_small_published_views(ctx, "Bytes", "bytes.zero(1048576)?", "chunk[0..16]")
 }
 
+test test_published_byte_split_pieces_release_backing { |ctx|
+  let dir = test.temp_dir(ctx, name: "split-retention")?
+  let script = fp"{dir}/pieces.xsh"
+  script.write(r"""var heads: List[Bytes] = []
+for i in range(300) {
+  let chunk = bytes.concat([b"0123456789abcdef,", bytes.zero(1048576)?])
+  heads += chunk.split(b",")[..1]
+}
+assert heads.len() == 300
+for head in heads { assert head == b"0123456789abcdef" }
+""")
+  let report = fp"{dir}/stats.json"
+  let result = run.capture --text "xsht" "runtime-stats" "--json" $report $script
+  assert result.status.exited_with(0), result.stderr
+  let peak = json.decode(report.read_text()?)?.require(RuntimeReport)?.execution.peak_bytes
+  assert peak < 8 * 1048576, f"300 sixteen-byte split pieces kept {peak} bytes live"
+}
+
+test test_published_byte_split_pieces_copy_linearly { |ctx|
+  var costs: List[Int] = []
+  for size in [16384, 65536] {
+    let dir = test.temp_dir(ctx, name: f"split-{size}")?
+    let script = fp"{dir}/pieces.xsh"
+    script.write(r"""let data = bytes.from_text(["0123456789abcde" for _ in range(SIZE)].join("\n"))
+let pieces = data.split(b"\n")
+assert pieces.len() == SIZE
+assert pieces[SIZE - 1] == b"0123456789abcde"
+print ${pieces.len()}
+""".replace("SIZE", with: f"{size}"))
+    let cost = measure_loop(script, fp"{dir}/report.json")?
+    assert cost.output == f"{size}\n"
+    costs += [cost.bytes]
+  }
+  assert costs[1] < costs[0] * 8, f"4x the pieces allocated {costs[1]} bytes against {costs[0]}"
+}
+
 test test_published_text_headers_release_backing { |ctx|
   check_small_published_views(ctx, "Str", "bytes.zero(1048576)?.utf8()?", "chunk[0..16]")
 }

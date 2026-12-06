@@ -2645,6 +2645,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The result is Int?; negative and out-of-range offsets return null. There is no configurable fallback argument and no UTF-8 decoding.",
             &["bytes", "lookup", "bounds"],
         )),
+        ("Bytes", "find") => Some((
+            "Finds a byte substring position.",
+            "The result is Int? with successful byte offsets, including zero, and null on a miss or invalid start. An empty needle matches at the start, including the end; negative starts do not count from the end. Matching is bytewise and does not require valid UTF-8.",
+            &["bytes", "lookup", "offset"],
+        )),
+        ("Bytes", "split") => Some((
+            "Splits bytes at an explicit separator.",
+            "Separator handling is literal and bytewise and does not require valid UTF-8. Every separator ends a piece, so separators at either end yield empty pieces; an empty separator yields each byte, and empty bytes split by an empty separator yield no pieces.",
+            &["bytes", "split", "collection"],
+        )),
         ("Bytes", "count_lines") => Some((
             "Counts line separators in bytes.",
             "The operation is byte-oriented and does not require valid UTF-8.",

@@ -1014,6 +1014,23 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Value,
                     RuntimeOp::BytesByteAt,
                 ),
+                method(
+                    "find",
+                    vec![
+                        param("needle", Type::Bytes),
+                        default_param("start", Type::Int),
+                    ],
+                    Type::Optional(Box::new(Type::Int)),
+                    Value,
+                    RuntimeOp::BytesFind,
+                ),
+                method(
+                    "split",
+                    vec![param("separator", Type::Bytes)],
+                    Type::List(Box::new(Type::Bytes)),
+                    Value,
+                    RuntimeOp::BytesSplit,
+                ),
                 method("md5", Vec::new(), Type::Digest, Value, RuntimeOp::HashMd5),
                 method("sha1", Vec::new(), Type::Digest, Value, RuntimeOp::HashSha1),
                 method(

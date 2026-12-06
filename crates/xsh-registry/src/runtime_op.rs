@@ -64,6 +64,8 @@ pub enum RuntimeOp {
     BytesEndsWith,
     BytesLower,
     BytesByteAt,
+    BytesFind,
+    BytesSplit,
     CpuCount,
     DnsLookup,
     DnsResolveHost,
