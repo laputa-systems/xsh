@@ -6956,6 +6956,18 @@ let kind = if out.is_dir() { "directory" } else if out.is_file() { "file" } else
   of entry (a socket, a device) is `false` for all three.
   `lint.prefer-path-kind` rewrites the comparison, and `!=` to the negated
   call.
+- `Path.exists()` returns `Result[Bool]` and follows a symbolic link, like
+  `test -e`: a link to a missing path does not exist, so `exists()` is `false`
+  for a dangling link and for a link loop, and `true` for a link to an
+  existing path. A missing path is `false`, not an error; a failure of the
+  lookup itself (permission denied on a parent) is an error. The three kind
+  predicates above are the other half: they never follow the last component,
+  and `Path.executable()` does not follow it either (a link is not executable
+  whatever it names, and a missing path is an `fs-executable` error). To ask
+  whether the entry itself is there, whatever it names, call
+  `fs.stat(p, follow_symlinks: false)`, whose default is the entry itself: it
+  fails with `NotFound` where nothing is at `p`, and returns kind `"symlink"`
+  for a dangling link. `p.metadata()` gives the same answer.
 - `Path.write(data, mode: M)` writes a file whose permission bits are
   exactly `M` (`0` through `0o7777`), as `chmod` would set them, before any
   of the data is in it:

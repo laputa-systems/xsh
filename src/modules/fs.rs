@@ -1800,9 +1800,14 @@ pub(crate) fn exists(path: PathBuf, span: Span) -> Result<bool, RuntimeError> {
 }
 
 fn exists_unnamed(path: PathBuf, span: Span) -> Result<bool, RuntimeError> {
-    match std::fs::symlink_metadata(&path) {
+    match std::fs::metadata(&path) {
         Ok(_) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            Ok(false)
+        }
         Err(error) => Err(RuntimeError::host("fs-exists", &error).with_span(span)),
     }
 }

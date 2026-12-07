@@ -968,9 +968,7 @@ proc run_listener(host: Str?, port_spec: Str, opts: Options) [net, fs, process, 
 proc run_unix_listener(socket_path: Str, opts: Options) [net, fs, process, time, io, error] -> Unit {
   let c = linux.net_constants()
   # The utility replaces whatever sits at the socket path.
-  if fp"{socket_path}".exists() ?? false {
-    attempt(fp"{socket_path}".remove())
-  }
+  attempt(fp"{socket_path}".remove())
   let made = open_socket("unix", opts.udp)
   if let Err(failure) = made {
     fatal(gnu.strerror(failure))

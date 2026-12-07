@@ -2223,7 +2223,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension.",
             &["path", "component"],
         )),
-        ("Path", "exists" | "executable") => Some((
+        ("Path", "exists") => Some((
+            "Tests whether a path exists, following symbolic links.",
+            "Like test -e: a link to a missing path, and a link loop, do not exist, so the result is false. A missing path is false; permission and other lookup failures remain errors. To test the entry itself, use fs.stat(path, follow_symlinks: false), which fails with NotFound where nothing is at the path.",
+            &["path", "filesystem", "metadata"],
+        )),
+        ("Path", "executable") => Some((
             "Checks a filesystem property for a path.",
             "The result describes the host at lookup time; permission and other lookup failures remain errors.",
             &["path", "filesystem", "metadata"],

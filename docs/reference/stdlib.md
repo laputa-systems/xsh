@@ -879,7 +879,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Path.du() -> Result[Int, Error]` — Calculates disk usage for a path.
 - `Path.ends_with(suffix: Path) -> Bool` — Tests whether a path ends with the components of another path.
 - `Path.executable() -> Result[Bool, Error]` — Checks a filesystem property for a path.
-- `Path.exists() -> Result[Bool, Error]` — Checks a filesystem property for a path.
+- `Path.exists() -> Result[Bool, Error]` — Tests whether a path exists, following symbolic links.
 - `Path.ext() -> Str` — Returns the path extension.
 - `Path.ext_or(fallback: Str) -> Str` — Returns the path extension, or a fallback when there is no extension.
 - `Path.glob(pattern: Str) -> Result[List[Path], Error]` — Expands a relative glob pattern below a path.
