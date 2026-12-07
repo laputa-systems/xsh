@@ -1301,6 +1301,23 @@ fn read_host_path_text(path: &Path, span: Span) -> Result<String, RuntimeError> 
     })
 }
 
+fn read_host_path_prefix(path: &Path, count: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let name = |mut error: RuntimeError| {
+        error.message = format!("{}: {}", path.display(), error.message);
+        error
+    };
+    let count = u64::try_from(count).map_err(|_| {
+        name(RuntimeError::new("fs-read", "count must not be negative").with_span(span))
+    })?;
+    let file = std::fs::File::open(path)
+        .map_err(|error| name(RuntimeError::host("fs-read", &error).with_span(span)))?;
+    let mut bytes = Vec::new();
+    file.take(count)
+        .read_to_end(&mut bytes)
+        .map_err(|error| name(RuntimeError::host("fs-read", &error).with_span(span)))?;
+    Ok(bytes)
+}
+
 fn read_host_path_bytes(path: &Path, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
     read_host_path_bytes_unnamed(path, span).map_err(|mut error| {
         error.message = format!("{}: {}", path.display(), error.message);
@@ -5493,7 +5510,7 @@ impl Evaluator {
                 self.eval_lowered_path_host_call(op, values, span)?
             }
             callable; RuntimeOp::FsGlob | RuntimeOp::FsRglob | RuntimeOp::FsWriteLines
-                | RuntimeOp::FsTouchFrom if values.len() == 2 =>
+                | RuntimeOp::FsTouchFrom | RuntimeOp::FsReadPrefix if values.len() == 2 =>
             {
                 self.eval_lowered_path_host_call(op, values, span)?
             }
@@ -8892,6 +8909,13 @@ impl Evaluator {
             }
             RuntimeOp::FsRemoveDir => Ok(lowered_unit_result(fs_module::remove_dir(self.host_path(&path), span))),
             RuntimeOp::FsUnlink => Ok(lowered_unit_result(fs_module::unlink(self.host_path(&path), span))),
+            RuntimeOp::FsReadPrefix => {
+                let count = lowered_int_arg(values.pop(), "Path.read_prefix", span)?;
+                Ok(match read_host_path_prefix(&self.host_path(&path), count, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                })
+            }
             RuntimeOp::FsTouch => {
                 let create = lowered_bool_arg_or(values.pop(), true, "Path.touch", span)?;
                 Ok(lowered_unit_result(fs_module::touch_path(self.host_path(&path), create, span)))

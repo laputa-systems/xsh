@@ -2258,6 +2258,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The operation preserves arbitrary file bytes and does not perform UTF-8 validation.",
             &["path", "filesystem", "bytes"],
         )),
+        ("Path", "read_prefix") => Some((
+            "Reads at most count bytes from the start of a file as Bytes.",
+            "Opens the path as read_bytes does and reads until count bytes or end of file, so a shorter file gives fewer bytes and an empty file gives none; it never reads past count, so a magic number can be tested without reading the whole file. A negative count fails with kind fs-read; a directory and any other failure to read fail as for read_bytes. A FIFO is waited for as read_bytes waits for it, and the result ends at the writer's end of file if that comes first.",
+            &["path", "filesystem", "bytes"],
+        )),
         ("Path", "read_lines") => Some((
             "Reads a UTF-8 file into a list of its lines.",
             "Exactly read_text()?.lines(): the whole file is read and decoded at the call, and lines carry no terminators. Use lines for a lazy stream consumed once.",

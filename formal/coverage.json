@@ -1946,6 +1946,7 @@
         "FsMountFor",
         "FsCwd",
         "FsRead",
+        "FsReadPrefix",
         "FsReadText",
         "FsStreamLines",
         "FsBytesLines",

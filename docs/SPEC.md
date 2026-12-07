@@ -7058,6 +7058,9 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   buffers. Virtual regular sources attempt kernel copying before streaming,
   except with `sparse: "always"`; their reported size never bounds the copy.
   A FIFO or device destination receives all bytes under every sparse
+  `Path.read_prefix(count)` opens the path as `read_bytes` does and returns at
+  most `count` bytes, fewer at end of file, without reading past `count`; a
+  negative `count` fails with kind `fs-read`.
   policy, keeps its file type, and reports zero hole bytes; `reflink: "always"`
   still asks the kernel to clone, so it fails there with the kernel's errno
   (`EINVAL` for a device destination, `EXDEV` across mounts) and never copies

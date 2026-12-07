@@ -256,6 +256,7 @@ pub enum RuntimeOp {
     FsMountFor,
     FsCwd,
     FsRead,
+    FsReadPrefix,
     FsReadText,
     FsStreamLines,
     FsBytesLines,

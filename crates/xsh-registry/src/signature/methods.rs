@@ -195,6 +195,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::FsRead,
                 ),
                 method(
+                    "read_prefix",
+                    vec![param("count", Type::Int)],
+                    result(Type::Bytes),
+                    Effectful,
+                    RuntimeOp::FsReadPrefix,
+                ),
+                method(
                     "read_text",
                     Vec::new(),
                     result(Type::Str),

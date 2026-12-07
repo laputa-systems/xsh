@@ -895,6 +895,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Path.parent() -> Path` — Returns the lexical parent path.
 - `Path.read_bytes() -> Result[Bytes, Error]` — Reads a file as Bytes.
 - `Path.read_lines() -> Result[List[Str], Error]` — Reads a UTF-8 file into a list of its lines.
+- `Path.read_prefix(count: Int) -> Result[Bytes, Error]` — Reads at most count bytes from the start of a file as Bytes.
 - `Path.read_text() -> Result[Str, Error]` — Reads a UTF-8 file into Str.
 - `Path.readlink() -> Result[Path, Error]` — Reads a symbolic link target.
 - `Path.relative_to(base: Path) -> Path` — Removes a matching base prefix or returns the original path.
