@@ -7427,7 +7427,7 @@ impl Evaluator {
     }
 
     fn select_signature_cli_command(&self, cli: &mut SignatureCliRunPlan) -> Option<usize> {
-        let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
+        let selected = cli.commands.select(&cli.argv, &self.command_name);
         cli.preparation = CliPreparationScope::Selected(selected);
         cli.selected_statement = selected.map(|index| cli.entry_statements[index]);
         selected

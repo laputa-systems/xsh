@@ -230,3 +230,31 @@ test test_subcommand_entries_format_and_lint_as_declared { |ctx|
   assert linted.status.exited_with(0), linted.stderr
   assert "warn[" not in linted.stderr, linted.stderr
 }
+
+const WIDE_TOOL = r"""##! A tool with one long command path.
+
+## Show the status.
+cli main status() {
+  print "status"
+}
+
+## Rebuild every index from scratch.
+cli main rebuild_everything_from_the_bare_sources_again() {
+  print "rebuild"
+}
+"""
+
+test test_group_listing_pads_to_a_capped_width { |ctx|
+  let listing = test.expect(
+    ctx,
+    WIDE_TOOL,
+    status: 0,
+    stdout: [
+      "commands:\n",
+      "  status                    Show the status.\n",
+      "  rebuild-everything-from-the-bare-sources-again  Rebuild every index from scratch.\n",
+    ],
+    args: ["--help"],
+  )?
+  assert listing.stderr == ""
+}

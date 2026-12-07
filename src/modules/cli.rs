@@ -255,6 +255,20 @@ pub(crate) struct PreparedSignatureCommands {
     pub span: Span,
 }
 
+/// The widest a command path is padded in a group listing; a longer path is
+/// followed by its summary after two spaces.
+const GROUP_USAGE_PADDING_CAP: usize = 24;
+
+/// Why `PreparedSignatureCommands::try_parse` refused the words. A group
+/// listing is only named here and built by `reject`, so a caller that
+/// discards the refusal never pays for it.
+enum Rejection {
+    Error(RuntimeError),
+    GroupHelp { taken: usize },
+    MissingSubcommand { taken: usize },
+    UnknownSubcommand { taken: usize, word: String },
+}
+
 pub(crate) fn is_help_word(word: &str) -> bool {
     matches!(word, "help" | "-h" | "--help")
 }
@@ -272,8 +286,10 @@ impl PreparedSignatureCommands {
         }
         let help = self.commands.iter().find(|entry| entry.path == path)
             .and_then(|entry| entry.parser.help.as_deref());
-        help.is_some_and(|help| self.parse(argv, command)
-            .is_err_and(|error| error.kind == "cli-help" && error.message == help))
+        help.is_some_and(|help| matches!(
+            self.try_parse(argv, command),
+            Err(Rejection::Error(error)) if error.kind == "cli-help" && error.message == help
+        ))
     }
 
     pub(crate) fn parse(
@@ -281,6 +297,37 @@ impl PreparedSignatureCommands {
         argv: &[String],
         command: &str,
     ) -> Result<(usize, Vec<Option<Value>>), RuntimeError> {
+        self.try_parse(argv, command).map_err(|rejection| self.reject(argv, command, rejection))
+    }
+
+    /// The entry the words select, when they select one.
+    pub(crate) fn select(&self, argv: &[String], command: &str) -> Option<usize> {
+        self.try_parse(argv, command).ok().map(|(index, _)| index)
+    }
+
+    fn reject(&self, argv: &[String], command: &str, rejection: Rejection) -> RuntimeError {
+        let argv = self.command_words(argv);
+        match rejection {
+            Rejection::Error(error) => error,
+            Rejection::GroupHelp { taken } => {
+                cli_help_error(self.group_usage(&argv[..taken], command), self.span)
+            }
+            Rejection::MissingSubcommand { taken } => cli_usage_error(
+                cli_error("missing subcommand", self.span),
+                self.group_usage(&argv[..taken], command),
+            ),
+            Rejection::UnknownSubcommand { taken, word } => cli_usage_error(
+                cli_error(format!("unknown subcommand `{word}`"), self.span),
+                self.group_usage(&argv[..taken], command),
+            ),
+        }
+    }
+
+    fn try_parse(
+        &self,
+        argv: &[String],
+        command: &str,
+    ) -> Result<(usize, Vec<Option<Value>>), Rejection> {
         let argv = self.command_words(argv);
         let mut taken = 0;
         let mut fallback = None;
@@ -290,17 +337,17 @@ impl PreparedSignatureCommands {
             let has_children = self.commands.iter().any(|entry| entry.path.len() > taken && entry.path.starts_with(prefix));
             if !has_children && let Some(index) = exact {
                 let name = std::iter::once(command).chain(prefix.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
-                return self.commands[index].parser.parse(&argv[taken..], &name).map(|arguments| (index, arguments));
+                return self.commands[index].parser.parse(&argv[taken..], &name).map(|arguments| (index, arguments)).map_err(Rejection::Error);
             }
             if let Some(index) = exact { fallback = Some(index); }
             let word = argv.get(taken);
             if word.is_some_and(|word| is_help_word(word))
                 && let Some(help) = exact.and_then(|index| self.commands[index].parser.help.as_ref())
             {
-                return Err(cli_help_error(help.clone(), self.span));
+                return Err(Rejection::Error(cli_help_error(help.clone(), self.span)));
             }
             if word.is_some_and(|word| word == "-h" || word == "--help") {
-                return Err(cli_help_error(self.group_usage(prefix, command), self.span));
+                return Err(Rejection::GroupHelp { taken });
             }
             let continues = word.is_some_and(|word| self.commands.iter().any(|entry| {
                 entry.path.len() > taken && entry.path.starts_with(prefix) && entry.path[taken] == *word
@@ -315,14 +362,13 @@ impl PreparedSignatureCommands {
                     return Ok((index, unmatched.iter().map(|word| Some(Value::Str(word.clone().into()))).collect()));
                 }
             }
-            let listing = self.group_usage(prefix, command);
             let Some(word) = word else {
-                return Err(cli_usage_error(cli_error("missing subcommand", self.span), listing));
+                return Err(Rejection::MissingSubcommand { taken });
             };
             if word == "-h" || word == "--help" {
-                return Err(cli_help_error(listing, self.span));
+                return Err(Rejection::GroupHelp { taken });
             }
-            return Err(cli_usage_error(cli_error(format!("unknown subcommand `{word}`"), self.span), listing));
+            return Err(Rejection::UnknownSubcommand { taken, word: word.clone() });
         }
     }
 
@@ -347,7 +393,8 @@ impl PreparedSignatureCommands {
             .iter()
             .map(|(words, _)| words.len())
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .min(GROUP_USAGE_PADDING_CAP);
         let mut usage = String::new();
         if prefix.is_empty() && !self.description.is_empty() {
             usage.push_str(&self.description);
