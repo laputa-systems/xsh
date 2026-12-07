@@ -1758,7 +1758,7 @@ fn prepare_dynamic_module(
                         super::lower::StdlibLowerLinkage::External,
                         scope,
                     );
-                    let root_units = units.root_units(module_source_id, &declarations);
+                    let root_units = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts });
                     let linked = (!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
                         .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
                         .flatten()
@@ -1813,6 +1813,7 @@ fn prepare_dynamic_module(
         child.indexed_program = Some(Arc::clone(&module_program));
         child.module_roots = Arc::clone(module_roots);
         let harvest = child.lowered_shared_state();
+        units.record();
         Ok(PreparedDynamicModule {
             local_schemes: local_schemes.into_iter().collect(),
             checked_contracts: checked_contracts.into_iter().collect(),
@@ -9981,6 +9982,32 @@ export let tuned = tune
         plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
         forge: fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail),
     ) -> (PathBuf, Vec<u8>) {
+        let (path, original, forged) = with_stored_module_image(plugin, plugin_source, roots, cache_directory, |decoded, digests, layout| {
+            let (mut program, tail) = decoded.expect("decode the stored image");
+            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { tag_variants: Vec::new(), error_families: Vec::new() });
+            forge(&mut program, &mut tail);
+            super::super::indexed::full::program_image::encode_module_image(&program, digests, layout, Some(&tail)).expect("encode the forged image")
+        });
+        let range = sealed_payload(&original);
+        let mut sealed = original[..range.start - 8].to_vec();
+        sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
+        sealed.extend_from_slice(&forged);
+        let checksum = *blake3::hash(&sealed).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        std::fs::write(&path, &sealed).unwrap();
+        (path, original)
+    }
+
+    /// Decodes the one stored module image as a fresh load of `plugin` would,
+    /// and passes the result, the source digests and the layout to `inspect`.
+    fn with_stored_module_image<T>(
+        plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
+        inspect: impl FnOnce(
+            Result<(super::super::indexed::full::FullProgram, Option<ModuleImageTail>), super::super::indexed::full::program_image::ImageError>,
+            &super::super::indexed::full::program_image::SourceDigests,
+            Arc<super::super::indexed::full::program_image::ModuleImageLayout>,
+        ) -> T,
+    ) -> (PathBuf, Vec<u8>, T) {
         let [(name, ..)] = &stored_images(cache_directory)[..] else { panic!("the preparation stores one module image") };
         let path = cache_directory.join(name);
         let original = std::fs::read(&path).unwrap();
@@ -9994,21 +10021,13 @@ export let tuned = tune
             (file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes())
         }).collect::<Vec<_>>();
         let owner = loaded.parsed.arena.symbol_owner().clone();
-        let forged = owner.with_current(|| {
-            let (mut program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
-                &original[range.clone()], Arc::clone(&sources), &digests, owner.clone(), &layout,
-            ).expect("decode the stored image");
-            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { tag_variants: Vec::new(), error_families: Vec::new() });
-            forge(&mut program, &mut tail);
-            super::super::indexed::full::program_image::encode_module_image(&program, &digests, Arc::clone(&layout), Some(&tail)).expect("encode the forged image")
+        let inspected = owner.with_current(|| {
+            let decoded = super::super::indexed::full::program_image::decode_verified_module_image(
+                &original[range], Arc::clone(&sources), &digests, owner.clone(), &layout,
+            );
+            inspect(decoded, &digests, Arc::clone(&layout))
         });
-        let mut sealed = original[..range.start - 8].to_vec();
-        sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
-        sealed.extend_from_slice(&forged);
-        let checksum = *blake3::hash(&sealed).as_bytes();
-        sealed.extend_from_slice(&checksum);
-        std::fs::write(&path, &sealed).unwrap();
-        (path, original)
+        (path, original, inspected)
     }
 
     fn forge_schema_identities(program: &mut super::super::indexed::full::FullProgram, forge: impl Fn(&mut crate::sema::check::SchemaIdentity)) {
@@ -10421,11 +10440,15 @@ export let tuned = tune
                 forge_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, forge);
                 let (hits, refused) = (tail_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
+                let inlined = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("inlined")));
                 forget_workspace(&roots);
                 assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
                 assert_eq!(links_refused(), refused + usize::from(verifies), "{label}: the forged image did not reach link installation as expected");
-                assert!(warm.module_program.has_links(), "{label}: the rebuilt importer does not link");
-                assert_same_interface(label, &warm, &cold);
+                assert_eq!(warm.module_program.has_links(), !verifies, "{label}: the rebuilt importer links where the process refused the unit, or does not link where it did not");
+                assert_same_interface(label, &warm, if verifies { &inlined } else { &cold });
+                let relinked = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("relinked")));
+                forget_workspace(&roots);
+                assert_eq!(relinked.module_program.link_requirements().unwrap(), cold.module_program.link_requirements().unwrap(), "{label}: a new workspace does not link again");
             }
         });
     }
@@ -10544,12 +10567,15 @@ export let tuned = tune
                 forge_module_image(&plugin, LINK_SCHEMA_PLUGIN, &roots, &cache_directory, forge);
                 let (hits, refused) = (tail_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
+                let inlined = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("inlined")));
                 forget_workspace(&roots);
                 assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
                 assert_eq!(links_refused(), refused + 1, "{label}: the forged image did not reach link installation");
-                assert!(warm.module_program.has_links(), "{label}: the rebuilt importer does not link");
-                assert_eq!(warm.module_program.link_requirements().unwrap(), cold.module_program.link_requirements().unwrap(), "{label}");
-                assert_same_interface(label, &warm, &cold);
+                assert!(!warm.module_program.has_links() && !inlined.module_program.has_links(), "{label}: an importer linked the unit the process refused");
+                assert_same_interface(label, &warm, &inlined);
+                let relinked = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("relinked")));
+                forget_workspace(&roots);
+                assert_eq!(relinked.module_program.link_requirements().unwrap(), cold.module_program.link_requirements().unwrap(), "{label}: a new workspace does not link again");
             }
         });
     }
@@ -10576,6 +10602,171 @@ export let tuned = tune
             assert!(warm.module_program.has_links());
             assert_same_interface("rebuilt", &warm, &cold);
             assert_eq!(std::fs::read(unit).unwrap(), original, "the damaged unit image was not replaced");
+        });
+    }
+
+    const MEMO_HELPER: &str = "##! Memo.\nuse utils\n\nproc slow(x: Int) -> Int {\n  print \"computing ${x}\"\n  x * 2\n}\n\n## Memo.\nexport proc memo(x: Int) -> Result[Int, Error] {\n  utils.cache(slow, [x]).require(Int)\n}\n";
+    const MEMO_WRAPPER: &str = "##! Wrapper.\nuse memo\n\n## Memo.\nexport proc memo(x: Int) -> Result[Int, Error] { memo.memo(x) }\n";
+
+    #[test]
+    fn importers_of_a_memoizing_closure_keep_their_own_memo() {
+        on_large_stack(|| {
+            for (label, import) in [("a memoizing import", "memo"), ("an import of a memoizing module", "wrap")] {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("memo.xsh"), MEMO_HELPER).unwrap();
+                std::fs::write(directory.join("wrap.xsh"), MEMO_WRAPPER).unwrap();
+                let importer = format!("##! Importer.\nuse {import}\n\n## Value.\nexport proc value(x: Int) -> Int {{ ({import}.memo(x) ?? 0) + 1 }}\n");
+                let (first, second) = (directory.join("a.xsh"), directory.join("b.xsh"));
+                std::fs::write(&first, &importer).unwrap();
+                std::fs::write(&second, &importer).unwrap();
+                let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+                let host = format!("type Plugin = module {{ export proc value(x: Int) -> Int }}\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nlet b = module.load(p\"{}\")?.require(Plugin)?\nprint (a.value(5))\nprint (b.value(5))\n", second.display());
+                let cache = root.path().join("cache");
+                for run in ["cold", "warm"] {
+                    let output = run_host(&first, &roots, &host, &cache);
+                    assert_eq!((output.status, String::from_utf8_lossy(&output.stdout).into_owned()), (0, "computing 5\n11\ncomputing 5\n11\n".to_owned()),
+                        "{label}, {run}: {:?} {:?}", output.diagnostics, output.traceback);
+                }
+                assert!(stored_units(&cache).is_empty(), "{label}: a closure that calls utils.cache became a unit");
+            }
+        });
+    }
+
+    const PORT_LIB: &str = "##! Lib.\n\n## Port.\nexport type Port = Int range 1..=65535\n\n## Make.\nexport pure mk() -> Port { 12345 }\n";
+    const PORT_PLUGIN: &str = "##! P.\nuse lib\n\npure show(p: lib.Port) -> Str { f\"port {p}\" }\n\n## Value.\nexport pure value() -> Str { show(lib.mk()) }\n";
+    const PORT_HOST: &str = "type Plugin = module { export pure value() -> Str }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
+
+    fn unit_key(path: &std::path::Path) -> [u8; 32] {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let hex = name.split('.').next().unwrap();
+        std::array::from_fn(|index| u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap())
+    }
+
+    fn replace_all(bytes: &mut [u8], from: &[u8; 32], to: &[u8; 32]) -> usize {
+        let mut replaced = 0;
+        let mut index = 0;
+        while index + 32 <= bytes.len() {
+            if &bytes[index..index + 32] == from {
+                bytes[index..index + 32].copy_from_slice(to);
+                replaced += 1;
+                index += 32;
+            } else {
+                index += 1;
+            }
+        }
+        replaced
+    }
+
+    #[test]
+    fn a_resealed_unit_with_other_declarations_is_rebuilt_from_source() {
+        on_large_stack(|| {
+            let forgeries = [
+                ("another bound and body", "##! Lib.\n\n## Port.\nexport type Port = Int range 1..=99999\n\n## Make.\nexport pure mk() -> Port { 77777 }\n"),
+                ("another bound", "##! Lib.\n\n## Port.\nexport type Port = Int range 1..=99999\n\n## Make.\nexport pure mk() -> Port { 12345 }\n"),
+            ];
+            for (label, forged) in forgeries {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                std::fs::create_dir_all(&directory).unwrap();
+                let (library, plugin) = (directory.join("lib.xsh"), directory.join("p.xsh"));
+                std::fs::write(&library, PORT_LIB).unwrap();
+                std::fs::write(&plugin, PORT_PLUGIN).unwrap();
+                let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+                let (cache, other_cache) = (root.path().join("cache"), root.path().join("other-cache"));
+                let cold = run_host(&plugin, &roots, PORT_HOST, &cache);
+                assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"port 12345\n".as_slice()), "{label}: {:?} {:?}", cold.diagnostics, cold.traceback);
+                let [honest] = &stored_units(&cache)[..] else { panic!("{label}: one unit image") };
+                let original = std::fs::read(honest).unwrap();
+                std::fs::write(&library, forged).unwrap();
+                drop(run_host(&plugin, &roots, PORT_HOST, &other_cache));
+                let [other] = &stored_units(&other_cache)[..] else { panic!("{label}: one forged unit image") };
+                std::fs::write(&library, PORT_LIB).unwrap();
+                let raw = std::fs::read(other).unwrap();
+                let (body, seal) = raw.split_at(raw.len() - 32);
+                assert_eq!(blake3::hash(body).as_bytes().as_slice(), seal, "{label}: the unit image ends with its checksum");
+                let mut body = body.to_vec();
+                assert!(replace_all(&mut body, blake3::hash(forged.as_bytes()).as_bytes(), blake3::hash(PORT_LIB.as_bytes()).as_bytes()) > 0, "{label}: the image names its source digest");
+                assert_eq!(replace_all(&mut body, &unit_key(other), &unit_key(honest)), 1, "{label}: the image names its key once");
+                let checksum = *blake3::hash(&body).as_bytes();
+                body.extend_from_slice(&checksum);
+                std::fs::write(honest, &body).unwrap();
+                let warm = run_host(&plugin, &roots, PORT_HOST, &cache);
+                assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"port 12345\n".as_slice(), 0, true),
+                    "{label}: the resealed unit ran: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
+                assert_eq!(&std::fs::read(honest).unwrap(), &original, "{label}: the resealed unit image was not replaced by the one its source builds");
+            }
+        });
+    }
+
+    #[test]
+    fn a_unit_whose_contract_differs_from_the_checker_is_not_linked_again() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, roots) = schema_link_fixture(&directory);
+            let (second, third) = (directory.join("second.xsh"), directory.join("third.xsh"));
+            std::fs::write(&second, LINK_SCHEMA_PLUGIN).unwrap();
+            std::fs::write(&third, LINK_SCHEMA_PLUGIN).unwrap();
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            assert!(prepare(&plugin, &roots, &cache).module_program.has_links(), "the first importer links");
+            units::forge_shared_contracts(&roots);
+            let refused = links_refused();
+            let forged = prepare(&second, &roots, &cache);
+            assert!(!forged.module_program.has_links(), "an importer linked a unit whose contract differs from its checker's");
+            assert_eq!(links_refused(), refused + 1, "the comparison did not refuse the unit");
+            let after = prepare(&third, &roots, &cache);
+            forget_workspace(&roots);
+            assert!(!after.module_program.has_links(), "a later importer linked the refused unit");
+            assert_eq!(links_refused(), refused + 1, "a later importer compared the refused unit again");
+        });
+    }
+
+    #[test]
+    fn link_rows_are_installed_or_refused_and_never_resolved_by_name() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, _, roots) = link_fixture(&directory, LINK_HELPER);
+            let cache_directory = root.path().join("cache");
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            let cold = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            let entry = cold.module_program.symbol_owner().with_current(|| cold.module_program.verify_as_entry());
+            assert!(entry.is_err_and(|error| format!("{error:?}").contains("an entry program carries link rows")), "an entry program verified with link rows");
+            let (.., resolved) = with_stored_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, |decoded, _, _| {
+                let (program, _) = decoded.expect("decode the stored image");
+                let [requirement] = &program.link_requirements().expect("decode the link requirements")[..] else { panic!("one link") };
+                let twice = requirement.function;
+                (program.linked_function(twice).is_err(), matches!(program.linked_function(QualifiedName::new(twice.namespace, Name::intern("absent"))), Ok(None)))
+            });
+            assert_eq!(resolved, (true, true), "a call through a link that is not installed resolved, or a name without a link failed");
+        });
+    }
+
+    #[test]
+    fn a_link_named_like_an_own_function_is_refused() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let plugin_source = "##! Plugin.\nuse lhelper\nuse lcopy\n\n## Value.\nexport pure value(x: Int) -> Int {\n  let kept = lcopy.same(x)\n  lhelper.twice(x) + lcopy.twice(x)\n}\n";
+            let (plugin, _, roots) = link_fixture(&directory, LINK_HELPER);
+            std::fs::write(directory.join("lcopy.xsh"), "##! Copy.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n\n## Same.\nexport pure same(x: Any) -> Any { x }\n").unwrap();
+            std::fs::write(&plugin, plugin_source).unwrap();
+            let cache_directory = root.path().join("cache");
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            let cold = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!(cold.module_program.link_requirements().unwrap().len(), 1, "the importer links one stateless function");
+            forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program, _| program.forge_links_named_like_own_function());
+            let (.., refusal) = with_stored_module_image(&plugin, plugin_source, &roots, &cache_directory, |decoded, _, _| decoded.err().map(|error| format!("{error:?}")));
+            assert!(refusal.as_deref().is_some_and(|error| error.contains("link names a function the program defines")), "the forged link verified: {refusal:?}");
+            let (hits, refused) = (tail_hits(), links_refused());
+            let warm = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!((tail_hits(), links_refused()), (hits, refused), "the forged link table was installed or compared");
+            assert_same_interface("own-name link", &warm, &cold);
         });
     }
 }

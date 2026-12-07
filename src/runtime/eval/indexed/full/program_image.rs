@@ -34,6 +34,7 @@ macro_rules! raw_full_rows {
                 let store = FullStore {
                     $($field,)*
                     semantic,
+                    link_names: std::sync::OnceLock::new(),
                     in_place: std::sync::OnceLock::new(),
                     scalar_calls: std::sync::OnceLock::new(),
                     fast_pattern_ifs: std::sync::OnceLock::new(),
@@ -2497,7 +2498,7 @@ fn decode_program<T>(
 
 pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
     let (program, state) = decode_image(bytes, sources, digests)?;
-    FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
+    FullVerifier::verify_entry(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
     Ok((program, state))
 }
 

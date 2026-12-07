@@ -2228,7 +2228,7 @@ fn prepared_cache_receipt_counts_module_images() {
     let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
         ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)], &[("built", 1), ("none", 1)]),
         ("cold", Some(&cache), "miss", "stored", &[("miss", 1), ("stored", 1)], &[("built", 1), ("stored", 1)]),
-        ("warm", Some(&cache), "hit", "none", &[("hit", 1), ("none", 1)], &[("hit", 1), ("none", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 1), ("none", 1)], &[("hit", 1)]),
     ];
     for (label, setting, lookup, store, modules, units) in cases {
         let (output, line) = xsh_with_receipt(&loader, &[], setting, &receipt_path);
@@ -2243,7 +2243,7 @@ fn prepared_cache_receipt_counts_module_images() {
     std::fs::write(cache.join(&name), damaged).expect("damage module image");
     let (output, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
     assert_same_run("damaged module", &expected, &output);
-    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("rejected", 1), ("stored", 1)], &[("hit", 1), ("none", 1)]));
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("rejected", 1), ("stored", 1)], &[("hit", 1)]));
     assert_eq!(module_images(&cache)[&name].bytes, original.bytes, "the rejected module image was not rebuilt");
 }
 
@@ -2262,9 +2262,9 @@ fn prepared_cache_receipt_counts_units_shared_between_loads() {
     let receipt_path = fixture.root.path().join("receipt.jsonl");
     let cache = fixture.cache("units");
     let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
-        ("off", None, "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 2)]),
-        ("cold", Some(&cache), "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1), ("none", 1)]),
-        ("warm", Some(&cache), "hit", "none", &[("hit", 2), ("none", 2)], &[("hit", 1), ("shared", 1), ("none", 2)]),
+        ("off", None, "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 2), ("none", 2)], &[("hit", 1), ("shared", 1)]),
     ];
     for (label, setting, lookup, store, modules, units) in cases {
         let (output, line) = xsh_with_receipt(&loader, &[], setting, &receipt_path);
@@ -2275,7 +2275,7 @@ fn prepared_cache_receipt_counts_units_shared_between_loads() {
     std::fs::write(fixture.root.path().join("arith.xsh"), helper(3)).expect("edit the shared module");
     let (output, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
     assert_eq!((output.status.success(), output.stdout.as_slice()), (true, b"16\n16\n".as_slice()), "edited: {}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1), ("none", 1)]), "edited");
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1)]), "edited");
 }
 
 #[test]

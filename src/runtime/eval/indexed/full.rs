@@ -1144,6 +1144,8 @@ struct FullStore {
     link_parameter_schemas: Vec<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>,
     link_return_schemas: Vec<Option<schemes::FullSchemeSchemaExpectationId>>,
     semantic: SemanticPools,
+    /// The index of each link by its qualified name, derived from `links`.
+    link_names: std::sync::OnceLock<Option<FxHashMap<QualifiedName, usize>>>,
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
     in_place: std::sync::OnceLock<InstructionMarks>,
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
@@ -1272,6 +1274,7 @@ impl Default for FullStore {
             link_parameter_schemas: Vec::new(),
             link_return_schemas: Vec::new(),
             semantic: SemanticPools::default(),
+            link_names: std::sync::OnceLock::new(),
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
             fast_pattern_ifs: std::sync::OnceLock::new(),
@@ -1308,12 +1311,16 @@ impl FullStore {
     }
 
     fn link_index(&self, function: QualifiedName) -> Result<Option<usize>, IrVerifyError> {
-        for (index, link) in self.links.iter().enumerate() {
-            if self.string(link.namespace)? == function.namespace.as_str().as_str() && self.string(link.member)? == function.member.as_str().as_str() {
-                return Ok(Some(index));
+        let names = self.link_names.get_or_init(|| {
+            let mut names = FxHashMap::default();
+            for (index, link) in self.links.iter().enumerate() {
+                let (namespace, member) = (self.string(link.namespace).ok()?, self.string(link.member).ok()?);
+                if names.insert(QualifiedName::new(Name::intern(namespace), Name::intern(member)), index).is_some() { return None; }
             }
-        }
-        Ok(None)
+            Some(names)
+        });
+        let names = names.as_ref().ok_or_else(|| IrVerifyError::new("link names are invalid or not unique"))?;
+        Ok(names.get(&function).copied())
     }
 
     fn link_signature(&self, index: usize) -> Result<(CallableKind, CallableType), IrVerifyError> {
@@ -3313,6 +3320,7 @@ impl FullProgram {
         self.store.links.clear();
         self.store.link_parameter_schemas.clear();
         self.store.link_return_schemas.clear();
+        self.store.link_names = std::sync::OnceLock::new();
     }
 
     /// Replaces the schema expectations every link assumes with `forge`'s.
@@ -3387,6 +3395,23 @@ impl FullProgram {
         }
     }
 
+    /// Renames every link to the first function the program defines in a
+    /// module namespace.
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn forge_links_named_like_own_function(&mut self) {
+        assert!(!self.store.links.is_empty(), "the program has links");
+        let (function, metadata) = self.store.functions.iter().zip(&self.store.function_metadata).find(|(_, metadata)| metadata.owner != IR_NONE)
+            .expect("the program defines a module function");
+        let (namespace, member) = (metadata.owner, function.name);
+        self.store.links.iter_mut().for_each(|link| (link.namespace, link.member) = (namespace, member));
+        self.store.link_names = std::sync::OnceLock::new();
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn verify_as_entry(&self) -> Result<(), IrVerifyError> {
+        FullVerifier::verify_entry(self)
+    }
+
     #[cfg(test)]
     pub(in crate::runtime::eval) fn forge_link_contracts(&mut self, forge: impl Fn(&mut CallableKind, &mut CallableType)) {
         assert!(!self.store.links.is_empty(), "the program has links");
@@ -3427,6 +3452,11 @@ impl FullProgram {
         self.store.schema_identities.get(&definition)
     }
 
+    /// The schema declarations this program records an identity for.
+    pub(in crate::runtime::eval) fn owned_schema_definitions(&self) -> std::collections::BTreeSet<crate::syntax::arena::TypeDefId> {
+        self.store.schema_identities.keys().copied().collect()
+    }
+
     pub(in crate::runtime::eval) fn link_requirements(&self) -> Result<Vec<LinkRequirement>, IrVerifyError> {
         self.symbols.with_current(|| self.store.links.iter().map(|link| {
             let function = QualifiedName::new(Name::intern(self.store.string(link.namespace)?), Name::intern(self.store.string(link.member)?));
@@ -3450,8 +3480,22 @@ impl FullProgram {
         targets.len() == self.store.links.len() && self.links.0.set(Arc::new(targets)).is_ok()
     }
 
-    pub(in crate::runtime::eval) fn linked_function(&self, function: QualifiedName) -> Option<&LinkedFunction> {
-        self.links.0.get()?.get(&function)
+    /// The installed target of a link this program names, `None` when the
+    /// name is not one of its links, and an error for a link that is not
+    /// installed: such a call never resolves by name.
+    pub(in crate::runtime::eval) fn linked_function(&self, function: QualifiedName) -> Result<Option<&LinkedFunction>, IrVerifyError> {
+        if self.store.links.is_empty() { return Ok(None); }
+        if let Some(linked) = self.links.0.get().and_then(|links| links.get(&function)) { return Ok(Some(linked)); }
+        match self.symbols.with_current(|| self.store.link_index(function))? {
+            Some(_) => Err(IrVerifyError::new("a call names a link that is not installed")),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the program calls `utils.cache`, whose memo is keyed by the
+    /// program that owns the cached function.
+    pub(in crate::runtime::eval) fn calls_utils_cache(&self) -> bool {
+        self.store.runtime_ops.contains(&RuntimeOp::UtilsCache)
     }
 
     pub(in crate::runtime::eval) fn verified_callable_type(&self, key: LoweredFunctionKey, kind: CallableKind) -> Option<CallableType> {
@@ -21833,11 +21877,20 @@ impl FullVerifier {
     /// against. Every external call outside the standard library must name a
     /// link, so a call can reach another unit only through a checked contract.
     fn verify_links(store: &FullStore, tables: &VerificationTables) -> Result<(), IrVerifyError> {
+        let mut own = BTreeSet::new();
+        if !store.links.is_empty() {
+            for (function, metadata) in store.functions.iter().zip(&store.function_metadata) {
+                if metadata.owner != IR_NONE { own.insert((store.string(metadata.owner)?, store.string(function.name)?)); }
+            }
+        }
         let mut names = BTreeSet::new();
         for link in &store.links {
             let (namespace, member) = (store.string(link.namespace)?, store.string(link.member)?);
             if namespace.is_empty() || member.is_empty() || crate::stdlib::find_by_namespace(namespace).is_some() || !names.insert((namespace, member)) {
                 return Err(IrVerifyError::new("link names no unique user module function"));
+            }
+            if own.contains(&(namespace, member)) {
+                return Err(IrVerifyError::new("link names a function the program defines"));
             }
             let contract = TypeId::from_raw(link.contract).ok_or_else(|| IrVerifyError::new("link contract type id is invalid"))?;
             let Type::Callable(callable) = &*tables.semantic_type(contract)? else {
@@ -21863,6 +21916,13 @@ impl FullVerifier {
 
     fn verify(program: &FullProgram) -> Result<(), IrVerifyError> {
         Self::verify_with_contexts(program, verify_schemes::ProducerContexts::Published).map(|_| ())
+    }
+
+    /// Verifies a whole or command entry program. Only module and unit
+    /// programs install links, so an entry program may carry none.
+    fn verify_entry(program: &FullProgram) -> Result<(), IrVerifyError> {
+        if !program.store.links.is_empty() { return Err(IrVerifyError::new("an entry program carries link rows")); }
+        Self::verify(program)
     }
 
     fn verify_with_contexts(program: &FullProgram, contexts: verify_schemes::ProducerContexts<'_>) -> Result<Vec<(u32, ExecutableOwner, Arc<Type>)>, IrVerifyError> {

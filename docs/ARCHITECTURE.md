@@ -1557,9 +1557,21 @@ declaration by its position in the digest-pinned text of its closure, so equal
 declaration ids are one declaration and the comparison covers its fields,
 defaults and validation. An unresolved or differing link makes the importer
 image a miss. A unit offers only ground exports whose contracts hold no
-callables, streams or resources. An importer that calls any other function of
-a module, or names one as a value, keeps its own copy of that module. Since a
-unit has no module state, sharing it shares no module instance.
+callables, streams or resources, and only at the contract their declaration
+derives, as a warm module is held to its source. A unit decoded from an image
+must derive every such export and record the identities its source derives for
+the schemas it owns; one that does not is a miss, rebuilt from source and
+stored again. An importer links a function only where the contract its own
+checker gives the callee equals the unit's, and a process that refuses a unit
+at either comparison or at installation copies that module into every later
+importer. An importer that calls any other function of a module, or names one
+as a value, keeps its own copy of that module. A unit shares code and verified
+facts, never state: its closure declares no top-level `let` or other run code,
+and no function its program executes calls `utils.cache`, whose memo is keyed
+by the calling program. Only module and unit programs carry link rows; the
+verifier refuses them in an entry program and a link named like a function the
+program defines, and a call through a link that is not installed is an
+internal error, never a lookup by name.
 
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules

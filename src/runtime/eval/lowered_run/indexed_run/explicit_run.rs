@@ -4196,7 +4196,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<ResolvedCall<'p>, RuntimeError> {
         let caller = self.calls[index].execution.program_owner();
-        if let Some(linked) = caller.program().linked_function(qualified) {
+        if let Some(linked) = caller.program().linked_function(qualified).map_err(|error| indexed_error(error, span))? {
             return Ok(ResolvedCall {
                 applications: self.evaluator.frame_scratch.empty_applications.clone(),
                 program: ProgramOwner::Shared(Arc::clone(&linked.program)),
@@ -4256,20 +4256,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         let caller = self.calls[index].execution.program_owner();
-        let view = if let Some(view) = caller
-            .program()
-            .function_view(function, kind)
-            .map_err(|error| indexed_error(error, span))?
-        {
-            view
-        } else if let LoweredFunctionKey::Qualified(qualified) = function
-            && let Some(linked) = caller.program().linked_function(qualified)
-        {
+        let linked = match function {
+            LoweredFunctionKey::Qualified(qualified) => caller.program().linked_function(qualified).map_err(|error| indexed_error(error, span))?,
+            LoweredFunctionKey::Name(_) => None,
+        };
+        let view = if let Some(linked) = linked {
             if linked.kind != kind {
                 return Err(RuntimeError::new("type-error", format!("callable {} has a different function kind", function.display_name())).with_span(span));
             }
             linked.program.function_view_at(linked.index)
                 .ok_or_else(|| RuntimeError::new("unresolved-call", "argument default callable is not prepared").with_span(span))?
+        } else if let Some(view) = caller
+            .program()
+            .function_view(function, kind)
+            .map_err(|error| indexed_error(error, span))?
+        {
+            view
         } else if let LoweredFunctionKey::Qualified(qualified) = function {
             let dynamic = self
                 .evaluator
@@ -14239,7 +14241,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<CallableKind, RuntimeError> {
         let function = LoweredFunctionKey::Qualified(qualified);
         let program = self.calls[index].execution.program();
-        if let Some(linked) = program.linked_function(qualified) {
+        if let Some(linked) = program.linked_function(qualified).map_err(|error| indexed_error(error, span))? {
             return Ok(linked.kind);
         }
         for kind in [CallableKind::Pure, CallableKind::Proc, CallableKind::Stream] {
