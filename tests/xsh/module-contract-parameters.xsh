@@ -215,3 +215,48 @@ match raw.require(WrongValue) { Ok(_) => print "value accepted"; Err(error) => a
 """, status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "1 1\ndynamic accepted\n1 1\n", output.stdout
 }
+
+const RETAINED_KINDS = """##! Retained kinds.
+## A port.
+export type Port = Int range 1..=65535
+## A token.
+export nominal type Token = {id: Int}
+## A count.
+export type Cnt = {n: UInt}
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+"""
+
+const WIDE_EXPORTS = """##! Wide exports.
+## Takes any number.
+export pure num(n: Int) -> Int { n }
+## Shows anything.
+export pure show(s: Any) -> Str { "shown" }
+"""
+
+const WIDE_CONTRACTS = """use kinds
+type P = module { export pure num(n: kinds.Port) -> Int }
+type T = module { export pure show(s: kinds.Token) -> Str }
+type C = module { export pure show(s: kinds.Cnt) -> Str }
+type S = module { export pure show(s: kinds.Settings) -> Str }
+"""
+
+# A contract may name a retained schema where the export's parameter admits
+# every argument the schema admits: the export keeps no schema there to
+# disagree with, so the parameter takes the ground rule alone.
+test test_contract_may_name_a_retained_schema_an_export_parameter_admits { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-retained-wide")?
+  fp"{root}/kinds.xsh".write(RETAINED_KINDS)
+  fp"{root}/wide.xsh".write(WIDE_EXPORTS)
+  let loaded = test.expect(ctx, WIDE_CONTRACTS + """let raw = module.load(Path(args[0]))?
+let p = raw.require(P)?
+let t = raw.require(T)?
+let c = raw.require(C)?
+let s = raw.require(S)?
+let cnt: kinds.Cnt = {n: 2}
+print f"{p.num(80)} {t.show(kinds.Token(id: 1))} {c.show(cnt)} {s.show(kinds.Settings(name: "a"))}"
+""", status: 0, args: [f"{root}/wide.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert loaded.stdout == "80 shown shown shown\n", loaded.stdout
+  let output = test.expect(ctx, f"use wide\n{WIDE_CONTRACTS}let m: P = wide\nprint \"static\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "static\n", output.stdout
+}

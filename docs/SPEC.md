@@ -1452,15 +1452,19 @@ argument the contract's parameter admits. An export's return type may be
 narrower than the contract's: a record with more fields, a validated type
 where its base is written, or a narrower error. It never returns `Int` where
 the contract returns `UInt`, at any depth.
-An entry and an export that name a schema agree on it when the two schemas
-have the same content: the same checked type, which carries each refinement
-such as a range or `NonEmpty`, and the same field defaults. Their names do
+Where an entry and an export both name a schema at a position, they agree
+on it when the two schemas have the same content: the same checked type,
+which carries each refinement such as a range or `NonEmpty`, and the same
+field defaults. Their names do
 not matter, so an alias or a second declaration with that content satisfies
 the entry, and a schema with other content, such as one with a default
 against one without, does not; a callable export and a value export of a
-callable take this rule alike. A nominal type, a generic schema, and a schema
-with a default that is not a constant are their declarations, and only the
-same declaration satisfies them. A generalized export that names no schema
+callable take this rule alike. Where only the contract names a schema and the
+export's type there holds no type parameter, the position takes the rules
+above alone: an export parameter of type `Int` admits a contract's `Port`,
+and at `.require` one of type `Any` admits a nominal `Token`. A nominal type,
+a generic schema, and a schema with a default that is not a constant are
+their declarations, and only the same declaration satisfies them. A generalized export that names no schema
 for a parameter or its return satisfies a contract that names one there when
 every value the schema checks has a type parameter's type in the export, as
 `x` in `wrap(x) { x }` or each item of `xs` in `first(xs) { xs[0] }`: the
@@ -1500,9 +1504,11 @@ the complete scalar type. A generalized pure or procedure callback may also
 use retained schemas in its parameters or return when its checked instance
 matches the contract's schema declarations and type arguments. Ordinary
 structural schemas remain assignable by their fields. A retained schema inside
-a union is compared member by member: the contract's union lists the same
-members in the same order, and each member names the schema the export's
-member names.
+a union is compared member by member when the export's type there is a union
+too: the contract's union lists the same members in the same order, and each
+member names the schema the export's member names. An export that returns one
+member of the contract's union, or the value side of its optional, keeps the
+schema of the member it matches.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export

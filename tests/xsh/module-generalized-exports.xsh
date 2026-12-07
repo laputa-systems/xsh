@@ -420,3 +420,46 @@ print f"{count.wrap(counted).n} {port.wrap(kinds.Port()).port} {filled.wrap(list
 """, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "3 80 4 5 6 7\n", output.stdout
 }
+
+const NARROW_RETURNS = """##! Narrow returns.
+use rows
+## Text only.
+export pure s(x: Int) -> Str { "s" }
+## A row only.
+export pure r(x: Int) -> rows.Row[Int] { {value: x} }
+## The members reordered.
+export pure u(x: Int) -> Union[Str, rows.Row[Int]] { "s" }
+"""
+
+const UNION_RETURN_CONTRACTS = """use rows
+use other
+type S = module { export pure s(x: Int) -> Union[rows.Row[Int], Str] }
+type R = module { export pure r(x: Int) -> Union[rows.Row[Int], Str] }
+type O = module { export pure r(x: Int) -> rows.Row[Int]? }
+type Wrong = module { export pure r(x: Int) -> Union[other.Row[Int], Str] }
+type Reordered = module { export pure u(x: Int) -> Union[rows.Row[Int], Str] }
+"""
+
+# An export may return one member of the contract's union, or the value
+# side of its optional; that member's schema is the one it must keep.
+test test_narrower_return_keeps_the_schema_of_the_member_it_matches { |ctx|
+  let root = test.temp_dir(ctx, name: "module-narrow-union-return")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/narrow.xsh".write(NARROW_RETURNS)
+  let loaded = test.expect(ctx, UNION_RETURN_CONTRACTS + """let raw = module.load(Path(args[0]))?
+match raw.require(S) { Ok(_) => print "accepted"; Err(error) => print $error.message }
+match raw.require(R) { Ok(_) => print "accepted"; Err(error) => print $error.message }
+match raw.require(O) { Ok(_) => print "accepted"; Err(error) => print $error.message }
+match raw.require(Wrong) { Ok(_) => print "wrong member accepted"; Err(error) => assert error is MismatchedExport }
+match raw.require(Reordered) { Ok(_) => print "reordered accepted"; Err(error) => assert error is MismatchedExport }
+""", status: 0, args: [f"{root}/narrow.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert loaded.stdout == "accepted\naccepted\naccepted\n", loaded.stdout
+  for contract in ["S", "R", "O"] {
+    let output = test.expect(ctx, f"use narrow\n{UNION_RETURN_CONTRACTS}let m: {contract} = narrow\nprint \"static\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
+    assert output.stdout == "static\n", f"{contract}: {output.stdout}"
+  }
+  for contract in ["Wrong", "Reordered"] {
+    test.expect(ctx, f"use narrow\n{UNION_RETURN_CONTRACTS}let m: {contract} = narrow\n", status: 2, stderr: ["check.type-mismatch"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  }
+}

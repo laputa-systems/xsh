@@ -723,11 +723,10 @@ impl CheckedCallableContract {
     }
 
     /// A generalized export that names no schema where this contract names
-    /// one keeps it when every such schema falls where the export's type is
-    /// a type parameter, and every place that parameter occurs carries the
-    /// same schema: the export's body cannot build a value of a parameter's
-    /// type, so each such value it returns is one the caller passed and
-    /// checked against that schema.
+    /// one on a type parameter keeps it when every place that parameter
+    /// occurs carries the same schema: the export's body cannot build a value
+    /// of a parameter's type, so each such value it returns is one the caller
+    /// passed and checked against that schema.
     fn schemas_fall_on_parameters(&self, owner: &Self) -> bool {
         let mut occurrences = BTreeMap::new();
         let positions = self.scheme.params().iter().map(|parameter| parameter.schema_expectation.as_ref())
@@ -739,7 +738,7 @@ impl CheckedCallableContract {
                 if ty.closed_ground_type().is_none() { return false; }
                 continue;
             }
-            if !parameter_occurrences(schema, ty, &self.schema_identities, &mut occurrences) { return false; }
+            if !parameter_occurrences(schema, ty, &mut occurrences) { return false; }
         }
         let mut same = BoundEquivalence::new(&self.schema_identities, &self.schema_identities, None, None);
         same.schema_content = true;
@@ -795,19 +794,34 @@ impl CheckedCallableContract {
         let origin = Span::at(SourceId::new(0), 0);
         let instance = constraints.instantiate_callable(generalized.scheme.callable(), 1, origin, crate::sema::constraints::CallableApplicationScope::Invocation)
             .map_err(|_| ContractComparisonError::UnsupportedContract)?;
-        for (expected, actual) in instance.params.iter().zip(&ground) {
-            constraints.constrain_annotation(expected, actual, origin)
-                .map_err(|_| ContractComparisonError::CannotEstablishConstraints)?;
-        }
         let original_return = ground.last().ok_or(ContractComparisonError::UnsupportedContract)?;
+        // A module contract holds a monomorphic export to the callable export
+        // rule: each parameter admits the contract's arguments and the return
+        // is no wider than the contract's.
+        let ground_rule = module_callback && !generalized.is_generic();
+        if ground_rule {
+            let owned = generalized.scheme.params().iter().map(|parameter| parameter.ty.closed_ground_type())
+                .collect::<Option<Vec<_>>>().ok_or(ContractComparisonError::UnsupportedContract)?;
+            let owned_return = generalized.scheme.return_type().closed_ground_type().ok_or(ContractComparisonError::UnsupportedContract)?;
+            if !owned.iter().zip(&ground).all(|(found, expected)| crate::sema::types::contract_parameter_fits(found, expected))
+                || !crate::sema::types::contract_return_fits(&owned_return, original_return)
+            { return Ok(None); }
+        } else {
+            for (expected, actual) in instance.params.iter().zip(&ground) {
+                constraints.constrain_annotation(expected, actual, origin)
+                    .map_err(|_| ContractComparisonError::CannotEstablishConstraints)?;
+            }
+        }
         let constrained_return = constraints.resolve(&instance.return_type).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
         let (expected_return, actual_return) = match (&constrained_return, original_return) {
             (Type::Result(expected_success, _), Type::Result(actual_success, _)) =>
                 (expected_success.as_ref(), actual_success.as_ref()),
             (expected, actual) => (expected, actual),
         };
-        constraints.constrain_annotation(expected_return, actual_return, origin)
-            .map_err(|_| ContractComparisonError::CannotEstablishConstraints)?;
+        if !ground_rule {
+            constraints.constrain_annotation(expected_return, actual_return, origin)
+                .map_err(|_| ContractComparisonError::CannotEstablishConstraints)?;
+        }
         constraints.solve_callable_applications().map_err(|_| ContractComparisonError::CannotEstablishConstraints)?;
         let expected_effects = constraints.instantiate_effect_contract(generalized.scheme.effects(), &instance)
             .map_err(|_| ContractComparisonError::UnresolvedInstance)?;
@@ -833,13 +847,13 @@ impl CheckedCallableContract {
         } else if resolved_effects != actual_effects { return Ok(None); }
         for (expected, actual) in instance.params.iter().zip(&ground) {
             let resolved = constraints.resolve(expected).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
-            if &resolved != actual { return Ok(None); }
+            if &resolved != actual && !ground_rule { return Ok(None); }
         }
         let resolved_return = constraints.resolve(&instance.return_type).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
         if resolved_return.contains_recovery() || resolved_return.contains_inference() {
             return Err(ContractComparisonError::UnresolvedInstance);
         }
-        if resolved_return != *original_return && !matches!((&resolved_return, original_return),
+        if !ground_rule && resolved_return != *original_return && !matches!((&resolved_return, original_return),
             (Type::Result(actual_success, _), Type::Result(expected_success, _))
                 if actual_success == expected_success
                     && crate::sema::types::callable_return_fits(&resolved_return, original_return))
@@ -855,14 +869,17 @@ impl CheckedCallableContract {
                 .transpose().map_err(|_| ContractComparisonError::UnresolvedInstance)?;
             if schemas.interface_schema(left, right_schema.as_ref(), left_type, right_type) { return Ok(true); }
             if module_callback && right.is_none_or(|schema| !schema_has_obligations(schema)) && left.is_some() {
-                parameter_schemas = true;
+                if right_type.closed_ground_type().is_none() { parameter_schemas = true; }
                 return Ok(true);
             }
             if !allow_structural_schema_elision || right_schema.is_some() { return Ok(false); }
             let (Some(schema), Some(ground)) = (left, left_type.closed_ground_type()) else { return Ok(false); };
             Ok(structural_schema_is_redundant(schema, &ground, &self.schema_identities))
         };
-        if !schema_matches(self.scheme.return_schema(), generalized.scheme.return_schema(), self.scheme.return_type(), generalized.scheme.return_type())?
+        let (return_schema, return_type) = if module_callback {
+            matched_member(self.scheme.return_schema(), self.scheme.return_type(), generalized.scheme.return_type())
+        } else { (self.scheme.return_schema(), std::borrow::Cow::Borrowed(self.scheme.return_type())) };
+        if !schema_matches(return_schema, generalized.scheme.return_schema(), &return_type, generalized.scheme.return_type())?
         { return Ok(None); }
         for (old, new) in self.scheme.params().iter().zip(generalized.scheme.params()) {
             if !schema_matches(old.schema_expectation.as_ref(), new.schema_expectation.as_ref(), &old.ty, &new.ty)? { return Ok(None); }
@@ -984,12 +1001,39 @@ impl CheckOutput {
     }
 }
 
+/// The contract's return schema and type for an export that returns one
+/// member of the contract's union, or the value side of its optional: the
+/// export keeps the schema of the member its own return type is.
+fn matched_member<'s>(schema: Option<&'s SchemaExpectation<SchemeType>>, contract: &'s SchemeType, export: &SchemeType)
+    -> (Option<&'s SchemaExpectation<SchemeType>>, std::borrow::Cow<'s, SchemeType>)
+{
+    use std::borrow::Cow;
+    let member = |component| schema.and_then(|schema| schema.children.get(&component));
+    let unchanged = (schema, Cow::Borrowed(contract));
+    let is_union = |ty: &SchemeType| matches!(ty, SchemeType::Union(_) | SchemeType::Ground(Type::Union(_)));
+    let is_optional = |ty: &SchemeType| matches!(ty, SchemeType::Optional(_) | SchemeType::Ground(Type::Optional(_)));
+    if is_union(contract) && is_union(export) || is_optional(contract) && is_optional(export) { return unchanged; }
+    let members: Vec<Cow<'s, SchemeType>> = match contract {
+        SchemeType::Optional(inner) => return (member(SchemaComponent::Optional), Cow::Borrowed(inner)),
+        SchemeType::Ground(Type::Optional(inner)) =>
+            return (member(SchemaComponent::Optional), Cow::Owned(SchemeType::Ground(inner.as_ref().clone()))),
+        SchemeType::Union(members) => members.iter().map(Cow::Borrowed).collect(),
+        SchemeType::Ground(Type::Union(members)) => members.iter().map(|member| Cow::Owned(SchemeType::Ground(member.clone()))).collect(),
+        _ => return unchanged,
+    };
+    let Some(export) = export.closed_ground_type() else { return unchanged; };
+    match members.into_iter().enumerate().find(|(_, candidate)| candidate.closed_ground_type().as_ref() == Some(&export)) {
+        Some((index, candidate)) => (member(SchemaComponent::UnionMember(index as u32)), candidate),
+        None => unchanged,
+    }
+}
+
 /// Records, for each type parameter of an export, the contract's schema at
-/// each place the parameter occurs. False when the contract names a schema
-/// where the export's type is not a parameter, or a parameter occurs where
-/// no schema can be followed.
+/// each place the parameter occurs. A schema where the export's type is
+/// ground takes the ground rule alone. False when the contract names a
+/// schema the export's type has no place for, or a parameter occurs where no
+/// schema can be followed.
 fn parameter_occurrences(schema: Option<&SchemaExpectation<SchemeType>>, ty: &SchemeType,
-    identities: &BTreeMap<TypeDefId, SchemaIdentity>,
     occurrences: &mut BTreeMap<SchemeTypeParameterId, Vec<Option<SchemaExpectation<SchemeType>>>>) -> bool
 {
     let schema = schema.filter(|schema| schema_has_obligations(schema));
@@ -1000,18 +1044,18 @@ fn parameter_occurrences(schema: Option<&SchemaExpectation<SchemeType>>, ty: &Sc
     if schema.is_some_and(|schema| !schema.instances.is_empty()) { return false; }
     let child = |component| schema.and_then(|schema| schema.children.get(&component));
     let followed = match ty {
-        SchemeType::Ground(ground) => return schema.is_none_or(|schema| structural_schema_is_redundant(schema, ground, identities)),
-        SchemeType::List(inner) => parameter_occurrences(child(SchemaComponent::Item), inner, identities, occurrences),
-        SchemeType::Optional(inner) => parameter_occurrences(child(SchemaComponent::Optional), inner, identities, occurrences),
-        SchemeType::Map(key, value) => parameter_occurrences(child(SchemaComponent::Key), key, identities, occurrences)
-            && parameter_occurrences(child(SchemaComponent::Value), value, identities, occurrences),
-        SchemeType::Result(success, error) => parameter_occurrences(child(SchemaComponent::Success), success, identities, occurrences)
-            && parameter_occurrences(child(SchemaComponent::Error), error, identities, occurrences),
-        SchemeType::Record { fields, .. } => fields.iter().all(|(name, field)| parameter_occurrences(child(SchemaComponent::Field(*name)), field, identities, occurrences))
+        SchemeType::Ground(_) => return true,
+        SchemeType::List(inner) => parameter_occurrences(child(SchemaComponent::Item), inner, occurrences),
+        SchemeType::Optional(inner) => parameter_occurrences(child(SchemaComponent::Optional), inner, occurrences),
+        SchemeType::Map(key, value) => parameter_occurrences(child(SchemaComponent::Key), key, occurrences)
+            && parameter_occurrences(child(SchemaComponent::Value), value, occurrences),
+        SchemeType::Result(success, error) => parameter_occurrences(child(SchemaComponent::Success), success, occurrences)
+            && parameter_occurrences(child(SchemaComponent::Error), error, occurrences),
+        SchemeType::Record { fields, .. } => fields.iter().all(|(name, field)| parameter_occurrences(child(SchemaComponent::Field(*name)), field, occurrences))
             && schema.is_none_or(|schema| schema.children.iter().all(|(component, child)|
                 !schema_has_obligations(child) || matches!(component, SchemaComponent::Field(name) if fields.contains_key(name)))),
         SchemeType::Union(members) => members.iter().enumerate().all(|(index, member)|
-            parameter_occurrences(child(SchemaComponent::UnionMember(index as u32)), member, identities, occurrences)),
+            parameter_occurrences(child(SchemaComponent::UnionMember(index as u32)), member, occurrences)),
         _ => return false,
     };
     followed && schema.is_none_or(|schema| schema.children.iter().all(|(component, child)| !schema_has_obligations(child) || match (component, ty) {

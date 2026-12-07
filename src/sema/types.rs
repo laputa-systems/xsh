@@ -279,6 +279,19 @@ impl TypedCallable {
         None
     }
 
+    /// [`Self::mismatch`] for a module export held to a contract: where a
+    /// parameter of `actual` admits what the contract's does
+    /// ([`contract_parameter_fits`]), or its return is no wider
+    /// ([`contract_return_fits`]), that position is taken as written.
+    pub(crate) fn export_mismatch(&self, actual_kind: CallableKind, actual: &CallableType) -> Option<String> {
+        let mut widened = self.clone();
+        for (expected, found) in widened.sig.params.iter_mut().zip(&actual.params) {
+            if contract_parameter_fits(&found.ty, &expected.ty) { expected.ty = found.ty.clone(); }
+        }
+        if contract_return_fits(&actual.return_ty, &widened.sig.return_ty) { widened.sig.return_ty = actual.return_ty.clone(); }
+        widened.mismatch(actual_kind, actual, true)
+    }
+
     /// Why a callable with signature `actual` (`actual_pure` for a pure
     /// function) cannot be used where `self` is expected, or `None` when it
     /// can. The rule is deliberately narrow: the same kind, the same
@@ -1960,6 +1973,25 @@ fn callable_any_flows_to_concrete(actual: &CallableType, expected: &CallableType
         || actual.return_ty.any_flows_to_concrete(&expected.return_ty)
 }
 
+/// Why a callable export with signature `found` does not satisfy a module
+/// contract entry of kind `kind` with signature `expected`: the rule of
+/// [`contract_signature_mismatch`], where a pure export with no effect
+/// clause holds no effects.
+pub(crate) fn module_signature_mismatch(
+    found: &CallableType,
+    expected: &CallableType,
+    kind: CallableKind,
+) -> Option<String> {
+    if kind == CallableKind::Pure
+        && !matches!(found.effects.concrete(), Ok(Some(_)))
+    {
+        let mut normalized = found.clone();
+        normalized.effects = CallableEffects::finite([]);
+        return contract_signature_mismatch(&normalized, expected);
+    }
+    contract_signature_mismatch(found, expected)
+}
+
 /// Why an export with signature `found` does not satisfy a module contract
 /// entry with signature `expected`, or `None` when it does. Parameter names,
 /// rest markers and defaults match exactly. A contract parameter fits the
@@ -1989,9 +2021,7 @@ pub(crate) fn contract_signature_mismatch(found: &CallableType, expected: &Calla
                 found.name, expected.name
             ));
         }
-        if !(expected.ty.matches_expected(&found.ty)
-            || found.ty.matches_expected(&expected.ty) && argument_checked_at_call(&found.ty))
-        {
+        if !contract_parameter_fits(&found.ty, &expected.ty) {
             return Some(format!(
                 "parameter {position} has type {}, the contract declares {}",
                 found.ty, expected.ty
@@ -2025,6 +2055,13 @@ pub(crate) fn contract_signature_mismatch(found: &CallableType, expected: &Calla
         ));
     }
     None
+}
+
+/// Whether an export's parameter of type `found` takes every argument a
+/// contract's parameter of type `expected` admits, or is narrower only where
+/// the call checks each argument against `found`.
+pub(crate) fn contract_parameter_fits(found: &Type, expected: &Type) -> bool {
+    expected.matches_expected(found) || found.matches_expected(expected) && argument_checked_at_call(found)
 }
 
 fn argument_checked_at_call(ty: &Type) -> bool {

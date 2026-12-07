@@ -2283,7 +2283,7 @@ impl FullProgram {
             let result = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)?
                 .map(|schema| schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone())));
             Ok(declaration.schema_identities_match(&self.store.schema_identities)
-                && expected.mismatch(signature.ty.kind, &signature.ty.sig, true).is_none()
+                && expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_none()
                 && requirement.verified_instance_schemas_match(declaration, &parameters, &result))
         })
     }
@@ -2296,7 +2296,7 @@ impl FullProgram {
         self.symbols.with_current(|| {
             use crate::sema::constants::{SchemaComponent, SchemaExpectation};
             let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
-            if expected.mismatch(signature.ty.kind, &signature.ty.sig, true).is_some() { return Ok(false); }
+            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
             let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?;
             if parameters.len() != signature.ty.sig.params.len() { return Err(IrVerifyError::new("owned callable parameter schema count differs")); }
             let mut context = SchemaExpectation::default();

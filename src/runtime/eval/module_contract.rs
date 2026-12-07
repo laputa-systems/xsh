@@ -6,7 +6,7 @@
 //! of every category it contains.
 
 use super::{Evaluator, LoweredValue, ModuleExportSignature, Name, RuntimeError, Span, ValueView};
-use crate::sema::types::{CallableEffects, CallableType, ModuleExportType, ModuleType, Type};
+use crate::sema::types::{CallableType, ModuleExportType, ModuleType, Type};
 use smallvec::smallvec;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -197,29 +197,14 @@ fn callable_export_mismatch(
         if captured.kind != kind {
             return Err(RuntimeError::new("indexed-ir", "captured callable kind disagrees with its value").with_span(span));
         }
-        return Ok(callable_signature_mismatch(&captured.sig, sig, kind));
+        return Ok(crate::sema::types::module_signature_mismatch(&captured.sig, sig, kind));
     }
     if evaluator.retained_callable_lacks_instance(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)? {
         return Ok(Some("the export is generalized and has no instance for the contract's signature".to_string()));
     }
     let actual = evaluator.retained_callable_type(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)?
         .ok_or_else(|| RuntimeError::new("indexed-ir", "callable export has no retained signature").with_span(span))?;
-    Ok(callable_signature_mismatch(&actual.sig, sig, kind))
-}
-
-fn callable_signature_mismatch(
-    found: &CallableType,
-    expected: &CallableType,
-    kind: crate::sema::types::CallableKind,
-) -> Option<String> {
-    if kind == crate::sema::types::CallableKind::Pure
-        && !matches!(found.effects.concrete(), Ok(Some(_)))
-    {
-        let mut normalized = found.clone();
-        normalized.effects = CallableEffects::finite([]);
-        return crate::sema::types::contract_signature_mismatch(&normalized, expected);
-    }
-    crate::sema::types::contract_signature_mismatch(found, expected)
+    Ok(crate::sema::types::module_signature_mismatch(&actual.sig, sig, kind))
 }
 
 fn render_callable(keyword: &str, name: Name, sig: &CallableType) -> String {
