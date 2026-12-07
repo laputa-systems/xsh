@@ -853,7 +853,8 @@ fn transfer(
                 Err(error) => attempts.offload = Some(error.into()),
             }
         }
-        let (bytes, written) = copy_stream(input, output, options.sparse == Policy::Always, prefix).map_err(host)?;
+        let (bytes, written) = copy_stream(input, output, options.sparse == Policy::Always, prefix, !metadata.is_file())
+            .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)))?;
         return Ok((method, bytes, bytes - written));
     }
     let mut method = METHOD_USER;
@@ -961,18 +962,54 @@ fn virtual_source(input: &File) -> std::io::Result<bool> {
     Ok(false)
 }
 
+fn wait_readable_or_canceled(input: &File) -> std::io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let wake = crate::runtime::process::signal_wake_reader()?;
+    loop {
+        if crate::runtime::process::cancellation_requested_signal().is_some() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let mut descriptors = [PollFd::new(input, PollFlags::IN), PollFd::new(&wake, PollFlags::IN)];
+        match poll(&mut descriptors, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !descriptors[1].revents().is_empty() {
+            crate::runtime::process::drain_signal_wake();
+            continue;
+        }
+        if !descriptors[0].revents().is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+fn canceled_copy(error: &std::io::Error) -> Option<RuntimeError> {
+    let signal = crate::runtime::process::cancellation_requested_signal()?;
+    (error.kind() == std::io::ErrorKind::Interrupted)
+        .then(|| RuntimeError::new("canceled", format!("fs.copy_file was canceled by signal {signal}")))
+}
+
 /// A fixed buffer bounds memory for devices and FIFOs. Zero blocks become
 /// holes only when explicitly requested; the final length includes trailing
 /// zeros even when no write materializes them.
-fn copy_stream(mut input: &File, output: &File, sparse: bool, prefix: u64) -> std::io::Result<(u64, u64)> {
+fn copy_stream(mut input: &File, output: &File, sparse: bool, prefix: u64, cancelable: bool) -> std::io::Result<(u64, u64)> {
     const BLOCK: usize = 4096;
     let mut buffer = vec![0; 1 << 16];
     let (mut offset, mut written) = (prefix, prefix);
     #[cfg(target_os = "macos")]
     let mut holes: Vec<(u64, u64)> = Vec::new();
     loop {
+        if cancelable {
+            wait_readable_or_canceled(input)?;
+        }
         let read = match input.read(&mut buffer) {
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                if crate::runtime::process::cancellation_requested_signal().is_some() {
+                    return Err(error);
+                }
+                continue;
+            }
             result => result?,
         };
         if read == 0 {

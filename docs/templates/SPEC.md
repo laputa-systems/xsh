@@ -5147,8 +5147,10 @@ OS signal handlers only record that a signal arrived. XSH code runs only at
 checkpoints: between statements, at loop iterations, around deferred actions,
 while waiting on processes, pipelines, and network jobs, during `time.sleep`
 and `unix.poll_fds`, and while scheduling or collecting parallel stream work.
-CPU-bound expression evaluation and blocking host calls other than those waits
-observe a signal at the next checkpoint. A
+While `fs.copy_file` reads a FIFO or device, a recorded signal ends the copy
+with a `canceled` error before its next read. CPU-bound expression evaluation
+and blocking host calls other than those waits observe a signal at the next
+checkpoint. A
 top-level runner clears prior signal state before installing its handlers.
 While the `xsh` runner prepares a program from source, a `SIGINT` or `SIGTERM`
 the entry script declares no hook for ends the run with status `3` and no

@@ -889,3 +889,57 @@ test test_copy_file_reports_cross_device_fallback_without_replacing_or_losing_by
   assert streamed.reflink_error == null and streamed.offload_error == null
   assert fp"{remote_path}/streamed".read_bytes()? == source.read_bytes()?
 }
+
+test test_copy_file_from_a_stalled_fifo_ends_on_term_and_int { |ctx|
+  for signal in ["TERM", "INT"] {
+    let root = test.temp_dir(ctx, name: f"fs-copy-stalled-fifo-{signal}")?
+    let fifo = fp"{root}/in.fifo"
+    let dest = fp"{root}/out.bin"
+    let stdout = fp"{root}/stdout"
+    let stderr = fp"{root}/stderr"
+    fs.mkfifo(fifo, 0o600)?
+    let child_script = fp"{root}/child.xsh"
+    child_script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\")?\n")
+    let writer = spawn process.command_argv(
+      "sh",
+      ["sh", "-c", "exec 3>\"$1\"; printf abc >&3; sleep 30", "sh", fifo],
+      root,
+      {},
+      b"",
+      fp"{root}/writer-out",
+      fp"{root}/writer-err",
+    )?
+    defer { writer.cancel(signal: "KILL", kill_after: 0ms) }
+    let copier = spawn process.command_argv(
+      ctx.xsh_bin,
+      [ctx.xsh_bin, child_script, fifo, dest],
+      root,
+      {},
+      b"",
+      stdout,
+      stderr,
+    )?
+    defer {
+      if let Ok(_) = process.kill(copier.pid, signal: "0") {
+        copier.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+
+    let started = time.now()
+    while ! (dest.exists() and fs.stat(dest)?.size == 3) {
+      if time.now() - started > 10000 {
+        test.fail(f"the copy did not receive the first bytes: {stderr.read_text()?}")
+      }
+      time.sleep(10ms)
+    }
+
+    process.kill(copier.pid, signal:)
+    let finished = process.wait_timeout([copier], 5s)?
+    if let child = finished {
+      let status = child.status.shell_code()?
+      assert status == 3, f"{signal}: expected status 3, got {status}: {stderr.read_text()?}"
+    } else {
+      test.fail(f"{signal} did not stop a copy blocked on a stalled FIFO")
+    }
+  }
+}
