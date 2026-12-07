@@ -4071,6 +4071,10 @@ fn coverage_count(coverage: &CoverageCounts, sources: &SourceMap, span: Span, ou
 
 struct LoweredSharedState {
     par_map_depth: usize,
+    /// Workers started where waits outlive a recorded primary signal (in
+    /// cleanup, in a hook, or after the run's outcome was decided) treat it as
+    /// their parent does: it ends their work only by escalating.
+    waits_outlive_primary: bool,
     /// The `within` scopes open where the workers were started. A worker
     /// obeys them too, and its timeout error unwinds in the evaluator that
     /// owns the scope.
@@ -4818,6 +4822,7 @@ impl Evaluator {
     fn lowered_shared_state(&self) -> Arc<LoweredSharedState> {
         Arc::new(LoweredSharedState {
             par_map_depth: self.par_map_depth(),
+            waits_outlive_primary: self.waits_outlive_primary(),
             within_deadlines: self.within_deadlines.clone(),
             sources: self.sources.clone(),
             coverage: self.coverage.as_ref().map(|coverage| Arc::clone(&coverage.shared)),
@@ -4951,7 +4956,10 @@ impl Evaluator {
             next_runtime_scope_id: shared.scopes.len() as u64,
             owned_scope_parents: (1..shared.scopes.len() as u64).map(|id| (id, id - 1)).collect(),
             owned_scope_counts: FxHashMap::default(),
-            signal_state: EvaluatorSignalState::default(),
+            signal_state: EvaluatorSignalState {
+                outcome_decided: shared.waits_outlive_primary,
+                ..EvaluatorSignalState::default()
+            },
             cleanup_depth: 0,
             par_map_depth: (shared.par_map_depth > 0).then(|| Arc::new(shared.par_map_depth.into())),
             frame_machine_depth: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -4978,7 +4986,27 @@ impl Evaluator {
     /// shutdown still allows deferred cleanup to run to completion.
     pub(super) fn shutting_down(&self) -> bool {
         self.signal_state.shutdown_complete
-            && (self.cleanup_depth == 0 || self.signal_state.shutdown_force)
+            && (self.signal_state.shutdown_force || self.cleanup_depth == 0 && !self.signal_state.outcome_decided)
+    }
+
+    /// Whether waits go on despite a recorded primary signal: inside a hook,
+    /// and in cleanup that runs after the signal was handled or after the
+    /// run's outcome was decided. Only an escalation ends those waits.
+    fn waits_outlive_primary(&self) -> bool {
+        self.signal_state.hook_running
+            || self.signal_state.outcome_decided
+            || self.signal_state.shutdown_complete && self.cleanup_depth > 0 && !self.signal_state.shutdown_force
+    }
+
+    /// The signal that ends a host wait now, if any; waits that run their own
+    /// child processes take the same decision in `check_process_group`.
+    pub(super) fn signal_ending_wait(&self) -> Option<i32> {
+        let snapshot = signal_snapshot();
+        if let Some(escalation) = snapshot.escalation {
+            return Some(snapshot.primary.unwrap_or(escalation));
+        }
+        let primary = snapshot.primary?;
+        (!self.waits_outlive_primary()).then_some(primary)
     }
 
     #[inline]
@@ -5242,9 +5270,6 @@ impl Evaluator {
             return Ok(());
         };
         let primary = hook_signal_from_number(primary_number);
-        if self.signal_state.outcome_decided && snapshot.escalation.is_none() && !self.signal_hooks.contains_key(&primary.name) {
-            return Ok(());
-        }
         if let Some(escalation_number) = snapshot.escalation {
             let escalation = hook_signal_from_number(escalation_number);
             self.trace_signal_escalate(&primary, &escalation, span);
@@ -5272,6 +5297,10 @@ impl Evaluator {
             .cloned()
             .filter(|hook| !hook.ignore_pending_primary);
         let Some(hook) = hook else {
+            if self.signal_state.outcome_decided {
+                self.signal_state.shutdown_complete = true;
+                return Ok(());
+            }
             if !self.process_handles.is_empty()
                 || self.live_process_streams > 0
                 || !self.net_jobs.is_empty()
@@ -5318,14 +5347,16 @@ impl Evaluator {
             Some(&hook.signal.name),
             self.signal_payload(&primary, "hook", true, hook_error.clone()),
         );
-        self.forward_primary_to_active(&primary, span);
-        if !self.process_handles.is_empty() {
-            self.cancel_process_handles_for_signal(primary_number, span)?;
+        if !self.signal_state.outcome_decided {
+            self.forward_primary_to_active(&primary, span);
+            if !self.process_handles.is_empty() {
+                self.cancel_process_handles_for_signal(primary_number, span)?;
+            }
+            if self.live_process_streams > 0 {
+                self.kill_active_process_groups();
+            }
+            self.cancel_net_jobs_for_signal(span)?;
         }
-        if self.live_process_streams > 0 {
-            self.kill_active_process_groups();
-        }
-        self.cancel_net_jobs_for_signal(span)?;
 
         match hook_result {
             Ok(Flow::Continue(Value::Result(ResultValue::Err(error)))) => {
@@ -8765,6 +8796,9 @@ impl CancellationPolicy for Evaluator {
                     self.signal_state.hook_span.unwrap_or_else(zero_span),
                 );
             }
+            return CancellationDecision::Continue;
+        }
+        if self.waits_outlive_primary() {
             return CancellationDecision::Continue;
         }
         if self.signal_hooks.contains_key(&primary.name) {

@@ -631,20 +631,24 @@ const METHOD_CLONE: &str = "clone";
 const METHOD_KERNEL: &str = "copy_file_range";
 const METHOD_USER: &str = "read_write";
 
+/// `canceled` answers, while a FIFO or device is read, which recorded signal
+/// ends the copy now, if any.
 pub(crate) fn copy_file(
     source: PathBuf,
     dest: PathBuf,
     options: CopyFile,
+    canceled: &mut dyn FnMut() -> Option<i32>,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let shown = format!("{} -> {}", source.display(), dest.display());
-    name_error_path(&shown, copy_file_unnamed(source, dest, options, span))
+    name_error_path(&shown, copy_file_unnamed(source, dest, options, canceled, span))
 }
 
 fn copy_file_unnamed(
     source: PathBuf,
     dest: PathBuf,
     options: CopyFile,
+    canceled: &mut dyn FnMut() -> Option<i32>,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let host = |error: std::io::Error| RuntimeError::host("fs-copy", &error).with_span(span);
@@ -759,7 +763,7 @@ fn copy_file_unnamed(
     let mut attempts = CopyAttemptErrors::default();
     let outcome = if destination_kind.is_file() {
         output.set_len(0).map_err(host)?;
-        transfer(&input, &output, &metadata, len, &options, &mut attempts, span)
+        transfer(&input, &output, &metadata, len, &options, &mut attempts, canceled, span)
     } else if options.reflink == Policy::Always {
         // The kernel names why a non-regular destination cannot be a clone
         // (EINVAL on a device, EXDEV across mounts); the call reports that
@@ -818,6 +822,7 @@ fn transfer(
     len: u64,
     options: &CopyFile,
     attempts: &mut CopyAttemptErrors,
+    canceled: &mut dyn FnMut() -> Option<i32>,
     span: Span,
 ) -> Result<(&'static str, u64, u64), RuntimeError> {
     let host = |error: std::io::Error| RuntimeError::host("fs-copy", &error).with_span(span);
@@ -853,8 +858,9 @@ fn transfer(
                 Err(error) => attempts.offload = Some(error.into()),
             }
         }
-        let (bytes, written) = copy_stream(input, output, options.sparse == Policy::Always, prefix, !metadata.is_file())
-            .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)))?;
+        let gate = if metadata.is_file() { None } else { Some(canceled) };
+        let (bytes, written) = copy_stream(input, output, options.sparse == Policy::Always, prefix, gate)
+            .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))?;
         return Ok((method, bytes, bytes - written));
     }
     let mut method = METHOD_USER;
@@ -962,13 +968,29 @@ fn virtual_source(input: &File) -> std::io::Result<bool> {
     Ok(false)
 }
 
-fn wait_readable_or_canceled(input: &File) -> std::io::Result<()> {
+#[derive(Debug)]
+struct CanceledBy(i32);
+
+impl std::fmt::Display for CanceledBy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "canceled by signal {}", self.0)
+    }
+}
+
+impl std::error::Error for CanceledBy {}
+
+fn stop_if_canceled(canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
+    match canceled() {
+        Some(signal) => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, CanceledBy(signal))),
+        None => Ok(()),
+    }
+}
+
+fn wait_readable_or_canceled(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
     use rustix::event::{PollFd, PollFlags, poll};
     let wake = crate::runtime::process::signal_wake_reader()?;
     loop {
-        if crate::runtime::process::cancellation_requested_signal().is_some() {
-            return Err(std::io::ErrorKind::Interrupted.into());
-        }
+        stop_if_canceled(canceled)?;
         let mut descriptors = [PollFd::new(input, PollFlags::IN), PollFd::new(&wake, PollFlags::IN)];
         match poll(&mut descriptors, None) {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
@@ -985,28 +1007,33 @@ fn wait_readable_or_canceled(input: &File) -> std::io::Result<()> {
 }
 
 fn canceled_copy(error: &std::io::Error) -> Option<RuntimeError> {
-    let signal = crate::runtime::process::cancellation_requested_signal()?;
-    (error.kind() == std::io::ErrorKind::Interrupted)
-        .then(|| RuntimeError::new("canceled", format!("fs.copy_file was canceled by signal {signal}")))
+    let CanceledBy(signal) = error.get_ref()?.downcast_ref::<CanceledBy>()?;
+    Some(RuntimeError::new("canceled", format!("fs.copy_file was canceled by signal {signal}")))
 }
 
 /// A fixed buffer bounds memory for devices and FIFOs. Zero blocks become
 /// holes only when explicitly requested; the final length includes trailing
 /// zeros even when no write materializes them.
-fn copy_stream(mut input: &File, output: &File, sparse: bool, prefix: u64, cancelable: bool) -> std::io::Result<(u64, u64)> {
+fn copy_stream(
+    mut input: &File,
+    output: &File,
+    sparse: bool,
+    prefix: u64,
+    mut canceled: Option<&mut dyn FnMut() -> Option<i32>>,
+) -> std::io::Result<(u64, u64)> {
     const BLOCK: usize = 4096;
     let mut buffer = vec![0; 1 << 16];
     let (mut offset, mut written) = (prefix, prefix);
     #[cfg(target_os = "macos")]
     let mut holes: Vec<(u64, u64)> = Vec::new();
     loop {
-        if cancelable {
-            wait_readable_or_canceled(input)?;
+        if let Some(canceled) = canceled.as_deref_mut() {
+            wait_readable_or_canceled(input, canceled)?;
         }
         let read = match input.read(&mut buffer) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                if crate::runtime::process::cancellation_requested_signal().is_some() {
-                    return Err(error);
+                if let Some(canceled) = canceled.as_deref_mut() {
+                    stop_if_canceled(canceled)?;
                 }
                 continue;
             }

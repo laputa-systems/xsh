@@ -5139,9 +5139,15 @@ the checkpoint after its last top-level statement or, when `main` is called
 automatically, at the checkpoint before the cleanup of `main`. A signal
 recorded after the script's outcome was decided as success does not cancel it,
 with or without a hook: a hook still runs (12.2), the remaining `defer` actions
-run, a process wait inside one of them is canceled as any wait is, and the
-script keeps its exit status unless a deferred action or the hook fails (`3`)
-or the hook runs `exit`. XSH does
+run under the rules of cancellation cleanup below, and the script keeps its
+exit status unless a deferred action or the hook fails (`3`) or the hook runs
+`exit`.
+
+Cleanup that runs after a signal was handled, or after the script's outcome
+was decided, and the body of a running hook are not canceled by that signal:
+their process and pipeline waits, `fs.copy_file` reads, network job waits,
+`unix.poll_fds` waits, and parallel stream work run to completion. A second
+signal escalates them (12.2). XSH does
 not manage descendants that move to another process group or session.
 
 OS signal handlers only record that a signal arrived. XSH code runs only at

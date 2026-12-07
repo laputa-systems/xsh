@@ -761,6 +761,85 @@ fn signal_storm_scope_outcome_is_decided_once_before_cleanup() {
     }
 }
 
+const CLEANUP_WAITS: &str = r#"
+    let t0 = time.monotonic()?
+    run sleep 0.3
+    print f"waited {time.monotonic()? - t0 >= 250000000}"
+    let xs = [1, 2, 3, 4] |> par-map(jobs: 2) { |i| i * 2 }
+    print f"par-map {xs.len()}"
+    match fs.copy_file(p"/dev/null", fp"{dir}/copy", reflink: "never", overwrite: true) {
+      Ok(copied) => print f"copy {copied.bytes}"
+      Err(error) => print f"copy failed: {error.message}"
+    }
+"#;
+
+const WAITS_AFTER_THE_OUTCOME: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
+  let dir = Path(argv[0])
+  defer {WAITS
+    mark(dir, "after")?
+  }
+  defer {
+    process.kill(process.current_pid()?, "SIGNAL")?
+    mark(dir, "signaled")?
+  }
+  errdefer { mark(dir, "outer-err")? }
+  ready(dir)?
+}
+"#;
+
+const WAITS_IN_CANCELLATION_CLEANUP: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
+  let dir = Path(argv[0])
+  defer {WAITS
+    mark(dir, "after")?
+  }
+  errdefer { mark(dir, "outer-err")? }
+  ready(dir)?
+  process.kill(process.current_pid()?, "SIGNAL")?
+  print "not reached"
+}
+"#;
+
+const WAITS_IN_A_HOOK: &str = r#"let dir = Path(args[0])
+on SIGNAL [fs, process, time, error] {WAITS
+  mark(dir, "hook")?
+}
+defer { mark(dir, "outer")? }
+errdefer { mark(dir, "outer-err")? }
+ready(dir)?
+process.kill(process.current_pid()?, "SIGNAL")?
+print "not reached"
+"#;
+
+#[test]
+fn signal_storm_handled_signal_leaves_cleanup_and_hook_waits_running() {
+    let cases: [(&str, &str, i32, &[&str]); 3] = [
+        ("after the outcome", WAITS_AFTER_THE_OUTCOME, 0, &["signaled", "after"]),
+        ("in cancellation cleanup", WAITS_IN_CANCELLATION_CLEANUP, 3, &["outer-err", "after"]),
+        ("in a hook", WAITS_IN_A_HOOK, 3, &["hook", "outer-err", "outer"]),
+    ];
+    for (offset, signal) in ["INT", "TERM"].into_iter().enumerate() {
+        for (index, (name, script, status, markers)) in cases.into_iter().enumerate() {
+            let plan = Plan {
+                seed: 9_000_100 + 10 * offset as u64 + index as u64,
+                scenario: Scenario::PipelineStatus,
+                first: None,
+                second: None,
+                close_stdout_after: None,
+            };
+            let body = script.replace("WAITS", CLEANUP_WAITS).replace("SIGNAL", signal);
+            let outcome = execute(&plan, &body);
+            let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(plan.seed)));
+            assert_eq!(outcome.exit.code(), Some(status), "{signal} {name}: {outcome:?}");
+            assert_eq!(outcome.markers, markers, "{signal} {name}");
+            assert_eq!(
+                String::from_utf8_lossy(&outcome.stdout),
+                "waited true\npar-map 4\ncopy 0\n",
+                "{signal} {name}: {outcome:?}"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn process_group(pid: i32) -> Option<i32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;

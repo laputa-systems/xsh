@@ -588,10 +588,11 @@ impl Evaluator {
                 });
             match policies {
                 Err(error) => lowered_result_err_value(error),
-                Ok((sparse, reflink)) => lowered_runtime_result(
-                    fs_module::copy_file_with(
-                        self.host_path(&source),
-                        self.host_path(&dest),
+                Ok((sparse, reflink)) => {
+                    let (source, dest) = (self.host_path(&source), self.host_path(&dest));
+                    let copied = fs_module::copy_file_with(
+                        source,
+                        dest,
                         fs_module::CopyFile {
                             force,
                             sparse,
@@ -599,10 +600,11 @@ impl Evaluator {
                             overwrite,
                             mode,
                         },
+                        &mut || self.signal_ending_wait(),
                         span,
-                    ),
-                    span,
-                )?,
+                    );
+                    lowered_runtime_result(copied, span)?
+                }
             }
         };
         Ok(ControlFlow::Continue(value))
