@@ -45,17 +45,28 @@ pub(crate) enum UnitLookup {
     Shared,
     /// Decoded and verified from a stored unit image.
     Hit,
-    /// Checked, lowered and verified in this process.
-    Built,
+    /// Checked, lowered and verified in this process, with what became of
+    /// its image.
+    Built(Store),
 }
 
-const UNIT_LOOKUPS: [(UnitLookup, &str); 3] = [(UnitLookup::Shared, "shared"), (UnitLookup::Hit, "hit"), (UnitLookup::Built, "built")];
+const UNIT_LOOKUPS: [&str; 3] = ["shared", "hit", "built"];
 static UNIT_LOOKUP_COUNTS: [AtomicU32; UNIT_LOOKUPS.len()] = [const { AtomicU32::new(0) }; UNIT_LOOKUPS.len()];
 static UNIT_STORES: [AtomicU32; STORES.len()] = [const { AtomicU32::new(0) }; STORES.len()];
 
-pub(crate) fn unit(lookup: UnitLookup, store: Store) {
-    UNIT_LOOKUP_COUNTS[lookup as usize].fetch_add(1, Ordering::Relaxed);
-    UNIT_STORES[store as usize].fetch_add(1, Ordering::Relaxed);
+/// Counts the units of one preparation that succeeded.
+pub(crate) fn units(lookups: impl IntoIterator<Item = UnitLookup>) {
+    for lookup in lookups {
+        let index = match lookup {
+            UnitLookup::Shared => 0,
+            UnitLookup::Hit => 1,
+            UnitLookup::Built(store) => {
+                UNIT_STORES[store as usize].fetch_add(1, Ordering::Relaxed);
+                2
+            }
+        };
+        UNIT_LOOKUP_COUNTS[index].fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn entry(lookup: Lookup, store: Store) {
@@ -126,7 +137,7 @@ fn take_line(setting: Option<&std::ffi::OsStr>) -> String {
         .collect::<Vec<_>>();
     line.push_str(&counts.join(","));
     line.push_str("},\"units\":{");
-    let units = UNIT_LOOKUPS.iter().map(|(_, name)| name).zip(&UNIT_LOOKUP_COUNTS)
+    let units = UNIT_LOOKUPS.iter().zip(&UNIT_LOOKUP_COUNTS)
         .chain(STORES.iter().map(|(_, name)| name).zip(&UNIT_STORES))
         .map(|(name, count)| format!("\"{name}\":{}", count.swap(0, Ordering::Relaxed)))
         .collect::<Vec<_>>();
@@ -144,9 +155,6 @@ mod tests {
         }
         for (index, (store, _)) in super::STORES.iter().enumerate() {
             assert_eq!(*store as usize, index);
-        }
-        for (index, (lookup, _)) in super::UNIT_LOOKUPS.iter().enumerate() {
-            assert_eq!(*lookup as usize, index);
         }
     }
 }
