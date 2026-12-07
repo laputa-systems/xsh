@@ -5869,6 +5869,9 @@ Contracts worth knowing without consulting the reference:
   response's `url` is the URL the request was submitted with, `effective_url`
   the URL it came from after redirects, and `redirect_count` how many were
   followed.
+- `fail_status: true` fails a final response whose status is outside 2xx
+  with `NetError.Status` before its body is read, so `max_body_bytes` cannot
+  replace the status error with a body-limit failure.
 - `net.validate_root_bundle(pem)` validates a nonempty PEM certificate bundle
   without reading files, making connections, or changing trust. Every certificate
   must decode and be accepted by the TLS root store. Empty input, raw DER,

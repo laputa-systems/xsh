@@ -648,7 +648,7 @@ fn native_xsh_net_runtime_descriptors_do_not_survive_exec() {
 #[cfg(feature = "net")]
 #[test]
 fn native_xsh_net_error_contracts() {
-    let server = LocalHttpServer::spawn(8);
+    let server = LocalHttpServer::spawn(9);
     let output = run_native_xsh_test(
         "tests/xsh/stdlib/net.xsh::test_net_transport_error_contracts",
         &[("XSH_NET_TEST_URL", &server.url)],
@@ -657,7 +657,7 @@ fn native_xsh_net_error_contracts() {
     let summary = server.join();
 
     assert_native_xsh_test("test_net_transport_error_contracts", output);
-    assert_eq!(summary.handled, 8);
+    assert_eq!(summary.handled, 9);
 }
 
 #[cfg(feature = "net")]

@@ -487,6 +487,12 @@ test test_net_transport_error_contracts { |ctx|
   let redirect_loop = net.request({method: "GET", url: f"{url}/redirect-loop", redirects: 1})
   let body_limit = net.request({method: "GET", url: f"{url}/hello", max_body_bytes: 4})
   let status = net.request({method: "GET", url: f"{url}/status", fail_status: true})
+  let status_over_limit = net.request({
+    method: "GET",
+    url: f"{url}/status",
+    fail_status: true,
+    max_body_bytes: 2,
+  })
   let existing_result = net.download({url: f"{url}/file", dest: existing})
   let limited_result = net.download({
     url: f"{url}/hello",
@@ -507,6 +513,7 @@ test test_net_transport_error_contracts { |ctx|
   test.error_kind(redirect_loop, "net-redirect")
   test.error_kind(body_limit, "net-body-limit")
   test.error_kind(status, "net-status")
+  test.error_kind(status_over_limit, "net-status")
   test.error_kind(existing_result, "net-dest")
   test.error_kind(limited_result, "net-body-limit")
   assert existing.read_text()? == "previous"

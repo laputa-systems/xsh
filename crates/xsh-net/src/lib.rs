@@ -1279,13 +1279,14 @@ async fn h12_request_with_redirects(
             followed += 1;
             continue;
         }
-        let mut response = h12_collect_response(response, max_body_bytes, config).await?;
         if config.fail_status
             && matches!(step, RedirectStep::Final)
-            && !(200..300).contains(&response.status)
+            && !(200..300).contains(&status)
         {
-            return Err(NetError::http_status(response.status));
+            h12_discard_response(response, config).await?;
+            return Err(NetError::http_status(status));
         }
+        let mut response = h12_collect_response(response, max_body_bytes, config).await?;
         response.effective_url = request.url.absolute();
         response.redirects = followed;
         return Ok(response);
@@ -2375,6 +2376,80 @@ mod download_publication_tests {
         fs::write(&dest, b"sentinel").unwrap();
         assert!(finalize_atomic_download(&dir.join("missing"), &dest, true).is_err());
         assert_eq!(fs::read(&dest).unwrap(), b"sentinel");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod body_limit_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn serve(response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut request = [0; 4096];
+            stream.read(&mut request).unwrap();
+            stream.write_all(&response).unwrap();
+        });
+        (url, server)
+    }
+
+    fn not_found(body: &[u8]) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+
+    fn agent(owner: &NetRuntimeOwner) -> NetAgent {
+        make_agent(&NetAgentKey { pool: "body-limit-test".into(), tls_verify: false,
+            ca_certificate: None, system_ca_file: None, max_idle_per_host: 1,
+            idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
+    }
+
+    fn request(url: String, max_body_bytes: u64) -> NetRequest {
+        NetRequest { method: "GET".to_string(), url, headers: Vec::new(), body: NetBody::Empty,
+            timeout: Some(Duration::from_secs(10)), dns_timeout: None, connect_timeout: None,
+            tls_timeout: None, headers_timeout: None, body_idle_timeout: None, redirects: 0,
+            redirect_limit: RedirectLimit::Error, fail_status: true, max_body_bytes }
+    }
+
+    #[test]
+    fn failing_status_wins_over_the_body_limit_of_a_request() {
+        let (url, server) = serve(not_found(&[b'x'; 64]));
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        let op = owner.submit_request(agent(&owner), request(url, 2), NetProtocol::Http1).unwrap();
+        let error = op.receive().unwrap().unwrap_err();
+        assert_eq!((error.kind.as_str(), error.status), ("net-status", Some(404)));
+        server.join().unwrap();
+        owner.shutdown();
+    }
+
+    #[test]
+    fn failing_status_wins_over_the_body_limit_of_a_download() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp")
+            .join(format!("xsh-body-limit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (url, server) = serve(not_found(&[b'x'; 64]));
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        let download = NetDownload { url, dest: dir.join("output"), headers: Vec::new(),
+            timeout: Some(Duration::from_secs(10)), dns_timeout: None, connect_timeout: None,
+            tls_timeout: None, headers_timeout: None, body_idle_timeout: None, redirects: 0,
+            redirect_limit: RedirectLimit::Error, fail_status: true, max_body_bytes: Some(2),
+            atomic: true, overwrite: true };
+        let op = owner.submit_download(agent(&owner), download, NetProtocol::Http1).unwrap();
+        let error = op.receive().unwrap().unwrap_err();
+        assert_eq!((error.kind.as_str(), error.status), ("net-status", Some(404)));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        server.join().unwrap();
+        owner.shutdown();
         fs::remove_dir_all(dir).unwrap();
     }
 }
