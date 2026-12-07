@@ -605,7 +605,10 @@ impl CompactBodyFacts {
     ) -> Self {
         let arena = &program.arena;
         let entry = BodyFactRows::project(program, checked);
-        let imported = imports.iter().map(|import| import.body_fact_rows(program)).collect::<Vec<_>>();
+        let imported = imports.iter().map(|import| {
+            crate::runtime::process::preparation_checkpoint();
+            import.body_fact_rows(program)
+        }).collect::<Vec<_>>();
         let BodyInputs {
             mut annotations,
             mut templates,
@@ -614,6 +617,7 @@ impl CompactBodyFacts {
             mut checked_control_flow,
         } = inputs;
         for import in imports {
+            crate::runtime::process::preparation_checkpoint();
             let output = import.output();
             annotations.extend(output.resolved_type_expressions.annotations.iter().map(|(key, value)| (*key, value.clone())));
             templates.extend(output.resolved_type_expressions.templates.iter().map(|(key, value)| (*key, value.clone())));

@@ -273,6 +273,7 @@ impl Checker {
             let root_annotation_facts = std::mem::take(&mut output.annotation_facts);
             let root_reveal_types = std::mem::take(&mut output.reveal_types);
             for checked in module_outputs {
+                crate::runtime::process::preparation_checkpoint();
                 let module = match super::scheme_values::rebase::module_output(&checked.output, &mut relationships) {
                     Ok(module) => module,
                     Err(error) => return CheckOutput { diagnostics: vec![crate::diagnostic::Diagnostic::error(format!("checked module callable relationship cannot be published: {error:?}")).with_code(crate::diagnostic::DiagnosticCode::CheckLocalInference)], ..CheckOutput::default() },

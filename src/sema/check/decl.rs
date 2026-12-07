@@ -1882,6 +1882,7 @@ impl Checker {
         self.infer_default_parameter_types(program, source, stmt_ids);
         let mut exports = UserModuleSig::new(module.name);
         for &stmt_id in stmt_ids {
+            crate::runtime::process::preparation_checkpoint();
             let stmt = program.arena.stmt(stmt_id);
             if let ArenaStmtKind::SignalHook(hook_id) = stmt.kind {
                 let hook = program.arena.signal_hook(hook_id).clone();

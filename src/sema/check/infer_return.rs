@@ -669,6 +669,7 @@ impl Checker {
         declarations: &[ReturnDeclaration],
         def: &crate::syntax::arena::ArenaFunctionDef,
     ) {
+        crate::runtime::process::preparation_checkpoint();
         let visible_scopes = self.scopes.clone();
         for binding in declarations {
             if binding.function.is_none()
