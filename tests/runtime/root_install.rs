@@ -47,7 +47,10 @@ fn staged_names(site: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(site)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.file_name().unwrap().as_bytes().starts_with(b".out.install."))
+        .filter(|path| {
+            let name = path.file_name().unwrap().as_bytes();
+            name.starts_with(b".out.") && name.ends_with(b".tmp")
+        })
         .collect()
 }
 
