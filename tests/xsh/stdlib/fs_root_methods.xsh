@@ -506,3 +506,27 @@ assert fp"BASE/tree/by-path-parents/a/b".metadata()?.mode % 4096 == wide
     assert status.shell_code()? == 0, fp"{base}/stderr.txt".read_text()?
   }
 }
+
+test fs_root_exists_follows_links_only_inside_its_root { |ctx|
+  let base = test.temp_dir(ctx, name: "root-exists-links")?
+  let dir = fp"{base}/root"
+  dir.mkdir()
+  fp"{dir}/real".write("x")
+  fp"{base}/outside".write("y")
+  fp"{dir}/rel".symlink(to: fp"real")
+  fp"{dir}/dangling".symlink(to: fp"missing")
+  fp"{dir}/abs_inside".symlink(to: fp"{dir}/real")
+  fp"{dir}/abs_outside".symlink(to: fp"{base}/outside")
+  fp"{dir}/up".symlink(to: fp"../outside")
+  fp"{dir}/loop".symlink(to: fp"loop")
+  let root = fs.open_root(dir)?
+
+  assert root.exists(p"real")?
+  assert root.exists(p"rel")?
+  assert ! root.exists(p"dangling")?
+  assert ! root.exists(p"nope")?
+  assert root.exists(p"abs_inside") is Err(_)
+  assert root.exists(p"abs_outside") is Err(_)
+  assert root.exists(p"up") is Err(_)
+  assert root.exists(p"loop") is Err(_)
+}

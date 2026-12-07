@@ -796,7 +796,7 @@ YAML 1.2 decoding, encoding, and files.
 - `FsRoot.chmod(path: RelPath, mode: Int) -> Result[Unit, Error]` — Mutates a path below a rooted filesystem capability.
 - `FsRoot.close() -> Result[Unit, Error]` — Closes an owned rooted filesystem capability.
 - `FsRoot.command(path: RelPath, argv: List[Union[Str, Path]], cwd: Path = default, env: Union[Record, Map[Bytes]] = default, stdin: Union[Path, Bytes] = default, stdout: Path = default, stderr: Path = default, stdout_append: Bool = default, stderr_append: Bool = default, timeout: Duration = default, detach: Bool = default, new_session: Bool = default, ignore_hup: Bool = default, cpu_max: Int = default, accept: List[Int] = default, same_group: Bool = default) -> Result[Command, Error]` — Builds a command plan that runs an executable resolved beneath a retained filesystem root.
-- `FsRoot.exists(path: RelPath) -> Result[Bool, Error]` — Inspects a path below a rooted filesystem capability.
+- `FsRoot.exists(path: RelPath) -> Result[Bool, Error]` — Tests whether a path exists below a rooted filesystem capability, following symbolic links.
 - `FsRoot.extract(source: Union[Path, Bytes, Stream[Bytes]], dest: RelPath, format: archive.Format, compression: archive.Compression = default, members: List[Path] = default, strip_components: UInt = default, collision: archive.Collision = default, links: archive.Links = default, special: archive.Special = default, modes: archive.Modes = default, ownership: archive.Ownership = default, max_output: UInt? = default, max_entry: UInt? = default, max_entries: UInt? = default) -> Result[Unit, ArchiveError]` — Extracts an archive into a destination below a retained filesystem root.
 - `FsRoot.filesystem_stats(path: RelPath) -> Result[{available_bytes: Int?, block_size_bytes: Int?, errno: Int?, error_kind: Str?, state: Str, total_bytes: Int?, used_bytes: Int?}, Error]` — Reads exact filesystem capacity counters below a rooted directory capability.
 - `FsRoot.fsync(path: RelPath, durability: fs.Durability = default) -> Result[Unit, Error]` — Flushes a file or directory below a rooted filesystem capability to stable storage.
@@ -879,7 +879,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Path.du() -> Result[Int, Error]` — Calculates disk usage for a path.
 - `Path.ends_with(suffix: Path) -> Bool` — Tests whether a path ends with the components of another path.
 - `Path.executable() -> Result[Bool, Error]` — Checks a filesystem property for a path.
-- `Path.exists() -> Result[Bool, Error]` — Tests whether a path exists, following symbolic links.
+- `Path.exists(follow_symlinks: Bool = default) -> Result[Bool, Error]` — Tests whether a path exists, following symbolic links unless asked not to.
 - `Path.ext() -> Str` — Returns the path extension.
 - `Path.ext_or(fallback: Str) -> Str` — Returns the path extension, or a fallback when there is no extension.
 - `Path.glob(pattern: Str) -> Result[List[Path], Error]` — Expands a relative glob pattern below a path.

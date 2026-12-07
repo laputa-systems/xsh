@@ -834,7 +834,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The relative path cannot escape the root. The data reaches the disk before a rename publishes it and the parent directory is synchronized after, so a crash leaves the old or the new content and at worst a stray temporary. mode sets the exact permission bits of the result and defaults to a plain write's. replace is \"any\" (default), which replaces whatever is at the destination including a symlink itself, or \"regular_or_absent\", which fails with the errno of what it found (ELOOP for a symlink, EISDIR for a directory, EEXIST for a special file) and creates an absent destination without replacing a file that appears meanwhile. The destination check and the rename are separate steps: serialize writers with fs.lock when a concurrent writer to the directory could swap the destination in between. Renaming onto a bind-mounted file fails with EBUSY. durability applies to both synchronizations: durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["filesystem", "rooted", "write", "atomic"],
         )),
-        ("fs", "root_metadata" | "root_exists") => Some((
+        ("fs", "root_exists") => Some((
+            "Tests whether a path exists below a rooted filesystem capability, following symbolic links.",
+            "A link whose relative target stays below the root is followed, so a link to an existing entry exists and a dangling link does not (false). A link with an absolute target, or one that leaves the root, is refused as an error rather than followed, even when the absolute target names a place inside the root, and a link loop is an error. A missing path is false.",
+            &["filesystem", "rooted", "metadata"],
+        )),
+        ("fs", "root_metadata") => Some((
             "Inspects a path below a rooted filesystem capability.",
             "The root boundary is enforced before the host lookup, including for symlink-sensitive paths.",
             &["filesystem", "rooted", "metadata"],
@@ -2224,8 +2229,8 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             &["path", "component"],
         )),
         ("Path", "exists") => Some((
-            "Tests whether a path exists, following symbolic links.",
-            "Like test -e: a link to a missing path, and a link loop, do not exist, so the result is false. A missing path is false; permission and other lookup failures remain errors. To test the entry itself, use fs.stat(path, follow_symlinks: false), which fails with NotFound where nothing is at the path.",
+            "Tests whether a path exists, following symbolic links unless asked not to.",
+            "Like test -e: a link to a missing path, and a link loop, do not exist, so the result is false. A missing path is false; permission and other lookup failures remain errors. With follow_symlinks: false the entry itself is tested: a dangling link and a link loop exist, and only a missing path is false.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "executable") => Some((

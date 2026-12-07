@@ -1804,17 +1804,26 @@ pub(crate) fn cd_target_is_dir(path: &Path) -> std::io::Result<bool> {
     std::fs::metadata(path).map(|metadata| metadata.is_dir())
 }
 
-pub(crate) fn exists(path: PathBuf, span: Span) -> Result<bool, RuntimeError> {
+pub(crate) fn exists(
+    path: PathBuf,
+    follow_symlinks: bool,
+    span: Span,
+) -> Result<bool, RuntimeError> {
     let shown = path.display().to_string();
-    name_error_path(&shown, exists_unnamed(path, span))
+    name_error_path(&shown, exists_unnamed(path, follow_symlinks, span))
 }
 
-fn exists_unnamed(path: PathBuf, span: Span) -> Result<bool, RuntimeError> {
-    match std::fs::metadata(&path) {
+fn exists_unnamed(path: PathBuf, follow_symlinks: bool, span: Span) -> Result<bool, RuntimeError> {
+    let looked_up = if follow_symlinks {
+        std::fs::metadata(&path)
+    } else {
+        std::fs::symlink_metadata(&path)
+    };
+    match looked_up {
         Ok(_) => Ok(true),
         Err(error)
             if error.kind() == ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ELOOP) =>
+                || (follow_symlinks && error.raw_os_error() == Some(libc::ELOOP)) =>
         {
             Ok(false)
         }

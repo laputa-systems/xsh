@@ -5579,13 +5579,15 @@ impl Evaluator {
                     span,
                 ))
             }
-            callable; RuntimeOp::FsExists if values.len() == 1 => {
+            callable; RuntimeOp::FsExists if values.len() == 1 || values.len() == 2 => {
+                let follow_symlinks =
+                    lowered_bool_arg_or(values.get(1).cloned(), true, "Path.exists", span)?;
                 let path = lowered_path_arg(
-                    values.pop().expect("checked value length"),
-                    "fs.exists",
+                    values.first().cloned().expect("checked value length"),
+                    "Path.exists",
                     span,
                 )?;
-                match fs_module::exists(self.host_path(&path), span) {
+                match fs_module::exists(self.host_path(&path), follow_symlinks, span) {
                     Ok(exists) => lowered_result_ok(LoweredValue::Bool(exists)),
                     Err(error) => lowered_result_err_value(error),
                 }

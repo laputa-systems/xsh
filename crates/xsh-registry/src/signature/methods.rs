@@ -167,7 +167,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 method("bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathBytes),
                 method(
                     "exists",
-                    Vec::new(),
+                    vec![default_param("follow_symlinks", Type::Bool)],
                     result(Type::Bool),
                     Effectful,
                     RuntimeOp::FsExists,

@@ -52,15 +52,6 @@ proc source_stat(source: Path, follow: Bool) {
   }
 }
 
-# Whether the entry itself is there: a dangling symlink is, as for `lstat`.
-proc entry_exists(entry: Path) [fs, error] -> Result[Bool, Error] {
-  match fs.stat(entry) {
-    Ok(_) => Ok(true),
-    Err(is NotFound) => Ok(false),
-    Err(failure) => Err(failure),
-  }
-}
-
 # Archive preservation treats unavailable extended attributes and security
 # labels as optional; an explicitly requested attribute reports its failure.
 proc preserve_xattrs(source: Path, target: Path, opts: Options, follow: Bool, target_link: Bool) {
@@ -175,7 +166,7 @@ proc prepare_parents(source: Path, target: Path, root: Path, opts: Options) -> R
   var dest = target.parent()
   while dest != root and dest != dest.parent() {
     let meta = source_stat(from, true)?
-    let exists = entry_exists(dest)?
+    let exists = dest.exists(follow_symlinks: false)?
     if ! exists or fs.stat(dest, follow_symlinks: true)?.kind == "dir" {
       pairs = [{source: from, target: dest, meta: meta, created: ! exists}] + pairs
     }
@@ -257,7 +248,7 @@ proc copy_node(source: Path, target: Path, opts: Options, command_line: Bool,
     (opts.dereference == "default" and (! opts.recursive or opts.hardlink))
   let meta = source_stat(source, follow)?
   var input = source
-  let existence = entry_exists(target)
+  let existence = target.exists(follow_symlinks: false)
   if let Err(failure) = existence {
     invalid(f"cannot stat {gnu.quote_bytes(target.bytes())}: {gnu.strerror(failure)}")
   }
@@ -463,7 +454,7 @@ proc copy_node(source: Path, target: Path, opts: Options, command_line: Bool,
         invalid(f"cannot create special file {gnu.quote_bytes(target.bytes())}: {gnu.strerror(failure)}")
       }
     } else if opts.attributes {
-      if ! entry_exists(target) {
+      if ! target.exists(follow_symlinks: false) {
         let made = fs.mknod(target, "file", if opts.mode or opts.owner { 0o600 } else if opts.no_mode { 0o666 } else { meta.mode.bit_and(0o777) })
         if let Err(failure) = made {
           created = false

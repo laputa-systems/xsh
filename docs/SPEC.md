@@ -6956,18 +6956,25 @@ let kind = if out.is_dir() { "directory" } else if out.is_file() { "file" } else
   of entry (a socket, a device) is `false` for all three.
   `lint.prefer-path-kind` rewrites the comparison, and `!=` to the negated
   call.
-- `Path.exists()` returns `Result[Bool]` and follows a symbolic link, like
-  `test -e`: a link to a missing path does not exist, so `exists()` is `false`
-  for a dangling link and for a link loop, and `true` for a link to an
-  existing path. A missing path is `false`, not an error; a failure of the
-  lookup itself (permission denied on a parent) is an error. The three kind
-  predicates above are the other half: they never follow the last component,
-  and `Path.executable()` does not follow it either (a link is not executable
-  whatever it names, and a missing path is an `fs-executable` error). To ask
-  whether the entry itself is there, whatever it names, call
-  `fs.stat(p, follow_symlinks: false)`, whose default is the entry itself: it
-  fails with `NotFound` where nothing is at `p`, and returns kind `"symlink"`
-  for a dangling link. `p.metadata()` gives the same answer.
+- `Path.exists(follow_symlinks: Bool = true)` returns `Result[Bool]` and
+  follows a symbolic link, like `test -e`: a link to a missing path does not
+  exist, so `exists()` is `false` for a dangling link and for a link loop, and
+  `true` for a link to an existing path. A missing path is `false`, not an
+  error; a failure of the lookup itself (permission denied on a parent) is an
+  error. `exists(follow_symlinks: false)` asks about the entry itself, like
+  `test -e` on the link's own `lstat`: it is `true` for any link, dangling or
+  looping, and `false` only where nothing is at the path; the error rule is
+  the same. The three kind predicates above are the other half: they never
+  follow the last component, and `Path.executable()` does not follow it
+  either (a link is not executable whatever it names, and a missing path is an
+  `fs-executable` error). `fs.stat(p, follow_symlinks: false)` and
+  `p.metadata()` also answer for the entry itself, but fail with `NotFound`
+  where nothing is at `p`, and give kind `"symlink"` for a dangling link.
+  `FsRoot.exists(path)` follows links too, but only inside its root: a link
+  with a relative target that stays below the root is followed (a dangling one
+  is `false`), while a link with an absolute target, even one that names a
+  place inside the root, or one that leaves the root, is an error, and so is a
+  link loop; a missing path is `false`.
 - `Path.write(data, mode: M)` writes a file whose permission bits are
   exactly `M` (`0` through `0o7777`), as `chmod` would set them, before any
   of the data is in it:

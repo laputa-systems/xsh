@@ -52,3 +52,43 @@ test test_path_exists_follows_links_earlier_in_the_path { |ctx|
   assert fp"{alias}/inner".exists()?
   assert ! fp"{alias}/missing".exists()?
 }
+
+test test_path_exists_without_following_tests_the_entry_itself { |ctx|
+  let root = test.temp_dir(ctx, name: "path-exists-entry")?
+  let file = fp"{root}/file"
+  file.write("text")
+  let to_file = fp"{root}/to-file"
+  let dangling = fp"{root}/dangling"
+  let left = fp"{root}/left"
+  let right = fp"{root}/right"
+  to_file.symlink(to: file)
+  dangling.symlink(to: fp"{root}/absent")
+  left.symlink(to: right)
+  right.symlink(to: left)
+
+  for present in [file, to_file, dangling, left, right] {
+    assert present.exists(follow_symlinks: false)?
+  }
+  assert ! fp"{root}/missing".exists(follow_symlinks: false)?
+
+  # The default and `follow_symlinks: true` follow the link.
+  assert ! dangling.exists(follow_symlinks: true)?
+  assert ! left.exists(follow_symlinks: true)?
+  assert to_file.exists(follow_symlinks: true)?
+}
+
+test test_path_exists_without_following_keeps_lookup_failures_as_errors { |ctx|
+  let root = test.temp_dir(ctx, name: "path-exists-entry-error")?
+  let outer = fp"{root}/outer"
+  outer.mkdir()
+  let inner = fp"{outer}/inner"
+  inner.write("x")
+  outer.chmod(0o000)
+  let followed = inner.exists()
+  let entry = inner.exists(follow_symlinks: false)
+  outer.chmod(0o755)
+  if fs.stat(root)?.uid != 0 {
+    assert followed is Err(_)
+    assert entry is Err(_)
+  }
+}
