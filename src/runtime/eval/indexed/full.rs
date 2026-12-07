@@ -1287,7 +1287,13 @@ impl Default for FullStore {
 pub(in crate::runtime::eval) fn link_plain_contract(kind: CallableKind, sig: &CallableType) -> bool {
     kind != CallableKind::Stream
         && sig.effects.concrete().is_ok_and(|effects| effects.is_some())
-        && sig.params.iter().map(|parameter| &parameter.ty).chain(std::iter::once(&*sig.return_ty)).all(link_plain_type)
+        && link_plain_types(sig.params.iter().map(|parameter| &parameter.ty).chain(std::iter::once(&*sig.return_ty)))
+}
+
+/// Whether every one of a contract's parameter and return types is one a
+/// link contract may carry.
+pub(in crate::runtime::eval) fn link_plain_types<'t>(mut types: impl Iterator<Item = &'t Type>) -> bool {
+    types.all(link_plain_type)
 }
 
 /// A type a link contract may carry: data whose meaning does not depend on

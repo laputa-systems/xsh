@@ -29,13 +29,13 @@
 //! only at the contract its own checker gives the callee. A unit that fails a
 //! comparison is not linked again by this process.
 
-use super::super::indexed::full::{FullBuilder, FullProgram, LinkContract, LinkRequirement, LinkedFunction, link_plain_contract};
+use super::super::indexed::full::{FullBuilder, FullProgram, LinkContract, LinkRequirement, LinkedFunction, link_plain_contract, link_plain_types};
 use super::super::indexed::full::program_image::{ModuleImageLayout, decode_verified_module_image, encode_module_image};
 use super::super::lower::{CompactRootScope, StdlibLowerLinkage};
 use super::super::LoweredFunctionKey;
 use crate::prepared_cache::receipt::{self, Store, UnitLookup};
 use crate::sema::check::{CheckedCallableContract, CompactDeclOutput};
-use crate::sema::types::{CallableKind, CallableType};
+use crate::sema::types::CallableKind;
 use crate::source::{SourceId, SourceMap};
 use crate::symbol::{Name, QualifiedName, SymbolOwner};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule};
@@ -79,9 +79,20 @@ enum Origin<'c> {
     Built { contracts: &'c CheckedContracts, stored: bool },
 }
 
+/// The functions an importer calls in one import, by member, and whether it
+/// also names one of them as a value.
+#[derive(Default)]
 struct ImportCalls {
-    members: FxHashSet<Name>,
-    offerable: bool,
+    members: FxHashMap<Name, crate::sema::check::CheckedFunctionTarget>,
+    referenced: bool,
+}
+
+impl ImportCalls {
+    /// Whether a unit could offer every called function: none is named as
+    /// a value and each could be an export.
+    fn offerable(&self, program: &ArenaProgram, declarations: &CompactDeclOutput) -> bool {
+        !self.referenced && self.members.values().all(|target| offerable(program, declarations, target))
+    }
 }
 
 /// Whether the checker's declaration of `definition` could be a unit export:
@@ -94,12 +105,7 @@ fn offerable(program: &ArenaProgram, declarations: &CompactDeclOutput, target: &
     let Some(namespace) = target.namespace else { return false };
     let qualified = QualifiedName::new(namespace, target.name);
     let Some(signature) = declarations.qualified_pures.get(&qualified).or_else(|| declarations.qualified_procs.get(&qualified)) else { return false };
-    let sig = CallableType {
-        params: signature.params.clone(),
-        return_ty: Box::new(signature.return_ty.clone()),
-        effects: crate::sema::types::CallableEffects::from_clause(Some(Vec::<crate::syntax::node::Effect>::new())),
-    };
-    link_plain_contract(CallableKind::Proc, &sig)
+    link_plain_types(signature.params.iter().map(|parameter| &parameter.ty).chain(std::iter::once(&signature.return_ty)))
 }
 
 struct UnitTable {
@@ -380,16 +386,13 @@ impl<'a> Units<'a> {
     fn calls(&self, declarations: &CompactDeclOutput) -> &FxHashMap<SourceId, FxHashMap<Name, ImportCalls>> {
         self.calls.get_or_init(|| {
             let mut calls = FxHashMap::<SourceId, FxHashMap<Name, ImportCalls>>::default();
-            let fresh = || ImportCalls { members: FxHashSet::default(), offerable: true };
             for (&id, target) in &declarations.bodies.selected_function_calls {
                 let Some(namespace) = target.namespace else { continue };
-                let entry = calls.entry(self.program.arena.expr_span(id).source_id).or_default().entry(namespace).or_insert_with(fresh);
-                entry.offerable &= offerable(self.program, declarations, target);
-                entry.members.insert(target.name);
+                calls.entry(self.program.arena.expr_span(id).source_id).or_default().entry(namespace).or_default().members.insert(target.name, *target);
             }
             for (span, (target, _)) in &declarations.bodies.selected_function_references {
                 if let Some(namespace) = target.namespace {
-                    calls.entry(span.source_id).or_default().entry(namespace).or_insert_with(fresh).offerable = false;
+                    calls.entry(span.source_id).or_default().entry(namespace).or_default().referenced = true;
                 }
             }
             calls
@@ -403,9 +406,9 @@ impl<'a> Units<'a> {
     fn linked(&self, importer: SourceId, imports: Vec<&'a ArenaUserModule>, checked: Checked<'_>) -> Vec<(&'a ArenaUserModule, Arc<PreparedUnit>)> {
         let calls = self.calls(checked.declarations).get(&importer);
         imports.into_iter().filter_map(|import| {
-            let called = calls?.get(&import.name).filter(|called| called.offerable)?;
+            let called = calls?.get(&import.name).filter(|called| called.offerable(self.program, checked.declarations))?;
             let unit = self.unit(import, Some(checked))?;
-            let exports = called.members.iter().map(|member| unit.exports.get(&QualifiedName::new(import.name, *member)).map(|export| (*member, export)))
+            let exports = called.members.keys().map(|member| unit.exports.get(&QualifiedName::new(import.name, *member)).map(|export| (*member, export)))
                 .collect::<Option<Vec<_>>>()?;
             if !exports.iter().all(|(member, export)| checked.contracts.get(&(Some(import.name), *member, export.contract.kind)) == Some(&export.checked)) {
                 self.refuse(&unit);
