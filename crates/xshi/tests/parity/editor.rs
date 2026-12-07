@@ -592,7 +592,7 @@ parity!(
 
 parity!(
     completion_replaces_the_whole_word_around_the_cursor,
-    Fixture::new().file("alpha", ""),
+    Fixture::new().file("alpha", "").file("next", ""),
     |sh: &mut Live| {
         for (label, input, lefts) in [
             ("complete_word", "cat alpha", 3),

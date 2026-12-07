@@ -1277,15 +1277,15 @@ parity!(
 );
 
 parity!(redirect_stderr_forms, Fixture::new(), |sh: &mut Live| {
-    sh.line("cat missing.txt 2> err.txt");
+    sh.line("sh -c 'echo diagnostic >&2; exit 1' 2> err.txt");
     sh.line("cat err.txt");
     sh.frame("after_stderr_file");
-    sh.line("cat missing.txt 2>> err.txt");
+    sh.line("sh -c 'echo diagnostic >&2; exit 1' 2>> err.txt");
     sh.line("cat err.txt");
     sh.frame("after_stderr_append");
-    sh.line("cat missing.txt 2>&1");
+    sh.line("sh -c 'echo diagnostic >&2; exit 1' 2>&1");
     sh.frame("after_dup");
-    sh.line("cat missing.txt > both.txt 2>&1");
+    sh.line("sh -c 'echo diagnostic >&2; exit 1' > both.txt 2>&1");
     sh.line("cat both.txt");
     sh.frame("after_both");
 });

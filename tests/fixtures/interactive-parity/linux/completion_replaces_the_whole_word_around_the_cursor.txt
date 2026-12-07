@@ -40,13 +40,12 @@
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
-== frame later_argument_submitted cursor=7,20
+== frame later_argument_submitted cursor=6,20
 |testuser@<HOST> ~ $ cat alpha
 |
 |testuser@<HOST> ~ $ cat 'alpha'
 |
 |testuser@<HOST> ~ $ cat alpha next
-|cat: can't open 'next': No such file or directory
 |
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -55,14 +54,13 @@
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
-@7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-== frame escaped_suffix cursor=7,29
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame escaped_suffix cursor=6,29
 |testuser@<HOST> ~ $ cat alpha
 |
 |testuser@<HOST> ~ $ cat 'alpha'
 |
 |testuser@<HOST> ~ $ cat alpha next
-|cat: can't open 'next': No such file or directory
 |
 |testuser@<HOST> ~ $ cat alpha next
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -71,18 +69,16 @@
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
-@7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
-== frame escaped_suffix_submitted cursor=10,20
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
+== frame escaped_suffix_submitted cursor=8,20
 |testuser@<HOST> ~ $ cat alpha
 |
 |testuser@<HOST> ~ $ cat 'alpha'
 |
 |testuser@<HOST> ~ $ cat alpha next
-|cat: can't open 'next': No such file or directory
 |
 |testuser@<HOST> ~ $ cat alpha next
-|cat: can't open 'next': No such file or directory
 |
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -91,6 +87,6 @@
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
-@7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
-@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
+@8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
