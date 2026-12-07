@@ -83,7 +83,7 @@ pub(crate) use xattr::{xattr_get, xattr_list, xattr_remove, xattr_set};
 pub(crate) use prims::chmod as chmod_path;
 pub(crate) use prims::{
     CopyFile, Policy, SetTimes, TimeRequest, copy_file as copy_file_with, data_ranges, dev_major, dev_minor,
-    link, makedev, mknod, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat,
+    link, makedev, mknod, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
     statvfs_record, umask,
 };
 
@@ -981,9 +981,19 @@ pub(crate) fn rooted_metadata(root: &Root, path: &Path, span: Span) -> Result<Va
     fs_entry_record(path, &metadata).map_err(|error| error.with_span(span))
 }
 
-pub(crate) fn rooted_exists(root: &Root, path: &Path, span: Span) -> Result<bool, RuntimeError> {
-    match root.open_file(path) {
-        Ok(_) => Ok(true),
+pub(crate) fn rooted_exists(
+    root: &Root,
+    path: &Path,
+    follow_symlinks: bool,
+    span: Span,
+) -> Result<bool, RuntimeError> {
+    let looked_up = if follow_symlinks {
+        root.open_file(path).map(drop)
+    } else {
+        stat_root_entry(root, path, false).map(drop)
+    };
+    match looked_up {
+        Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(RuntimeError::host("fs-root-exists", &error).with_span(span)),
     }

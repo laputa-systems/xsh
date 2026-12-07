@@ -1271,7 +1271,10 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 ),
                 method(
                     "exists",
-                    vec![param("path", Type::RelPath)],
+                    vec![
+                        param("path", Type::RelPath),
+                        default_param("follow_symlinks", Type::Bool),
+                    ],
                     result(Type::Bool),
                     Effectful,
                     RuntimeOp::FsRootExists,

@@ -5765,16 +5765,18 @@ impl Evaluator {
             callable; RuntimeOp::FsRootWriteAtomic if (3..=6).contains(&values.len()) => return self.eval_lowered_fs_root_write_values(op, values, span),
             callable; RuntimeOp::FsRootMetadata if values.len() == 2 => return self.eval_lowered_fs_root_metadata_values(values, span),
             callable; RuntimeOp::FsRootStat if (2..=3).contains(&values.len()) => return self.eval_lowered_fs_root_stat_values(values, span),
-            callable; RuntimeOp::FsRootExists if values.len() == 2 => {
+            callable; RuntimeOp::FsRootExists if values.len() == 2 || values.len() == 3 => {
+                let follow_symlinks =
+                    lowered_bool_arg_or(values.get(2).cloned(), true, "fs.root_exists", span)?;
                 let path = lowered_path_arg(
-                    values.pop().expect("checked value length"),
+                    values.remove(1),
                     "fs.root_exists",
                     span,
                 )?;
-                let root = values.pop().expect("checked value length");
+                let root = values.remove(0);
                 let rel = pathbuf_from_path_value(&path);
                 match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
-                    .and_then(|dir| fs_module::rooted_exists(dir, &rel, span))
+                    .and_then(|dir| fs_module::rooted_exists(dir, &rel, follow_symlinks, span))
                 {
                     Ok(exists) => lowered_result_ok(LoweredValue::Bool(exists)),
                     Err(error) => lowered_result_err_value(error),
@@ -8907,8 +8909,6 @@ impl Evaluator {
                 }
                 Ok(lowered_unit_result(fs_module::write_path(self.host_path(&path), &data, span)))
             }
-            RuntimeOp::FsRemoveDir => Ok(lowered_unit_result(fs_module::remove_dir(self.host_path(&path), span))),
-            RuntimeOp::FsUnlink => Ok(lowered_unit_result(fs_module::unlink(self.host_path(&path), span))),
             RuntimeOp::FsReadPrefix => {
                 let count = lowered_int_arg(values.pop(), "Path.read_prefix", span)?;
                 Ok(match read_host_path_prefix(&self.host_path(&path), count, span) {
@@ -8916,6 +8916,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 })
             }
+            RuntimeOp::FsRemoveDir => Ok(lowered_unit_result(fs_module::remove_dir(self.host_path(&path), span))),
+            RuntimeOp::FsUnlink => Ok(lowered_unit_result(fs_module::unlink(self.host_path(&path), span))),
             RuntimeOp::FsTouch => {
                 let create = lowered_bool_arg_or(values.pop(), true, "Path.touch", span)?;
                 Ok(lowered_unit_result(fs_module::touch_path(self.host_path(&path), create, span)))

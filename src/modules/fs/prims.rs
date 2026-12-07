@@ -110,30 +110,32 @@ pub(crate) fn stat_root(
     follow_symlinks: bool,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    stat_root_entry(root, path, follow_symlinks)
+        .map_err(|error| RuntimeError::host("fs-root-stat", &error).with_span(span))
+}
+
+/// The rooted stat as the host error it failed with, so a caller that maps
+/// some failures to an answer can look at the kind of error first.
+pub(crate) fn stat_root_entry(
+    root: &Root,
+    path: &Path,
+    follow_symlinks: bool,
+) -> std::io::Result<Value> {
     let trailing_separator = path.as_os_str().as_bytes().last() == Some(&b'/');
     if follow_symlinks || trailing_separator || path.file_name().is_none() {
-        let file = root
-            .open_stat_target(path)
-            .map_err(|error| RuntimeError::host("fs-root-stat", &error).with_span(span))?;
-        let metadata = file
-            .metadata()
-            .map_err(|error| RuntimeError::host("fs-root-stat", &error).with_span(span))?;
-        return Ok(stat_from_metadata(&metadata));
+        let file = root.open_stat_target(path)?;
+        return Ok(stat_from_metadata(&file.metadata()?));
     }
 
     let name = path.file_name().expect("checked rooted stat path");
     let parent_path = path.parent().unwrap_or_else(|| Path::new("."));
     if parent_path.as_os_str().is_empty() {
-        let stat = rfs::statat(root, name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|error| RuntimeError::host("fs-root-stat", &error).with_span(span))?;
+        let stat = rfs::statat(root, name, AtFlags::SYMLINK_NOFOLLOW)?;
         return Ok(stat_from_raw(&stat));
     }
 
-    let parent = root
-        .open_dir(parent_path)
-        .map_err(|error| RuntimeError::host("fs-root-stat", &error).with_span(span))?;
-    let stat = rfs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(|error| RuntimeError::host("fs-root-stat", &error).with_span(span))?;
+    let parent = root.open_dir(parent_path)?;
+    let stat = rfs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     Ok(stat_from_raw(&stat))
 }
 

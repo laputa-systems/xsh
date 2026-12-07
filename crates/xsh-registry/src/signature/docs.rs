@@ -835,8 +835,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["filesystem", "rooted", "write", "atomic"],
         )),
         ("fs", "root_exists") => Some((
-            "Tests whether a path exists below a rooted filesystem capability, following symbolic links.",
-            "A link whose relative target stays below the root is followed, so a link to an existing entry exists and a dangling link does not (false). A link with an absolute target, or one that leaves the root, is refused as an error rather than followed, even when the absolute target names a place inside the root, and a link loop is an error. A missing path is false.",
+            "Tests whether a path exists below a rooted filesystem capability, following symbolic links unless asked not to.",
+            "With follow_symlinks true (the default) a link whose relative target stays below the root is followed, so a link to an existing entry exists and a dangling link does not (false). A link with an absolute target, or one that leaves the root, is refused as an error rather than followed, even when the absolute target names a place inside the root, and a link loop is an error: a refusal is not the same as absence, so it is never false. A missing path is false. With follow_symlinks: false the entry itself is tested: it is true for any link, whatever its target, and false only where nothing is at the path; a lookup failure is still an error.",
             &["filesystem", "rooted", "metadata"],
         )),
         ("fs", "root_metadata") => Some((

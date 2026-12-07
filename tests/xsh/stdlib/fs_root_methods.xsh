@@ -519,6 +519,8 @@ test fs_root_exists_follows_links_only_inside_its_root { |ctx|
   fp"{dir}/abs_outside".symlink(to: fp"{base}/outside")
   fp"{dir}/up".symlink(to: fp"../outside")
   fp"{dir}/loop".symlink(to: fp"loop")
+  fp"{dir}/sub".mkdir()
+  fp"{dir}/sub/inner".symlink(to: fp"/nowhere")
   let root = fs.open_root(dir)?
 
   assert root.exists(p"real")?
@@ -529,4 +531,23 @@ test fs_root_exists_follows_links_only_inside_its_root { |ctx|
   assert root.exists(p"abs_outside") is Err(_)
   assert root.exists(p"up") is Err(_)
   assert root.exists(p"loop") is Err(_)
+
+  assert root.exists(p"abs_inside", follow_symlinks: true) is Err(_)
+  assert root.exists(p"loop", follow_symlinks: true) is Err(_)
+  assert root.exists(p"rel", follow_symlinks: true)?
+  assert ! root.exists(p"dangling", follow_symlinks: true)?
+
+  assert root.exists(p"rel", follow_symlinks: false)?
+  assert root.exists(p"dangling", follow_symlinks: false)?
+  assert root.exists(p"abs_inside", follow_symlinks: false)?
+  assert root.exists(p"abs_outside", follow_symlinks: false)?
+  assert root.exists(p"up", follow_symlinks: false)?
+  assert root.exists(p"loop", follow_symlinks: false)?
+  assert root.exists(p"sub/inner", follow_symlinks: false)?
+  assert root.exists(p"real", follow_symlinks: false)?
+  assert root.exists(p"sub", follow_symlinks: false)?
+  assert root.exists(p".", follow_symlinks: false)?
+  assert ! root.exists(p"nope", follow_symlinks: false)?
+  assert ! root.exists(p"sub/nope", follow_symlinks: false)?
+  assert ! root.exists(p"nodir/nope", follow_symlinks: false)?
 }
