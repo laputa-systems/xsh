@@ -68,14 +68,22 @@ test test_process_identity_reads {
   test.error_kind(process.session_id(-5), "pid-range")
 }
 
-test test_children_lead_their_own_process_group_and_can_be_signaled_as_a_group {
-  let handle = spawn run sleep 30 ?
+test test_children_lead_their_own_process_group_and_can_be_signaled_as_a_group { |ctx|
+  let ready = fp"{test.temp_dir(ctx, name: "group-exec")?}/ready"
+  fs.mkfifo(ready, 0o600)
+  let handle = spawn run sh -c "echo > \"$1\"; exec sleep 30" sh $ready ?
+  # The child writes after it has exec'd, so setpgid below cannot beat its exec.
+  assert ready.read_bytes()? == b"\n"
   assert process.group_id(handle.pid)? == handle.pid
   assert process.session_id(handle.pid)? == process.session_id()?
   process.kill_group(handle.pid, "0")
 
   # An exec'd child can no longer be moved into another group (EACCES).
   let moved = process.set_group_id(handle.pid, process.group_id()?)
+  if moved is Ok(_) {
+    process.kill(handle.pid, signal: "KILL")
+    let _ = wait handle
+  }
   test.error_kind(moved, "process-set-group-id")
   if let Err(failure) = moved {
     assert failure.errno == 13
