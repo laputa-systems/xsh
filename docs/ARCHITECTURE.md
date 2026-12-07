@@ -1480,14 +1480,19 @@ and path, and with each parameter's name, rest flag and whether it has a
 default. Each command the image prepared names a lowered procedure with a
 ground contract whose verified parameters have the plan's parser types and
 carry the runtime validation their types require, as a script `main`'s do.
-Every stored `form` passes the checks a fresh build applies, and an entry that
-other entries extend takes no parameters or one rest `List[Str]`; the checker
-and the verifier call the same functions for both rules. Decoding prepares
+Every stored `form` passes the spelling and type checks a fresh build applies,
+and an entry that other entries extend takes no parameters or one rest
+`List[Str]`; the checker and the verifier call the same functions for both
+rules. The checker's other form rules (required positionals before defaulted
+options, an option form for a non-defaulted `List`, a `min` bound only on an
+integer) are not run again: a stored form that breaks one changes how
+arguments parse, never the type a parameter receives. Decoding prepares
 each command's parser again, which refuses a repeated parameter name and a
 default that does not fit the parser type. A prepared `cli.parse`,
 `cli.applet`, `cli.parse_full` or `cli.commands` plan is stored as its
 descriptor and normalized again on decode, so a decoded plan is one a fresh
-build produces. A decoded `Path` holds no NUL byte. An automatically invoked
+build produces. A decoded `Path` holds no NUL byte, as a value or as a set or map key, and
+a pattern that occurs more than once in an image is compiled once. An automatically invoked
 `proc main` has a ground contract, and a function with a scheme contract has no
 ground signature. Anything else is a miss.
 

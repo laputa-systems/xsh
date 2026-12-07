@@ -559,15 +559,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-317 · P4 · A regex constant used several times is compiled once per use when its image is decoded
-
-- **Area:** Prepared cache
-- **Where:** the `LoweredValue::Regex` image codec and `prepared_constants` in `src/runtime/eval/indexed/full/program_image.rs`
-- **Problem:** A fresh build compiles `const R = rx"..."` once and shares it. The image stores each use inline, so `const A = [R, R, R, R]` compiles the pattern four times on decode. Each compile is bounded by the limit a fresh build uses (lane 82 removed the shared budget that refused such images), so the cost is time on a warm start, not a refusal.
-- **Recommendation:** Store each regex constant once in the image and refer to it by index, as strings are.
-- **Fix with:** make-it-fast
-- **Effort:** S
-
 ### XSH-318 · P4 · A generic function passed to `utils.cache` as a value passes the checker and fails when called
 
 - **Area:** Sema, runtime

@@ -335,11 +335,12 @@ pub(super) struct ImageReader<'a> {
     symbols: Option<Vec<Name>>,
     sources: Option<&'a SourceMap>,
     module_layout: Option<&'a ModuleImageLayout>,
+    regexes: BTreeMap<String, Arc<regex_lite::Regex>>,
 }
 
 impl<'a> ImageReader<'a> {
     pub(super) fn new(input: &'a [u8]) -> Self {
-        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None, module_layout: None }
+        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None, module_layout: None, regexes: BTreeMap::new() }
     }
 
     fn with_sources(input: &'a [u8], sources: &'a SourceMap) -> Self {
@@ -1091,6 +1092,33 @@ image_structs! {
     DurationValue { millis }
 }
 
+impl ImageCodec for crate::map_key::MapKey {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        use crate::map_key::MapKey;
+        match self {
+            MapKey::Str(text) => { output.u8(0); text.put(output) }
+            MapKey::Int(value) => { output.u8(1); value.put(output) }
+            MapKey::Bool(value) => { output.u8(2); value.put(output) }
+            MapKey::Bytes(bytes) => { output.u8(3); bytes.put(output) }
+            MapKey::Path(bytes) => { output.u8(4); bytes.put(output) }
+            MapKey::Duration(millis) => { output.u8(5); millis.put(output) }
+        }
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        use crate::map_key::MapKey;
+        Ok(match input.u8()? {
+            0 => MapKey::Str(ImageCodec::take(input)?),
+            1 => MapKey::Int(ImageCodec::take(input)?),
+            2 => MapKey::Bool(ImageCodec::take(input)?),
+            3 => MapKey::Bytes(ImageCodec::take(input)?),
+            4 => MapKey::Path(Arc::from(PathValue::take(input)?.bytes)),
+            5 => MapKey::Duration(ImageCodec::take(input)?),
+            _ => return malformed("map key tag is invalid"),
+        })
+    }
+}
+
 impl ImageCodec for PathValue {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         self.bytes.put(output)
@@ -1160,7 +1188,6 @@ image_enums! {
     guard_schemes::FullGuardBinding { NonNull(instance) = 0, Optional(instance) = 1, Null = 2, Call(index) = 3, Recursive = 4 }
     guard_schemes::FullGuardCallTarget { Scope(index) = 0, Call(index) = 1 }
     crate::sema::sealed_operation::IndexSyntax { Ordinary = 0, NegativeLiteral(index) = 1 }
-    crate::map_key::MapKey { Str(text) = 0, Int(value) = 1, Bool(value) = 2, Bytes(bytes) = 3, Path(bytes) = 4, Duration(millis) = 5 }
 }
 
 macro_rules! registered_id_codec {
@@ -1222,8 +1249,12 @@ impl ImageCodec for RegexValue {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let pattern = String::take(input)?;
-        let regex = regex_lite::Regex::new(&pattern).or_else(|error| malformed(format!("image regex does not compile: {error}")))?;
-        Ok(RegexValue { pattern, regex: Arc::new(regex) })
+        if let Some(regex) = input.regexes.get(&pattern) {
+            return Ok(RegexValue { regex: regex.clone(), pattern });
+        }
+        let regex = Arc::new(regex_lite::Regex::new(&pattern).or_else(|error| malformed(format!("image regex does not compile: {error}")))?);
+        input.regexes.insert(pattern.clone(), regex.clone());
+        Ok(RegexValue { pattern, regex })
     }
 }
 
@@ -2533,6 +2564,26 @@ fn image_regexes_compile_once_each_under_the_fresh_build_limit() {
     assert_eq!(decode(vec!["a{300}{300}".to_owned(); 4]), Ok(4));
     assert!(regex_lite::Regex::new("a{1000}{400}").is_err(), "a fresh build compiles the over-limit pattern");
     assert!(matches!(decode(vec!["a{1000}{400}".to_owned()]), Err(ImageError::Malformed(_))));
+}
+
+#[test]
+fn an_image_compiles_a_repeated_regex_once() {
+    let mut output = ImageWriter::default();
+    vec!["a{1000}{300}".to_owned(); 60].put(&mut output).unwrap();
+    let regexes = Vec::<RegexValue>::take(&mut ImageReader::new(&output.bytes)).unwrap();
+    assert_eq!(regexes.len(), 60);
+    assert!(regexes.iter().all(|regex| Arc::ptr_eq(&regex.regex, &regexes[0].regex)));
+}
+
+#[test]
+fn an_image_path_key_holds_no_nul() {
+    let decode = |bytes: &[u8]| {
+        let mut output = ImageWriter::default();
+        crate::map_key::MapKey::Path(Arc::from(bytes)).put(&mut output).unwrap();
+        crate::map_key::MapKey::take(&mut ImageReader::new(&output.bytes))
+    };
+    assert_eq!(decode(b"/tmp/a"), Ok(crate::map_key::MapKey::Path(Arc::from(&b"/tmp/a"[..]))));
+    assert!(matches!(decode(b"a\0b"), Err(ImageError::Malformed(_))));
 }
 
 #[test]
