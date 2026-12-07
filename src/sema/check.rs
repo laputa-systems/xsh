@@ -1814,6 +1814,9 @@ pub(super) struct UserModuleSig {
     procs: FxHashMap<Name, FunctionSig>,
     pures: FxHashMap<Name, FunctionSig>,
     streams: FxHashMap<Name, FunctionSig>,
+    /// The callable requirement at each path below a value export, from
+    /// the schemas its annotation names.
+    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, CheckedCallableContract>,
     types: BTreeMap<Name, TypeDefBody>,
     resolved_types: BTreeMap<Name, Type>,
     tag_variants: BTreeMap<Name, TagVariantInfo>,
@@ -1831,6 +1834,7 @@ impl UserModuleSig {
             procs: FxHashMap::default(),
             pures: FxHashMap::default(),
             streams: FxHashMap::default(),
+            value_contracts: BTreeMap::new(),
             types: BTreeMap::new(),
             resolved_types: BTreeMap::new(),
             tag_variants: BTreeMap::new(),
@@ -1985,7 +1989,14 @@ pub struct Checker {
     pending_record_constructors: Vec<(Span, super::constants::SchemaInstance, Type)>,
     /// Each place a statically imported module meets a module contract
     /// that names schemas, held to them once the whole program is checked.
-    pending_static_module_contracts: Vec<(crate::syntax::arena::TypeDefId, Name, Span)>,
+    pending_static_module_contracts: Vec<(crate::syntax::arena::TypeDefId, callable_contract::ContractMet, Span)>,
+    /// Whether the program has resolved a module contract, so an
+    /// expectation met under inference may pair one with a module.
+    module_contracts_declared: bool,
+    /// The name of each module contract the program resolved, by definition.
+    module_contract_names: FxHashMap<crate::syntax::arena::TypeDefId, Name>,
+    /// The name each statically imported module is bound to, by module key.
+    static_module_names: FxHashMap<Name, Name>,
     prepared_constants: super::constants::PreparedConstants,
     wire_enums: crate::sema::wire_enums::PreparedWireEnums,
     condition_proofs: FxHashMap<crate::syntax::arena::ExprId, Arc<proof::ConditionNarrowings>>,
@@ -2436,6 +2447,9 @@ impl Checker {
             constructor_group_depth: 0,
             pending_record_constructors: Vec::new(),
             pending_static_module_contracts: Vec::new(),
+            module_contracts_declared: false,
+            module_contract_names: FxHashMap::default(),
+            static_module_names: FxHashMap::default(),
             resolved_bindings: Arc::default(),
             prepared_bindings: None,
             assignment_facts: assignment_facts::AssignmentFacts::default(),

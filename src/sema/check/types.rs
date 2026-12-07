@@ -501,7 +501,7 @@ impl Checker {
         if self.scheme_callable_types_compatible(expected, actual) { return; }
         if expected.contains_inference() || actual.contains_inference() {
             match self.constrain_inferred_expectation(expected, actual, span) {
-                Ok(()) => return self.defer_static_module_contracts(expected, actual, span),
+                Ok(()) => return self.defer_inferred_static_module_contracts(expected, actual, span),
                 Err(conflict) => match self
                     .type_constraints
                     .missing_required_open_record_field(expected, actual)
@@ -568,11 +568,15 @@ impl Checker {
             };
             let unvalidated = Self::validated_mismatch_note(expected, actual);
             let (expected, actual) = self.mismatch_labels(expected, actual);
+            let mut unmet_exports = unmet_exports.into_iter();
             // A branching expression takes the type of a branch, and each
             // branch was checked against the same expectation: when one of
             // them reported this mismatch at its own tail, the whole
             // expression has nothing to add.
-            let message = format!("expected {expected}, found {actual}");
+            let message = match unmet_exports.next() {
+                Some(unmet) => format!("expected {expected}, found {actual}: {unmet}"),
+                None => format!("expected {expected}, found {actual}"),
+            };
             if self.branch_constructs.contains(&span)
                 && self.diagnostics.iter().any(|reported| {
                     reported.code == Some(DiagnosticCode::CheckTypeMismatch)
@@ -731,7 +735,15 @@ impl Checker {
                 }),
             _ => ty.to_string(),
         };
-        if matches!((expected, actual), (Type::Record(_), Type::Record(_))) {
+        if let (Type::Module(expected), Type::Module(actual)) = (expected, actual) {
+            let label = |module: &crate::sema::types::ModuleType| match module.origin {
+                crate::sema::types::ModuleOrigin::Contract(definition) => self.module_contract_names.get(&definition)
+                    .map_or_else(|| "module".to_string(), ToString::to_string),
+                crate::sema::types::ModuleOrigin::Static(key) => format!("module `{}`", self.static_module_name(key)),
+                crate::sema::types::ModuleOrigin::Unknown => "module".to_string(),
+            };
+            (label(expected), label(actual))
+        } else if matches!((expected, actual), (Type::Record(_), Type::Record(_))) {
             (label(expected), label(actual))
         } else {
             (expected.to_string(), actual.to_string())
@@ -1040,6 +1052,8 @@ impl Checker {
                     };
                     exports.insert(entry.name, export_ty);
                 }
+                self.module_contracts_declared = true;
+                self.module_contract_names.insert(definition, key);
                 Type::Module(Composite::new(crate::sema::types::ModuleType {
                     exports,
                     exact,

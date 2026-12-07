@@ -610,6 +610,13 @@ impl ModuleType {
         self.origin = origin;
         self
     }
+
+    /// Whether the checker holds this statically imported module to the
+    /// module contract `expected` once the program is checked, instantiating
+    /// each generalized export at the contract's entry.
+    fn instantiated_at(&self, expected: &ModuleType) -> bool {
+        matches!((self.origin, expected.origin), (ModuleOrigin::Static(_), ModuleOrigin::Contract(_)))
+    }
 }
 
 impl ModuleType {
@@ -622,7 +629,7 @@ impl ModuleType {
                 None if expected.optional() => {}
                 None => reasons.push(format!("missing export `{name}`")),
                 Some(found) => {
-                    if let Some(mismatch) = module_export_mismatch(found, expected) {
+                    if let Some(mismatch) = module_export_mismatch(found, expected, actual.instantiated_at(self)) {
                         reasons.push(format!("mismatched export `{name}`: {}", mismatch.reason()));
                     }
                 }
@@ -1473,11 +1480,12 @@ impl Type {
                 // exported, which only an exact actual type gives.
                 let no_unexpected_export = !expected.exact
                     || (actual.exact && actual.keys().all(|name| expected.contains_key(name)));
+                let instantiated_later = actual.instantiated_at(expected);
                 no_unexpected_export
                     && expected
                         .iter()
                         .all(|(name, expected)| match actual.get(name) {
-                            Some(actual) => module_export_matches_expected(actual, expected),
+                            Some(found) => module_export_matches_expected(found, expected, instantiated_later),
                             None => expected.optional(),
                         })
             }
@@ -1951,14 +1959,16 @@ fn module_export_any_flows_to_concrete(
     }
 }
 
-fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleExportType) -> bool {
-    module_export_mismatch(actual, expected).is_none()
+fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleExportType, instantiated_later: bool) -> bool {
+    module_export_mismatch(actual, expected, instantiated_later).is_none()
 }
 
 /// Why an export of type `actual` does not satisfy the contract entry
 /// `expected`, or `None` when it does. An entry the actual type marks
 /// optional may be absent, so it never satisfies a required entry.
-fn module_export_mismatch<'a>(actual: &'a ModuleExportType, expected: &'a ModuleExportType) -> Option<ExportMismatch<'a>> {
+/// A generalized export meets a callable entry when `instantiated_later`:
+/// the checker then instantiates it at the contract as `.require` does.
+fn module_export_mismatch<'a>(actual: &'a ModuleExportType, expected: &'a ModuleExportType, instantiated_later: bool) -> Option<ExportMismatch<'a>> {
     if actual.optional() && !expected.optional() {
         return Some(ExportMismatch::Optional);
     }
@@ -1984,7 +1994,8 @@ fn module_export_mismatch<'a>(actual: &'a ModuleExportType, expected: &'a Module
             contract_signature_mismatch(actual, expected).map(ExportMismatch::Signature)
         }
         (ModuleExportType::GenericCallable { .. }, ModuleExportType::GenericCallable { .. }) => None,
-        (ModuleExportType::GenericCallable { .. }, ModuleExportType::Callable { .. }) => Some(ExportMismatch::Generalized),
+        (ModuleExportType::GenericCallable { .. }, ModuleExportType::Callable { .. }) =>
+            (!instantiated_later).then_some(ExportMismatch::Generalized),
         (ModuleExportType::Callable { .. }, ModuleExportType::GenericCallable { .. }) => Some(ExportMismatch::ExpectedGeneric),
     }
 }

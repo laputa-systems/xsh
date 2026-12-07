@@ -1934,7 +1934,12 @@ impl Checker {
                                         CallableKind::Stream => { exports.streams.insert(name, alias.signature.clone()); }
                                     }
                                 } else {
-                                    exports.values.insert(name, binding.ty.clone());
+                                    let annotation = ty;
+                                    let ty = binding.ty.clone();
+                                    if let Some(annotation) = annotation && ty.contains_typed_callable() {
+                                        exports.value_contracts.extend(self.value_export_contracts(program, module.name, name, annotation, &ty));
+                                    }
+                                    exports.values.insert(name, ty);
                                 }
                             }
                         }
@@ -2394,6 +2399,7 @@ impl Checker {
             cached_type.clone()
         };
         self.import_user_module_types(key, Some(namespace), span, false);
+        self.static_module_names.entry(Name::intern(key)).or_insert(namespace);
         let mut binding = Binding::new(module_type, false);
         binding.static_namespace = true;
         self.define(namespace, binding, span);

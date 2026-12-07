@@ -386,6 +386,14 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
     "let m: C = if true { tuner } else { tuner }",
     "let m: C = match 1 { 1 => tuner\n  else => tuner }",
     "use fwd\ntype B = module { export let sub: C }\nlet m: B = fwd",
+    "pure id(x) { x }\nlet m: C = id(tuner)",
+    "pure id(x) { x }\nproc need(m: C) -> Int { 1 }\nlet n = need(id(tuner))",
+    "pure id(x) { x }\nlet ms: List[C] = [id(tuner)]",
+    "pure field(r) { r.m }\nlet m: C = field({m: tuner})",
+    "type Box[T] = {item: T}\nlet b: Box[C] = {item: tuner}",
+    "type Box[T] = {item: T}\npure boxed(x) -> Box[C] { {item: x} }\nlet b = boxed(tuner)",
+    "type Good = module { export pure tune(s: settings.Settings) -> settings.Settings }\nlet g: Good = tuner\nlet m: C = g",
+    "type Good = module { export pure tune(s: settings.Settings) -> settings.Settings }\npure up(g: Good) -> C { g }",
   ]
   var outcomes = []
   for schema in ["Same", "Bare"] {
@@ -402,4 +410,9 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
     }
   }
   assert outcomes == ["accepted\n", "refused\n"], outcomes.join(",")
+  let bare = "use settings\ntype C = module { export pure tune(s: settings.Bare) -> settings.Bare }\n"
+  test.expect(ctx, "use tuner\n" + bare + "let m: C = tuner\n", status: 2, stderr: ["expected C, found module `tuner`"], env: vars)?
+  let good = "type Good = module { export pure tune(s: settings.Settings) -> settings.Settings }\n"
+  test.expect(ctx, bare + good + "let m: C = module.load(Path(args[0]))?.require(Good)?\n", status: 2, stderr: ["expected C, found Good", "mismatched export `tune`"], args: [f"{root}/tuner.xsh"], env: vars)?
+  test.expect(ctx, bare + "proc need(m: C) -> Int { 1 }\nlet n = need(module.load(Path(args[0]))?)\n", status: 2, stderr: ["check.dynamic-boundary"], args: [f"{root}/tuner.xsh"], env: vars)?
 }

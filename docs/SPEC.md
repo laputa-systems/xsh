@@ -1477,10 +1477,15 @@ the caller passed and checked.
 A statically imported module that takes a contract type is checked by these
 rules when the program is checked, wherever it takes it: an annotated
 binding, an argument, a return, a list item, a map value, a record field, a
-binding it was copied into, a branch of an `if` or `match`, or a nested
-module entry. It is accepted exactly where `.require(Contract)` of the same
-module would succeed; a `module.load` value is checked by the same rules when
-`.require(Contract)` runs. A module-typed parameter or
+binding it was copied into, a branch of an `if` or `match`, a nested
+module entry, or the argument or result of a generalized function that
+passes it through. It is accepted exactly where `.require(Contract)` of the
+same module would succeed: a generalized export is instantiated at the
+entry, and a callable held inside a value export is held to the schemas the
+export's annotation names. A value typed by one module contract meets another
+where the first contract's entries meet the second's by the same rules. A
+`module.load` value is checked by the same rules when `.require(Contract)`
+runs. A module-typed parameter or
 return inside a contract entry is compared by them as well. A test
 `value is Contract` confirms only the kind of each callable export, so a type
 pattern `name is Contract` cannot bind a contract with a callable export or a

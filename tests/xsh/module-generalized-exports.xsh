@@ -500,3 +500,65 @@ match raw.require(Forged) { Ok(_) => print "forged accepted"; Err(error) => asse
 """, status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "honest accepted\n", output.stdout
 }
+
+const PLAIN_HOLDER_EXPORTS = """##! Holders.
+use rows
+use hs
+pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }
+let h: hs.H = {f: keep}
+## A holder.
+export let plain: hs.H = {f: keep}
+## A holder in a union.
+export let inu: Union[hs.H, Str] = h
+"""
+
+# A statically imported module meets a contract that holds a callable inside
+# a value entry where `.require` of the same module does.
+test test_static_module_holds_a_callable_inside_a_value_entry { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-held-callable")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/hs.xsh".write(HOLDER_SHAPES)
+  fp"{root}/holders.xsh".write(PLAIN_HOLDER_EXPORTS)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for entry in ["plain: hs.H", "inu: Union[hs.H, Str]"] {
+    let output = test.expect(ctx, f"use hs\nuse holders\ntype K = module {{ export let {entry} }}\npure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 0, env: vars)?
+    assert output.stdout == "1\n", f"{entry}: {output.stdout}"
+  }
+  for entry in ["plain: hs.G", "inu: Union[hs.G, Str]"] {
+    let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
+    let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(error) => assert error is MismatchedExport }\n", status: 0, args: [f"{root}/holders.xsh"], env: vars)?
+    assert loaded.stdout == "", f"{entry}: {loaded.stdout}"
+    test.expect(ctx, f"use holders\n{contract}pure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 2, stderr: ["check.type-mismatch", "found module `holders`"], env: vars)?
+  }
+}
+
+# A statically imported generalized export is instantiated at the contract's
+# entry as `.require` instantiates it: an entry it instantiates at holds in
+# every form, and one it cannot instantiate at is refused on both routes.
+test test_static_generalized_export_is_instantiated_at_the_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-generalized")?
+  fp"{root}/kinds.xsh".write(SCHEMA_KINDS)
+  fp"{root}/wraps.xsh".write(WRAP_ONLY)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let entries = [
+    {entry: "export pure wrap(x: kinds.Port) -> kinds.Port", outcome: "accepted"},
+    {entry: "export pure first(xs: List[kinds.Count]) -> kinds.Count", outcome: "accepted"},
+    {entry: "export pure wrap(x: Int) -> Int", outcome: "accepted"},
+    {entry: "export pure wrap(x: Int) -> Str", outcome: "refused"},
+    {entry: "export pure first(xs: List[kinds.Port]) -> kinds.Count", outcome: "refused"},
+  ]
+  for case in entries {
+    let contract = f"use kinds\ntype C = module {{ {case.entry} }}\n"
+    let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/wraps.xsh"], env: vars)?
+    assert loaded.stdout == f"{case.outcome}\n", f"{case.entry}: {loaded.stdout}"
+    for form in ["let m: C = wraps", "pure need(m: C) -> Int { 1 }\nlet n = need(wraps)", "let ms: List[C] = [wraps]"] {
+      if case.outcome == "accepted" {
+        let output = test.expect(ctx, f"use wraps\n{contract}{form}\nprint \"accepted\"\n", status: 0, env: vars)?
+        assert output.stdout == "accepted\n", f"{case.entry} {form}: {output.stdout}"
+      } else {
+        test.expect(ctx, f"use wraps\n{contract}{form}\n", status: 2, stderr: ["check.type-mismatch", "found module `wraps`"], env: vars)?
+      }
+    }
+  }
+}

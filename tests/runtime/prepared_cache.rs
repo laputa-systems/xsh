@@ -311,6 +311,42 @@ fn prepared_cache_stores_nothing_for_rejected_programs() {
     }
 }
 
+const CONTRACT_SETTINGS: &str = "##! Settings.\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n## The same content under another name.\nexport type Same = {name: Str, level: Int = 1}\n## No default.\nexport type Bare = {name: Str, level: Int}\n";
+
+fn contract_tuner(schema: &str) -> String {
+    format!("##! Tuner.\nuse settings\n## Tunes settings.\nexport pure tune(s: settings.{schema}) -> settings.{schema} {{ s }}\n")
+}
+
+fn contract_entry(schema: &str) -> String {
+    format!("use settings\nuse tuner\ntype C = module {{ export pure tune(s: settings.{schema}) -> settings.{schema} }}\nproc need(m: C) -> Int {{ 1 }}\nlet n = need(tuner)\nlet ms: List[C] = [tuner]\nprint \"accepted\"\n")
+}
+
+/// Statically imported modules compile into the entry's prepared program,
+/// so a change to the entry or to a module it imports misses the whole
+/// entry and is checked again: a module bound to a contract it no longer
+/// meets is refused exactly as with the cache off.
+#[test]
+fn prepared_cache_checks_static_module_contracts_again_after_a_change() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.root.path().join("settings.xsh"), CONTRACT_SETTINGS).expect("write settings module");
+    let tuner = fixture.root.path().join("tuner.xsh");
+    for (label, filled, changed) in [("entry changed", ("Settings", "Same"), ("Settings", "Bare")), ("module changed", ("Bare", "Bare"), ("Settings", "Bare"))] {
+        let cache = fixture.cache(label);
+        std::fs::write(&tuner, contract_tuner(filled.0)).expect("write tuner module");
+        let entry = fixture.script("contract.xsh", &contract_entry(filled.1));
+        let stored = assert_cached_runs_match(&format!("{label}: filled"), &entry, &[], &cache);
+        assert!(stored.keys().all(|name| !name.ends_with(MODULE_SUFFIX)), "{label}: a static module was stored apart from its entry");
+        std::fs::write(&tuner, contract_tuner(changed.0)).expect("write tuner module");
+        fixture.script("contract.xsh", &contract_entry(changed.1));
+        let expected = xsh(&entry, &[], None);
+        assert_eq!(expected.status.code(), Some(2), "{label}: {}", String::from_utf8_lossy(&expected.stderr));
+        assert!(String::from_utf8_lossy(&expected.stderr).contains("mismatched export `tune`"), "{label}: {}", String::from_utf8_lossy(&expected.stderr));
+        let (changed_run, line) = xsh_with_receipt(&entry, &[], Some(&cache), &receipt_path(&cache));
+        assert_same_run(label, &expected, &changed_run);
+        assert_eq!(entry_outcome(&line).0, "miss", "{label}: {line}");
+    }
+}
+
 #[test]
 fn prepared_cache_rebuilds_after_a_same_length_edit_with_a_restored_timestamp() {
     let fixture = Fixture::new();

@@ -197,62 +197,163 @@ impl Checker {
         if !expected.summary().module_contract { return; }
         let mut pairs = Vec::new();
         static_module_contract_pairs(expected, actual, &mut pairs);
-        self.pending_static_module_contracts.extend(pairs.into_iter().map(|(definition, key)| (definition, key, span)));
+        self.pending_static_module_contracts.extend(pairs.into_iter().map(|(definition, met)| (definition, met, span)));
     }
 
-    /// A statically imported module meets a module contract where `.require`
-    /// of the same module would: each callable export is held to the
-    /// contract's schema declarations by the comparison `.require` makes.
+    /// The pairs of an expectation met under inference, read once the
+    /// constraints so far resolve each side: a generalized function's
+    /// parameter that the expected type fixed to a module contract meets its
+    /// argument here.
+    pub(super) fn defer_inferred_static_module_contracts(&mut self, expected: &Type, actual: &Type, span: crate::source::Span) {
+        if !self.module_contracts_declared { return; }
+        let (Ok(expected), Ok(actual)) = (self.type_constraints.resolve(expected), self.type_constraints.resolve(actual)) else { return };
+        self.defer_static_module_contracts(&expected, &actual, span);
+    }
+
+    /// A statically imported module, or a value another module contract
+    /// types, meets a module contract where `.require` of the same module
+    /// would: each callable entry is held to the contract's schema
+    /// declarations by the comparison `.require` makes.
     pub(super) fn check_static_module_contracts(&mut self, program: &ArenaProgram) {
         let mut pending = std::mem::take(&mut self.pending_static_module_contracts);
         pending.sort();
         pending.dedup();
-        let innermost = pending.iter().filter(|(definition, key, span)| !pending.iter().any(|(other_definition, other_key, other)|
-            other != span && other_definition == definition && other_key == key && other.source_id == span.source_id
+        let innermost = pending.iter().filter(|(definition, met, span)| !pending.iter().any(|(other_definition, other_met, other)|
+            other != span && other_definition == definition && other_met == met && other.source_id == span.source_id
                 && span.start() <= other.start() && other.end() <= span.end())).copied().collect::<Vec<_>>();
-        for (definition, key, span) in innermost {
-            let reasons = self.static_module_contract_reasons(program, definition, key);
+        for (definition, met, span) in innermost {
+            let reasons = self.static_module_contract_reasons(program, definition, met);
             if reasons.is_empty() { continue; }
-            let namespace = self.user_modules.get(key.as_str().as_str()).map_or(key, |module| module.namespace);
             let contract = program.arena.type_def(definition).name;
+            let found = match met {
+                ContractMet::Static(key) => format!("module `{}`", self.static_module_name(key)),
+                ContractMet::Contract(other) => program.arena.type_def(other).name.to_string(),
+            };
             let mut diagnostic = crate::diagnostic::Diagnostic::error("type mismatch")
                 .with_code(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
-                .with_label(crate::diagnostic::Label::primary(span, format!("expected {contract}, found module `{namespace}`")));
+                .with_label(crate::diagnostic::Label::primary(span, format!("expected {contract}, found {found}")));
             for reason in reasons { diagnostic = diagnostic.with_note(reason); }
             self.diagnostics.push(diagnostic);
         }
     }
 
-    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, key: crate::symbol::Name) -> Vec<String> {
-        let Some(module) = self.user_modules.get(key.as_str().as_str()) else { return Vec::new() };
+    /// The name the program gives a statically imported module, or the
+    /// module file's stem where the program imports it only through another
+    /// module.
+    pub(super) fn static_module_name(&self, key: crate::symbol::Name) -> String {
+        if let Some(name) = self.static_module_names.get(&key) { return name.to_string(); }
+        let key = key.as_str();
+        let path = std::path::Path::new(key.as_str());
+        path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(key.as_str()).to_string()
+    }
+
+    /// The callable requirement at each path below the value export `name`
+    /// that the schemas of its annotation name.
+    pub(super) fn value_export_contracts(&self, program: &ArenaProgram, namespace: crate::symbol::Name, name: crate::symbol::Name,
+        annotation: crate::syntax::arena::TypeExprId, ty: &Type) -> Vec<(Vec<SchemaComponent>, CheckedCallableContract)>
+    {
+        let Ok(context) = self.record_constructors.annotation_expectation(&program.arena, annotation, Some(namespace)) else { return Vec::new() };
+        let mut definitions = BTreeSet::new();
+        let mut contexts = vec![&context];
+        while let Some(context) = contexts.pop() {
+            definitions.extend(context.instances.iter().map(|instance| instance.definition));
+            contexts.extend(context.children.values());
+        }
+        let identities = schema_identities(program, &self.record_constructors, &self.wire_enums, definitions);
+        module_requirement_contracts(ty, &context, &identities, program.symbol_owner()).into_iter().map(|(mut path, contract)| {
+            path.insert(0, SchemaComponent::Field(name));
+            (path, contract)
+        }).collect()
+    }
+
+    /// A module contract's type and the callable requirement at each path
+    /// below it that names a schema.
+    fn module_contract_requirements(&self, program: &ArenaProgram, definition: TypeDefId)
+        -> Option<(Type, SchemaExpectation, Arc<BTreeMap<TypeDefId, SchemaIdentity>>, BTreeMap<Vec<SchemaComponent>, CheckedCallableContract>)>
+    {
         if definition.index() >= program.arena.type_defs.len()
-            || !matches!(program.arena.type_def(definition).body, ArenaTypeDefBody::ModuleContract { .. }) { return Vec::new() }
-        let (Ok(contract), Ok(context)) = (
-            self.record_constructors.resolve_definition_checked(&program.arena, definition),
-            self.record_constructors.instance_expectation(&program.arena, definition, &[]),
-        ) else { return Vec::new() };
-        let Some(identities) = module_requirement_schema_identities(program, &self.record_constructors, &self.wire_enums, &contract, &context) else { return Vec::new() };
+            || !matches!(program.arena.type_def(definition).body, ArenaTypeDefBody::ModuleContract { .. }) { return None }
+        let contract = self.record_constructors.resolve_definition_checked(&program.arena, definition).ok()?;
+        let context = self.record_constructors.instance_expectation(&program.arena, definition, &[]).ok()?;
+        let mut definitions = BTreeSet::new();
+        let mut contexts = vec![&context];
+        while let Some(context) = contexts.pop() {
+            definitions.extend(context.instances.iter().map(|instance| instance.definition));
+            contexts.extend(context.children.values());
+        }
+        let identities = schema_identities(program, &self.record_constructors, &self.wire_enums, definitions);
+        let requirements = module_requirement_contracts(&contract, &context, &identities, program.symbol_owner());
+        Some((contract, context, identities, requirements))
+    }
+
+    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Vec<String> {
+        let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return Vec::new() };
+        let (actual, declarations) = match met {
+            ContractMet::Static(key) => {
+                let Some(module) = self.user_modules.get(key.as_str().as_str()) else { return Vec::new() };
+                let Some((actual, _)) = module.module_type.get() else { return Vec::new() };
+                let mut declarations = module.value_contracts.clone();
+                for (name, signature) in module.pures.iter().chain(&module.procs).chain(&module.streams) {
+                    declarations.insert(vec![SchemaComponent::Field(*name)], self.scheme_value_contract(program, signature));
+                }
+                if let (Type::Module(contract), Type::Module(module)) = (&contract, actual) {
+                    for (name, entry) in contract.iter() {
+                        let (crate::sema::types::ModuleExportType::Callable { kind, sig, .. }, Some(crate::sema::types::ModuleExportType::GenericCallable { .. }))
+                            = (entry, module.get(name)) else { continue };
+                        let path = vec![SchemaComponent::Field(*name)];
+                        if requirements.contains_key(&path) { continue; }
+                        let callable = crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() };
+                        let context = context.children.get(&SchemaComponent::Field(*name)).cloned().unwrap_or_default();
+                        if let Some(requirement) = CheckedCallableContract::module_requirement(&callable, &context, Arc::clone(&identities), program.symbol_owner().clone()) {
+                            requirements.insert(path, requirement);
+                        }
+                    }
+                }
+                (actual.clone(), declarations)
+            }
+            ContractMet::Contract(other) => {
+                let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return Vec::new() };
+                (actual, declarations)
+            }
+        };
         let mut reasons = Vec::new();
-        for (path, requirement) in module_requirement_contracts(&contract, &context, &identities, program.symbol_owner()) {
-            let [SchemaComponent::Field(name)] = path.as_slice() else { continue };
-            let Some(signature) = module.pures.get(name).or_else(|| module.procs.get(name)).or_else(|| module.streams.get(name)) else { continue };
-            let declaration = self.scheme_value_contract(program, signature);
-            if requirement.keeps_schemas_of(Some(&declaration)) && !requirement.module_generalized_by(&declaration).unwrap_or(false) {
+        for (path, requirement) in requirements {
+            let Some(actual_path) = met_path(&contract, &actual, &path) else { continue };
+            let declaration = declarations.get(&actual_path);
+            if matches!(met, ContractMet::Static(_)) && declaration.is_none() { continue; }
+            let generalized = declaration.is_some_and(CheckedCallableContract::is_generic);
+            if (generalized || requirement.keeps_schemas_of(declaration))
+                && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
+            {
+                let Some(SchemaComponent::Field(name)) = path.first() else { continue };
                 reasons.push(format!("mismatched export `{name}`: the export does not satisfy the contract's schema declarations"));
             }
         }
+        reasons.dedup();
         reasons
     }
 }
 
-/// The module contracts below `expected` paired with the statically imported
-/// modules `actual` puts in their place.
-fn static_module_contract_pairs(expected: &Type, actual: &Type, pairs: &mut Vec<(TypeDefId, crate::symbol::Name)>) {
+/// What a module contract meets: a statically imported module, by its
+/// module key, or a value another module contract types.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum ContractMet {
+    Static(crate::symbol::Name),
+    Contract(TypeDefId),
+}
+
+/// The module contracts below `expected` paired with what `actual` puts in
+/// their place: a statically imported module, or a value another contract
+/// types. A contract meeting itself holds.
+fn static_module_contract_pairs(expected: &Type, actual: &Type, pairs: &mut Vec<(TypeDefId, ContractMet)>) {
     use crate::sema::types::{ModuleExportType, ModuleOrigin};
     match (expected, actual) {
         (Type::Module(contract), Type::Module(module)) => {
-            if let (ModuleOrigin::Contract(definition), ModuleOrigin::Static(key)) = (contract.origin, module.origin) {
-                pairs.push((definition, key));
+            match (contract.origin, module.origin) {
+                (ModuleOrigin::Contract(definition), ModuleOrigin::Static(key)) => pairs.push((definition, ContractMet::Static(key))),
+                (ModuleOrigin::Contract(definition), ModuleOrigin::Contract(other)) if definition != other =>
+                    pairs.push((definition, ContractMet::Contract(other))),
+                _ => {}
             }
             for (name, entry) in contract.iter() {
                 if let (ModuleExportType::Value { ty: expected, .. }, Some(ModuleExportType::Value { ty: actual, .. })) = (entry, module.get(name)) {
@@ -276,6 +377,59 @@ fn static_module_contract_pairs(expected: &Type, actual: &Type, pairs: &mut Vec<
         },
         _ => {}
     }
+}
+
+/// The path in `actual` to the value a requirement path names in
+/// `expected`: a union member is the actual member of the same ground type,
+/// and a member or optional value the actual type holds directly drops its
+/// component.
+fn met_path(expected: &Type, actual: &Type, path: &[SchemaComponent]) -> Option<Vec<SchemaComponent>> {
+    use crate::sema::types::ModuleExportType;
+    let mut result = Vec::with_capacity(path.len());
+    let (mut expected, mut actual) = (expected.clone(), actual.clone());
+    for (index, component) in path.iter().enumerate() {
+        let last = index + 1 == path.len();
+        while let Type::Validated(validated) = &expected { expected = validated.base().clone(); }
+        while let Type::Validated(validated) = &actual { actual = validated.base().clone(); }
+        let (next_expected, next_actual) = match (component, &expected, &actual) {
+            (SchemaComponent::Field(name), Type::Module(contract), Type::Module(module)) => {
+                result.push(*component);
+                if last { return Some(result); }
+                let (Some(ModuleExportType::Value { ty: next_expected, .. }), Some(ModuleExportType::Value { ty: next_actual, .. }))
+                    = (contract.get(name), module.get(name)) else { return None };
+                (next_expected.clone(), next_actual.clone())
+            }
+            (SchemaComponent::Field(name), Type::Record(expected), Type::Record(actual)) => {
+                result.push(*component);
+                (expected.get(name)?.clone(), actual.get(name)?.clone())
+            }
+            (SchemaComponent::Item, Type::List(expected), Type::List(actual))
+            | (SchemaComponent::Optional, Type::Optional(expected), Type::Optional(actual))
+            | (SchemaComponent::Value, Type::Map(_, expected), Type::Map(_, actual))
+            | (SchemaComponent::Success, Type::Result(expected, _), Type::Result(actual, _))
+            | (SchemaComponent::Error, Type::Result(_, expected), Type::Result(_, actual)) => {
+                result.push(*component);
+                ((**expected).clone(), (**actual).clone())
+            }
+            (SchemaComponent::Optional, Type::Optional(expected), _) => ((**expected).clone(), actual.clone()),
+            (SchemaComponent::UnionMember(member), Type::Union(members), Type::Union(actual_members)) => {
+                let expected = members.get(*member as usize)?;
+                let found = actual_members.iter().position(|candidate| candidate == expected)?;
+                result.push(SchemaComponent::UnionMember(found as u32));
+                (expected.clone(), actual_members[found].clone())
+            }
+            (SchemaComponent::UnionMember(member), Type::Union(members), _) => {
+                let expected = members.get(*member as usize)?;
+                if !actual.matches_expected(expected) { return None; }
+                (expected.clone(), actual.clone())
+            }
+            _ => return None,
+        };
+        if last { result.shrink_to_fit(); return Some(result); }
+        expected = next_expected;
+        actual = next_actual;
+    }
+    Some(result)
 }
 
 pub(crate) fn scheme_schema_definitions(scheme: &TypeScheme) -> BTreeSet<TypeDefId> {
