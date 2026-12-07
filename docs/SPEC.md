@@ -4018,7 +4018,9 @@ error. A failing `errdefer` action is a cleanup failure like any other: the
 failure that triggered it stays primary, the other actions still run, and the
 cleanup failure is reported with its location. At the top level, the scope is
 the script, and it leaves with an error when the script fails, is canceled,
-or exits with a nonzero status.
+or exits with a nonzero status, including when a signal hook ends the run with
+a nonzero status after the script's outcome was decided as success (12.2):
+the `errdefer` actions its cleanup has not yet passed then run.
 
 A `tempdir` scope (10.4) removes its directory with a deferred action of this
 kind, registered before the body runs. A `with` resource scope (10.4)
@@ -6067,8 +6069,8 @@ automatically, at the checkpoint before the cleanup of `main`. A signal
 recorded after the script's outcome was decided as success does not cancel it,
 with or without a hook: a hook still runs (12.2), the remaining `defer` actions
 run under the rules of cancellation cleanup below, and the script keeps its
-exit status unless a deferred action or the hook fails (`3`) or the hook runs
-`exit`.
+exit status unless a deferred action fails (`3`) or the hook ends the run with
+a nonzero status (12.2).
 
 Cleanup that runs after a signal was handled, or after the script's outcome
 was decided, and the body of a running hook are not canceled by that signal:
@@ -6143,7 +6145,14 @@ Hook exit status: `exit status` in the hook commits `status`, still
 cancelling owned children (`force: true` also skips defers). A hook that
 finishes normally exits `3` for `INT` and `TERM` and `128 + signal` for other
 signals, unless the script's outcome was already decided as success (12.1),
-which it then keeps. A hook that fails exits `3` with a traceback.
+which it then keeps. A hook that fails exits `3` with a traceback. A hook runs
+at a checkpoint of the statement the signal interrupted, and a hook that fails
+fails that statement there. After the script's outcome was decided as success,
+a hook that ends the run with a nonzero status, by failing or by `exit` with a
+nonzero status, makes the script a failed one from that point: the statement
+it interrupted stops, and the `errdefer` actions cleanup has not yet passed run
+with the remaining `defer` actions in their usual order (8.7). `exit 0` in the
+hook keeps the decided success.
 
 `unix.signal_setup(signals)` installs evaluator-owned capture before unblocking
 those signals inherited from a daemon launcher. `unix.take_signals()` returns
@@ -6192,7 +6201,7 @@ primary error.
 | `2` | usage error, or a source, parse, or check failure (including invalid arguments to `cli main`) |
 | `3` | runtime failure, top-level propagated `Err`, cancellation, or a failed hook |
 | `4` | internal implementation error |
-| `128 + signal` | tooling interrupted by a signal, or a non-`INT`/`TERM` hook that finished normally |
+| `128 + signal` | tooling interrupted by a signal, or a non-`INT`/`TERM` hook that finished normally before the script's outcome was decided as success |
 
 Tool and runtime failures take precedence over script-chosen statuses.
 `xshi` statuses are defined in `docs/SPEC-INTERACTIVE.md`.
