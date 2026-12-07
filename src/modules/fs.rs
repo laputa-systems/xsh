@@ -3604,35 +3604,21 @@ pub(crate) fn is_temp_name_of(name: &OsStr, leaf: &str) -> bool {
 /// write removes or renames it before returning.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn names_created_during(directory: &Path, action: impl FnOnce()) -> Vec<OsString> {
-    use std::io::Read;
-    use std::os::fd::FromRawFd;
-    // SAFETY: inotify_init1 takes no pointers; the descriptor is checked and owned below.
-    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-    assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
-    // SAFETY: fd is a fresh descriptor that nothing else owns.
-    let mut events = unsafe { std::fs::File::from_raw_fd(fd) };
-    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
-    // SAFETY: path is a NUL-terminated string that outlives the call.
-    let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) };
-    assert!(watch >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+    use rustix::fs::inotify;
+    let events = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
+        .expect("create an inotify descriptor");
+    inotify::add_watch(&events, directory, inotify::WatchFlags::CREATE).expect("watch the directory");
     action();
-    let mut buffer = vec![0_u8; 16 * 1024];
-    let read = match events.read(&mut buffer) {
-        Ok(read) => read,
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
-        Err(error) => panic!("read inotify events: {error}"),
-    };
-    let header = std::mem::size_of::<libc::inotify_event>();
+    let mut buffer = [std::mem::MaybeUninit::<u8>::uninit(); 16 * 1024];
+    let mut reader = inotify::Reader::new(&events, &mut buffer);
     let mut names = Vec::new();
-    let mut offset = 0;
-    while offset + header <= read {
-        let length = u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
-        let raw = &buffer[offset + header..offset + header + length];
-        let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
-        names.push(OsStr::from_bytes(&raw[..end]).to_os_string());
-        offset += header + length;
+    loop {
+        match reader.next() {
+            Ok(event) => names.extend(event.file_name().map(|name| OsStr::from_bytes(name.to_bytes()).to_os_string())),
+            Err(error) if error == rustix::io::Errno::AGAIN => return names,
+            Err(error) => panic!("read inotify events: {error}"),
+        }
     }
-    names
 }
 
 #[cfg(test)]
