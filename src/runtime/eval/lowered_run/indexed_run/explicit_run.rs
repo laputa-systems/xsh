@@ -13037,10 +13037,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// would, and runs it with its `ForRange` work on top.
     fn start_range_loop(&mut self, index: usize, slot: usize, range: ImmediateRange, body: u32, span: Span) -> Result<(), RuntimeError> {
         self.declare_slot(index, slot);
-        let Some(start) = self.eval_immediate_operand(index, range.start, span)? else {
+        let Some(start) = self.eval_immediate_operand(index, range.start, range.span)? else {
             return Ok(());
         };
-        let Some(end) = self.eval_immediate_operand(index, range.end, span)? else {
+        super::indexed_range_bound(&start, "start", range.span)?;
+        let Some(end) = self.eval_immediate_operand(index, range.end, range.span)? else {
             return Ok(());
         };
         let (start, end) = super::indexed_range_bounds(&start, &end, range.span)?;

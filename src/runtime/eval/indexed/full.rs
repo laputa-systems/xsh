@@ -40548,6 +40548,41 @@ proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n   
     }
 
     #[test]
+    fn counted_range_bounds_check_start_before_evaluating_end() {
+        run_with_large_stack(|| {
+            let program = fixture("immediate-range-order.xsh",
+                "proc g(s: Int, w: Str, d: Int) -> Int {\n  var x = 0\n  for i in range(s, 10 / d) { x += 1 }\n  x + w.byte_len()\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            assert_eq!(program.store.in_place.get().unwrap().immediate.ranges.len(), 1);
+            let ranges = function_instruction_indices(&program, "g", FullTag::ExprRange);
+            assert_eq!(ranges.len(), 1);
+            let start = payload_words(&program, ranges[0])[0] as usize;
+            assert_eq!(program.store.tags[start], FullTag::ExprParam);
+            let at = program.store.data[start].range().start as usize;
+            assert_eq!(program.store.extra[at], 0);
+            let mut forged = program.clone();
+            forged.store.extra[at] = 1;
+            forged.store.in_place.take();
+            let refused = FullVerifier::verify(&forged).unwrap_err();
+            assert_eq!(refused.message, "ground producer value disagrees with its checked contract", "a range start reading a Str slot does not verify");
+            let program = Arc::new(program);
+            let outcomes = |program: &Arc<FullProgram>, args: &[Value]| [false, true].map(|force_frames| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let result = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(program_name(program, "g")), CallableKind::Proc,
+                    args, Span::at(program.store.source_id, 0),
+                ).unwrap();
+                format!("{:?}", result.map_err(|error| (error.kind.clone(), error.message.clone(), error.span)))
+            });
+            let outcomes = outcomes(&program, &[Value::Int(0), Value::Str("w".into()), Value::Int(0)]);
+            assert_eq!(outcomes[0], outcomes[1], "a bound error reports at the same span on both routes");
+            assert!(outcomes[1].contains("division"), "{outcomes:?}");
+        });
+    }
+
+    #[test]
     fn counted_ranges_come_from_admitted_bodies_with_immediate_bounds() {
         run_with_large_stack(|| {
             let program = fixture("immediate-ranges.xsh", "\
