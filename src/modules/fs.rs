@@ -3044,13 +3044,24 @@ pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), Runtim
         .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))
 }
 
+/// The longest file name the staged names of the atomic writers may have: the
+/// `NAME_MAX` of common Unix filesystems. The directory's own limit is not
+/// asked for.
+const STAGED_NAME_LIMIT: usize = 255;
+/// The bytes of `.NAME.RANDOM.tmp` that are not `NAME`: two dots, six random
+/// characters and `.tmp`.
+const STAGED_NAME_OVERHEAD: usize = 12;
+
 /// The one form of the hidden temporary file an atomic writer stages beside
 /// its destination: `.NAME.RANDOM.tmp`, where `NAME` is the final component of
-/// the destination and `RANDOM` is six letters and digits. Every writer that
+/// the destination and `RANDOM` is six letters and digits. When the whole name
+/// would exceed 255 bytes, `NAME` is cut from its end to fit, by bytes (this
+/// module only builds on Unix, where a name is bytes). Every writer that
 /// stages a file beside its destination takes its name from this one builder.
 pub(crate) fn atomic_temp_prefix(leaf: &OsStr) -> OsString {
+    let kept = &leaf.as_bytes()[..leaf.len().min(STAGED_NAME_LIMIT - STAGED_NAME_OVERHEAD)];
     let mut prefix = OsString::from(".");
-    prefix.push(leaf);
+    prefix.push(OsStr::from_bytes(kept));
     prefix.push(".");
     prefix
 }
@@ -3632,6 +3643,7 @@ mod tests {
     };
     #[cfg(target_os = "linux")]
     use super::names_created_during;
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use crate::runtime::value::Value;
@@ -3775,6 +3787,36 @@ mod tests {
                 name.starts_with('.') && name.ends_with(".tmp")
             })
             .count()
+    }
+
+    #[test]
+    fn the_staged_name_is_cut_to_fit_255_bytes() {
+        use super::{atomic_temp_builder, atomic_temp_prefix};
+        let staged_len = |leaf_len: usize| {
+            let leaf = "a".repeat(leaf_len);
+            let prefix = atomic_temp_prefix(OsStr::new(&leaf));
+            let directory = tempfile::tempdir().unwrap();
+            let name = atomic_temp_builder(&prefix)
+                .disable_cleanup(true)
+                .make_in(directory.path(), |_| Ok(()))
+                .unwrap()
+                .path()
+                .file_name()
+                .unwrap()
+                .len();
+            (name, prefix)
+        };
+        let (fits, prefix) = staged_len(243);
+        assert_eq!(fits, 255);
+        assert_eq!(prefix.len(), 245);
+        let (over, prefix) = staged_len(244);
+        assert_eq!(over, 255);
+        assert_eq!(prefix.as_bytes(), format!(".{}.", "a".repeat(243)).as_bytes());
+        let (longest, _) = staged_len(255);
+        assert_eq!(longest, 255);
+        let (short, prefix) = staged_len(3);
+        assert_eq!(short, 15);
+        assert_eq!(prefix.as_bytes(), b".aaa.");
     }
 
     #[cfg(target_os = "linux")]

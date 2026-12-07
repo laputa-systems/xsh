@@ -4055,7 +4055,9 @@ So the destination is a `Path` evaluated once, and `name` is an immutable
 `Path` in scope for the body only. `fs.temp_sibling` (15) names it:
 `.NAME.RANDOM.tmp` in the destination's directory, where `NAME` is the
 destination's final component and `RANDOM` is drawn anew each time the
-statement runs, the way `write_atomic` names its own temporary file. Nothing
+statement runs, the way `write_atomic` names its own temporary file. `NAME`
+is shortened when the full name would not fit: the name is at most 255 bytes,
+so a `NAME` longer than 243 bytes is cut from its end, by bytes. Nothing
 is at the path when the body starts, and nothing is created there for it, so
 the body may produce a file or a directory. The local that holds the
 destination has no spelling in source, and `xsht desugar` prints it under a
@@ -7158,7 +7160,11 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   rename uses the one name that `fs.temp_sibling` (8.7) draws:
   `.NAME.RANDOM.tmp` in the destination's own directory, where `NAME` is the
   destination's final component and `RANDOM` is six ASCII letters and digits
-  drawn anew for each write. The writers are both `write_atomic` forms,
+  drawn anew for each write. `NAME` is shortened when the full name would
+  not fit: the whole name is at most 255 bytes (the usual `NAME_MAX`; the
+  directory's own limit is not asked for), so a `NAME` longer than 243 bytes
+  is cut from its end, by bytes, which is exact on Unix, the only platform
+  these writers build for. The writers are both `write_atomic` forms,
   `fs.install`, `fs.root_install_file` and its `_sha256` form, the
   `compression` module's output file, and the three module indexes that
   `linux.depmod` replaces (`NAME` is `modules.dep`, `modules.alias` or
