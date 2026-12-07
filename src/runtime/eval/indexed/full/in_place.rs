@@ -160,6 +160,9 @@ struct OpenInstruction {
     /// not in place.
     lazy: bool,
     row: u32,
+    /// The `Call` row the statement runs as when its operand proves not
+    /// immediate.
+    fallback: Option<ImmediateRow>,
 }
 
 impl InstructionProof {
@@ -210,6 +213,13 @@ impl InstructionProof {
         open.row = u32::try_from(self.rows.len()).expect("statement rows fit a u32 index");
         self.rows.push(row);
         self.row_statements.push(IR_NONE);
+    }
+
+    pub(super) fn record_call_fallback(&mut self, row: ImmediateRow) {
+        debug_assert!(matches!(row, ImmediateRow::Call { .. }));
+        let open = self.open.last_mut().expect("a row belongs to an entered statement");
+        debug_assert!(open.statement && open.row != IR_NONE);
+        open.fallback = Some(row);
     }
 
     /// Records a lazy operand of the statement about to be entered and
@@ -301,7 +311,7 @@ impl InstructionProof {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, range, lazy, row: IR_NONE });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, range, lazy, row: IR_NONE, fallback: None });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {
@@ -318,7 +328,7 @@ impl InstructionProof {
         if let Some(statement) = self.row_statements.get_mut(finished.row as usize) {
             *statement = finished.local;
             if !immediate && !matches!(self.rows[finished.row as usize], ImmediateRow::Call { .. }) {
-                self.rows[finished.row as usize] = ImmediateRow::Frames;
+                self.rows[finished.row as usize] = finished.fallback.unwrap_or(ImmediateRow::Frames);
             }
             if matches!(self.rows[finished.row as usize], ImmediateRow::Frames | ImmediateRow::Call { .. }) {
                 depth = 1;

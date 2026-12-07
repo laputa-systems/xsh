@@ -9107,16 +9107,24 @@ impl<'a> FullDecoder<'a> {
                 let row = if !proof.borrow().entering_loop_body() {
                     None
                 } else if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
-                    Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new()))
+                    Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None))
                 } else {
-                    Some(self.immediate_row(index, tag)?.unwrap_or((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new())))
+                    let call = self.method_call_row(index, tag)?;
+                    let row = self.immediate_row(index, tag)?;
+                    let fallback = if row.is_some() { call } else { None };
+                    Some(row.or_else(|| call.map(|call| (call, SmallVec::new(), SmallVec::new())))
+                        .map(|(row, branches, arms)| (row, branches, arms, fallback))
+                        .unwrap_or((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None)))
                 };
                 let range = if tag == FullTag::StmtFor { self.immediate_range(index)? } else { None };
                 let mut proof = proof.borrow_mut();
                 let immediate = row.as_ref().is_some_and(|(row, ..)| *row != in_place::ImmediateRow::Frames);
                 proof.enter(index, tag.kind(), class, immediate, looping, false);
-                if let Some((row, branches, arms)) = row {
+                if let Some((row, branches, arms, fallback)) = row {
                     proof.record_row(row, &branches, &arms);
+                    if let Some(fallback) = fallback {
+                        proof.record_call_fallback(fallback);
+                    }
                 }
                 if let Some((iter, body, range)) = range {
                     proof.expect_range(iter, body, range);
@@ -9243,6 +9251,42 @@ impl<'a> FullDecoder<'a> {
 
     /// Whether a `let` (`try_value`) or assignment stores a call, which a
     /// `Call` row first tries in place as the frame route does.
+    /// The `Call` row of a `let` or assignment whose operand is a method call
+    /// or a call of a callable value, which the driver runs with the frame
+    /// route's in-place attempt and otherwise as a call operand on frames.
+    fn method_call_row(&self, index: usize, tag: FullTag) -> Result<Option<in_place::ImmediateRow>, IrVerifyError> {
+        use in_place::{CallStore, ImmediateRow};
+        if !matches!(tag, FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtAssign | FullTag::StmtAssignInt) {
+            return Ok(None);
+        }
+        let method = |value: u32, try_value: bool| {
+            let value = match self.store.tags.get(value as usize) {
+                Some(FullTag::ExprTry) if try_value => match self.expression_view(value as usize) {
+                    Ok(schema::ExprView::Try { value, .. }) => value.raw(),
+                    _ => return false,
+                },
+                _ => value,
+            };
+            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall))
+        };
+        let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
+        Ok(match self.statement_view(index)? {
+            schema::StmtView::Let { slot: target, value, .. } if method(value.raw(), true) && self.slot_holds_plain_data(target)? => {
+                Some(ImmediateRow::Call { store: CallStore::Let, slot: slot(target)?, op: AssignOp::Set, value: value.raw(), span: None })
+            }
+            schema::StmtView::LetInt { slot: target, value } if method(value.raw(), true) => {
+                Some(ImmediateRow::Call { store: CallStore::Let, slot: slot(target)?, op: AssignOp::Set, value: value.raw(), span: None })
+            }
+            schema::StmtView::Assign { slot: target, op, value, check: None, span } if method(value.raw(), false) => {
+                Some(ImmediateRow::Call { store: CallStore::Assign, slot: slot(target)?, op, value: value.raw(), span: Some(span) })
+            }
+            schema::StmtView::AssignInt { slot: target, op, value, span } if method(value.raw(), false) => {
+                Some(ImmediateRow::Call { store: CallStore::AssignInt, slot: slot(target)?, op, value: value.raw(), span: Some(span) })
+            }
+            _ => None,
+        })
+    }
+
     fn calls_in_statement(&self, value: u32, try_value: bool) -> bool {
         match self.store.tags.get(value as usize) {
             Some(FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) => true,
@@ -40217,9 +40261,9 @@ proc values(n: Int) -> Int {
         assert!(marks.immediate.admits(noisy[0]));
         assert_eq!(row_of(noisy_print), in_place::ImmediateRow::Frames);
         let mut values = function_instruction_indices(&program, "values", FullTag::StmtAssign).into_iter()
-            .map(|site| row_of(site) == in_place::ImmediateRow::Frames).collect::<Vec<_>>();
+            .map(|site| matches!(row_of(site), in_place::ImmediateRow::Call { .. } | in_place::ImmediateRow::Frames)).collect::<Vec<_>>();
         values.sort();
-        assert_eq!(values, [false, true], "a value assignment runs on the driver and a method that may consume its target runs on frames");
+        assert_eq!(values, [false, true], "a value assignment runs in place and a method that may consume its target does not");
         let admitted = program.store.in_place.get().unwrap().immediate.blocks[mixed[0]];
         assert_ne!(admitted, IR_NONE);
         program.store.in_place.get_mut().unwrap().immediate.blocks[mixed[0]] = IR_NONE;

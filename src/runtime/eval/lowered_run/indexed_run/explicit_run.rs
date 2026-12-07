@@ -2379,10 +2379,9 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     /// While a block the driver runs hands a statement to frames: the
     /// statement, then the row each open block resumes at, innermost first.
     hand_off: smallvec::SmallVec<[u32; 4]>,
-    /// The statement being handed off is a `Call` row the driver already
-    /// started: it recorded the statement's coverage and found its in-place
-    /// evaluation pending, so frames continue on the frame route directly.
-    in_place_pending: bool,
+    /// The `Call` row the driver stopped at: its statement is started, and
+    /// frames evaluate only its call operand.
+    pending_call: Option<PendingCall>,
 }
 
 struct ResolvedCall<'p> {
@@ -2697,6 +2696,18 @@ enum BlockRun {
     /// A nested block stopped before a statement for frames; `hand_off`
     /// holds the statement and the rows to resume.
     HandOff,
+}
+
+/// A `Call` row whose in-place evaluation was pending: the driver pushes its
+/// operand with the continuation that stores the value, and the driver
+/// resumes at the next row once it has.
+#[derive(Clone, Copy)]
+struct PendingCall {
+    store: CallStore,
+    slot: usize,
+    op: AssignOp,
+    value: u32,
+    span: Span,
 }
 
 /// Where a run of rows entered: a nested block of a row, the body the
@@ -3317,7 +3328,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             open_context_boundaries: 0,
             pipeline_frame_bound: 0,
             hand_off: smallvec::SmallVec::new(),
-            in_place_pending: false,
+            pending_call: None,
             identities: FunctionIdentities::default(),
         }
     }
@@ -6008,7 +6019,75 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         self.hand_off = rows;
         self.hand_off.clear();
-        self.eval_statement(index, statement)
+        match self.pending_call.take() {
+            Some(call) => self.push_call_operand(index, call),
+            None => self.eval_statement(index, statement),
+        }
+    }
+
+    /// Starts a pending `Call` row's operand on frames with the continuation
+    /// the frame route's statement pushes after the same in-place attempt.
+    fn push_call_operand(&mut self, index: usize, call: PendingCall) -> Result<(), RuntimeError> {
+        match call.store {
+            CallStore::Let => {
+                self.push_expr(index, call.value, self.calls[index].call_span, FrameContinuation::Store(call.slot));
+                Ok(())
+            }
+            CallStore::Assign => {
+                let execution = self.calls[index].execution.thread_local();
+                self.push_assign_operand(index, &execution, call.slot, call.op, call.value, None, call.span, false)
+            }
+            CallStore::AssignInt => {
+                self.push_assign_int_operand(index, call.slot, call.op, call.value, call.span, false);
+                Ok(())
+            }
+        }
+    }
+
+    fn push_assign_operand(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'_>,
+        slot: usize,
+        op: AssignOp,
+        value: u32,
+        check: Option<LoweredTypeCheck>,
+        value_span: Span,
+        transfers_resource: bool,
+    ) -> Result<(), RuntimeError> {
+        let (value, singleton) = indexed_assignment_operand(execution, value, op, value_span)?;
+        self.push_expr(
+            index,
+            value,
+            value_span,
+            FrameContinuation::Assign(AssignState {
+                root_prefix: None,
+                slot,
+                op,
+                singleton,
+                check,
+                span: value_span,
+                transfers_resource,
+            }),
+        );
+        Ok(())
+    }
+
+    fn push_assign_int_operand(&mut self, index: usize, slot: usize, op: AssignOp, value: u32, value_span: Span, transfers_resource: bool) {
+        self.push_expr(
+            index,
+            value,
+            value_span,
+            FrameContinuation::Assign(AssignState {
+                root_prefix: None,
+                slot,
+                op,
+                singleton: false,
+                check: None,
+                span: value_span,
+                transfers_resource,
+            }),
+        );
     }
 
     /// Resumes an admitted block at `row` from its record on top of the work
@@ -6178,11 +6257,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 ImmediateRow::Continue => return Ok(BlockRun::Continued),
                 ImmediateRow::Frames => return self.stop_at_frames_row(index, row - 1, entry),
                 ImmediateRow::Call { store, slot, op, value, span } => {
-                    let stored = self.run_call_row(index, store, slot as usize, op, value, span.unwrap_or(call_span))?;
-                    match stored {
+                    let call = PendingCall { store, slot: slot as usize, op, value, span: span.unwrap_or(call_span) };
+                    match self.run_call_row(index, call)? {
                         SlotStore::Stored => {}
                         SlotStore::Escaped => return Ok(BlockRun::Left),
-                        SlotStore::Pending => return self.stop_at_pending_call(index, row - 1, entry),
+                        SlotStore::Pending => return self.stop_at_frames_row(index, row - 1, entry),
                     }
                 }
                 ImmediateRow::End => unreachable!("a block's end row returns above"),
@@ -6213,20 +6292,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.finish_hand_off(index, entry)
     }
 
-    /// A `Call` row whose in-place evaluation is pending: frames start the
-    /// statement without that attempt.
-    #[cold]
-    #[inline(never)]
-    fn stop_at_pending_call(&mut self, index: usize, row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
-        self.in_place_pending = true;
-        self.stop_at_frames_row(index, row, entry)
-    }
-
     /// Runs a `Call` row with the frame route's in-place evaluation of the
-    /// same statement; `Pending` leaves the statement unstarted for frames.
+    /// same statement; when that is pending, keeps the row as the pending
+    /// call whose operand frames evaluate.
     #[inline(never)]
-    fn run_call_row(&mut self, index: usize, store: CallStore, slot: usize, op: AssignOp, value: u32, span: Span) -> Result<SlotStore, RuntimeError> {
-        Ok(match store {
+    fn run_call_row(&mut self, index: usize, call: PendingCall) -> Result<SlotStore, RuntimeError> {
+        let PendingCall { store, slot, op, value, span } = call;
+        let stored = match store {
             CallStore::Assign => {
                 let execution = self.calls[index].execution.thread_local();
                 self.assign_slot_in_place(index, &execution, slot, op, value, span)?
@@ -6248,12 +6320,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 InlineOperand::Escaped => SlotStore::Escaped,
                 InlineOperand::Pending => SlotStore::Pending,
             },
-        })
+        };
+        if stored == SlotStore::Pending {
+            self.pending_call = Some(call);
+        }
+        Ok(stored)
     }
 
     fn eval_statement(&mut self, index: usize, instruction: u32) -> Result<(), RuntimeError> {
         if self.evaluator.coverage.is_some()
-            && !self.in_place_pending
             && let Some(span) = self.calls[index].execution.statement_span(instruction)
         {
             self.evaluator.coverage_hit(self.calls[index].execution.sources(), span, None);
@@ -6361,7 +6436,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::Let { slot, value, .. } => {
-                if !std::mem::take(&mut self.in_place_pending) && self.scalar_fast_path_ready() {
+                if self.scalar_fast_path_ready() {
                     match self.try_eval_fast_value(index, value.raw(), span)? {
                         InlineOperand::Value(evaluated) => {
                             self.calls[index].slots[slot] = evaluated;
@@ -6422,7 +6497,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
 
             StmtView::LetInt { slot, value } => {
-                if !std::mem::take(&mut self.in_place_pending) && self.scalar_fast_path_ready() {
+                if self.scalar_fast_path_ready() {
                     match self.try_eval_fast_value(index, value.raw(), span)? {
                         InlineOperand::Value(evaluated) => {
                             self.calls[index].slots[slot] = evaluated;
@@ -6458,8 +6533,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 check,
                 span: value_span,
             } => {
-                if !std::mem::take(&mut self.in_place_pending)
-                    && !transfers_resource
+                if !transfers_resource
                     && check.is_none()
                     && self.scalar_fast_path_ready()
                     && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)? != SlotStore::Pending
@@ -6476,28 +6550,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     })
                     .transpose()
                     .map_err(|error| indexed_error(error, span))?;
-                let value = value.raw();
-                let (value, singleton) = indexed_assignment_operand(
-                    &execution,
-                    value,
-                    op,
-                    value_span,
-                )?;
-                self.push_expr(
-                    index,
-                    value,
-                    value_span,
-                    FrameContinuation::Assign(AssignState {
-                        root_prefix: None,
-                        slot,
-                        op,
-                        singleton,
-                        check,
-                        span: value_span,
-                        transfers_resource,
-                    }),
-                );
-                Ok(())
+                self.push_assign_operand(index, &execution, slot, op, value.raw(), check, value_span, transfers_resource)
             }
             StmtView::AssignField {
                 slot,
@@ -6563,7 +6616,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
-                if !std::mem::take(&mut self.in_place_pending) && !transfers_resource && self.scalar_fast_path_ready() {
+                if !transfers_resource && self.scalar_fast_path_ready() {
                     match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
                         InlineOperand::Value(evaluated) => {
                             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
@@ -6573,20 +6626,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => {}
                     }
                 }
-                self.push_expr(
-                    index,
-                    value.raw(),
-                    value_span,
-                    FrameContinuation::Assign(AssignState {
-                        root_prefix: None,
-                        slot,
-                        op,
-                        singleton: false,
-                        check: None,
-                        span: value_span,
-                        transfers_resource,
-                    }),
-                );
+                self.push_assign_int_operand(index, slot, op, value.raw(), value_span, transfers_resource);
                 Ok(())
             }
             StmtView::AssignBool { slot, value } => {

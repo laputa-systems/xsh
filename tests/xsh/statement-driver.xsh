@@ -1167,3 +1167,30 @@ proc work(n: Int) -> Int {
 print ${work(5)}
 """, status: 3, stdout: "", stderr: ["division-by-zero", ":1:30-1:42"])
 }
+
+test test_method_and_call_rows_continue_on_frames_and_resume_the_driver { |ctx|
+  compare_routes(ctx, r"""type Item = {name: Str, n: Int}
+proc label(item: Item, sep: Str = "-") -> Str { f"{item.name}{sep}{item.n}" }
+proc work(items: List[Item]) [io] -> Int {
+  var total = 0
+  var text = ""
+  for item in items {
+    text = item.name.trim()
+    let shown = label(item)
+    total += shown.byte_len()
+    let n = text.byte_len()
+    total = total + n
+    text = label(item, sep: "+")
+  }
+  print $text
+  total
+}
+print ${work([{name: " a ", n: 1}, {name: "bb", n: 22}])}
+var words: List[Str] = []
+for w in ["x", " y ", "z"] {
+  words = words + [w.trim()]
+  if w.trim() == "y" { continue }
+  print ${words.len()}
+}
+""", status: 0, stdout: "bb+22\n13\n1\n3\n")
+}
