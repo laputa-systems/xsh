@@ -47,6 +47,13 @@ let m = scalars.require(Narrow)?
 print "accepted"
 """
 
+const WIDE_CONTRACTS = """use kinds
+type P = module { export pure num(n: kinds.Port) -> Int }
+type T = module { export pure show(s: kinds.Token) -> Str }
+type C = module { export pure show(s: kinds.Cnt) -> Str }
+type S = module { export pure show(s: kinds.Settings) -> Str }
+"""
+
 proc plugin_root(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
   let root = test.temp_dir(ctx, name:)?
   fp"{root}/tokens.xsh".write(TOKENS)
@@ -232,13 +239,6 @@ const WIDE_EXPORTS = """##! Wide exports.
 export pure num(n: Int) -> Int { n }
 ## Shows anything.
 export pure show(s: Any) -> Str { "shown" }
-"""
-
-const WIDE_CONTRACTS = """use kinds
-type P = module { export pure num(n: kinds.Port) -> Int }
-type T = module { export pure show(s: kinds.Token) -> Str }
-type C = module { export pure show(s: kinds.Cnt) -> Str }
-type S = module { export pure show(s: kinds.Settings) -> Str }
 """
 
 # A contract may name a retained schema where the export's parameter admits

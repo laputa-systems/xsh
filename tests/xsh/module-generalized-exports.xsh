@@ -42,6 +42,15 @@ let row: item.Item = ROW
 print f"{m.select("kept", row)} {m.same(row).value}"
 """
 
+const UNION_RETURN_CONTRACTS = """use rows
+use other
+type S = module { export pure s(x: Int) -> Union[rows.Row[Int], Str] }
+type R = module { export pure r(x: Int) -> Union[rows.Row[Int], Str] }
+type O = module { export pure r(x: Int) -> rows.Row[Int]? }
+type Wrong = module { export pure r(x: Int) -> Union[other.Row[Int], Str] }
+type Reordered = module { export pure u(x: Int) -> Union[rows.Row[Int], Str] }
+"""
+
 test test_generalized_export_satisfies_concrete_contracts { |ctx|
   let root = test.temp_dir(ctx, name: "module-generalized-export")?
   let wrapper = fp"{root}/wrapper.xsh"
@@ -429,15 +438,6 @@ export pure s(x: Int) -> Str { "s" }
 export pure r(x: Int) -> rows.Row[Int] { {value: x} }
 ## The members reordered.
 export pure u(x: Int) -> Union[Str, rows.Row[Int]] { "s" }
-"""
-
-const UNION_RETURN_CONTRACTS = """use rows
-use other
-type S = module { export pure s(x: Int) -> Union[rows.Row[Int], Str] }
-type R = module { export pure r(x: Int) -> Union[rows.Row[Int], Str] }
-type O = module { export pure r(x: Int) -> rows.Row[Int]? }
-type Wrong = module { export pure r(x: Int) -> Union[other.Row[Int], Str] }
-type Reordered = module { export pure u(x: Int) -> Union[rows.Row[Int], Str] }
 """
 
 # An export may return one member of the contract's union, or the value
