@@ -336,6 +336,7 @@ const tokei_adapter_case_id = "verification/tokei-scenario"
 const resource_diagnostics_case_id = "verification/resource-diagnostics"
 const laputa_adapter_case_id = "verification/laputa-adapter"
 const native_leases_case_id = "verification/native-leases"
+const workflows_case_id = "verification/workflows"
 const focused_json_case_id = "performance/json-n/correctness"
 const frontend_scenario_case_id = "performance/frontend-edit/correctness"
 
@@ -555,7 +556,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
   return [Docs] when changed_path.starts_with("docs/")
   return [Examples] when changed_path.starts_with("examples/")
-  return [Formal] when changed_path in ["formal/coverage.json", "formal/Xsh/IR/Raw/Schema.lean", "formal/Xsh/IR/Raw/Exported.lean", "formal/Xsh/IR/Raw/ExportedFeatures.lean", "formal/README.md"] or changed_path.starts_with("formal/scripts/") or changed_path.starts_with("formal/tests/")
+  return [Formal] when changed_path.starts_with("formal/")
   return [Core] when changed_path.starts_with("core/")
   return [Showcase] when changed_path.starts_with("showcase/")
   return [Automation] when changed_path.starts_with("dev/") or changed_path.starts_with("tools/") or changed_path == "Makefile"
@@ -797,6 +798,7 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         [tests.product_path(ctx, profile, tests.Xsht).display(), "check", "examples"], ctx.root, {})],
       Formal => plan += [
         rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
+        rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
         stages.command("check-formal-inventory", ctx.target.triple, "python3", ["python3", "formal/scripts/check-inventory.py"], ctx.root, {}),
       ],
       Automation => plan += [native_gate(ctx, profile, "dev/tests")],
@@ -1144,6 +1146,12 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     execution: RunCommand(stages.command(native_leases_case_id, ctx.target.triple, "python3",
       ["python3", "-B", "dev/util-linux/test_leases.py"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
+  entries += [CatalogCase(id: workflows_case_id, tier: Change,
+    limit: RuntimeSeconds(60), products: [], prerequisite_ids: [],
+    reasons: ["workflow files parse and name existing dev commands, Makefile targets and scripts"],
+    execution: RunCommand(stages.command(workflows_case_id, ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.test_check_workflows"], ctx.root,
+      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_case_id, tier: Scenario,
     limit: RuntimeSeconds(300), products: laputa_products(laputa_case_id), prerequisite_ids: [],
     reasons: ["Laputa pure PM task graph planning contract; explicit absolute Git root required"],
@@ -1417,6 +1425,10 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
       continue
     }
+    if changed_path.starts_with(".github/workflows/") or changed_path in ["dev/check_workflows.py", "dev/test_check_workflows.py"] {
+      selected_ids += [workflows_case_id] when workflows_case_id not in selected_ids
+      continue
+    }
     if changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
       selected_ids += [native_leases_case_id] when native_leases_case_id not in selected_ids
       continue
@@ -1505,7 +1517,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
       "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/source", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
-      native_leases_case_id]
+      native_leases_case_id, workflows_case_id]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
     chosen += [entry]

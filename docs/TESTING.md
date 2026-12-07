@@ -405,6 +405,14 @@ building products or starting Docker. Add `--json` for schema 1 inspection outpu
 Saved plans carry no execution authority and cannot be passed back for execution.
 Unknown paths produce incomplete scope and exit 2. They never select a broad fallback.
 
+Every file under `formal/` has the Formal owner. The gate image has no Lean
+toolchain, so its cases are the raw-export test, the connected conformance tests
+that read the Lean documents (`test-formal-connected`) and the inventory check;
+`lake build` stays the manual step in `formal/README.md`. Files under
+`.github/workflows/` select `verification/workflows`, which parses each workflow
+and checks that every `cargo dev` command, Makefile target, script and unittest
+module it names exists (`python3 dev/check_workflows.py` runs the same check).
+
 Every workspace library and test harness that lists tests has a Change case, and
 `dev/tests/test-gates.xsh` checks the manifests against the catalogue. A Cargo
 case names one package and one harness, so each harness is its own case. The
