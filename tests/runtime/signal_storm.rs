@@ -519,7 +519,7 @@ fn check_cleanup_sequence(
     let escalated = plan.second.is_some() || !ready;
     let hook_may_be_absent = plan.scenario == Scenario::SignalHook;
     let ran = match expected.split_first() {
-        Some((&"hook", without_hook)) if hook_may_be_absent && markers.first().is_none_or(|first| first != "hook") => {
+        Some((&"hook", without_hook)) if hook_may_be_absent && escalated && markers.first().is_none_or(|first| first != "hook") => {
             without_hook
         }
         _ => expected,
@@ -699,6 +699,10 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["hook", "outer-err"])).is_ok());
     assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer-err", "hook", "outer"])).is_err());
     assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer", "outer-err"])).is_err());
+    let single = Plan { second: None, ..hooked };
+    assert!(check_cleanup_sequence(&single, true, true, &owned(&["outer-err", "outer"])).is_err());
+    assert!(check_cleanup_sequence(&single, true, false, &owned(&["outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&single, true, true, &owned(&["hook", "outer-err", "outer"])).is_ok());
 }
 
 const SIGNAL_INSIDE_OUTER_DEFER: &str = r#"proc main(...argv: List[Str]) [fs, process, error] {
