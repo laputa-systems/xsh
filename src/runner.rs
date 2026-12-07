@@ -164,38 +164,9 @@ pub fn on_preparation_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
             .stack_size(UNOPTIMIZED_STACK_BYTES)
             .spawn_scoped(scope, work)
             .expect("spawn the preparation thread");
-        // The worker started with these signals unblocked; blocking them here
-        // makes the kernel interrupt the worker's blocking calls instead.
-        let _routed = CancellationSignalsBlocked::on_this_thread();
+        let _routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
         worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     })
-}
-
-struct CancellationSignalsBlocked(libc::sigset_t);
-
-impl CancellationSignalsBlocked {
-    fn on_this_thread() -> Self {
-        // SAFETY: both sets are initialized before use and the mask only
-        // changes for the calling thread.
-        unsafe {
-            let mut blocked: libc::sigset_t = std::mem::zeroed();
-            let mut previous: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut blocked);
-            libc::sigaddset(&mut blocked, libc::SIGINT);
-            libc::sigaddset(&mut blocked, libc::SIGTERM);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous);
-            Self(previous)
-        }
-    }
-}
-
-impl Drop for CancellationSignalsBlocked {
-    fn drop(&mut self) {
-        // SAFETY: restores the mask saved by `on_this_thread` on the same thread.
-        unsafe {
-            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
-        }
-    }
 }
 
 pub fn run_script(options: RunOptions) -> ScriptOutput {

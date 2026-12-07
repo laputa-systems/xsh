@@ -420,6 +420,34 @@ pub(crate) fn record_signal(signal: i32) {
     ring_signal_wake();
 }
 
+/// Blocks every signal on a thread that only waits for a worker, so the
+/// kernel delivers each process-directed signal to the worker: a signal the
+/// worker sends to its own process is then recorded before `kill` returns.
+pub(crate) struct SignalsRoutedToWorker(libc::sigset_t);
+
+impl SignalsRoutedToWorker {
+    pub(crate) fn on_this_thread() -> Self {
+        // SAFETY: both sets are initialized before use and the mask only
+        // changes for the calling thread.
+        unsafe {
+            let mut blocked: libc::sigset_t = std::mem::zeroed();
+            let mut previous: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut blocked);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous);
+            Self(previous)
+        }
+    }
+}
+
+impl Drop for SignalsRoutedToWorker {
+    fn drop(&mut self) {
+        // SAFETY: restores the mask saved by `on_this_thread` on the same thread.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
+}
+
 static PREPARATION_STOP_SIGNALS: AtomicU64 = AtomicU64::new(0);
 
 const PREPARATION_OWNS_PROCESS: u64 = 1;

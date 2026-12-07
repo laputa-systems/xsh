@@ -10236,8 +10236,10 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
             .stack_size(stack_size)
             .spawn_scoped(scope, execute)
         {
-            Ok(worker) => worker.join()
-                .unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
+            Ok(worker) => {
+                let _routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
+                worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            }
             // A process limit may forbid creating a thread while still allowing
             // this process to execute its script and replace itself with exec.
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => execute(),

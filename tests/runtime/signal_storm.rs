@@ -726,14 +726,13 @@ proc main(...argv: List[Str]) [fs, process, error] {
 }
 "#;
 
-const SIGNAL_BEFORE_CLEANUP: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
+const SIGNAL_BEFORE_CLEANUP: &str = r#"proc main(...argv: List[Str]) [fs, process, error] {
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
   ready(dir)?
   print "body"
   process.kill(process.current_pid()?, "SIGNAL")?
-  time.sleep(10s)?
 }
 "#;
 
