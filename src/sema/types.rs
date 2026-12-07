@@ -560,17 +560,41 @@ pub fn union_member_error(members: &[Type]) -> Option<String> {
 /// module exports nothing else. A statically imported module's own type is
 /// exact, because the checker has seen every export; an `exact module`
 /// contract is exact by declaration.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ModuleType {
     pub exports: BTreeMap<Name, ModuleExportType>,
     pub exact: bool,
+    pub origin: ModuleOrigin,
 }
+
+/// Where the checker got a module type, so a statically imported module can
+/// be held to a contract's schema declarations, which the exports' ground
+/// types do not carry. Two module types with the same exports are the same
+/// type whatever their origin; a program image keeps no origin.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ModuleOrigin {
+    #[default]
+    Unknown,
+    /// The module contract declared by this type definition.
+    Contract(crate::syntax::arena::TypeDefId),
+    /// The statically imported user module with this key.
+    Static(Name),
+}
+
+impl PartialEq for ModuleType {
+    fn eq(&self, other: &Self) -> bool {
+        self.exact == other.exact && self.exports == other.exports
+    }
+}
+
+impl Eq for ModuleType {}
 
 impl ModuleType {
     pub fn open(exports: BTreeMap<Name, ModuleExportType>) -> Self {
         Self {
             exports,
             exact: false,
+            origin: ModuleOrigin::Unknown,
         }
     }
 
@@ -578,7 +602,13 @@ impl ModuleType {
         Self {
             exports,
             exact: true,
+            origin: ModuleOrigin::Unknown,
         }
+    }
+
+    pub fn with_origin(mut self, origin: ModuleOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 }
 

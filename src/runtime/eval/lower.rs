@@ -10036,6 +10036,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ),
             Type::Module(module) if !module.values().any(Self::module_export_needs_canonicalization) => Type::Module(module),
             Type::Module(module) => Type::Module(Composite::new(crate::sema::types::ModuleType {
+                origin: module.origin,
                 exports: module
                     .exports
                     .iter()

@@ -7597,6 +7597,7 @@ fn executable_type(ty: &Type) -> Type {
         ),
         Type::Module(module) => Type::Module(Composite::new(crate::sema::types::ModuleType {
             exact: module.exact,
+            origin: module.origin,
             exports: module
                 .iter()
                 .map(|(name, export)| {

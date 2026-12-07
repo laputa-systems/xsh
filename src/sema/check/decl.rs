@@ -2299,7 +2299,7 @@ fn qualify_error_type(ty: &mut Type, namespace: Name, families: &FxHashSet<Name>
     }
 }
 
-fn module_type_from_user_signature(module: &UserModuleSig) -> Type {
+fn module_type_from_user_signature(module: &UserModuleSig, key: &str) -> Type {
     let mut exports = std::collections::BTreeMap::new();
     for (name, ty) in &module.values {
         exports.insert(
@@ -2327,7 +2327,7 @@ fn module_type_from_user_signature(module: &UserModuleSig) -> Type {
     }
     Type::Module(Composite::new(crate::sema::types::ModuleType::exact(
         exports,
-    )))
+    ).with_origin(crate::sema::types::ModuleOrigin::Static(Name::intern(key)))))
 }
 
 impl Checker {
@@ -2384,12 +2384,12 @@ impl Checker {
         let source_module = &self.user_modules[key];
         let (cached_type, contains_callable) = source_module.module_type.get_or_init(|| {
             let qualified = qualify_imported_error_types(source_module.clone(), source_module.namespace);
-            let ty = module_type_from_user_signature(&qualified);
+            let ty = module_type_from_user_signature(&qualified, key);
             let contains_callable = ty.contains_scheme_callable();
             (ty, contains_callable)
         });
         let module_type = if *contains_callable {
-            module_type_from_user_signature(&module)
+            module_type_from_user_signature(&module, key)
         } else {
             cached_type.clone()
         };
@@ -2625,6 +2625,7 @@ fn type_def_body_arena(
                 .collect(),
         ),
         ArenaTypeDefBody::ModuleContract { entries, exact } => TypeDefBody::ModuleContract {
+            definition: id,
             exact,
             entries: program
                 .arena

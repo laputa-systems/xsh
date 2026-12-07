@@ -230,6 +230,7 @@ impl Checker {
                 checker.diagnostics.extend(resource_check.diagnostics);
                 checker.resource_transfers = resource_check.transfers;
                 checker.same_scope_resource_assignments = resource_check.same_scope_assignments;
+                checker.check_static_module_contracts(view.program);
                 let facts = checker.effect_graph.facts(&checker.effect_summaries);
                 checker.finalize_function_declarations(view.program, &facts);
                 checker.publish_command_binding_sites();
@@ -492,6 +493,7 @@ impl Checker {
         checker.diagnostics.extend(resource_check.diagnostics);
         checker.resource_transfers.extend(resource_check.transfers);
         checker.same_scope_resource_assignments.extend(resource_check.same_scope_assignments);
+        checker.check_static_module_contracts(program);
         let facts = checker.effect_graph.facts(&checker.effect_summaries);
         checker.finalize_function_declarations(program, &facts);
         checker.finalize_user_module_functions(program, module, &mut signature);

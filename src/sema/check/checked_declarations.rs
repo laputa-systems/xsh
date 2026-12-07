@@ -266,7 +266,7 @@ impl Checker {
                     };
                     Some((entry.name, value))
                 }).collect::<Option<BTreeMap<_, _>>>();
-                exports.map(|exports| CompactTypeDefInfo::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType { exports, exact })))
+                exports.map(|exports| CompactTypeDefInfo::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType { exports, exact, origin: crate::sema::types::ModuleOrigin::Contract(id) })))
             }
             ArenaTypeDefBody::TagUnion(variants) => {
                 declaration.variants = program.arena.tag_variants(variants).iter().map(|variant|

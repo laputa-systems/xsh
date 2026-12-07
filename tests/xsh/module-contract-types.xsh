@@ -358,3 +358,48 @@ test test_static_contract_compares_retained_schemas_as_require_does { |ctx|
   let loaded = test.expect(ctx, bare + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(error) => { assert error is MismatchedExport; print \"refused\" } }\n", status: 0, args: [f"{root}/tuner.xsh"], env: {XSH_MODULE_PATH: root})?
   assert loaded.stdout == "refused\n", loaded.stdout
 }
+
+const SCHEMA_FORWARD = """##! Forwards.
+use tuner
+## The tuner.
+export let sub = tuner
+"""
+
+# A statically imported module meets a contract type exactly where
+# `.require` of the same module at the same contract succeeds, in every form
+# a value takes a contract type.
+test test_static_contract_holds_every_form_as_require_does { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-forms")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  fp"{root}/fwd.xsh".write(SCHEMA_FORWARD)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let forms = [
+    "let m: C = tuner",
+    "proc need(m: C) -> Int { 1 }\nlet n = need(tuner)",
+    "pure give() -> C { tuner }",
+    "pure hand() -> C { return tuner }",
+    "let ms: List[C] = [tuner]",
+    "let ms: Map[Str, C] = {a: tuner}",
+    "type H = {m: C}\nlet box: H = {m: tuner}",
+    "let q = tuner\nlet m: C = q",
+    "let m: C = if true { tuner } else { tuner }",
+    "let m: C = match 1 { 1 => tuner\n  else => tuner }",
+    "use fwd\ntype B = module { export let sub: C }\nlet m: B = fwd",
+  ]
+  var outcomes = []
+  for schema in ["Same", "Bare"] {
+    let contract = f"use settings\nuse tuner\ntype C = module {{ export pure tune(s: settings.{schema}) -> settings.{schema} }}\n"
+    let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/tuner.xsh"], env: vars)?
+    outcomes = outcomes + [loaded.stdout]
+    for form in forms {
+      if loaded.stdout == "accepted\n" {
+        let output = test.expect(ctx, contract + form + "\nprint \"accepted\"\n", status: 0, env: vars)?
+        assert output.stdout == "accepted\n", f"{form}: {output.stdout}"
+      } else {
+        test.expect(ctx, contract + form + "\n", status: 2, stderr: ["check.type-mismatch", "mismatched export `tune`: the export does not satisfy the contract's schema declarations"], env: vars)?
+      }
+    }
+  }
+  assert outcomes == ["accepted\n", "refused\n"], outcomes.join(",")
+}

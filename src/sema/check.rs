@@ -1571,6 +1571,7 @@ pub(super) enum TypeDefBody {
     Alias(TypeAnnRef),
     RecordSchema(Vec<SchemaField>),
     ModuleContract {
+        definition: crate::syntax::arena::TypeDefId,
         entries: Vec<ModuleContractEntry>,
         exact: bool,
     },
@@ -1982,6 +1983,9 @@ pub struct Checker {
     requirement_expected_targets: BTreeMap<Span, RequirementTarget>,
     constructor_group_depth: usize,
     pending_record_constructors: Vec<(Span, super::constants::SchemaInstance, Type)>,
+    /// Each place a statically imported module meets a module contract
+    /// that names schemas, held to them once the whole program is checked.
+    pending_static_module_contracts: Vec<(crate::syntax::arena::TypeDefId, Name, Span)>,
     prepared_constants: super::constants::PreparedConstants,
     wire_enums: crate::sema::wire_enums::PreparedWireEnums,
     condition_proofs: FxHashMap<crate::syntax::arena::ExprId, Arc<proof::ConditionNarrowings>>,
@@ -2431,6 +2435,7 @@ impl Checker {
             requirement_expected_targets: BTreeMap::new(),
             constructor_group_depth: 0,
             pending_record_constructors: Vec::new(),
+            pending_static_module_contracts: Vec::new(),
             resolved_bindings: Arc::default(),
             prepared_bindings: None,
             assignment_facts: assignment_facts::AssignmentFacts::default(),

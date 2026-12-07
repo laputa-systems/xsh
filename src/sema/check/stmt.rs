@@ -4896,11 +4896,13 @@ impl Checker {
             }
             if tail_producing {
                 let actual = self.check_tail_stmt_arena(arena, source, tail, Some(expected));
+                let tail_span = arena.arena.stmt_span(tail);
                 if !tail_type_matches_expected(expected, &actual) {
-                    let tail_span = arena.arena.stmt_span(tail);
                     if !self.defer_optional_assignment(expected, &actual, tail_span) {
                         self.expect_type(expected, &actual, tail_span);
                     }
+                } else {
+                    self.defer_static_module_contracts(expected, &actual, tail_span);
                 }
             } else if expected != &Type::Unit
                 && !expected.is_result_unit()
@@ -5523,14 +5525,6 @@ impl Checker {
         {
             let init_span = expr_or_run_span_arena(arena, initializer);
             self.expect_type(expected, &actual, init_span);
-            if let (Type::Module(_), ArenaExprOrRun::Expr(expression), Some(context)) = (expected, initializer, schema.as_ref())
-                && actual.matches_expected(expected)
-                && let ArenaExprKind::Ident(namespace) = arena.arena.expr_kind(expression)
-                && let super::ValueBindingLookup::Found(binding) = self.lookup_value_binding_for_expr(arena, expression)
-                && binding.static_namespace
-            {
-                self.check_static_module_schemas(arena, expected, context, namespace, init_span);
-            }
         }
         if record_target_requires_schema_check(arena, target, &actual) {
             self.error(
@@ -6215,11 +6209,13 @@ impl Checker {
                 returns.push(super::infer_return::InferredReturn { ty: actual.clone(), span, origin, schema, failure_only_result });
             }
         }
+        let value_span = value.map_or(span, |v| expr_or_run_span_arena(arena, v));
         if !tail_type_matches_expected(expected, &actual) {
-            let value_span = value.map_or(span, |v| expr_or_run_span_arena(arena, v));
             if !self.defer_optional_assignment(expected, &actual, value_span) {
                 self.expect_type(expected, &actual, value_span);
             }
+        } else {
+            self.defer_static_module_contracts(expected, &actual, value_span);
         }
     }
 

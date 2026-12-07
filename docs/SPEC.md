@@ -1474,9 +1474,13 @@ every value the schema checks has a type parameter's type in the export, as
 `x` in `wrap(x) { x }` or each item of `xs` in `first(xs) { xs[0] }`: the
 export's body cannot build a value of that type, so each such value is one
 the caller passed and checked.
-A statically imported module bound to a contract type is checked by these
-rules when the program is checked; a `module.load` value is checked by
-the same rules when `.require(Contract)` runs. A module-typed parameter or
+A statically imported module that takes a contract type is checked by these
+rules when the program is checked, wherever it takes it: an annotated
+binding, an argument, a return, a list item, a map value, a record field, a
+binding it was copied into, a branch of an `if` or `match`, or a nested
+module entry. It is accepted exactly where `.require(Contract)` of the same
+module would succeed; a `module.load` value is checked by the same rules when
+`.require(Contract)` runs. A module-typed parameter or
 return inside a contract entry is compared by them as well. A test
 `value is Contract` confirms only the kind of each callable export, so a type
 pattern `name is Contract` cannot bind a contract with a callable export or a

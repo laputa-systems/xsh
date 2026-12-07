@@ -976,6 +976,17 @@ macro_rules! image_structs {
     )*};
 }
 
+impl ImageCodec for crate::sema::types::ModuleType {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.exports.put(output)?;
+        self.exact.put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self { exports: ImageCodec::take(input)?, exact: ImageCodec::take(input)?, origin: crate::sema::types::ModuleOrigin::Unknown })
+    }
+}
+
 macro_rules! image_field {
     ($field:ident, $input:ident) => {
         ImageCodec::take($input)?
@@ -1014,7 +1025,6 @@ image_structs! {
     crate::sema::types::TypedCallable { kind, sig }
     crate::sema::types::CallableType { params, return_ty, effects }
     crate::sema::types::CallableParamType { name, ty, defaulted, rest }
-    crate::sema::types::ModuleType { exports, exact }
     IrData { lhs, rhs }
     IrRange { start, len }
     IrLocation { start, len }

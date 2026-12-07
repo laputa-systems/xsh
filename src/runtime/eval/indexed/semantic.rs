@@ -907,6 +907,7 @@ impl SemanticPools {
                 Type::Module(Composite::new(crate::sema::types::ModuleType {
                     exports: fields,
                     exact: tag == TypeTag::ExactModule,
+                    origin: crate::sema::types::ModuleOrigin::Unknown,
                 }))
             }
             TypeTag::Result => Type::Result(

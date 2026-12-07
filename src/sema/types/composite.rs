@@ -80,17 +80,20 @@ impl<T: fmt::Debug> fmt::Debug for Composite<T> {
 pub(crate) struct TypeSummary {
     pub inference: bool,
     pub scheme_callable: bool,
+    /// A module type below names the contract it was declared by.
+    pub module_contract: bool,
     pub walk_height: usize,
     pub resolve_height: usize,
     pub node_count: usize,
 }
 
 impl TypeSummary {
-    const LEAF: Self = Self { inference: false, scheme_callable: false, walk_height: 0, resolve_height: 0, node_count: 1 };
+    const LEAF: Self = Self { inference: false, scheme_callable: false, module_contract: false, walk_height: 0, resolve_height: 0, node_count: 1 };
 
     fn include(&mut self, below: Self, walk: usize, resolve: usize) {
         self.inference |= below.inference;
         self.scheme_callable |= below.scheme_callable;
+        self.module_contract |= below.module_contract;
         self.walk_height = self.walk_height.max(walk + below.walk_height);
         self.resolve_height = self.resolve_height.max(resolve + below.resolve_height);
         self.node_count = self.node_count.saturating_add(below.node_count);
@@ -183,6 +186,7 @@ fn visit_node<'a>(
         Type::SchemeCallable(_) => summary.scheme_callable = true,
         Type::Callable(callable) => summary.inference |= callable.sig.effects.has_inference(),
         Type::Module(module) => {
+            summary.module_contract |= matches!(module.origin, super::ModuleOrigin::Contract(_));
             for export in module.values() {
                 match export {
                     ModuleExportType::Value { ty, .. } => stack.push((ty, walk + 1, resolve + 1)),
@@ -222,9 +226,9 @@ mod tests {
     fn summary_reports_inference_and_heights_through_wrappers() {
         SymbolOwner::new().with_current(|| {
             let plain = record(vec![("a", Type::List(Box::new(Type::Int)))]);
-            assert_eq!(plain.summary(), TypeSummary { inference: false, scheme_callable: false, walk_height: 2, resolve_height: 2, node_count: 3 });
+            assert_eq!(plain.summary(), TypeSummary { inference: false, scheme_callable: false, module_contract: false, walk_height: 2, resolve_height: 2, node_count: 3 });
             let nested = Type::Optional(Box::new(record(vec![("a", record(vec![("b", variable())]))])));
-            assert_eq!(nested.summary(), TypeSummary { inference: true, scheme_callable: false, walk_height: 3, resolve_height: 3, node_count: 4 });
+            assert_eq!(nested.summary(), TypeSummary { inference: true, scheme_callable: false, module_contract: false, walk_height: 3, resolve_height: 3, node_count: 4 });
         });
     }
 

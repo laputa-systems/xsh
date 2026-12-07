@@ -501,7 +501,7 @@ impl Checker {
         if self.scheme_callable_types_compatible(expected, actual) { return; }
         if expected.contains_inference() || actual.contains_inference() {
             match self.constrain_inferred_expectation(expected, actual, span) {
-                Ok(()) => return,
+                Ok(()) => return self.defer_static_module_contracts(expected, actual, span),
                 Err(conflict) => match self
                     .type_constraints
                     .missing_required_open_record_field(expected, actual)
@@ -526,7 +526,7 @@ impl Checker {
             return;
         }
         if actual == expected {
-            return;
+            return self.defer_static_module_contracts(expected, actual, span);
         }
         let flows_to_concrete = actual.any_flows_to_concrete(expected);
         if flows_to_concrete && expected.contains_typed_callable() {
@@ -607,6 +607,8 @@ impl Checker {
                 diagnostic = diagnostic.with_note(reason);
             }
             self.diagnostics.push(diagnostic);
+        } else {
+            self.defer_static_module_contracts(expected, actual, span);
         }
     }
 
@@ -1013,7 +1015,7 @@ impl Checker {
                 }
                 Type::Record(record.into())
             }
-            TypeDefBody::ModuleContract { entries, exact } => {
+            TypeDefBody::ModuleContract { definition, entries, exact } => {
                 let mut exports = BTreeMap::new();
                 for entry in entries {
                     let export_ty = match entry.kind {
@@ -1041,6 +1043,7 @@ impl Checker {
                 Type::Module(Composite::new(crate::sema::types::ModuleType {
                     exports,
                     exact,
+                    origin: crate::sema::types::ModuleOrigin::Contract(definition),
                 }))
             }
             TypeDefBody::TagUnion(variants) => {

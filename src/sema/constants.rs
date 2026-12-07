@@ -1934,7 +1934,7 @@ impl RecordConstructors {
                 })
                 .collect::<Result<BTreeMap<_, _>, SchemaTypeError>>()
                 .map(|exports| {
-                    Type::Module(Composite::new(crate::sema::types::ModuleType { exports, exact }))
+                    Type::Module(Composite::new(crate::sema::types::ModuleType { exports, exact, origin: crate::sema::types::ModuleOrigin::Contract(id) }))
                 }),
             _ => Err(SchemaTypeError::new(
                 DiagnosticCode::CheckTypeParameters,
