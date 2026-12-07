@@ -230,3 +230,31 @@ fn union_member_schema_children_keep_their_positions() {
     repeated.store.scheme_schema_children[first + 1].name = repeated.store.scheme_schema_children[first].name;
     assert_eq!(FullVerifier::verify(&repeated).unwrap_err().message, "scheme schema children are duplicated or unsorted");
 }
+
+#[test]
+fn union_member_schema_children_stay_within_their_union() {
+    let program = module_fixture(
+        "use model\nlet value = model.same(\"s\")\nassert value is Str\n",
+        "##! Union fixture.\ntype Row[T] = {value: Int}\n## Returns its argument.\nexport pure same(r: Union[Str, Row[Int]]) -> Union[Str, Row[Int]] { r }\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let last = program.store.scheme_schema_children.iter().rposition(|child| child.component == schema::FullSchemeSchemaComponentTag::UnionMember).unwrap();
+    assert_eq!(program.store.scheme_schema_children[last].name, 1);
+    let mut beyond = program.clone();
+    beyond.store.scheme_schema_children[last].name = 2;
+    assert_eq!(FullVerifier::verify(&beyond).unwrap_err().message, "scheme schema union member position is out of range");
+}
+
+#[test]
+fn union_member_schema_children_need_a_union_parent() {
+    let program = module_fixture(
+        "use model\nlet value = model.same([{value: 1}])\nassert value[0].value == 1\n",
+        "##! Row fixture.\ntype Row[T] = {value: Int}\n## Returns its argument.\nexport pure same(r: List[Row[Int]]) -> List[Row[Int]] { r }\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let item = program.store.scheme_schema_children.iter().rposition(|child| child.component == schema::FullSchemeSchemaComponentTag::Item).unwrap();
+    let mut orphan = program.clone();
+    orphan.store.scheme_schema_children[item].component = schema::FullSchemeSchemaComponentTag::UnionMember;
+    orphan.store.scheme_schema_children[item].name = 0;
+    assert_eq!(FullVerifier::verify(&orphan).unwrap_err().message, "scheme schema union member has no union parent");
+}

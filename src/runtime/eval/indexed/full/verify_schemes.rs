@@ -961,27 +961,33 @@ fn verify_scheme_tables(
         }
         for (slot, param) in params.iter().enumerate() {
             super::scheme_type_physical_kind(store, param.ty)?;
-            if let Some(schema) = param.schema {
-                verify_schema_expectation(
+            if let Some(schema) = param.schema
+                && verify_schema_expectation(
                     store,
                     schema,
                     &mut schema_coverage,
                     &mut BTreeSet::new(),
                     SchemaRootOwner::SchemeParameter(scheme_index, u32::try_from(slot).map_err(|_| IrVerifyError::new("scheme parameter index overflows"))?),
                     0,
-                )?;
+                )?
+            {
+                let decoded = decode_scheme_schema(store, scope, schema, &mut application_budget, 0)?;
+                verify_schema_positions(&decoded, &decode_scheme_type(store, scope, param.ty, &mut application_budget, 0)?, 0)?;
             }
         }
         super::scheme_return_kind(store, scheme.return_type)?;
-        if let Some(schema) = scheme.return_schema {
-            verify_schema_expectation(
+        if let Some(schema) = scheme.return_schema
+            && verify_schema_expectation(
                 store,
                 schema,
                 &mut schema_coverage,
                 &mut BTreeSet::new(),
                 SchemaRootOwner::SchemeResult(scheme_index),
                 0,
-            )?;
+            )?
+        {
+            let decoded = decode_scheme_schema(store, scope, schema, &mut application_budget, 0)?;
+            verify_schema_positions(&decoded, &decode_scheme_type(store, scope, scheme.return_type, &mut application_budget, 0)?, 0)?;
         }
     }
     let mut constructor_parameters = BTreeMap::new();
@@ -1001,6 +1007,7 @@ fn verify_scheme_tables(
                 &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
         }
         let context = decode_scheme_schema(store, &scope, template.context, &mut application_budget, 0)?;
+        if holds_union_member(&context) { verify_schema_positions(&context, &decode_scheme_type(store, &scope, template.result, &mut application_budget, 0)?, 0)?; }
         if context.instances.first().is_none_or(|instance| instance.definition.index() != template.definition as usize
             || instance.arguments != scope.type_parameters.iter().map(|parameter| SchemeType::Parameter(SchemeTypeParameterId(parameter.id))).collect::<Vec<_>>())
         { return Err(IrVerifyError::new("record constructor template context disagrees with its canonical parameters")); }
@@ -1037,6 +1044,7 @@ fn verify_scheme_tables(
             return Err(IrVerifyError::new("requirement schema identity differs from its owned declaration"));
         }
         let decoded = decode_scheme_schema(store, &empty_scope, *root, &mut application_budget, 0)?;
+        if holds_union_member(&decoded) { verify_schema_positions(&decoded, &SchemeType::Ground(schema.ty.clone()), 0)?; }
         if decoded != schema.context.map(&mut |ty| SchemeType::Ground(ty.clone())) {
             return Err(IrVerifyError::new("requirement schema differs from its owned graph"));
         }
@@ -1063,7 +1071,11 @@ fn verify_scheme_tables(
                     &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
                     &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
             }
-            decode_scheme_schema(store, &empty_scope, *schema, &mut application_budget, 0)?;
+            let decoded = decode_scheme_schema(store, &empty_scope, *schema, &mut application_budget, 0)?;
+            if holds_union_member(&decoded)
+                && let FullCallableContract::Ground(signature) = store.functions[index].contract
+                && let Some(parameter) = store.semantic.to_signature_with_budget(signature, 0, &mut application_budget.semantic_types)?.params.get(slot as usize)
+            { verify_schema_positions(&decoded, &SchemeType::Ground(parameter.ty.clone()), 0)?; }
         }
     }
     if store.function_return_schemas.len() != store.functions.len() { return Err(IrVerifyError::new("ground return schema column is not aligned with functions")); }
@@ -1077,7 +1089,11 @@ fn verify_scheme_tables(
                 &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
                 &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
         }
-        decode_scheme_schema(store, &empty_scope, schema, &mut application_budget, 0)?;
+        let decoded = decode_scheme_schema(store, &empty_scope, schema, &mut application_budget, 0)?;
+        if holds_union_member(&decoded) && let FullCallableContract::Ground(signature) = function.contract {
+            let signature = store.semantic.to_signature_with_budget(signature, 0, &mut application_budget.semantic_types)?;
+            verify_schema_positions(&decoded, &SchemeType::Ground(*signature.return_ty), 0)?;
+        }
     }
     for plan in &store.value_materializations {
         let caller = caller_scheme_for_instruction(store, plan.instruction as usize, scopes)?;
@@ -1780,6 +1796,68 @@ fn record_constructor_roots(store: &FullStore, scopes: &[Option<SchemeScope>]) -
     Ok(roots)
 }
 
+fn holds_union_member<T>(schema: &crate::sema::constants::SchemaExpectation<T>) -> bool {
+    let mut pending = vec![schema];
+    while let Some(schema) = pending.pop() {
+        if schema.children.keys().any(|component| matches!(component, crate::sema::constants::SchemaComponent::UnionMember(_))) { return true; }
+        pending.extend(schema.children.values());
+    }
+    false
+}
+
+fn verify_schema_positions(
+    schema: &crate::sema::constants::SchemaExpectation<SchemeType>,
+    ty: &SchemeType,
+    depth: usize,
+) -> Result<(), IrVerifyError> {
+    use crate::sema::constants::SchemaComponent;
+    if depth > 128 { return Err(IrVerifyError::new("scheme schema expectation graph is cyclic")); }
+    let mut ty = ty;
+    let peeled;
+    while let SchemeType::Validated(_, base) = ty { ty = base; }
+    if let SchemeType::Ground(Type::Validated(validated)) = ty {
+        let mut base = validated.base();
+        while let Type::Validated(validated) = base { base = validated.base(); }
+        peeled = SchemeType::Ground(base.clone());
+        ty = &peeled;
+    }
+    for (component, child) in schema.children.iter() {
+        let child_ty = match (component, ty) {
+            (SchemaComponent::UnionMember(index), SchemeType::Union(members)) => Some(members.get(*index as usize).cloned()
+                .ok_or_else(|| IrVerifyError::new("scheme schema union member position is out of range"))?),
+            (SchemaComponent::UnionMember(index), SchemeType::Ground(Type::Union(members))) => Some(members.get(*index as usize)
+                .map(|member| SchemeType::Ground(member.clone()))
+                .ok_or_else(|| IrVerifyError::new("scheme schema union member position is out of range"))?),
+            (SchemaComponent::UnionMember(_), SchemeType::Parameter(_) | SchemeType::SchemeCallable(_)) => None,
+            (SchemaComponent::UnionMember(_), _) => return Err(IrVerifyError::new("scheme schema union member has no union parent")),
+            (SchemaComponent::Item, SchemeType::List(item)) | (SchemaComponent::Optional, SchemeType::Optional(item))
+            | (SchemaComponent::Key, SchemeType::Map(item, _)) | (SchemaComponent::Value, SchemeType::Map(_, item))
+            | (SchemaComponent::Success, SchemeType::Result(item, _)) | (SchemaComponent::Error, SchemeType::Result(_, item)) => Some(item.as_ref().clone()),
+            (SchemaComponent::Field(name), SchemeType::Record { fields, .. }) => fields.get(name).cloned(),
+            (SchemaComponent::CallableParameter(name), SchemeType::Callable { monotype, .. }) =>
+                monotype.params().iter().find(|parameter| parameter.name == *name).map(|parameter| parameter.ty.clone()),
+            (SchemaComponent::CallableReturn, SchemeType::Callable { monotype, .. }) => Some(monotype.return_type().clone()),
+            (component, SchemeType::Ground(ty)) => match (component, ty) {
+                (SchemaComponent::Field(name), Type::Record(fields)) => fields.get(name),
+                (SchemaComponent::Field(name), Type::Module(exports)) => exports.get(name).and_then(|export| match export {
+                    crate::sema::types::ModuleExportType::Value { ty, .. } => Some(ty),
+                    _ => None,
+                }),
+                (SchemaComponent::CallableParameter(name), Type::Callable(callable)) =>
+                    callable.sig.params.iter().find(|parameter| parameter.name == *name).map(|parameter| &parameter.ty),
+                (SchemaComponent::CallableReturn, Type::Callable(callable)) => Some(callable.sig.return_ty.as_ref()),
+                (SchemaComponent::Item, Type::List(item)) | (SchemaComponent::Optional, Type::Optional(item))
+                | (SchemaComponent::Success, Type::Result(item, _)) | (SchemaComponent::Error, Type::Result(_, item))
+                | (SchemaComponent::Value, Type::Map(_, item)) | (SchemaComponent::Key, Type::Map(item, _)) => Some(item.as_ref()),
+                _ => None,
+            }.map(|ty| SchemeType::Ground(ty.clone())),
+            _ => None,
+        };
+        if let Some(child_ty) = child_ty { verify_schema_positions(child, &child_ty, depth + 1)?; }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum SchemaRootOwner { Header, SchemeParameter(usize, u32), SchemeResult(usize), Constructor(u32), GroundReturn(IrFunctionId), GroundParameter(IrFunctionId, u32), Requirement(u32) }
 
@@ -1790,7 +1868,7 @@ fn verify_schema_expectation(
     active: &mut BTreeSet<usize>,
     owner: SchemaRootOwner,
     depth: usize,
-) -> Result<(), IrVerifyError> {
+) -> Result<bool, IrVerifyError> {
     if depth > 128 || !active.insert(id.index()) {
         return Err(IrVerifyError::new("scheme schema expectation graph is cyclic"));
     }
@@ -1871,6 +1949,7 @@ fn verify_schema_expectation(
     )?;
     let mut components = BTreeSet::new();
     let mut previous = None;
+    let mut union_member = false;
     for child in children {
         if child.reserved != [0; 3] {
             return Err(IrVerifyError::new("scheme schema child has reserved bits set"));
@@ -1886,7 +1965,7 @@ fn verify_schema_expectation(
             super::schema::FullSchemeSchemaComponentTag::UnionMember if child.name == IR_NONE => {
                 return Err(IrVerifyError::new("scheme schema union member has no position"));
             }
-            super::schema::FullSchemeSchemaComponentTag::UnionMember => (None, child.name),
+            super::schema::FullSchemeSchemaComponentTag::UnionMember => { union_member = true; (None, child.name) }
             _ if child.name == IR_NONE => (None, 0),
             _ => return Err(IrVerifyError::new("scheme schema child name is invalid")),
         };
@@ -1897,10 +1976,10 @@ fn verify_schema_expectation(
             return Err(IrVerifyError::new("scheme schema children are duplicated or unsorted"));
         }
         previous = Some(component);
-        verify_schema_expectation(store, child.expectation, coverage, active, SchemaRootOwner::Header, depth + 1)?;
+        union_member |= verify_schema_expectation(store, child.expectation, coverage, active, SchemaRootOwner::Header, depth + 1)?;
     }
     active.remove(&id.index());
-    Ok(())
+    Ok(union_member)
 }
 
 fn verify_scheme_body_facts(
@@ -4364,6 +4443,9 @@ fn decode_scheme_type(
                 }).collect::<Result<Vec<_>, IrVerifyError>>()?;
             let return_type = nested(callable.return_type, budget)?;
             let return_schema = callable.return_schema.map(|schema| decode_scheme_schema(store, scope, schema, budget, depth + 1)).transpose()?;
+            for (schema, ty) in params.iter().filter_map(|parameter: &SchemeParameter| parameter.schema_expectation.as_ref().map(|schema| (schema, &parameter.ty)))
+                .chain(return_schema.as_ref().map(|schema| (schema, &return_type)))
+            { if holds_union_member(schema) { verify_schema_positions(schema, ty, depth + 1)?; } }
             let effects = effects::decode_contract(store, scope, callable.effects, budget)?;
             SchemeType::Callable {
                 kind: callable.kind,
