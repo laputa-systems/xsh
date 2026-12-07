@@ -450,7 +450,7 @@ impl SchemaTypeError {
 
 /// A builtin error family's name denotes the family wherever a type is
 /// written, as the checker resolves it, even where a declaration reuses it.
-fn is_builtin_error_family(name: Name) -> bool {
+pub(crate) fn is_builtin_error_family(name: Name) -> bool {
     static NAMES: std::sync::LazyLock<Vec<Name>> = std::sync::LazyLock::new(||
         xsh_registry::errors::builtin_error_families().into_iter().map(|family| Name::intern(family.name)).collect());
     NAMES.contains(&name)

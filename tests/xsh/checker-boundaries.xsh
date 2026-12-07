@@ -251,9 +251,16 @@ test nested_phantom_applications_check_in_bounded_time { |ctx|
 }
 
 test a_builtin_error_family_name_resolves_alike_inside_a_type_application { |ctx|
-  let declarations = "type NetError = {code: Int}\ntype Box[T] = {item: T}\n"
+  let declarations = "type Box[T] = {item: T}\n"
   let direct = test.expect(ctx, f"{declarations}let n: NetError = {{code: 1}}\n", status: 2, stderr: ["check.type-mismatch"])?
   let applied = test.expect(ctx, f"{declarations}let b: Box[NetError] = {{item: {{code: 1}}}}\n", status: 2, stderr: ["check.type-mismatch"])?
   assert "expected NetError, found Record" in direct.stderr, direct.stderr
   assert "expected NetError, found Record" in applied.stderr, applied.stderr
+}
+
+test a_declaration_may_not_take_a_builtin_error_family_name { |ctx|
+  for declaration in ["type NetError = {code: Int}", "type ProcessError = Int", "type CodecError[T] = {item: T}", "nominal type SqliteError = {code: Int}"] {
+    let output = test.expect(ctx, f"{declaration}\nprint 1\n", status: 2, stderr: ["check.duplicate-name"])?
+    assert "is a builtin error family" in output.stderr, f"{declaration}: {output.stderr}"
+  }
 }

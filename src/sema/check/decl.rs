@@ -2773,6 +2773,14 @@ impl Checker {
         &mut self, arena: &ArenaProgram, source: &str, id: TypeDefId,
         def: &ArenaTypeDef, span: Span,
     ) -> bool {
+        if crate::sema::constants::is_builtin_error_family(def.name) {
+            self.error(
+                span,
+                &format!("`{}` is a builtin error family, so a declaration of that name could never be named; choose another name", def.name),
+                DiagnosticCode::CheckDuplicateName,
+            );
+            return false;
+        }
         // A nominal identity names one record type. Resolution rejects the
         // same declaration where the type is used; a declaration nothing
         // uses is reported here.
