@@ -2024,7 +2024,7 @@ fn module_tail_binding(
     {
         return ModuleTailBinding::Unbound;
     }
-    let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new() };
+    let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
     let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
     for &(key, kind) in &identities {
         let (namespace, name) = match key {
@@ -2056,6 +2056,7 @@ struct SourceSchemas<'a> {
     source: &'a ArenaProgram,
     constructors: std::cell::OnceCell<crate::sema::constants::RecordConstructors>,
     wire_enums: std::cell::OnceCell<Option<crate::sema::wire_enums::PreparedWireEnums>>,
+    verified: std::cell::RefCell<BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>>,
 }
 
 impl SourceSchemas<'_> {
@@ -2083,8 +2084,14 @@ impl SourceSchemas<'_> {
             let (wire_enums, unresolved) = crate::sema::wire_enums::PreparedWireEnums::prepare(self.source, |expr| literals.analyze_expression(&self.source.arena, expr));
             unresolved.is_empty().then_some(wire_enums)
         }).as_ref()?;
-        let identities = crate::sema::check::schema_identities(self.source, constructors, wire_enums, definitions);
-        identities.iter().all(|(definition, identity)| program.owned_schema_identity(*definition) == Some(identity)).then_some(identities)
+        let mut verified = self.verified.borrow_mut();
+        let unverified = definitions.iter().copied().filter(|definition| !verified.contains_key(definition)).collect::<Vec<_>>();
+        if !unverified.is_empty() {
+            let identities = crate::sema::check::schema_identities(self.source, constructors, wire_enums, unverified);
+            if !identities.iter().all(|(definition, identity)| program.owned_schema_identity(*definition) == Some(identity)) { return None; }
+            verified.extend(identities.iter().map(|(definition, identity)| (*definition, identity.clone())));
+        }
+        Some(Arc::new(definitions.into_iter().map(|definition| (definition, verified[&definition].clone())).collect()))
     }
 }
 
