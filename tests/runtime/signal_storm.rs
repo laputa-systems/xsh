@@ -517,12 +517,17 @@ fn check_cleanup_sequence(
         plan.scenario.completed_sequence()
     };
     let escalated = plan.second.is_some() || !ready;
-    let matches_prefix = markers.len() <= expected.len()
-        && markers.iter().zip(expected).all(|(marker, want)| marker == want);
+    let hook_may_be_absent = plan.scenario == Scenario::SignalHook;
+    let ran = match expected.split_first() {
+        Some((&"hook", without_hook)) if hook_may_be_absent && markers.first().is_none_or(|first| first != "hook") => {
+            without_hook
+        }
+        _ => expected,
+    };
+    let matches_prefix = markers.len() <= ran.len() && markers.iter().zip(ran).all(|(marker, want)| marker == want);
     if !matches_prefix {
         return Err(format!("cleanup order {markers:?} is not a prefix of {expected:?}"));
     }
-    let hook_may_be_absent = plan.scenario == Scenario::SignalHook;
     if !escalated && !hook_may_be_absent && markers.len() != expected.len() {
         return Err(format!("cleanup {markers:?} is incomplete against {expected:?}"));
     }
@@ -687,6 +692,13 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err", "outer", "outer"])).is_err());
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err"])).is_err());
     assert!(check_cleanup_sequence(&plan, true, true, &owned(scenario.completed_sequence())).is_err());
+
+    let injection = Injection { signal: libc::SIGINT, after: Duration::ZERO };
+    let hooked = Plan { scenario: Scenario::SignalHook, first: Some(injection), second: Some(injection), ..plan };
+    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["hook", "outer-err"])).is_ok());
+    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer-err", "hook", "outer"])).is_err());
+    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer", "outer-err"])).is_err());
 }
 
 const SIGNAL_INSIDE_OUTER_DEFER: &str = r#"proc main(...argv: List[Str]) [fs, process, error] {
