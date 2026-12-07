@@ -1236,7 +1236,9 @@ for a parameter or its return satisfies a contract that names one there when
 every value the schema checks has a type parameter's type in the export, as
 `x` in `wrap(x) { x }` or each item of `xs` in `first(xs) { xs[0] }`: the
 export's body cannot build a value of that type, so each such value is one
-the caller passed and checked.
+the caller passed and checked. An export parameter that is a union or an
+optional holding the contract's parameter type holds the contract's schema
+on that member, as a narrower return holds the schema of the member it is.
 A statically imported module that takes a contract type is checked by these
 rules when the program is checked, wherever it takes it: an annotated
 binding, an argument, a return, a list item, a map value, a record field, a

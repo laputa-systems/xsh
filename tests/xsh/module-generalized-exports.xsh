@@ -464,6 +464,41 @@ match raw.require(Reordered) { Ok(_) => print "reordered accepted"; Err(error) =
   }
 }
 
+const WIDE_PARAMETERS = """##! Wide parameters.
+use rows
+## A row or text.
+export pure w(x: Union[rows.Row[Int], Str]) -> Int { 1 }
+## A row or none.
+export pure o(x: rows.Row[Int]?) -> Int { 1 }
+"""
+
+const WIDE_PARAMETER_CONTRACTS = """use rows
+use other
+type W = module { export pure w(x: rows.Row[Int]) -> Int }
+type O = module { export pure o(x: rows.Row[Int]) -> Int }
+type Wrong = module { export pure w(x: other.Row[Int]) -> Int }
+"""
+
+# An export parameter may widen the contract's to a union or an optional;
+# the member that is the contract's type holds the contract's schema.
+test test_wider_parameter_keeps_the_schema_of_the_member_it_holds { |ctx|
+  let root = test.temp_dir(ctx, name: "module-wide-union-parameter")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/wide.xsh".write(WIDE_PARAMETERS)
+  let loaded = test.expect(ctx, WIDE_PARAMETER_CONTRACTS + """let raw = module.load(Path(args[0]))?
+match raw.require(W) { Ok(m) => print m.w({value: 1}); Err(error) => print $error.message }
+match raw.require(O) { Ok(m) => print m.o({value: 1}); Err(error) => print $error.message }
+match raw.require(Wrong) { Ok(_) => print "wrong schema accepted"; Err(error) => assert error is MismatchedExport }
+""", status: 0, args: [f"{root}/wide.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert loaded.stdout == "1\n1\n", loaded.stdout
+  for contract in ["W", "O"] {
+    let output = test.expect(ctx, f"use wide\n{WIDE_PARAMETER_CONTRACTS}let m: {contract} = wide\nprint \"static\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
+    assert output.stdout == "static\n", f"{contract}: {output.stdout}"
+  }
+  test.expect(ctx, f"use wide\n{WIDE_PARAMETER_CONTRACTS}let m: Wrong = wide\n", status: 2, stderr: ["check.type-mismatch"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+}
+
 const HOLDER_SHAPES = """##! Holder shapes.
 use rows
 use other

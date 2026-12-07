@@ -1101,7 +1101,10 @@ impl CheckedCallableContract {
         if !schema_matches(return_schema, generalized.scheme.return_schema(), &return_type, generalized.scheme.return_type())?
         { return Ok(None); }
         for (old, new) in self.scheme.params().iter().zip(generalized.scheme.params()) {
-            if !schema_matches(old.schema_expectation.as_ref(), new.schema_expectation.as_ref(), &old.ty, &new.ty)? { return Ok(None); }
+            let (schema, ty) = if module_callback {
+                matched_member(new.schema_expectation.as_ref(), &new.ty, &old.ty)
+            } else { (new.schema_expectation.as_ref(), std::borrow::Cow::Borrowed(&new.ty)) };
+            if !schema_matches(old.schema_expectation.as_ref(), schema, &old.ty, &ty)? { return Ok(None); }
         }
         if parameter_schemas && !self.schemas_fall_on_parameters(generalized) { return Ok(None); }
         Ok(Some(CallableInstanceEvidence { constraints, instance, scheme: Arc::clone(&generalized.scheme), origin }))
@@ -1220,19 +1223,20 @@ impl CheckOutput {
     }
 }
 
-/// The contract's return schema and type for an export that returns one
-/// member of the contract's union, or the value side of its optional: the
-/// export keeps the schema of the member its own return type is.
-fn matched_member<'s>(schema: Option<&'s SchemaExpectation<SchemeType>>, contract: &'s SchemeType, export: &SchemeType)
+/// The schema and type of the member of `wide`'s union, or the value side of
+/// its optional, that `narrow` is. An export that returns one member of the
+/// contract's union keeps that member's schema, and an export parameter that
+/// widens the contract's to a union holds the contract's schema on that member.
+fn matched_member<'s>(schema: Option<&'s SchemaExpectation<SchemeType>>, wide: &'s SchemeType, narrow: &SchemeType)
     -> (Option<&'s SchemaExpectation<SchemeType>>, std::borrow::Cow<'s, SchemeType>)
 {
     use std::borrow::Cow;
     let member = |component| schema.and_then(|schema| schema.children.get(&component));
-    let unchanged = (schema, Cow::Borrowed(contract));
+    let unchanged = (schema, Cow::Borrowed(wide));
     let is_union = |ty: &SchemeType| matches!(ty, SchemeType::Union(_) | SchemeType::Ground(Type::Union(_)));
     let is_optional = |ty: &SchemeType| matches!(ty, SchemeType::Optional(_) | SchemeType::Ground(Type::Optional(_)));
-    if is_union(contract) && is_union(export) || is_optional(contract) && is_optional(export) { return unchanged; }
-    let members: Vec<Cow<'s, SchemeType>> = match contract {
+    if is_union(wide) && is_union(narrow) || is_optional(wide) && is_optional(narrow) { return unchanged; }
+    let members: Vec<Cow<'s, SchemeType>> = match wide {
         SchemeType::Optional(inner) => return (member(SchemaComponent::Optional), Cow::Borrowed(inner)),
         SchemeType::Ground(Type::Optional(inner)) =>
             return (member(SchemaComponent::Optional), Cow::Owned(SchemeType::Ground(inner.as_ref().clone()))),
@@ -1240,8 +1244,8 @@ fn matched_member<'s>(schema: Option<&'s SchemaExpectation<SchemeType>>, contrac
         SchemeType::Ground(Type::Union(members)) => members.iter().map(|member| Cow::Owned(SchemeType::Ground(member.clone()))).collect(),
         _ => return unchanged,
     };
-    let Some(export) = export.closed_ground_type() else { return unchanged; };
-    match members.into_iter().enumerate().find(|(_, candidate)| candidate.closed_ground_type().as_ref() == Some(&export)) {
+    let Some(narrow) = narrow.closed_ground_type() else { return unchanged; };
+    match members.into_iter().enumerate().find(|(_, candidate)| candidate.closed_ground_type().as_ref() == Some(&narrow)) {
         Some((index, candidate)) => (member(SchemaComponent::UnionMember(index as u32)), candidate),
         None => unchanged,
     }
