@@ -509,6 +509,12 @@ pub(crate) fn module_requirement_contracts(
                 path.pop();
             }
             Type::Validated(validated) => visit(validated.base(), context, path, identities, symbols, result),
+            Type::Union(members) => for (index, member) in members.iter().enumerate() {
+                let component = SchemaComponent::UnionMember(index as u32);
+                path.push(component);
+                visit(member, child(component), path, identities, symbols, result);
+                path.pop();
+            },
             Type::Result(success, error) => {
                 for (component, item) in [(SchemaComponent::Success, success), (SchemaComponent::Error, error)] {
                     path.push(component);

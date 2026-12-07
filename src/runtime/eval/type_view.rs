@@ -498,7 +498,8 @@ pub(super) fn value_matches_type_with_contract_paths(
         Type::SchemeCallable(id) => accepts_contract(value, RetainedValueContract::SchemeCallable(*id), path),
         Type::Callable(callable) => accepts_contract(value, RetainedValueContract::Callable(CallableContractView::Value(callable)), path),
         Type::Optional(inner) => value.scalar_type() == Some(Type::Null) || child(value, inner, path, SchemaComponent::Optional, accepts_contract),
-        Type::Union(members) => crate::sema::types::first_accepting_union_member(members, |ty| value_matches_type_with_contract_paths(value, ty, path, accepts_contract)).is_some(),
+        Type::Union(members) => members.iter().enumerate()
+            .any(|(index, ty)| child(value, ty, path, SchemaComponent::UnionMember(index as u32), accepts_contract)),
         Type::Validated(validated) => value_matches_type_with_contract_paths(value, validated.base(), path, accepts_contract) && value.passes(validated.validation()),
     }
 }

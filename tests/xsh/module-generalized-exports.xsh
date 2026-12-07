@@ -463,3 +463,40 @@ match raw.require(Reordered) { Ok(_) => print "reordered accepted"; Err(error) =
     test.expect(ctx, f"use narrow\n{UNION_RETURN_CONTRACTS}let m: {contract} = narrow\n", status: 2, stderr: ["check.type-mismatch"], env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
   }
 }
+
+const HOLDER_SHAPES = """##! Holder shapes.
+use rows
+use other
+## Honest holder.
+export type H = {f: pure(r: rows.Row[Int]) -> rows.Row[Int]}
+## Forged holder.
+export type G = {f: pure(r: other.Row[Str]) -> other.Row[Str]}
+"""
+
+const HOLDER_EXPORTS = """##! Holders.
+use rows
+use hs
+pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }
+let h: hs.H = {f: keep}
+## A holder in a union.
+export let inu: Union[hs.H, Str] = h
+"""
+
+# A callable inside a union member keeps its retained schema contract as it
+# does outside a union.
+test test_union_member_callable_keeps_a_retained_schema_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-union-member-callable")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/hs.xsh".write(HOLDER_SHAPES)
+  let plugin = fp"{root}/holders.xsh"
+  plugin.write(HOLDER_EXPORTS)
+  let output = test.expect(ctx, """use hs
+type Honest = module { export let inu: Union[hs.H, Str] }
+type Forged = module { export let inu: Union[hs.G, Str] }
+let raw = module.load(Path(args[0]))?
+match raw.require(Honest) { Ok(_) => print "honest accepted"; Err(error) => print $error.message }
+match raw.require(Forged) { Ok(_) => print "forged accepted"; Err(error) => assert error is MismatchedExport }
+""", status: 0, args: [f"{plugin}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "honest accepted\n", output.stdout
+}

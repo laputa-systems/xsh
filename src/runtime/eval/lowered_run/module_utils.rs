@@ -609,6 +609,21 @@ impl Evaluator {
                 LoweredValue::ResultErr(Box::new(result.into_value()))
             }
             (value, Type::Validated(validated)) => self.specialize_module_value(value, validated.base(), instances, contracts, path, span)?,
+            (value, Type::Union(members)) => {
+                let mut chosen = None;
+                for (index, member) in members.iter().enumerate() {
+                    if self.module_value_matches(ValueView::Lowered(&value), member, span)? { chosen = Some((index, member)); break; }
+                }
+                match chosen {
+                    Some((index, member)) => {
+                        path.push(SchemaComponent::UnionMember(index as u32));
+                        let result = self.specialize_module_value(value, member, instances, contracts, path, span)?;
+                        path.pop();
+                        result
+                    }
+                    None => value,
+                }
+            }
             (value, _) => value,
         })
     }
