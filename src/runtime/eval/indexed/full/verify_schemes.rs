@@ -1079,6 +1079,24 @@ fn verify_scheme_tables(
         }
         decode_scheme_schema(store, &empty_scope, schema, &mut application_budget, 0)?;
     }
+    if store.link_parameter_schemas.len() != store.links.len() || store.link_return_schemas.len() != store.links.len() {
+        return Err(IrVerifyError::new("link schema columns are not aligned with links"));
+    }
+    for (index, parameters) in store.link_parameter_schemas.iter().enumerate() {
+        let (_, sig) = store.link_signature(index)?;
+        if !parameters.is_empty() && parameters.len() != sig.params.len() {
+            return Err(IrVerifyError::new("link parameter schema count differs from its contract"));
+        }
+        for schema in parameters.iter().flatten().chain(&store.link_return_schemas[index]) {
+            verify_schema_expectation(store, *schema, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::Header, 0)?;
+            for root in schema_argument_types(store, *schema, 0)? {
+                visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), root, &empty_scope,
+                    &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
+                    &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
+            }
+            decode_scheme_schema(store, &empty_scope, *schema, &mut application_budget, 0)?;
+        }
+    }
     for plan in &store.value_materializations {
         let caller = caller_scheme_for_instruction(store, plan.instruction as usize, scopes)?;
         let (owner, scope) = caller.map_or((scopes.len() + store.scheme_schema_definitions.len(), &empty_scope), |(id, scope)| (id.index(), scope));
@@ -1696,6 +1714,11 @@ fn actual_constructor_context(
                     bounded(arguments.effect_arguments, &store.call_effect_arguments, "record constructor call effect arguments are invalid")?, None, budget)?;
                 return store.scheme(callee)?.return_schema.map(|schema|
                     applications::ApplicationSubstitution::Symbolic(&substitution).schema(store, callee_scope, schema, budget)).transpose();
+            }
+            schema::ExprView::ExternalCall { function, .. } => {
+                let Some(schema) = store.link_return_schema(function)? else { return Ok(None); };
+                let scope = make_scope(store, Vec::new(), Vec::new(), effects::EffectScope::default())?;
+                return decode_scheme_schema(store, &scope, schema, budget, 0).map(Some);
             }
             _ => return Ok(None),
         }
@@ -7069,6 +7092,17 @@ pub(super) fn visit_invocation_parameter_schemas(
             Ok(params.len())
         }
     }
+}
+
+/// A closed schema expectation of this program's pools, as the checker
+/// states one.
+pub(super) fn ground_schema(
+    store: &FullStore, schema: super::schemes::FullSchemeSchemaExpectationId,
+) -> Result<crate::sema::constants::SchemaExpectation, IrVerifyError> {
+    let mut budget = SchemeInstantiationBudget::new(store);
+    let substitution = CallSubstitution::default();
+    decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget| instantiate_bound_type(store, ty, &substitution, budget, 0).map(SchemeType::Ground))?
+        .try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("link schema is not closed")))
 }
 
 pub(super) fn invocation_return_schema(

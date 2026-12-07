@@ -360,8 +360,11 @@ struct FullDriverWriter {
 /// A function of another verified unit that this program calls by name.
 ///
 /// `contract` is the semantic `Type::Callable` the program was verified
-/// against; a loader installs a target only where the unit's own verified
-/// signature equals it.
+/// against. The schema expectations of its parameters and result are rows
+/// of this program's own schema pools, aligned with the links in
+/// `link_parameter_schemas` and `link_return_schemas`. A loader installs a
+/// target only where the unit's own verified signature and schemas equal
+/// them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(C)]
 struct FullLink {
@@ -1117,6 +1120,8 @@ struct FullStore {
     run_kinds: Vec<RunKind>,
     redirection_kinds: Vec<RedirectionKind>,
     links: Vec<FullLink>,
+    link_parameter_schemas: Vec<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>,
+    link_return_schemas: Vec<Option<schemes::FullSchemeSchemaExpectationId>>,
     semantic: SemanticPools,
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
     in_place: std::sync::OnceLock<InstructionMarks>,
@@ -1243,6 +1248,8 @@ impl Default for FullStore {
             run_kinds: Vec::new(),
             redirection_kinds: Vec::new(),
             links: Vec::new(),
+            link_parameter_schemas: Vec::new(),
+            link_return_schemas: Vec::new(),
             semantic: SemanticPools::default(),
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
@@ -1276,16 +1283,31 @@ impl FullStore {
     /// The contract a program assumes for a function of another unit, or
     /// `None` when the name is not one of its links.
     fn link_contract(&self, function: QualifiedName) -> Result<Option<(CallableKind, CallableType)>, IrVerifyError> {
-        for link in &self.links {
+        self.link_index(function)?.map(|index| self.link_signature(index)).transpose()
+    }
+
+    fn link_index(&self, function: QualifiedName) -> Result<Option<usize>, IrVerifyError> {
+        for (index, link) in self.links.iter().enumerate() {
             if self.string(link.namespace)? == function.namespace.as_str().as_str() && self.string(link.member)? == function.member.as_str().as_str() {
-                let contract = TypeId::from_raw(link.contract).ok_or_else(|| IrVerifyError::new("link contract type id is invalid"))?;
-                let Type::Callable(callable) = self.semantic.to_type(contract)? else {
-                    return Err(IrVerifyError::new("link contract is not a callable type"));
-                };
-                return Ok(Some((callable.kind, callable.sig.clone())));
+                return Ok(Some(index));
             }
         }
         Ok(None)
+    }
+
+    fn link_signature(&self, index: usize) -> Result<(CallableKind, CallableType), IrVerifyError> {
+        let link = self.links.get(index).ok_or_else(|| IrVerifyError::new("link is out of bounds"))?;
+        let contract = TypeId::from_raw(link.contract).ok_or_else(|| IrVerifyError::new("link contract type id is invalid"))?;
+        let Type::Callable(callable) = self.semantic.to_type(contract)? else {
+            return Err(IrVerifyError::new("link contract is not a callable type"));
+        };
+        Ok((callable.kind, callable.sig.clone()))
+    }
+
+    /// The schema expectation of the result of a linked function.
+    fn link_return_schema(&self, function: QualifiedName) -> Result<Option<schemes::FullSchemeSchemaExpectationId>, IrVerifyError> {
+        let Some(index) = self.link_index(function)? else { return Ok(None) };
+        self.link_return_schemas.get(index).copied().ok_or_else(|| IrVerifyError::new("link return schema column is not aligned with links"))
     }
 
     fn is_script_main(&self, function: usize) -> Result<bool, IrVerifyError> {
@@ -1659,6 +1681,9 @@ impl FullStore {
             + self.run_kinds.capacity() * size_of::<RunKind>()
             + self.redirection_kinds.capacity() * size_of::<RedirectionKind>()
             + self.links.capacity() * size_of::<FullLink>()
+            + self.link_return_schemas.capacity() * size_of::<Option<schemes::FullSchemeSchemaExpectationId>>()
+            + self.link_parameter_schemas.capacity() * size_of::<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>()
+            + self.link_parameter_schemas.iter().map(|schemas| schemas.capacity() * size_of::<Option<schemes::FullSchemeSchemaExpectationId>>()).sum::<usize>()
             + self.in_place.get().map_or(0, InstructionMarks::retained_bytes)
             + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
             + self.fast_pattern_ifs.get().map_or(0, scalar_calls::FastPatternIfSites::retained_bytes)
@@ -1785,6 +1810,9 @@ impl FullStore {
         self.run_kinds.shrink_to_fit();
         self.redirection_kinds.shrink_to_fit();
         self.links.shrink_to_fit();
+        for schemas in &mut self.link_parameter_schemas { schemas.shrink_to_fit(); }
+        self.link_parameter_schemas.shrink_to_fit();
+        self.link_return_schemas.shrink_to_fit();
         self.semantic.shrink_to_fit();
     }
 }
@@ -1900,12 +1928,35 @@ pub(in crate::runtime::eval) struct LinkedFunction {
     pub(in crate::runtime::eval) index: usize,
 }
 
+/// The contract of a function one unit offers another: its kind and
+/// signature, and the schema expectation of each parameter (one per
+/// parameter) and of its result. A vacuous expectation is absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) struct LinkContract {
+    pub(in crate::runtime::eval) kind: CallableKind,
+    pub(in crate::runtime::eval) sig: CallableType,
+    pub(in crate::runtime::eval) parameters: Vec<Option<crate::sema::constants::SchemaExpectation>>,
+    pub(in crate::runtime::eval) result: Option<crate::sema::constants::SchemaExpectation>,
+}
+
+impl LinkContract {
+    /// The schema declarations the contract names.
+    pub(in crate::runtime::eval) fn schema_definitions(&self) -> BTreeSet<crate::syntax::arena::TypeDefId> {
+        let mut definitions = BTreeSet::new();
+        let mut pending = self.parameters.iter().flatten().chain(&self.result).collect::<Vec<_>>();
+        while let Some(schema) = pending.pop() {
+            definitions.extend(schema.instances.iter().map(|instance| instance.definition));
+            pending.extend(schema.children.values());
+        }
+        definitions
+    }
+}
+
 /// What a program assumes about one function of another unit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct LinkRequirement {
     pub(in crate::runtime::eval) function: QualifiedName,
-    pub(in crate::runtime::eval) kind: CallableKind,
-    pub(in crate::runtime::eval) sig: CallableType,
+    pub(in crate::runtime::eval) contract: LinkContract,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3237,7 +3288,80 @@ impl FullProgram {
     #[cfg(test)]
     pub(in crate::runtime::eval) fn forge_dropped_links(&mut self) {
         assert!(!self.store.links.is_empty(), "the program has links");
+        assert!(self.store.link_parameter_schemas.iter().all(Vec::is_empty) && self.store.link_return_schemas.iter().all(Option::is_none), "the links carry no schemas");
         self.store.links.clear();
+        self.store.link_parameter_schemas.clear();
+        self.store.link_return_schemas.clear();
+    }
+
+    /// Replaces the schema expectations every link assumes with `forge`'s.
+    /// The link rows are the last schema rows the builder interns, so they
+    /// are rebuilt in place and the forged program still verifies.
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn forge_link_schemas(
+        &mut self,
+        forge: impl Fn(QualifiedName, &mut Vec<Option<crate::sema::constants::SchemaExpectation>>, &mut Option<crate::sema::constants::SchemaExpectation>),
+    ) {
+        use crate::sema::constants::{SchemaComponent, SchemaExpectation};
+        let requirements = self.link_requirements().expect("decode the link requirements");
+        let roots = self.store.link_parameter_schemas.iter().flatten().chain(&self.store.link_return_schemas).flatten().map(|root| root.index()).collect::<Vec<_>>();
+        let start = roots.iter().copied().min().expect("the links carry schemas");
+        let rows = &self.store.scheme_schema_expectations[start..];
+        assert!(rows.iter().all(|row| row.instances.bounds(self.store.scheme_schema_instances.len()).is_some_and(|range| range.is_empty() || self.store.scheme_schema_instances[range].iter().all(|instance| instance.arguments.len == 0))),
+            "forged link schemas take no type arguments");
+        let instances = rows.iter().filter(|row| row.instances.len > 0).map(|row| row.instances.start as usize).min().unwrap_or(self.store.scheme_schema_instances.len());
+        let children = rows.iter().filter(|row| row.children.len > 0).map(|row| row.children.start as usize).min().unwrap_or(self.store.scheme_schema_children.len());
+        self.store.scheme_schema_expectations.truncate(start);
+        self.store.scheme_schema_instances.truncate(instances);
+        self.store.scheme_schema_children.truncate(children);
+        fn push(store: &mut FullStore, schema: &SchemaExpectation) -> schemes::FullSchemeSchemaExpectationId {
+            let id = schemes::FullSchemeSchemaExpectationId::from_raw(u32::try_from(store.scheme_schema_expectations.len()).expect("a schema row id")).expect("a schema row id");
+            let mut row = schemes::FullSchemeSchemaExpectation {
+                instances: IrRange::default(), children: IrRange::default(), constructor_instruction: IR_NONE,
+                ground_return_function: None, ground_parameter_function: None, ground_parameter_slot: IR_NONE,
+                scheme_owner: IR_NONE, scheme_parameter: IR_NONE, requirement_owner: IR_NONE,
+                constructor_template: IR_NONE, constructor_defaults: Arc::from([]),
+            };
+            store.scheme_schema_expectations.push(row.clone());
+            let instances_start = store.scheme_schema_instances.len();
+            for instance in &schema.instances {
+                assert!(instance.arguments.is_empty(), "forged link schemas take no type arguments");
+                store.scheme_schema_instances.push(schemes::FullSchemeSchemaInstance { definition: instance.definition.index() as u32, arguments: IrRange::default() });
+            }
+            row.instances = table_range(instances_start, store.scheme_schema_instances.len()).expect("an instance range");
+            let children = schema.children.iter().map(|(component, child)| {
+                let name = match component {
+                    SchemaComponent::Field(name) | SchemaComponent::CallableParameter(name) => (0..store.strings.len())
+                        .find(|&index| store.string(index as u32).is_ok_and(|text| text == name.as_str().as_str())).expect("an interned field name") as u32,
+                    _ => IR_NONE,
+                };
+                let component = match component {
+                    SchemaComponent::Field(_) => schema::FullSchemeSchemaComponentTag::Field,
+                    SchemaComponent::Item => schema::FullSchemeSchemaComponentTag::Item,
+                    SchemaComponent::Value => schema::FullSchemeSchemaComponentTag::Value,
+                    SchemaComponent::Key => schema::FullSchemeSchemaComponentTag::Key,
+                    SchemaComponent::Optional => schema::FullSchemeSchemaComponentTag::Optional,
+                    SchemaComponent::Success => schema::FullSchemeSchemaComponentTag::Success,
+                    SchemaComponent::Error => schema::FullSchemeSchemaComponentTag::Error,
+                    SchemaComponent::CallableParameter(_) => schema::FullSchemeSchemaComponentTag::CallableParameter,
+                    SchemaComponent::CallableReturn => schema::FullSchemeSchemaComponentTag::CallableReturn,
+                };
+                schemes::FullSchemeSchemaChild { component, reserved: [0; 3], name, expectation: push(store, child) }
+            }).collect::<Vec<_>>();
+            let children_start = store.scheme_schema_children.len();
+            store.scheme_schema_children.extend(children);
+            row.children = table_range(children_start, store.scheme_schema_children.len()).expect("a child range");
+            store.scheme_schema_expectations[id.index()] = row;
+            id
+        }
+        for (index, LinkRequirement { function, contract }) in requirements.into_iter().enumerate() {
+            let (mut parameters, mut result) = (contract.parameters, contract.result);
+            forge(function, &mut parameters, &mut result);
+            self.store.link_parameter_schemas[index] = if parameters.iter().all(Option::is_none) { Vec::new() } else {
+                parameters.iter().map(|schema| schema.as_ref().map(|schema| push(&mut self.store, schema))).collect()
+            };
+            self.store.link_return_schemas[index] = result.as_ref().map(|schema| push(&mut self.store, schema));
+        }
     }
 
     #[cfg(test)]
@@ -3283,8 +3407,13 @@ impl FullProgram {
     pub(in crate::runtime::eval) fn link_requirements(&self) -> Result<Vec<LinkRequirement>, IrVerifyError> {
         self.symbols.with_current(|| self.store.links.iter().map(|link| {
             let function = QualifiedName::new(Name::intern(self.store.string(link.namespace)?), Name::intern(self.store.string(link.member)?));
-            let (kind, sig) = self.store.link_contract(function)?.ok_or_else(|| IrVerifyError::new("link row is not found by its name"))?;
-            Ok(LinkRequirement { function, kind, sig })
+            let index = self.store.link_index(function)?.ok_or_else(|| IrVerifyError::new("link row is not found by its name"))?;
+            let (kind, sig) = self.store.link_signature(index)?;
+            let decode = |schema: Option<schemes::FullSchemeSchemaExpectationId>| schema.map(|schema| verify_schemes::ground_schema(&self.store, schema)).transpose();
+            let schemas = self.store.link_parameter_schemas.get(index).ok_or_else(|| IrVerifyError::new("link parameter schema column is not aligned with links"))?;
+            let parameters = if schemas.is_empty() { vec![None; sig.params.len()] } else { schemas.iter().map(|schema| decode(*schema)).collect::<Result<_, _>>()? };
+            let result = decode(self.store.link_return_schema(function)?)?;
+            Ok(LinkRequirement { function, contract: LinkContract { kind, sig, parameters, result } })
         }).collect())
     }
 
@@ -5700,6 +5829,7 @@ impl FullBuilder {
             return Err(error);
         }
         builder.register_json_wire_mappings(declarations);
+        builder.intern_links(scope)?;
         let mut definitions = builder.store.scheme_schema_instances.iter()
             .map(|instance| crate::syntax::arena::TypeDefId::from_index(instance.definition as usize))
             .collect::<std::collections::BTreeSet<_>>();
@@ -5718,12 +5848,11 @@ impl FullBuilder {
                 return Err(IrBuildError::format("schema_identity_conflict", None, 0, 0));
             }
         }
-        builder.intern_links(scope)?;
         builder.finish(sources, symbols)
     }
 
     /// Records the contract of every other-unit function an external call of
-    /// this program names.
+    /// this program names. Its schema rows are the last this program interns.
     fn intern_links(&mut self, scope: &super::super::lower::CompactRootScope<'_>) -> Result<(), IrBuildError> {
         if scope.links().is_empty() { return Ok(()); }
         let mut linked = BTreeMap::new();
@@ -5737,11 +5866,20 @@ impl FullBuilder {
                 linked.entry((function.namespace.as_str().to_string(), function.member.as_str().to_string())).or_insert_with(|| contract.clone());
             }
         }
-        for ((namespace, member), (kind, sig)) in linked {
+        for ((namespace, member), LinkContract { kind, sig, parameters, result }) in linked {
             let namespace = self.intern_string(&namespace)?.raw();
             let member = self.intern_string(&member)?.raw();
+            if parameters.len() != sig.params.len() { return Err(IrBuildError::format("link_parameter_schema_count", None, 0, 0)); }
             let contract = self.semantic.intern_type(&mut self.store.semantic, &Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig })))?.raw();
+            let mut intern = |schema: &crate::sema::constants::SchemaExpectation|
+                self.intern_scheme_schema(&schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone())), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new());
+            let parameters = if parameters.iter().all(Option::is_none) { Vec::new() } else {
+                parameters.iter().map(|schema| schema.as_ref().map(&mut intern).transpose()).collect::<Result<Vec<_>, _>>()?
+            };
+            let result = result.as_ref().map(&mut intern).transpose()?;
             self.store.links.push(FullLink { namespace, member, contract });
+            self.store.link_parameter_schemas.push(parameters);
+            self.store.link_return_schemas.push(result);
         }
         Ok(())
     }

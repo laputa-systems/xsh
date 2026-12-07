@@ -7183,6 +7183,12 @@ impl<'a> ProducerProof<'a> {
                     effects.is_none_or(|effects| effects.contains(&crate::syntax::node::Effect::Error))
                 }
             }
+            schema::ExprView::ExternalCall { function, .. } => {
+                let Some((_, sig)) = self.store.link_contract(function)? else { return Ok(crate::sema::types::CalleeErrorFlow::None) };
+                let effects = sig.effects.concrete().map_err(|_| IrVerifyError::new("link contract effects are not concrete"))?;
+                self.budget.charge(1 + effects.as_ref().map_or(0, Vec::len))?;
+                effects.is_none_or(|effects| effects.contains(&crate::syntax::node::Effect::Error))
+            }
             _ => return Ok(crate::sema::types::CalleeErrorFlow::None),
         };
         if let Some(flow) = self.scoped_call_error_flow(decoder, instruction, may_error)? { return Ok(flow); }

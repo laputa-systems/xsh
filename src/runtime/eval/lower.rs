@@ -667,7 +667,7 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     unreachable_functions: Rc<FxHashSet<FunctionDefId>>,
     /// Functions of other units this scope calls instead of lowering, with
     /// the contract each unit verified.
-    links: Rc<FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)>>,
+    links: Rc<FxHashMap<QualifiedName, super::indexed::full::LinkContract>>,
     linked_modules: Rc<FxHashSet<String>>,
     unit: bool,
 }
@@ -699,7 +699,7 @@ impl<'a> CompactRootScope<'a> {
     /// module closure it imports. `None` when a linked import escapes.
     pub(in crate::runtime::eval) fn unit(
         program: &ArenaProgram, root: &'a ArenaUserModule, modules: Vec<&'a ArenaUserModule>,
-        links: FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)>, linked_modules: FxHashSet<String>,
+        links: FxHashMap<QualifiedName, super::indexed::full::LinkContract>, linked_modules: FxHashSet<String>,
         bodies: &CompactBodyFacts, sources: &SourceMap,
     ) -> Option<Self> {
         let mut scope = Self {
@@ -719,7 +719,7 @@ impl<'a> CompactRootScope<'a> {
     /// the functions of `linked_modules`. `None` when a linked module escapes.
     pub(in crate::runtime::eval) fn reachable_with_links(
         mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap,
-        links: FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)>, linked_modules: FxHashSet<String>,
+        links: FxHashMap<QualifiedName, super::indexed::full::LinkContract>, linked_modules: FxHashSet<String>,
     ) -> Option<Self> {
         self.links = Rc::new(links);
         self.linked_modules = Rc::new(linked_modules);
@@ -751,11 +751,11 @@ impl<'a> CompactRootScope<'a> {
         self.unit || self.linked_modules.contains(module.as_str().as_ref() as &str)
     }
 
-    pub(in crate::runtime::eval) fn link(&self, function: QualifiedName) -> Option<&(CallableKind, crate::sema::types::CallableType)> {
+    pub(in crate::runtime::eval) fn link(&self, function: QualifiedName) -> Option<&super::indexed::full::LinkContract> {
         self.links.get(&function)
     }
 
-    pub(in crate::runtime::eval) fn links(&self) -> &FxHashMap<QualifiedName, (CallableKind, crate::sema::types::CallableType)> {
+    pub(in crate::runtime::eval) fn links(&self) -> &FxHashMap<QualifiedName, super::indexed::full::LinkContract> {
         &self.links
     }
 
