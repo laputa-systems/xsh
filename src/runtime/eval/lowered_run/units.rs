@@ -9,10 +9,19 @@
 //! Only stateless closures become units, so sharing the code shares no
 //! module instance: a closure without top-level `let` has nothing to
 //! initialize. A unit offers its ground exports whose contracts carry no
-//! callables, streams, resources or schema expectations; an importer that
-//! calls any other function of the module keeps its own copy of the module.
+//! callables, streams or resources; an importer that calls any other function
+//! of the module keeps its own copy of the module.
+//!
+//! A link carries the schema expectations the importer assumed of the
+//! function's parameters and result, and is installed only where they equal
+//! the unit's verified ones. Both programs lower from one parsed workspace,
+//! and an image names a schema declaration by its position in the
+//! digest-pinned text of its closure, so equal declaration ids are one
+//! declaration: equal expectations require the same declarations, fields,
+//! defaults and validation, with the same arguments, at the same positions.
+//! The identity each program records for those declarations must agree too.
 
-use super::super::indexed::full::{FullBuilder, FullProgram, LinkRequirement, LinkedFunction, link_plain_contract};
+use super::super::indexed::full::{FullBuilder, FullProgram, LinkContract, LinkRequirement, LinkedFunction, link_plain_contract};
 use super::super::indexed::full::program_image::{ModuleImageLayout, decode_verified_module_image, encode_module_image};
 use super::super::lower::{CompactRootScope, StdlibLowerLinkage};
 use super::super::LoweredFunctionKey;
@@ -32,8 +41,7 @@ pub(super) struct PreparedUnit {
 }
 
 struct UnitExport {
-    kind: CallableKind,
-    sig: CallableType,
+    contract: LinkContract,
     index: usize,
 }
 
@@ -43,9 +51,8 @@ struct ImportCalls {
 }
 
 /// Whether the checker's declaration of `definition` could be a unit export:
-/// a ground function whose parameter and return types are plain and carry
-/// no schema expectations. Effects and the final contract are decided by the
-/// unit's verified program.
+/// a ground function whose parameter and return types are plain. Effects,
+/// schemas and the final contract are decided by the unit's verified program.
 fn offerable(program: &ArenaProgram, declarations: &CompactDeclOutput, target: &crate::sema::check::CheckedFunctionTarget) -> bool {
     let function = program.arena.function_def(target.definition);
     let body = program.arena.span(program.arena.block(function.body).span);
@@ -58,8 +65,7 @@ fn offerable(program: &ArenaProgram, declarations: &CompactDeclOutput, target: &
         return_ty: Box::new(signature.return_ty.clone()),
         effects: crate::sema::types::CallableEffects::from_clause(Some(Vec::<crate::syntax::node::Effect>::new())),
     };
-    let vacuous = |schema: &Option<crate::sema::constants::SchemaExpectation>| schema.as_ref().is_none_or(crate::sema::constants::SchemaExpectation::is_vacuous);
-    vacuous(&signature.return_schema) && signature.parameter_schemas.iter().all(vacuous) && link_plain_contract(CallableKind::Proc, &sig)
+    link_plain_contract(CallableKind::Proc, &sig)
 }
 
 struct UnitTable {
@@ -75,6 +81,7 @@ fn unit_tables() -> &'static Mutex<FxHashMap<Arc<[PathBuf]>, UnitTable>> {
 #[cfg(test)]
 thread_local! {
     pub(super) static UNITS_VERIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static LINKS_REFUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The units one preparation links, drawn from the process table, the cache,
@@ -267,11 +274,9 @@ impl<'a> Units<'a> {
             let key = LoweredFunctionKey::Qualified(function);
             let Some(index) = program.function_view(key, kind).ok().flatten().map(|view| view.index()) else { continue };
             if !program.function_is_ground(index) { continue; }
-            let unschematized = program.verified_ground_schemas(key, kind)
-                .is_some_and(|(parameters, result)| result.is_none() && parameters.iter().all(Option::is_none));
-            if !unschematized { continue; }
-            let Some(sig) = program.verified_callable_type(key, kind).filter(|sig| link_plain_contract(kind, sig)) else { continue };
-            exports.insert(function, UnitExport { kind, sig, index });
+            let Some((parameters, result)) = program.verified_ground_schemas(key, kind) else { continue };
+            let Some(sig) = program.verified_callable_type(key, kind).filter(|sig| link_plain_contract(kind, sig) && sig.params.len() == parameters.len()) else { continue };
+            exports.insert(function, UnitExport { contract: LinkContract { kind, sig, parameters, result }, index });
         }
         Some(Arc::new(PreparedUnit { program, exports }))
     }
@@ -317,8 +322,8 @@ impl<'a> Units<'a> {
         }).clone()
     }
 
-    fn links(imports: &[(&ArenaUserModule, Arc<PreparedUnit>)]) -> FxHashMap<QualifiedName, (CallableKind, CallableType)> {
-        imports.iter().flat_map(|(_, unit)| unit.exports.iter().map(|(function, export)| (*function, (export.kind, export.sig.clone())))).collect()
+    fn links(imports: &[(&ArenaUserModule, Arc<PreparedUnit>)]) -> FxHashMap<QualifiedName, LinkContract> {
+        imports.iter().flat_map(|(_, unit)| unit.exports.iter().map(|(function, export)| (*function, export.contract.clone()))).collect()
     }
 
     /// The units of a root's imports, built from its checked declarations
@@ -343,7 +348,7 @@ impl RootUnits<'_> {
     }
 
     /// The functions a root may call through links, at their verified contracts.
-    pub(super) fn links(&self) -> FxHashMap<QualifiedName, (CallableKind, CallableType)> {
+    pub(super) fn links(&self) -> FxHashMap<QualifiedName, LinkContract> {
         Units::links(&self.0)
     }
 
@@ -359,17 +364,30 @@ impl RootUnits<'_> {
 
 /// Resolves each link of `program` to a function of the unit its namespace
 /// names, comparing the contract the program assumed with the one the unit
-/// verified.
+/// verified: kind, signature, schema expectations, and the identity both
+/// programs record for each schema declaration those name.
 fn install_links(program: &FullProgram, mut unit_of: impl FnMut(Name) -> Option<Arc<PreparedUnit>>) -> bool {
     let Ok(requirements) = program.link_requirements() else { return false };
     let mut targets = FxHashMap::default();
-    for LinkRequirement { function, kind, sig } in requirements {
+    for LinkRequirement { function, contract } in requirements {
         let Some(unit) = unit_of(function.namespace) else { return false };
-        let Some(export) = unit.exports.get(&function).filter(|export| export.kind == kind && export.sig == sig) else { return false };
+        let Some(export) = unit.exports.get(&function).filter(|export| export.contract == contract) else {
+            #[cfg(test)]
+            LINKS_REFUSED.with(|count| count.set(count.get() + 1));
+            return false;
+        };
+        let identities = contract.schema_definitions().into_iter().all(|definition| {
+            program.owned_schema_identity(definition).is_some_and(|identity| unit.program.owned_schema_identity(definition) == Some(identity))
+        });
+        if !identities {
+            #[cfg(test)]
+            LINKS_REFUSED.with(|count| count.set(count.get() + 1));
+            return false;
+        }
         targets.insert(function, LinkedFunction {
             program: Arc::clone(&unit.program),
             function: LoweredFunctionKey::Qualified(function),
-            kind,
+            kind: contract.kind,
             index: export.index,
         });
     }

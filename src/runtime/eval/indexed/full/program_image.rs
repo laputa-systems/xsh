@@ -182,6 +182,8 @@ raw_full_rows! {
     run_kinds: Vec<RunKind>,
     redirection_kinds: Vec<RedirectionKind>,
     links: Vec<FullLink>,
+    link_parameter_schemas: Vec<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>,
+    link_return_schemas: Vec<Option<schemes::FullSchemeSchemaExpectationId>>,
 }
 
 #[derive(Clone, Debug)]

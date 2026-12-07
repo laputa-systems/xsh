@@ -9989,7 +9989,10 @@ export let tuned = tune
         let loaded = workspace.load_entry(plugin.to_str().unwrap(), plugin, plugin_source.as_bytes().to_vec(), roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
         let sources = Arc::new(loaded.sources);
         let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
-        let digests = super::super::prepared_image::source_digests(&sources);
+        let digests = layout.sources.iter().map(|&id| {
+            let file = sources.get(id).unwrap();
+            (file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes())
+        }).collect::<Vec<_>>();
         let owner = loaded.parsed.arena.symbol_owner().clone();
         let forged = owner.with_current(|| {
             let (mut program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
@@ -10401,14 +10404,14 @@ export let tuned = tune
     #[test]
     fn forged_link_contracts_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
-                ("a dropped link table", |program, _| program.forge_dropped_links()),
-                ("a renamed parameter", |program, _| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
-                ("another return type", |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
-                ("a proc contract", |program, _| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
-                ("a defaulted parameter", |program, _| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
+            let forgeries: [(&str, bool, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
+                ("a dropped link table", false, |program, _| program.forge_dropped_links()),
+                ("a renamed parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
+                ("another return type", true, |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
+                ("a proc contract", false, |program, _| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
+                ("a defaulted parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
             ];
-            for (label, forge) in forgeries {
+            for (label, verifies, forge) in forgeries {
                 let root = tempfile::tempdir().unwrap();
                 let (plugin, _, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
                 let cache_directory = root.path().join("cache");
@@ -10416,11 +10419,136 @@ export let tuned = tune
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, forge);
-                let hits = tail_hits();
+                let (hits, refused) = (tail_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert_eq!(links_refused(), refused + usize::from(verifies), "{label}: the forged image did not reach link installation as expected");
                 assert!(warm.module_program.has_links(), "{label}: the rebuilt importer does not link");
+                assert_same_interface(label, &warm, &cold);
+            }
+        });
+    }
+
+    const LINK_SCHEMA_HELPER: &str = "##! Schema helper.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 4}\n\n## Options without a default.\nexport type Bare = {name: Str, jobs: Int}\n\n## Options only the constructor builds.\nexport nominal type Strict = {name: Str, jobs: Int}\n\n## Names with one at least.\nexport type Names = NonEmpty[Str]\n\n## Jobs.\nexport pure jobs(opts: Opts) -> Int { opts.jobs }\n\n## Options for a name.\nexport pure options(name: Str) -> Opts { Opts(name:) }\n\n## First name.\nexport pure first(names: Names) -> Str { names.first() }\n";
+    const LINK_SCHEMA_OTHER: &str = "##! Other helper.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 4}\n";
+    const LINK_SCHEMA_PLUGIN: &str = "##! Plugin.\nuse lschema\nuse lother\n\n## Value.\nexport pure value(x: Int) -> Int {\n  let bare = lschema.Bare(name: \"b\", jobs: 1)\n  let strict = lschema.Strict(name: \"s\", jobs: 2)\n  let other = lother.Opts(name: \"o\")\n  lschema.jobs(lschema.options(\"a\")) + bare.jobs + strict.jobs + other.jobs + (if lschema.first([\"b\", \"c\"]) == \"b\" { 1 } else { 0 }) + x\n}\n";
+
+    fn schema_link_fixture(directory: &std::path::Path) -> (PathBuf, Arc<[PathBuf]>) {
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join("lschema.xsh"), LINK_SCHEMA_HELPER).unwrap();
+        std::fs::write(directory.join("lother.xsh"), LINK_SCHEMA_OTHER).unwrap();
+        let plugin = directory.join("plugin.xsh");
+        std::fs::write(&plugin, LINK_SCHEMA_PLUGIN).unwrap();
+        (plugin, Arc::from(vec![directory.to_path_buf()]))
+    }
+
+    fn links_refused() -> usize {
+        units::LINKS_REFUSED.with(std::cell::Cell::get)
+    }
+
+    thread_local! {
+        static FORGED_SCHEMAS: std::cell::RefCell<FxHashMap<&'static str, crate::syntax::arena::TypeDefId>> = std::cell::RefCell::default();
+    }
+
+    /// The schema declarations of a fixture's modules, by `module.Name`, as a
+    /// fresh load of `plugin` numbers them.
+    fn declared_schemas(plugin: &std::path::Path, roots: &Arc<[PathBuf]>) -> FxHashMap<String, crate::syntax::arena::TypeDefId> {
+        use crate::syntax::arena::ArenaStmtKind;
+        let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+        let loaded = workspace.load_entry(plugin.to_str().unwrap(), plugin, std::fs::read(plugin).unwrap(), roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
+        let arena = &loaded.parsed.arena;
+        let mut schemas = FxHashMap::default();
+        for module in &arena.modules {
+            for statement in arena.arena.stmt_ids(module.statements) {
+                let mut statement = arena.arena.core_stmt_id(statement);
+                if let ArenaStmtKind::Export(inner) = arena.arena.stmt_kind(statement) { statement = arena.arena.core_stmt_id(inner); }
+                if let ArenaStmtKind::TypeDef(definition) = arena.arena.stmt_kind(statement) {
+                    let stem = std::path::Path::new(module.key.as_str()).file_stem().unwrap().to_string_lossy().into_owned();
+                    schemas.insert(format!("{stem}.{}", arena.arena.type_def(definition).name.as_str()), definition);
+                }
+            }
+        }
+        schemas
+    }
+
+    fn forged_schema(name: &'static str) -> crate::syntax::arena::TypeDefId {
+        FORGED_SCHEMAS.with(|schemas| schemas.borrow().get(name).copied()).unwrap_or_else(|| panic!("the fixture declares {name}"))
+    }
+
+    fn retarget(schema: &mut Option<crate::sema::constants::SchemaExpectation>, definition: crate::syntax::arena::TypeDefId) {
+        let schema = schema.as_mut().expect("the link assumes a schema");
+        let [instance] = &mut schema.instances[..] else { panic!("one schema instance") };
+        instance.definition = definition;
+    }
+
+    #[test]
+    fn a_schema_carrying_import_is_linked_cold_and_warm() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (plugin, roots) = schema_link_fixture(&root.path().join("modules"));
+            let cache_directory = root.path().join("cache");
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            let cold = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            let requirements = cold.module_program.link_requirements().unwrap();
+            let schemas = |member: &str| requirements.iter().find(|requirement| requirement.function.member.as_str().as_str() == member)
+                .map(|requirement| (requirement.contract.parameters.iter().map(Option::is_some).collect::<Vec<_>>(), requirement.contract.result.is_some()));
+            assert_eq!(schemas("jobs"), Some((vec![true], false)), "{requirements:?}");
+            assert_eq!(schemas("options"), Some((vec![false], true)), "{requirements:?}");
+            assert_eq!(schemas("first"), Some((vec![true], false)), "{requirements:?}");
+            let hits = tail_hits();
+            let warm = prepare(&plugin, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!(tail_hits(), hits + 1, "the warm importer image was not installed");
+            assert_eq!(warm.module_program.link_requirements().unwrap(), requirements);
+            assert_same_interface("warm", &warm, &cold);
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache_directory);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"17\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    #[test]
+    fn forged_link_schemas_are_never_installed() {
+        on_large_stack(|| {
+            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
+                ("a narrower parameter schema", |program, _| {
+                    let strict = forged_schema("lschema.Strict");
+                    program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], strict) });
+                }),
+                ("a wider return schema", |program, _| {
+                    program.forge_link_schemas(|function, _, result| if function.member.as_str().as_str() == "options" { *result = None });
+                }),
+                ("a dropped default", |program, _| {
+                    let bare = forged_schema("lschema.Bare");
+                    program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], bare) });
+                }),
+                ("a removed refinement", |program, _| {
+                    program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "first" { parameters[0] = None });
+                }),
+                ("a same-named schema from another module", |program, _| {
+                    let other = forged_schema("lother.Opts");
+                    program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], other) });
+                }),
+            ];
+            for (label, forge) in forgeries {
+                let root = tempfile::tempdir().unwrap();
+                let (plugin, roots) = schema_link_fixture(&root.path().join("modules"));
+                let cache_directory = root.path().join("cache");
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                let declared = declared_schemas(&plugin, &roots);
+                FORGED_SCHEMAS.with(|schemas| *schemas.borrow_mut() = ["lschema.Strict", "lschema.Bare", "lschema.Opts", "lother.Opts"].into_iter()
+                    .map(|name| (name, *declared.get(name).unwrap_or_else(|| panic!("{name} in {declared:?}")))).collect());
+                forge_module_image(&plugin, LINK_SCHEMA_PLUGIN, &roots, &cache_directory, forge);
+                let (hits, refused) = (tail_hits(), links_refused());
+                let warm = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert_eq!(links_refused(), refused + 1, "{label}: the forged image did not reach link installation");
+                assert!(warm.module_program.has_links(), "{label}: the rebuilt importer does not link");
+                assert_eq!(warm.module_program.link_requirements().unwrap(), cold.module_program.link_requirements().unwrap(), "{label}");
                 assert_same_interface(label, &warm, &cold);
             }
         });

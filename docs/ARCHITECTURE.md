@@ -1541,17 +1541,25 @@ A dynamic load links each imported module whose closure has no module state
 (`src/runtime/eval/lowered_run/units.rs`). Such a module is lowered and
 verified once per process and load workspace as a unit: a program holding the
 module's functions, keyed by the text and import resolution of every module in
-its closure, and stored in the prepared cache as a `.unit.xshprep` image. The
-importer calls a unit function through an external call that names a link row
-holding the callee's verified signature. The verifier types the call by that
-contract; installing the importer resolves every link to a direct handle on the
-unit's function after comparing kind and signature. An unresolved or
-differing link makes the importer image a miss. A unit offers only ground
-exports whose contracts hold no callables, streams, resources or schema
-expectations, because the importer verifier assumes nothing more about the
-callee. An importer that calls any other function of a module, or names one as
-a value, keeps its own copy of that module. Since a unit has no module state,
-sharing it shares no module instance.
+its closure, and stored in the prepared cache as a `.unit.xshprep` image. A
+unit is obtained only for an import the importer calls into, and only when
+the checker's declaration of every function it calls there could be offered.
+The importer calls a unit function through an external call that names a link
+row holding the callee's verified signature and the schema expectations of its
+parameters and result, interned in the importer's own pools. The verifier
+types the call, its error flow and its result's schema provenance by that
+contract, exactly as it would from the inlined callee's verified header;
+installing the importer resolves every link to a direct handle on the unit's
+function after comparing kind, signature and schemas with the unit's verified
+ones, and the identity both programs record for each schema those name. Both
+programs lower from one parsed workspace, and an image names a schema
+declaration by its position in the digest-pinned text of its closure, so equal
+declaration ids are one declaration and the comparison covers its fields,
+defaults and validation. An unresolved or differing link makes the importer
+image a miss. A unit offers only ground exports whose contracts hold no
+callables, streams or resources. An importer that calls any other function of
+a module, or names one as a value, keeps its own copy of that module. Since a
+unit has no module state, sharing it shares no module instance.
 
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules
