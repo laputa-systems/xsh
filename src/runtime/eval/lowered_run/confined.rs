@@ -52,6 +52,6 @@ impl Evaluator {
         };
         let mut invocation = self.invocation_from_command_plan(&plan, span)?;
         invocation.confinement = Some(Confinement { read, write, tcp });
-        Ok(self.run_process_invocation(invocation, span))
+        self.run_process_invocation(invocation, span)
     }
 }

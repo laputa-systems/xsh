@@ -628,6 +628,12 @@ pub trait CancellationPolicy {
     /// Runs before a child that shares this process's stdout or stderr starts
     /// or is waited on, so output the caller buffered appears first.
     fn before_shared_stdio(&mut self) {}
+
+    /// Whether a byte pipeline goes on starting its later stages; a signal
+    /// that ends this caller's waits stops it.
+    fn starts_next_stage(&mut self) -> bool {
+        signal_snapshot().primary.is_none()
+    }
 }
 
 struct DefaultCancellationPolicy;
@@ -1243,7 +1249,7 @@ pub fn run_pipeline_inherit_with_policy(
         return run_inherit_with_policy(&invocations[0], policy);
     }
     policy.before_shared_stdio();
-    let mut started = start_pipeline(invocations, false, None, StageFailure::Halt)?;
+    let mut started = start_pipeline(invocations, false, None, StageFailure::Halt, policy)?;
     let cancellation = if let Some(group) = started.group {
         let _foreground = ForegroundTerminal::take(group);
         wait_children(
@@ -1342,6 +1348,7 @@ fn start_pipeline(
     capture_stdout: bool,
     stderr: Option<&io::PipeWriter>,
     stage_failure: StageFailure,
+    policy: &mut dyn CancellationPolicy,
 ) -> Result<StartedPipeline, RunError> {
     if invocations.iter().skip(1).any(|invocation| {
         invocation
@@ -1463,7 +1470,7 @@ fn start_pipeline(
                     pid,
                     child,
                 });
-                if signal_snapshot().primary.is_some() {
+                if !policy.starts_next_stage() {
                     break;
                 }
             }
@@ -1508,7 +1515,7 @@ pub fn run_pipeline_capture_with_policy(
     } else {
         (None, None)
     };
-    let mut started = start_pipeline(invocations, true, stderr_writer.as_ref(), StageFailure::Halt)?;
+    let mut started = start_pipeline(invocations, true, stderr_writer.as_ref(), StageFailure::Halt, policy)?;
     drop(stderr_writer);
     let stdout = started.stdout.take();
     let stdout_fd = stdout.as_ref().map(AsRawFd::as_raw_fd);
@@ -3397,7 +3404,7 @@ impl PipelineJob {
                 "a pipeline job needs at least one stage",
             ));
         }
-        let mut started = start_pipeline(invocations, false, None, StageFailure::Skip)?;
+        let mut started = start_pipeline(invocations, false, None, StageFailure::Skip, &mut DefaultCancellationPolicy)?;
         let group = match started.group {
             Some(group) => group,
             None => {
@@ -4915,7 +4922,7 @@ mod tests {
         };
         let (_reader, writer) = io::pipe().unwrap();
         PIPELINE_CLONE_FAILURE.with(|hook| hook.set(Some(0)));
-        assert!(start_pipeline(&[invocation.clone(), invocation], true, Some(&writer), StageFailure::Halt).is_err());
+        assert!(start_pipeline(&[invocation.clone(), invocation], true, Some(&writer), StageFailure::Halt, &mut DefaultCancellationPolicy).is_err());
         let pid = rprocess::Pid::from_raw(PIPELINE_CLONE_FAILURE.with(|hook| hook.replace(None).unwrap()) as i32).unwrap();
         let result = rprocess::waitpid(Some(pid), rprocess::WaitOptions::NOHANG);
         if matches!(result, Ok(None)) {

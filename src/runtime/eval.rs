@@ -8747,6 +8747,10 @@ impl CancellationPolicy for Evaluator {
         self.flush_shared_stdio();
     }
 
+    fn starts_next_stage(&mut self) -> bool {
+        self.signal_ending_wait().is_none()
+    }
+
     fn check_process_group(&mut self, group: ProcessGroup) -> CancellationDecision {
         self.track_process_group(group);
         // A foreground child that outlives a `within` deadline is stopped the

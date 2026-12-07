@@ -2,7 +2,7 @@
 //! `linux.run_in_namespaces` asks the child to make before it executes.
 
 use super::{
-    Evaluator, LoweredValue, NativeArgumentValues, ProcessEnd, ProcessInvocation, ProcessStatus,
+    Evaluator, LoweredValue, NativeArgumentValues, ProcessEnd, ProcessInvocation,
     RuntimeError, Span, Value, lowered_bool_arg_or, lowered_command_arg, lowered_int_arg,
     lowered_path_arg, lowered_path_list_arg, lowered_result_ok, lowered_str_arg_owned,
     lowered_str_list_arg, run_capture_with_stderr_policy, run_inherit_with_policy,
@@ -18,7 +18,7 @@ impl Evaluator {
         &mut self,
         invocation: ProcessInvocation,
         span: Span,
-    ) -> LoweredValue {
+    ) -> Result<LoweredValue, RuntimeError> {
         let profile_wait = self.profile.as_ref().map(|_| std::time::Instant::now());
         self.trace_process_run_start(span, &invocation);
         let outcome = if self.capture_process_output {
@@ -42,13 +42,13 @@ impl Evaluator {
                     .and_then(|entry| entry.status_failure(&status))
                 {
                     self.last_status = Some(status);
-                    return LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(
+                    return Ok(LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(
                         failure.with_span(span),
-                    ))));
+                    )))));
                 }
                 self.last_status = Some(status.clone());
                 self.trace_process_run_end(span, &end);
-                lowered_result_ok(LoweredValue::Status(Box::new(status)))
+                Ok(lowered_result_ok(LoweredValue::Status(Box::new(status))))
             }
             Err(error) => {
                 let error = match &invocation.namespaces {
@@ -65,16 +65,8 @@ impl Evaluator {
                     self.last_status = Some(status.clone());
                 }
                 self.trace_process_run_end(span, &end);
-                if self.signal_state.shutdown_complete && self.signal_state.shutdown_status.is_some()
-                {
-                    let status = end
-                        .status
-                        .clone()
-                        .unwrap_or_else(|| ProcessStatus::signaled(libc::SIGTERM));
-                    lowered_result_ok(LoweredValue::Status(Box::new(status)))
-                } else {
-                    LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error))))
-                }
+                self.blocking_wait_abort(span)?;
+                Ok(LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error)))))
             }
         }
     }
@@ -87,7 +79,7 @@ impl Evaluator {
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         match self.namespace_invocation(values, span) {
-            Ok(invocation) => Ok(self.run_process_invocation(invocation, span)),
+            Ok(invocation) => self.run_process_invocation(invocation, span),
             // A request the call refuses is a failed call a script can match,
             // not a fault in the script itself.
             Err(error) if error.kind == "invalid-argument" => {

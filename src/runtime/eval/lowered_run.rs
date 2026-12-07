@@ -7120,7 +7120,7 @@ impl Evaluator {
                     span,
                 )?;
                 let invocation = self.invocation_from_command_plan(&plan, span)?;
-                self.run_process_invocation(invocation, span)
+                self.run_process_invocation(invocation, span)?
             }
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
                 if self.linux_fake_active() =>
@@ -8795,16 +8795,7 @@ impl Evaluator {
             self.last_status = Some(status);
         }
         self.trace_lowered_pipeline_end(span, &execution.end);
-        if self.signal_state.shutdown_complete && self.signal_state.shutdown_status.is_some() {
-            return Ok(ControlFlow::Continue(LoweredValue::ResultOk(Box::new(
-                LoweredValue::Status(Box::new(
-                    execution
-                        .end
-                        .status
-                        .unwrap_or_else(|| ProcessStatus::signaled(libc::SIGTERM)),
-                )),
-            ))));
-        }
+        self.blocking_wait_abort(span)?;
         let value = execution.value?;
         let value = lowered_value_from_runtime_any(&value).ok_or_else(|| {
             RuntimeError::new(

@@ -223,17 +223,7 @@ impl Evaluator {
             self.last_status = Some(status);
         }
         self.trace_process_run_end(span, &execution.end);
-        if self.signal_state.shutdown_complete && self.signal_state.shutdown_status.is_some() {
-            return Ok(ControlFlow::Continue(LoweredValue::ResultOk(Box::new(
-                LoweredValue::Status(Box::new(
-                    execution
-                        .end
-                        .status
-                        .clone()
-                        .unwrap_or_else(|| ProcessStatus::signaled(libc::SIGTERM)),
-                )),
-            ))));
-        }
+        self.blocking_wait_abort(span)?;
         let value = execution.value?;
         let mut value = lowered_value_from_runtime_any(&value).ok_or_else(|| {
             RuntimeError::new(
@@ -292,15 +282,7 @@ impl Evaluator {
         });
         end.error = validation_error.clone();
         self.trace_lowered_pipeline_end(span, &end);
-        if self.signal_state.shutdown_complete && self.signal_state.shutdown_status.is_some() {
-            return Ok(ControlFlow::Continue(LoweredValue::ResultOk(Box::new(
-                LoweredValue::Status(Box::new(
-                    end.status
-                        .clone()
-                        .unwrap_or_else(|| ProcessStatus::signaled(libc::SIGTERM)),
-                )),
-            ))));
-        }
+        self.blocking_wait_abort(span)?;
         let status = end
             .status
             .clone()

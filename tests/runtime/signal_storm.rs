@@ -779,6 +779,14 @@ const CLEANUP_WAITS: &str = r#"
     let t0 = time.monotonic()?
     run sleep 0.3
     print f"waited {time.monotonic()? - t0 >= 250000000}"
+    let status = run --accept=[0, 4] sh -c "exit 4"
+    print f"run {status.exit_code() ?? -1}"
+    let captured = run.capture --text sh -c "echo captured; exit 4"
+    print f"capture {captured.stdout.trim()} {captured.status.exit_code() ?? -1}"
+    let text = run.text sh -c "echo text"
+    print f"text {text.trim()}"
+    let piped = run.capture --text printf "a\nb\n" | run wc -l
+    print f"pipeline {piped.stdout.trim()} {piped.status.ok}"
     let xs = [1, 2, 3, 4] |> par-map(jobs: 2) { |i| i * 2 }
     print f"par-map {xs.len()}"
     match fs.copy_file(p"/dev/null", fp"{dir}/copy", reflink: "never", overwrite: true) {
@@ -805,6 +813,8 @@ const WAITS_IN_CANCELLATION_CLEANUP: &str = r#"proc main(...argv: List[Str]) [fs
   let dir = Path(argv[0])
   defer {WAITS
     mark(dir, "after")?
+    run sh -c "exit 4"
+    mark(dir, "after-failing-run")?
   }
   errdefer { mark(dir, "outer-err")? }
   ready(dir)?
@@ -847,7 +857,7 @@ fn signal_storm_handled_signal_leaves_cleanup_and_hook_waits_running() {
             assert_eq!(outcome.markers, markers, "{signal} {name}");
             assert_eq!(
                 String::from_utf8_lossy(&outcome.stdout),
-                "waited true\npar-map 4\ncopy 0\n",
+                "waited true\nrun 4\ncapture captured 4\ntext text\npipeline 2 true\npar-map 4\ncopy 0\n",
                 "{signal} {name}: {outcome:?}"
             );
         }
