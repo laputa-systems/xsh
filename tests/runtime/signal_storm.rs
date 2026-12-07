@@ -864,6 +864,49 @@ fn signal_storm_handled_signal_leaves_cleanup_and_hook_waits_running() {
     }
 }
 
+const HOOK_ENDING_AFTER_THE_OUTCOME: &str = r#"let dir = Path(args[0])
+on SIGNAL [fs, process, error] {
+  mark(dir, "hook")?
+  HOOK_END
+}
+proc main(...argv: List[Str]) [fs, process, error] {
+  defer { mark(Path(argv[0]), "outer")? }
+  errdefer { mark(Path(argv[0]), "outer-err")? }
+  defer {
+    process.kill(process.current_pid()?, "SIGNAL")?
+    mark(Path(argv[0]), "interrupted")?
+  }
+  ready(Path(argv[0]))?
+  print "body"
+}
+"#;
+
+#[test]
+fn signal_storm_hook_ending_with_a_nonzero_status_fails_a_decided_success() {
+    let cases: [(&str, &str, i32, &[&str]); 3] = [
+        ("exit 5", "exit 5", 5, &["hook", "outer-err", "outer"]),
+        ("failure", "let parsed: Int = \"a\" as Int", 3, &["hook", "outer-err", "outer"]),
+        ("exit 0", "exit 0", 0, &["hook", "interrupted", "outer"]),
+    ];
+    for (offset, signal) in ["INT", "TERM"].into_iter().enumerate() {
+        for (index, (name, end, status, markers)) in cases.into_iter().enumerate() {
+            let plan = Plan {
+                seed: 9_000_200 + 10 * offset as u64 + index as u64,
+                scenario: Scenario::PipelineStatus,
+                first: None,
+                second: None,
+                close_stdout_after: None,
+            };
+            let body = HOOK_ENDING_AFTER_THE_OUTCOME.replace("HOOK_END", end).replace("SIGNAL", signal);
+            let outcome = execute(&plan, &body);
+            let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(plan.seed)));
+            assert_eq!(outcome.exit.code(), Some(status), "{signal} hook {name}: {outcome:?}");
+            assert_eq!(outcome.markers, markers, "{signal} hook {name}");
+            assert_eq!(outcome.stdout, b"body\n", "{signal} hook {name}");
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn process_group(pid: i32) -> Option<i32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;

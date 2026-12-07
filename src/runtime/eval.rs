@@ -5391,6 +5391,9 @@ impl Evaluator {
                     self.signal_state.shutdown_status = Some(abort.status);
                     self.signal_state.shutdown_force = abort.force;
                     self.signal_state.shutdown_complete = true;
+                    if self.signal_state.outcome_decided && abort.status != 0 {
+                        return Err(error);
+                    }
                     Ok(())
                 } else {
                     self.signal_state.shutdown_complete = true;
