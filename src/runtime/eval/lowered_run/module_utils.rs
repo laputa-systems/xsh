@@ -726,6 +726,21 @@ impl Evaluator {
             LoweredValue::SharedList(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::Map(values) => values.values().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::ResultOk(value) => self.holds_foreign_stream(value),
+            LoweredValue::Tag(tag) => tag.fields.iter().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.runtime_value_holds_foreign_stream(value),
+            _ => false,
+        }
+    }
+
+    fn runtime_value_holds_foreign_stream(&self, value: &Value) -> bool {
+        match value {
+            Value::Stream(stream) => !self.owns_stream(stream),
+            Value::Record(fields) | Value::Module(fields) => fields.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
+            Value::List(values) | Value::Tag { fields: values, .. } => values.iter().any(|value| self.runtime_value_holds_foreign_stream(value)),
+            Value::Map(values) => values.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
+            Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) =>
+                self.runtime_value_holds_foreign_stream(value),
+            Value::Error(error) => error.payload.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
             _ => false,
         }
     }

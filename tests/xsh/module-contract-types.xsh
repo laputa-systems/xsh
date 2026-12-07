@@ -264,6 +264,33 @@ test test_loaded_contract_refuses_a_stream_export_it_cannot_consume { |ctx|
   expect_cached_and_uncached(ctx, source, root, [f"{root}/streams.xsh", f"{root}/files.xsh"], "Forged refused true\nShout refused true\nCalls refused true\nPlain refused true\nfiles refused true\n")
 }
 
+const HELD_STREAMS = """##! Streams held in payloads.
+stream ints() [] -> Stream[Int] { yield 1 }
+enum Box { Holds(Stream[Int]), Empty }
+## A tag holding a stream.
+export let boxed = Holds(ints())
+## A failed result holding a stream.
+export let failed: Result[Int, Stream[Int]] = Err(ints())
+"""
+
+test test_loaded_contract_refuses_a_stream_in_a_tag_or_error_arm { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-stream-payloads")?
+  fp"{root}/held.xsh".write(HELD_STREAMS)
+  let output = test.expect(ctx, """type Boxed = module { export let boxed: Any }
+type Failed = module { export let failed: Result[Int, Stream[Int]] }
+let raw = module.load(Path(args[0]))?
+match raw.require(Boxed) {
+  Ok(_) => print "Boxed accepted"
+  Err(error) => { assert error is MismatchedExport; print f"Boxed refused {"a stream cannot leave the evaluator" in error.message}" }
+}
+match raw.require(Failed) {
+  Ok(_) => print "Failed accepted"
+  Err(error) => { assert error is MismatchedExport; print f"Failed refused {"a stream cannot leave the evaluator" in error.message}" }
+}
+""", status: 0, args: [f"{root}/held.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "Boxed refused true\nFailed refused true\n", output.stdout
+}
+
 test test_require_refuses_a_host_stream_with_no_item_contract { |ctx|
   let root = test.temp_dir(ctx, name: "contract-stream-host")?
   fp"{root}/files.xsh".write(FILES)
