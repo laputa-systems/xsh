@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 336
+Next: 337
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -457,6 +457,15 @@ match total() {
 - **Where:** typed callee receiver typing in `src/runtime/eval/lower.rs` for a `?` on a `.require` call
 - **Problem:** `use settings; type C = module { export pure tune(s: settings.Settings) -> settings.Settings }; let raw = module.load(Path(args[0]))?; print raw.require(C)?.tune({name: "a"}).level` fails with `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: typed callee receiver has no checked type`. `let m = raw.require(C)?; print m.tune({name: "a"}).level` works. It needs a callable export with a schema parameter in `C`. Observed on the round-two head `e60b0034c`; not rechecked on the final head.
 - **Recommendation:** Record the checked type of the unwrapped `.require` result as the typed callee receiver, as the `let` form does. Failing test first in `tests/xsh/module-contract-parameters.xsh`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-336 · P3 · The syscall trace spawn test's fixed 10 s bound fails on a busy host
+
+- **Area:** Tests
+- **Where:** `xsht_syscall_trace_subprocess_spawn_reaches_exec` in `tests/runtime/linux.rs`, which waits with `wait_child_status(&mut child, Duration::from_secs(10))` (`tests/runtime/common.rs`)
+- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255.
+- **Recommendation:** Give the wait the progress-based liveness XSH-255 gives the signal storm (new trace output or a marker file counts as progress, with a generous hard cap), or share one helper between the two. Report the elapsed time in the failure detail.
 - **Fix with:** root-cause
 - **Effort:** S
 
