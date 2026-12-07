@@ -1966,6 +1966,14 @@ fn module_export_mismatch<'a>(actual: &'a ModuleExportType, expected: &'a Module
         (ModuleExportType::Value { ty: actual, .. }, ModuleExportType::Value { ty: expected, .. }) => {
             (!actual.matches_expected(expected)).then_some(ExportMismatch::ValueType(actual, expected))
         }
+        (ModuleExportType::Callable { kind, sig: actual, .. }, ModuleExportType::Value { ty: Type::Callable(expected), .. }) => {
+            if expected.kind != *kind { return Some(ExportMismatch::Kind { expected: expected.kind, found: *kind }); }
+            module_signature_mismatch(actual, &expected.sig, expected.kind).map(ExportMismatch::Signature)
+        }
+        (ModuleExportType::Value { ty: Type::Callable(actual), .. }, ModuleExportType::Callable { kind, sig: expected, .. }) => {
+            if actual.kind != *kind { return Some(ExportMismatch::Kind { expected: *kind, found: actual.kind }); }
+            module_signature_mismatch(&actual.sig, expected, *kind).map(ExportMismatch::Signature)
+        }
         (ModuleExportType::Value { .. }, _) => Some(ExportMismatch::ExpectedCallable),
         (_, ModuleExportType::Value { .. }) => Some(ExportMismatch::ExpectedValue),
         (

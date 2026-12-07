@@ -187,6 +187,9 @@ pure tune_settings(s: Settings) -> Settings { s }
 export pure tune(s: Settings) -> Settings { s }
 ## Tunes settings, exported as a value.
 export let tuned = tune_settings
+pure first_item(xs: NonEmpty[Int]) -> Int { xs[0] }
+## Reads the first item, exported as a value.
+export let first = first_item
 """
 
 # A value export of a callable takes the parameter rule of a callable
@@ -221,6 +224,35 @@ print f"{tunes.tune(value_pick.Settings(name: "a")).level} {tunes.tuned(value_pi
 match raw.require(WrongValue) { Ok(_) => print "value accepted"; Err(error) => assert error is MismatchedExport }
 """, status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "1 1\ndynamic accepted\n1 1\n", output.stdout
+}
+
+# A statically imported module meets a contract entry that holds a callable
+# exactly where `.require` of the same module does, in both directions.
+test test_static_value_callable_entries_agree_with_require { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-static-value-callable")?
+  fp"{root}/value_pick.xsh".write(VALUE_PICK)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let header = "use value_pick\ntype One = {a: Int, b: Int}\ntype Other = {name: Str, level: Int}\n"
+  let contracts = [
+    "type K = module { export let tuned: pure(s: value_pick.Settings) -> value_pick.Settings }",
+    "type K = module { export let tuned: pure(s: Other) -> Other }",
+    "type K = module { export let first: pure(xs: List[Int]) -> Int }",
+    "type K = module { export let f: pure(r: One) -> Int }",
+    "type K = module { export let f: pure(r: Any) -> Int }",
+    "type K = module { export pure tuned(s: Other) -> Other }",
+  ]
+  var outcomes = []
+  for contract in contracts {
+    let loaded = test.expect(ctx, header + contract + "\nmatch module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/value_pick.xsh"], env: vars)?
+    outcomes = outcomes + [loaded.stdout]
+    let source = header + contract + "\nlet m: K = value_pick\nprint \"accepted\"\n"
+    if loaded.stdout == "accepted\n" {
+      test.expect(ctx, source, status: 0, env: vars)?
+    } else {
+      test.expect(ctx, source, status: 2, stderr: ["check.type-mismatch"], env: vars)?
+    }
+  }
+  assert outcomes == ["accepted\n", "refused\n", "accepted\n", "accepted\n", "accepted\n", "refused\n"], outcomes.join(",")
 }
 
 const RETAINED_KINDS = """##! Retained kinds.
