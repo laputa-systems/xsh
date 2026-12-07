@@ -592,8 +592,8 @@ impl ModuleType {
                 None if expected.optional() => {}
                 None => reasons.push(format!("missing export `{name}`")),
                 Some(found) => {
-                    if let Some(reason) = module_export_mismatch(found, expected) {
-                        reasons.push(format!("mismatched export `{name}`: {reason}"));
+                    if let Some(mismatch) = module_export_mismatch(found, expected) {
+                        reasons.push(format!("mismatched export `{name}`: {}", mismatch.reason()));
                     }
                 }
             }
@@ -1928,29 +1928,53 @@ fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleEx
 /// Why an export of type `actual` does not satisfy the contract entry
 /// `expected`, or `None` when it does. An entry the actual type marks
 /// optional may be absent, so it never satisfies a required entry.
-fn module_export_mismatch(actual: &ModuleExportType, expected: &ModuleExportType) -> Option<String> {
+fn module_export_mismatch<'a>(actual: &'a ModuleExportType, expected: &'a ModuleExportType) -> Option<ExportMismatch<'a>> {
     if actual.optional() && !expected.optional() {
-        return Some("the value's type marks it optional, the contract requires it".to_string());
+        return Some(ExportMismatch::Optional);
     }
     match (actual, expected) {
         (ModuleExportType::Value { ty: actual, .. }, ModuleExportType::Value { ty: expected, .. }) => {
-            (!actual.matches_expected(expected)).then(|| format!("the value type is {actual}, the contract declares {expected}"))
+            (!actual.matches_expected(expected)).then_some(ExportMismatch::ValueType(actual, expected))
         }
-        (ModuleExportType::Value { .. }, _) => Some("the contract declares a callable, the module exports a value".to_string()),
-        (_, ModuleExportType::Value { .. }) => Some("the contract declares a value, the module exports a callable".to_string()),
+        (ModuleExportType::Value { .. }, _) => Some(ExportMismatch::ExpectedCallable),
+        (_, ModuleExportType::Value { .. }) => Some(ExportMismatch::ExpectedValue),
         (
             ModuleExportType::Callable { kind: actual, .. } | ModuleExportType::GenericCallable { kind: actual, .. },
             ModuleExportType::Callable { kind: expected, .. } | ModuleExportType::GenericCallable { kind: expected, .. },
-        ) if actual != expected => Some(callable_kind_mismatch(*expected, *actual)),
+        ) if actual != expected => Some(ExportMismatch::Kind { expected: *expected, found: *actual }),
         (ModuleExportType::Callable { sig: actual, .. }, ModuleExportType::Callable { sig: expected, .. }) => {
-            contract_signature_mismatch(actual, expected)
+            contract_signature_mismatch(actual, expected).map(ExportMismatch::Signature)
         }
         (ModuleExportType::GenericCallable { .. }, ModuleExportType::GenericCallable { .. }) => None,
-        (ModuleExportType::GenericCallable { .. }, ModuleExportType::Callable { .. }) => {
-            Some("the export is generalized and the contract names a signature".to_string())
-        }
-        (ModuleExportType::Callable { .. }, ModuleExportType::GenericCallable { .. }) => {
-            Some("the contract declares a generic callable, the module exports a different value kind".to_string())
+        (ModuleExportType::GenericCallable { .. }, ModuleExportType::Callable { .. }) => Some(ExportMismatch::Generalized),
+        (ModuleExportType::Callable { .. }, ModuleExportType::GenericCallable { .. }) => Some(ExportMismatch::ExpectedGeneric),
+    }
+}
+
+/// Why an export does not satisfy a contract entry. Matching only asks
+/// whether there is one; the text is built for a diagnostic.
+enum ExportMismatch<'a> {
+    Optional,
+    ValueType(&'a Type, &'a Type),
+    ExpectedCallable,
+    ExpectedValue,
+    Kind { expected: CallableKind, found: CallableKind },
+    Signature(String),
+    Generalized,
+    ExpectedGeneric,
+}
+
+impl ExportMismatch<'_> {
+    fn reason(self) -> String {
+        match self {
+            Self::Optional => "the value's type marks it optional, the contract requires it".to_string(),
+            Self::ValueType(actual, expected) => format!("the value type is {actual}, the contract declares {expected}"),
+            Self::ExpectedCallable => "the contract declares a callable, the module exports a value".to_string(),
+            Self::ExpectedValue => "the contract declares a value, the module exports a callable".to_string(),
+            Self::Kind { expected, found } => callable_kind_mismatch(expected, found),
+            Self::Signature(reason) => reason,
+            Self::Generalized => "the export is generalized and the contract names a signature".to_string(),
+            Self::ExpectedGeneric => "the contract declares a generic callable, the module exports a different value kind".to_string(),
         }
     }
 }
