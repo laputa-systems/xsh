@@ -5613,7 +5613,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.cli_entry = None;
             }
         }
-        self.check_statement_interruptions(self.calls[index].call_span)?;
         let statement = {
             let call = &mut self.calls[index];
             let Some(FrameWork::Statements { cursor, .. }) = call.work.last_mut() else {
@@ -5622,6 +5621,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if let StatementCursor::Rows(row) = *cursor {
                 return self.step_statement_rows(index, row);
             }
+            if self.pending_error.is_none() {
+                self.evaluator.rearm_swallowed_interruptions();
+            }
+            self.evaluator.service_pending_signal(call.call_span)?;
+            self.evaluator.shutdown_abort(call.call_span)?;
             cursor.next(&call.execution, call.call_span)?
         };
         let Some(statement) = statement else {
@@ -6098,6 +6102,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     #[inline(never)]
     fn step_statement_rows(&mut self, index: usize, row: u32) -> Result<(), RuntimeError> {
         if !self.scalar_fast_path_ready() {
+            self.check_statement_interruptions(self.calls[index].call_span)?;
             if self.calls[index].execution.immediate_row(row) == ImmediateRow::End {
                 return self.finish_block_record(index);
             }
