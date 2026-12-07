@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 337
+Next: 346
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -68,7 +68,7 @@ match total() {
 
 - **Area:** Runtime performance
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `dev/performance/abstraction/inline-{a,b}.xsh`
-- **Problem:** Before boxing frame continuations, caller-inclusive allocation traffic no longer scaled with scalar calls, but the helper still cost about 1.82x the inline expression in five verification-profile CPU pairs (busy host: paired ratio). Boxing return continuations adds an allocation for each stored continuation. Measurement (2026-11-24): Seven interleaved base/lane runs on a busy 32-core host (load 15.77/24.52/20.95 before and 6.85/15.07/17.95 after). Whole-process CPU helper/inline median ratio was 1.780x at base `86d33a4b6` and 1.776x after boxing; `inline-b` medians were 0.692 s (range 0.570–0.777) and 0.625 s (0.496–0.728), respectively. Instrumented execution CPU ratios were 1.570x and 1.813x; the wide ranges and busy host make the comparison inconclusive. The 1.25x target remains unmet. A separate 857-sample frame-pointer profile had `memcpy` at 15.59%, `ExplicitFrames::step` at 5.69%, `ExplicitFrames::eval_expr` at 3.07%, `sync_indexed_root_slots` at 2.91%, and `eval_indexed_expr` at 2.88% (self cycles). Measurement (2026-11-24): Seven interleaved base/lane runs of the abstraction suite on the busy 32-core host (load 24.67/23.90/21.76 before and 18.24/19.69/20.51 after) compared base `86d33a4b6` with boxed frame payloads at `258b41f75`. Whole-process CPU helper/inline ratio of medians was 1.827x at base and 2.203x on the lane. Base `inline-a` median was 0.771 s (range 0.500–1.427) and `inline-b` 1.409 s (0.928–2.389); lane `inline-a` was 0.665 s (0.376–1.085) and `inline-b` 1.465 s (0.932–1.956). All paired outputs matched. Instrumented execution CPU ratios were 2.048x and 2.136x. The busy host and wide ranges make the comparison inconclusive; the 1.25x target remains unmet. A separate frame-pointer profile captured 2,180 samples, with `memcpy` at 2.48% of self cycles. Cycle counts (2026-11-24): `perf stat -e instructions:u,cycles:u`, three runs per binary, verification profile, base `86d33a4b6` versus the lane (boxed `RuntimeError`, call-frame continuation, and large `FrameContinuation`/`FrameWork` payloads; 56 and 120 bytes, from 152 and 216). Spread under 1% in every cell. `inline-a` cycles 1.409e9 to 1.136e9 (-19.4%), `inline-b` 2.498e9 to 2.201e9 (-11.9%); instructions +0.5% and +1.3% (the boxes' allocations). memcpy fell from 15.6% to 2.5% of self cycles. The inline path gained more than the helper path, so the helper/inline cycle ratio rose from 1.77x to 1.94x; the remaining helper cost is call and frame work, not copying. Follow-up (2026-11-24): Hot work and continuation payloads stay inline; method arguments share the existing boxed successor with their metadata. Base `86d33a4b6`, boxed lane `258b41f75`, and follow-up sizes are 152/216, 56/120, and 112/152 bytes for continuation/work. Allocation slopes at 64/1,024 fields are map 6.08/6.00, 22.27/22.02, 6.08/6.00 and record 10.08/10.00, 31.27/31.02, 10.08/10.00 per read, respectively. Three interleaved verification-profile `perf stat` runs per binary produced `inline-a` median user cycles of 1.436e9, 1.134e9, 1.142e9 and instructions of 3.844e9, 3.864e9, 3.657e9; `inline-b` cycles were 2.508e9, 2.151e9, 2.140e9 and instructions 6.355e9, 6.439e9, 6.143e9. All runs returned `40000000000`; the shared 32-core host had background load (14.29/13.81/15.01 before measurement). The helper/inline target remains open. Cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions, 0.541e9 cycles; `inline-b` 5.530e9 instructions, 1.907e9 cycles, so a helper call costs about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path. A function-level "reads only slots" flag to skip caller publication around such calls never fires for that reason, and was dropped. A worker attempt (2026-11-24, parked on `lane/typed-tail` at `c697e30c3`) regenerated `formal/Xsh/IR/Raw/Exported.lean` without a new value form; the export fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean`, and 42 `runtime::eval` tests (including `arith_route_tests` lowering assertions) fail.
+- **Problem:** A scalar helper call still costs far more than the inline expression; the 1.25x helper/inline target is unmet. Lane 90 (item 17, `perf/lane90-call-rows`, landed at `a8af81e72`) runs an assigned procedure call as a driver `Call` row in place instead of handing the statement to frames, but the call itself still goes through frames' call machinery. `perf stat -e instructions:u` on the "assign a procedure call" loop, verification profile, at the end of lane 90 round 2 (`3b4f49ced`): 11,078 to 10,716 instructions per iteration (-3.3%) against base `4b3a975b5`; not remeasured at `a8af81e72`. Earlier cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions and 0.541e9 cycles, `inline-b` 5.530e9 and 1.907e9, so a helper call cost about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path; a function-level "reads only slots" flag to skip caller publication never fires for that reason and was dropped. Boxing frame continuations (2026-11-24, `258b41f75` and follow-up) cut `inline-a` cycles 19.4% and `inline-b` 11.9% with memcpy from 15.6% to 2.5% of self cycles; the inline path gained more, so the helper/inline cycle ratio rose from 1.77x to 1.94x. A worker attempt at a typed value form (parked on `lane/typed-tail` at `c697e30c3`) fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean` and 42 `runtime::eval` tests.
 - **Recommendation:** Add a typed integer and boolean value form for expression positions (a value or return statement, or an argument) so helper bodies over typed parameters lower to the typed in-place operands, updating the in-place proof and its formal model; then skip caller publication around calls whose bodies read only slots. Compare interleaved cycle counts on the abstraction suite and preserve call, pruning and traceback behavior.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
@@ -469,6 +469,42 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-337 · P3 · Peak RSS rises by 2 to 5 MiB on the hit rows and the cache-off plan from the first statement-driver slice
+
+- **Area:** Runtime, checker, memory
+- **Where:** Commit `5e446a3fb` (`perf(eval): run returns, lazy conditions and path lets on the driver`, pre-rebase `7b621ab0c`); verifier row derivation in `src/runtime/eval/indexed/full.rs` (`immediate_rows`, `immediate_row`) and `in_place.rs`; whatever else that commit grows during preparation
+- **Problem:** Measured with `perf stat -e instructions:u` and peak RSS from `/usr/bin/time -v`, interleaved pairs, verification profile, base `4b3a975b5` against lane 90 at `3b4f49ced` plus round 3 (`a8af81e72` after rebase). Static hit: 59.1 to 61.3 MiB. Dynamic hit: 114.3 to 119.1 MiB. Laputa cache-off plan: about 106 to 111 MB. Bisect: `5e446a3fb` alone adds about 4 MB on the static hit; a master control build reproduces the base. Ruled out: the row table (catalog 464,908 bytes for 5,545 rows, plan 522,808 bytes for 5,920 rows, both under 0.5 MB), and the open-instruction record (packing it to 16 bytes with `OpenRole` in `9a61e3041` left the RSS rise in place). The hit program verifies 40,648 IR instructions and gets one row, so row derivation itself is not the cause. Not yet profiled for allocations.
+- **Recommendation:** Profile peak heap on the static hit at `5e446a3fb` against its parent (heaptrack or a counting allocator), find the allocation that grew, and remove it or bound it by the rows actually admitted. Acceptance: static and dynamic hit and cache-off plan peak RSS within 0.5 MiB of the parent with instructions unchanged.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-339 · P3 · The process group test races its child's exec and then waits 30 seconds
+
+- **Area:** Tests, runtime processes
+- **Where:** `test_children_lead_their_own_process_group_and_can_be_signaled_as_a_group` in `tests/xsh/stdlib/process_prims.xsh`; `set_group_id` in `src/modules/process/prims.rs`
+- **Problem:** The test expects `process.set_group_id(handle.pid, process.group_id()?)` to fail with EACCES because the child has exec'd. When `setpgid` runs before the child's exec it succeeds, the test reports `expected error kind process-set-group-id, found none`, and the child, moved out of its own group, is not signaled by `kill_group(handle.pid)`, so `wait handle` blocks for the 30 seconds of `sleep 30`. Alternating native runs of the file: master 1 of 20 failed, lane 90 4 of 20; earlier runs gave lane 90 1 of 8 and 2 of 5 on the default route, master and the base binary 0 of 8. The race is in the test and is older than lane 90; timing changes make it more or less frequent.
+- **Recommendation:** Make the test wait until the child has exec'd before calling `set_group_id` (for example spawn a child that writes a byte after exec and read it first, or poll `/proc/PID/exe` on Linux), and kill the child by pid on failure so a lost race cannot wait 30 seconds. Run the file 50 times under load to accept.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-343 · P3 · No route-comparison test covers handed-off statements and call rows under coverage
+
+- **Area:** Tests, profiler, runtime
+- **Where:** `crates/xsht/tests/fixtures/coverage/routes.xsh`; `run_immediate_rows::<COVERED>`, `stop_at_frames_row`, `run_call_row` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** Lane 90 hands statements the driver cannot run to frames and resumes, and runs assigned procedure calls as `Call` rows. Coverage parity was checked only by a sweep at `a8af81e72` (516 files the same between default and forced frames, 1 load flake) and by the reviewer's scratch script `cov3.sh`. No checked-in test compares coverage hits between the default route and `XSH_INTERNAL_TEST_FORCE_FRAMES=1` for a hand-off inside a nested block, a pending call row whose operand frames evaluate, or a call row that fails midway.
+- **Recommendation:** Add cases to the coverage route fixture: a driver block with a Frames row in a nested `if` arm, a `Call` row that stores, one that goes pending, and one that raises; assert the coverage JSON equals forced frames.
+- **Fix with:** test-audit
+- **Effort:** S
+
+### XSH-344 · P3 · The lane 90 reviewer's route-differential generators live only in scratch
+
+- **Area:** Tests, dev tooling, fuzzing
+- **Where:** `.work/evidence/lane90/route-differential/gen.py`, `gen3.py`, `run3.sh`, `cov3.sh` (scratch, disposable); destination `dev/fuzz.xsh` or a new route-differential tool under `dev/`
+- **Problem:** The reviewer generated random programs mixing driver rows, Frames rows, pure, effectful and failing helper calls (`gen.py`, 119 lines; `gen3.py`, 60 lines), ran each on the candidate default route, forced frames and a base binary (`run3.sh`, comparing stdout, stderr and exit status), and compared coverage JSON the same way (`cov3.sh`). These found the issues fixed in rounds 2 and 3, and lane 92 rewrites the same driver. They hard-code scratch binary paths and are not checked in.
+- **Recommendation:** Port the generator and the three-way comparison into a checked-in dev tool (preferably XSH, beside `dev/fuzz.xsh`) that takes two binaries and a seed range, runs output and coverage comparisons, and minimizes a failing seed; run it in lane 92's acceptance.
+- **Fix with:** test-audit
+- **Effort:** M
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -630,4 +666,49 @@ match total() {
 - **Recommendation:** Store only that a schema is compared by content, and derive its type and defaults when a module contract comparison asks, from facts the verifier already checked rather than from stored text. Measure catalog warm and off against the base.
 - **Fix with:** make-it-fast
 - **Effort:** M
+
+### XSH-338 · P4 · A residual 0.1 to 0.25 percent verifier cost from the first statement-driver slice is code placement
+
+- **Area:** Runtime performance, checker
+- **Where:** Commit `5e446a3fb`; the `verify_schemes` producers, the image codec and binding lookups (where the profile spreads the change)
+- **Problem:** After round 3 at `a8af81e72` (base `4b3a975b5`, `perf stat -e instructions:u`, interleaved pairs, verification profile with codegen-units=64): static hit 274.91M to 275.56M instructions (+0.24%), dynamic hit 3,954.8M to 3,962.8M (+0.20%), startup-template +0.14%, core-wc +0.10 to +0.11%, Laputa forced-frames catalog +0.16% and plan +0.14%. Bisect: `5e446a3fb` alone adds +1.08M on the static hit; a master control build gives 274.97M, identical to the base binary. The hit program verifies 40,648 IR instructions and gets one row, so row work is negligible; a type-error run that only parses and checks and executes no lane code is already +0.10% (+74k on startup-template). Profiles spread the change over unrelated producers, the pattern of placement under codegen-units=64. Moving the statement proof out of line made the static hit worse and was reverted.
+- **Recommendation:** Recheck on the release profile (codegen-units=1, LTO) before any work; close if the rows are within noise there. Otherwise bisect the hunks of `5e446a3fb` by function to find which change moves the shared verifier code.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-340 · P4 · The abs-branch-a row lost its statement-driver gain in round 3
+
+- **Area:** Runtime performance
+- **Where:** `dev/performance/abstraction/` (`abs-branch-a`); `run_immediate_rows` and `step_statement_rows` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** `abs-branch-a` was -1.52% instructions against base `4b3a975b5` at the end of round 2 (`3b4f49ced`) and is +0.08% at `a8af81e72` (`perf stat -e instructions:u`, interleaved pairs, verification profile), while `abs-above-limit-b` kept -3.07%. Round 3's commits (`567d1dd87` inline helpers, `ffa90cfc1` Frames-only loop bodies stay on frames, `9a61e3041` one decode, `a8af81e72` resume before the interruption check) were not bisected for this row.
+- **Recommendation:** Bisect the four round 3 commits on `abs-branch-a`; if `ffa90cfc1` sends its loop body back to frames, decide whether that body should be admitted, and if it is placement, record it and close.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-341 · P4 · The driver's return row resolves its return application after evaluating the value, frames before
+
+- **Area:** Runtime, evaluator
+- **Where:** `run_return_row` against the `StmtView::Return` arm of `step_statement` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** From the first review of lane 90, read against `a8af81e72` and still true; not run. Frames call `execution.program().application_return(instruction, applications)` while building the `FrameContinuation::Return`, before the returned expression is evaluated. The driver's `run_return_row` evaluates the immediate operand first and resolves the application afterwards. If `application_return` can fail, the two routes would report different errors or the driver would run the operand first; immediate operands have no effects, so no observable difference is known.
+- **Recommendation:** Resolve the application before evaluating the operand in `run_return_row`, matching frames, or prove `application_return` cannot fail for an admitted return row and assert that in the verifier. Add a default-against-forced-frames test if a failing case exists.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### XSH-342 · P4 · A driver let in a nested block records its slot under the enclosing scope
+
+- **Area:** Runtime, evaluator, resources
+- **Where:** `declare_slot` and `slot_outlives_context_scope` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; the `ImmediateRow::Let` arm of `run_immediate_rows` and the `CallStore::Let` arm of `run_call_row`
+- **Problem:** From the first review of lane 90, read against `a8af81e72`; not run. `declare_slot` records `self.evaluator.current_scope_id()` as the slot's scope. A nested block the driver runs pushes no `FrameWork::Statements` record or scope, so a `let` in it is recorded under the enclosing block's scope, where frames record it under the nested block's. `slot_outlives_context_scope` compares that scope against the statement records above the latest context scope. Admission keeps context scopes and scope-owning work off the driver, so no wrong answer is known; the invariant is implicit.
+- **Recommendation:** Either record the scope frames would (the nested block's) or state in `immediate_rows` that admitted bodies never contain a context scope, and add a verifier test that rejects one. Add a default-against-forced-frames test with a `let` in a nested driver block followed by a context scope in the enclosing block.
+- **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** S
+
+### XSH-345 · P4 · The par-map early-exit test fails under heavy host load
+
+- **Area:** Tests, concurrency
+- **Where:** `test_leaving_a_work_list_early_stops_the_items_still_running` in `tests/xsh/par-map-work-list.xsh`
+- **Problem:** In lane 90's coverage parity sweep at `a8af81e72` this was the only difference (516 the same, 1 DIFF), with the host under full native sweep load. Reruns gave 0 of 16 failures on master and 0 of 16 on the candidate, so it depends on load, not on the route. The failure output was not kept.
+- **Recommendation:** Reproduce under load (run the file in a loop beside a full native sweep) and capture the failure; replace any timing assumption in the test with an explicit handshake.
+- **Fix with:** root-cause
+- **Effort:** S
 
