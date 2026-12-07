@@ -5936,7 +5936,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
         let call = &mut self.calls[index];
         if operand.node != NO_NODE && !self.evaluator.indexed_root_publication_pending() {
-            return super::values::eval_immediate_node(call.execution.immediate_nodes(), operand.node, &mut call.slots, span).map(Some);
+            return super::values::eval_immediate_node(&call.execution, operand.node, &mut call.slots, span).map(Some);
         }
         if operand.mode != OperandMode::InPlace {
             if operand.mode == OperandMode::Lazy {

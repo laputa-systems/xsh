@@ -1259,3 +1259,32 @@ print ${work(5)}
 print ${work(5)}
 """, status: 3, stdout: "", stderr: ["integer overflow", ":5:12"])
 }
+
+test test_decoded_field_index_byte_and_text_operands_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int, words: List[Str], xs: List[Int]) [io] {
+  let r = {count: 3, size: 10}
+  var total = 0
+  var hits = 0
+  for i in range(n) {
+    let w = words[i % words.len()]
+    total = total + r.count * xs[i % 3] + w.byte_len()
+    total += w.byte_at(i % 4) ?? 7
+    if w.starts_with("ab") { hits += 1 }
+    if "c" in w and w.trim() != "" { hits = hits + 10 }
+    if w.trim().is_empty() { hits = hits + 100 }
+    if w.ends_with("d") { hits -= 1 }
+  }
+  print $total $hits
+}
+work(9, ["abc", "  ", "abd", "x"], [1, 2, 3])
+""", status: 0, stdout: "644 233\n")
+  compare_routes(ctx, r"""proc work(n: Int, xs: List[Int]) -> Int {
+  var total = 0
+  for i in range(n) {
+    total = total + xs[i] * 2
+  }
+  total
+}
+print ${work(5, [1, 2, 3])}
+""", status: 3, stdout: "", stderr: ["index-out-of-range: list index", ":4:21"])
+}

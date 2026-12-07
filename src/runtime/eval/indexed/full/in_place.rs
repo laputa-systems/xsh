@@ -1,6 +1,7 @@
 use super::schema::{InPlaceClass, InstructionKind};
 use super::IR_NONE;
-use crate::runtime::eval::AssignOp;
+use crate::runtime::eval::{AssignOp, LoweredStrPredicate};
+use crate::symbol::Name;
 use crate::source::Span;
 use crate::syntax::node::BinaryOp;
 use std::ops::Range;
@@ -45,10 +46,10 @@ pub(in crate::runtime::eval) struct ImmediateOperand {
 
 /// A node of an in-place operand the verifier decoded from the instructions
 /// it checked, so the driver evaluates the operand without decoding them.
-/// Children are node indexes. Integer nodes (`Int`, `IntSlot`, `IntBinary`)
-/// have integer children, boolean nodes (`Bool`, `BoolSlot`, `BoolNot`,
-/// `IntCompare`) the children their instructions have, and a `Binary` any
-/// node. `Int`, `Bool` and `Str` also stand for literal atoms. Each node is decoded from one instruction of one statement's
+/// Children are node indexes. Integer nodes (those named `Int...`) have
+/// integer children, boolean nodes (`Bool`, `BoolSlot`, `BoolNot`,
+/// `IntCompare` and the string predicates) the children their instructions
+/// have, and a `Binary` any node. `Int`, `Bool` and `Str` also stand for literal atoms. Each node is decoded from one instruction of one statement's
 /// operand, at most `HEIGHT_LIMIT` deep.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) enum ImmediateNode {
@@ -57,10 +58,20 @@ pub(in crate::runtime::eval) enum ImmediateNode {
     /// `span`, the operator's for a right operand, or at the operand's span.
     IntSlot { slot: u32, span: Option<Span> },
     IntBinary { op: BinaryOp, left: u32, right: u32, span: Span },
+    IntField { slot: u32, field: Name, span: Span },
+    IntListIndex { slot: u32, index: u32, span: Span },
+    /// `default` is `NO_NODE` without a default.
+    IntByteAt { slot: u32, index: u32, default: u32, span: Span },
+    IntByteLen { slot: u32, span: Span },
+    IntCountLines { slot: u32, span: Span },
     Bool(bool),
     BoolSlot(u32),
     BoolNot(u32),
     IntCompare { op: BinaryOp, left: u32, right: u32 },
+    StrPredicate { slot: u32, predicate: LoweredStrPredicate, needle: Arc<[u8]>, span: Span },
+    StrContains { slot: u32, needle: Arc<str>, span: Span },
+    TrimEmpty { slot: u32, span: Span },
+    TrimStrPredicate { slot: u32, predicate: LoweredStrPredicate, needle: Arc<[u8]>, span: Span },
     Str(Arc<str>),
     /// A parameter atom reading a slot that holds plain data.
     Param(u32),
@@ -72,6 +83,10 @@ impl ImmediateNode {
     fn rebased(&self, base: u32) -> Self {
         match self {
             Self::IntBinary { op, left, right, span } => Self::IntBinary { op: *op, left: base + left, right: base + right, span: *span },
+            Self::IntListIndex { slot, index, span } => Self::IntListIndex { slot: *slot, index: base + index, span: *span },
+            Self::IntByteAt { slot, index, default, span } => Self::IntByteAt {
+                slot: *slot, index: base + index, default: if *default == NO_NODE { NO_NODE } else { base + default }, span: *span,
+            },
             Self::BoolNot(value) => Self::BoolNot(base + value),
             Self::IntCompare { op, left, right } => Self::IntCompare { op: *op, left: base + left, right: base + right },
             Self::Binary { op, left, right, span } => Self::Binary { op: *op, left: base + left, right: base + right, span: *span },

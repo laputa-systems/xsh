@@ -11,7 +11,7 @@ use super::{
     lowered_str_predicate_text, lowered_str_value, lowered_trim_is_empty_value,
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
 };
-use crate::runtime::eval::indexed::full::in_place::ImmediateNode;
+use crate::runtime::eval::indexed::full::in_place::{ImmediateNode, NO_NODE};
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use smallvec::SmallVec;
 
@@ -737,13 +737,16 @@ fn eval_typed_int_tree(
 /// instructions it was decoded from, with the same errors at the same spans:
 /// a typed tree's slot reads at `call_span` (a right integer slot read at its
 /// operator), a binary expression's operands at its own span.
-pub(super) fn eval_immediate_node(nodes: &[ImmediateNode], node: u32, slots: &mut [LoweredValue], call_span: Span) -> Result<LoweredValue, RuntimeError> {
+pub(super) fn eval_immediate_node(execution: &FullExecution<'_>, node: u32, slots: &mut [LoweredValue], call_span: Span) -> Result<LoweredValue, RuntimeError> {
+    let nodes = execution.immediate_nodes();
     Ok(match &nodes[node as usize] {
-        ImmediateNode::Int(_) | ImmediateNode::IntSlot { .. } | ImmediateNode::IntBinary { .. } => {
-            LoweredValue::Int(eval_immediate_int(nodes, node, slots, call_span)?)
+        ImmediateNode::Int(_) | ImmediateNode::IntSlot { .. } | ImmediateNode::IntBinary { .. } | ImmediateNode::IntField { .. }
+        | ImmediateNode::IntListIndex { .. } | ImmediateNode::IntByteAt { .. } | ImmediateNode::IntByteLen { .. } | ImmediateNode::IntCountLines { .. } => {
+            LoweredValue::Int(eval_immediate_int(execution, nodes, node, slots, call_span)?)
         }
-        ImmediateNode::Bool(_) | ImmediateNode::BoolSlot(_) | ImmediateNode::BoolNot(_) | ImmediateNode::IntCompare { .. } => {
-            LoweredValue::Bool(eval_immediate_bool(nodes, node, slots, call_span)?)
+        ImmediateNode::Bool(_) | ImmediateNode::BoolSlot(_) | ImmediateNode::BoolNot(_) | ImmediateNode::IntCompare { .. }
+        | ImmediateNode::StrPredicate { .. } | ImmediateNode::StrContains { .. } | ImmediateNode::TrimEmpty { .. } | ImmediateNode::TrimStrPredicate { .. } => {
+            LoweredValue::Bool(eval_immediate_bool(execution, nodes, node, slots, call_span)?)
         }
         ImmediateNode::Str(text) => LoweredValue::Str(text.clone()),
         &ImmediateNode::Param(slot) => {
@@ -752,38 +755,52 @@ pub(super) fn eval_immediate_node(nodes: &[ImmediateNode], node: u32, slots: &mu
             slot.clone()
         }
         &ImmediateNode::Binary { op, left, right, span } => {
-            let left = eval_immediate_node(nodes, left, slots, span)?;
-            let right = eval_immediate_node(nodes, right, slots, span)?;
+            let left = eval_immediate_node(execution, left, slots, span)?;
+            let right = eval_immediate_node(execution, right, slots, span)?;
             super::lowered_binary_value(op, left, right, span)?
         }
     })
 }
 
-fn eval_immediate_int(nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<i64, RuntimeError> {
+fn eval_immediate_int(execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<i64, RuntimeError> {
     match nodes[node as usize] {
         ImmediateNode::Int(value) => Ok(value),
         ImmediateNode::IntSlot { slot, span } => typed_int_slot(slots, slot as usize, span.unwrap_or(call_span)),
         ImmediateNode::IntBinary { op, left, right, span } => {
-            let left = eval_immediate_int(nodes, left, slots, call_span)?;
-            let right = eval_immediate_int(nodes, right, slots, call_span)?;
+            let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
+            let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;
             checked_int_binary(op, left, right, span)
         }
+        ImmediateNode::IntField { slot, field, span } => typed_int_field(execution, &slots[slot as usize], field, span),
+        ImmediateNode::IntListIndex { slot, index, span } => {
+            let index = eval_immediate_int(execution, nodes, index, slots, call_span)?;
+            typed_int_list_index(slots, slot as usize, index, span)
+        }
+        ImmediateNode::IntByteAt { slot, index, default, span } => {
+            let index = eval_immediate_int(execution, nodes, index, slots, call_span)?;
+            match lowered_str_byte_at_value(&slots[slot as usize], index, -1, span)? {
+                -1 if default != NO_NODE => eval_immediate_int(execution, nodes, default, slots, call_span),
+                value => Ok(value),
+            }
+        }
+        ImmediateNode::IntByteLen { slot, span } => lowered_str_byte_len_value(&slots[slot as usize], span),
+        ImmediateNode::IntCountLines { slot, span } => lowered_str_count_lines_value(&slots[slot as usize], span),
         _ => unreachable!("the verifier decodes integer operands to integer nodes"),
     }
 }
 
-fn eval_immediate_bool(nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
-    match nodes[node as usize] {
-        ImmediateNode::Bool(value) => Ok(value),
-        ImmediateNode::BoolSlot(slot) => match &slots[slot as usize] {
+fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
+    match &nodes[node as usize] {
+        &ImmediateNode::Bool(value) => Ok(value),
+        &ImmediateNode::BoolSlot(slot) => match &slots[slot as usize] {
             LoweredValue::Bool(value) => Ok(*value),
             LoweredValue::Status(status) => Ok(status.success),
             _ => Err(RuntimeError::new("type-error", "lowered expression expected Bool").with_span(call_span)),
         },
-        ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(nodes, value, slots, call_span)?),
-        ImmediateNode::IntCompare { op, left, right } => {
-            let left = eval_immediate_int(nodes, left, slots, call_span)?;
-            let right = eval_immediate_int(nodes, right, slots, call_span)?;
+        &ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(execution, nodes, value, slots, call_span)?),
+        &ImmediateNode::IntCompare { op, left, right } => {
+            let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
+            let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;
             Ok(match op {
                 BinaryOp::Eq => left == right,
                 BinaryOp::Ne => left != right,
@@ -793,6 +810,18 @@ fn eval_immediate_bool(nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue
                 BinaryOp::Ge => left >= right,
                 _ => unreachable!("verified typed comparison"),
             })
+        }
+        ImmediateNode::StrPredicate { slot, predicate, needle, span } => lowered_str_predicate_text(&slots[*slot as usize], *predicate, needle, *span),
+        ImmediateNode::StrContains { slot, needle, span } => {
+            let value = &slots[*slot as usize];
+            match lowered_str_value(value) {
+                Some(text) => Ok(bytes_contains(text.as_bytes(), needle.as_bytes())),
+                None => lowered_contains_value(value, &LoweredValue::Str(needle.clone()), *span),
+            }
+        }
+        ImmediateNode::TrimEmpty { slot, span } => lowered_trim_is_empty_value(&slots[*slot as usize], *span),
+        ImmediateNode::TrimStrPredicate { slot, predicate, needle, span } => {
+            lowered_trim_str_predicate_value(&slots[*slot as usize], *predicate, needle, *span)
         }
         _ => unreachable!("the verifier decodes boolean operands to boolean nodes"),
     }

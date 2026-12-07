@@ -9769,7 +9769,8 @@ impl<'a> FullDecoder<'a> {
             Some(FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data.get(index)?.range()).ok()?) })
         };
         let node = match tag {
-            FullTag::IntInt | FullTag::IntSlot | FullTag::IntBinary if kind != NodeKind::Bool => {
+            FullTag::IntInt | FullTag::IntSlot | FullTag::IntBinary | FullTag::IntFieldSlot | FullTag::IntListIndexSlot | FullTag::IntStrByteAtSlot
+            | FullTag::IntStrByteLenSlot | FullTag::IntStrCountLinesSlot if kind != NodeKind::Bool => {
                 match schema::IntView::decode_from_decoder(self, tag, payload()?).ok()? {
                     schema::IntView::Int(value) => ImmediateNode::Int(value),
                     schema::IntView::Slot(slot) => ImmediateNode::IntSlot { slot: u32::try_from(slot).ok()?, span: right_of },
@@ -9779,10 +9780,25 @@ impl<'a> FullDecoder<'a> {
                         right: self.decoded_operand(right.raw(), NodeKind::Int, Some(span), height)?,
                         span,
                     },
-                    _ => return None,
+                    schema::IntView::FieldSlot { slot, field, span } => ImmediateNode::IntField { slot: u32::try_from(slot).ok()?, field, span },
+                    schema::IntView::ListIndexSlot { slot, index, span } => ImmediateNode::IntListIndex {
+                        slot: u32::try_from(slot).ok()?, index: self.decoded_operand(index.raw(), NodeKind::Int, None, height)?, span,
+                    },
+                    schema::IntView::StrByteAtSlot { slot, index, default, span } => ImmediateNode::IntByteAt {
+                        slot: u32::try_from(slot).ok()?,
+                        index: self.decoded_operand(index.raw(), NodeKind::Int, None, height)?,
+                        default: match default {
+                            Some(default) => self.decoded_operand(default.raw(), NodeKind::Int, None, height)?,
+                            None => in_place::NO_NODE,
+                        },
+                        span,
+                    },
+                    schema::IntView::StrByteLenSlot { slot, span } => ImmediateNode::IntByteLen { slot: u32::try_from(slot).ok()?, span },
+                    schema::IntView::StrCountLinesSlot { slot, span } => ImmediateNode::IntCountLines { slot: u32::try_from(slot).ok()?, span },
                 }
             }
-            FullTag::BoolBool | FullTag::BoolSlot | FullTag::BoolNot | FullTag::BoolIntCompare if kind != NodeKind::Int => {
+            FullTag::BoolBool | FullTag::BoolSlot | FullTag::BoolNot | FullTag::BoolIntCompare | FullTag::BoolStrPredicateSlot
+            | FullTag::BoolStrContainsSlot | FullTag::BoolTrimEmptySlot | FullTag::BoolTrimStrPredicateSlot if kind != NodeKind::Int => {
                 match schema::BoolView::decode_from_decoder(self, tag, payload()?).ok()? {
                     schema::BoolView::Bool(value) => ImmediateNode::Bool(value),
                     schema::BoolView::Slot(slot) => ImmediateNode::BoolSlot(u32::try_from(slot).ok()?),
@@ -9791,6 +9807,14 @@ impl<'a> FullDecoder<'a> {
                         op,
                         left: self.decoded_operand(left.raw(), NodeKind::Int, None, height)?,
                         right: self.decoded_operand(right.raw(), NodeKind::Int, None, height)?,
+                    },
+                    schema::BoolView::StrPredicateSlot { slot, predicate, needle, span } => ImmediateNode::StrPredicate {
+                        slot: u32::try_from(slot).ok()?, predicate, needle: Arc::from(needle), span,
+                    },
+                    schema::BoolView::StrContainsSlot { slot, needle, span } => ImmediateNode::StrContains { slot: u32::try_from(slot).ok()?, needle: Arc::from(needle), span },
+                    schema::BoolView::TrimEmptySlot { slot, span } => ImmediateNode::TrimEmpty { slot: u32::try_from(slot).ok()?, span },
+                    schema::BoolView::TrimStrPredicateSlot { slot, predicate, needle, span } => ImmediateNode::TrimStrPredicate {
+                        slot: u32::try_from(slot).ok()?, predicate, needle: Arc::from(needle), span,
                     },
                     _ => return None,
                 }

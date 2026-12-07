@@ -2280,7 +2280,7 @@ enum ReduceByOp {
     Max,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoweredStrPredicate {
     StartsWith,
     EndsWith,
