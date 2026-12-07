@@ -5613,15 +5613,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.cli_entry = None;
             }
         }
-        if let Some(FrameWork::Statements { cursor: StatementCursor::Rows(row), .. }) = self.calls[index].work.last() {
-            return self.step_statement_rows(index, *row);
-        }
         self.check_statement_interruptions(self.calls[index].call_span)?;
         let statement = {
             let call = &mut self.calls[index];
             let Some(FrameWork::Statements { cursor, .. }) = call.work.last_mut() else {
                 unreachable!("step_statements runs a statement list");
             };
+            if let StatementCursor::Rows(row) = *cursor {
+                return self.step_statement_rows(index, row);
+            }
             cursor.next(&call.execution, call.call_span)?
         };
         let Some(statement) = statement else {
@@ -5632,6 +5632,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     /// Takes an exhausted statement list off the work stack, closing its
     /// scope or completing its call.
+    #[inline(always)]
     fn finish_block_record(&mut self, index: usize) -> Result<(), RuntimeError> {
         let Some(FrameWork::Statements {
             complete_call,
@@ -6044,6 +6045,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
+    #[inline(always)]
     fn push_assign_operand(
         &mut self,
         index: usize,
@@ -6073,6 +6075,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
+    #[inline(always)]
     fn push_assign_int_operand(&mut self, index: usize, slot: usize, op: AssignOp, value: u32, value_span: Span, transfers_resource: bool) {
         self.push_expr(
             index,
@@ -6092,9 +6095,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     /// Resumes an admitted block at `row` from its record on top of the work
     /// stack; the record comes off once the block ends.
+    #[inline(never)]
     fn step_statement_rows(&mut self, index: usize, row: u32) -> Result<(), RuntimeError> {
         if !self.scalar_fast_path_ready() {
-            self.check_statement_interruptions(self.calls[index].call_span)?;
             if self.calls[index].execution.immediate_row(row) == ImmediateRow::End {
                 return self.finish_block_record(index);
             }
@@ -11374,6 +11377,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     /// Completes `return value` the way its frame continuation does,
     /// applying the return's wrapping and moving resources it carries out.
+    #[inline(always)]
     fn complete_return(
         &mut self,
         index: usize,
@@ -14739,6 +14743,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     /// Opens a block scope with its defer boundary and pushes the block's
     /// statement record.
+    #[inline(always)]
     fn push_block_record(&mut self, index: usize, cursor: StatementCursor) {
         let scope_id = self.evaluator.enter_owned_host_scope();
         let defer_offset = self.calls[index].defers.len();

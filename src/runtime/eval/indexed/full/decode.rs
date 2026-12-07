@@ -807,6 +807,7 @@ impl StatementListPosition {
         Ok(Self { store: context.store as *const FullStore as usize, owner: context.owner, words })
     }
 
+    #[inline(always)]
     pub(in crate::runtime::eval) fn next(&mut self, execution: &FullExecution<'_>) -> Result<Option<u32>, IrVerifyError> {
         let store = execution.store();
         if self.store != store as *const FullStore as usize || self.owner != execution.owner {
