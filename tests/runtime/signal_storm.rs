@@ -6,6 +6,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 const TAG_VARIABLE: &str = "XSH_STORM_TAG";
 const STALL_BOUND: Duration = Duration::from_secs(10);
 const EXIT_CAP: Duration = Duration::from_secs(60);
+const CANCEL_BOUND: Duration = Duration::from_secs(10);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const STRAGGLER_BOUND: Duration = Duration::from_secs(2);
 const FIXED_SEEDS: std::ops::Range<u64> = 0..96;
@@ -255,6 +256,7 @@ struct Outcome {
     ready: bool,
     markers: Vec<String>,
     elapsed: Duration,
+    signaled_at: Option<Duration>,
     stderr: String,
 }
 
@@ -436,6 +438,7 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
             pending.push(Injection { signal: second.signal, after: first.after + second.after });
         }
     }
+    let mut signaled_at = None;
     let mut observed = progress(&stdout_bytes, &markers_dir, &tag);
     let mut last_progress = started;
     let mut next_sample = started + PROGRESS_INTERVAL;
@@ -471,6 +474,7 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
             unsafe {
                 libc::kill(pid, injection.signal);
             }
+            signaled_at.get_or_insert(elapsed);
         }
         std::thread::sleep(Duration::from_micros(500));
     };
@@ -495,6 +499,7 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
         ready,
         markers: numbered.into_iter().map(|(_, label)| label).collect(),
         elapsed,
+        signaled_at,
         stderr: fs::read_to_string(dir.join("stderr")).unwrap_or_default(),
     }
 }
@@ -556,7 +561,12 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
         ));
     }
     if outcome.elapsed > EXIT_CAP {
-        return Err(format!("cancellation took {:?}", outcome.elapsed));
+        return Err(format!("the run took {:?}", outcome.elapsed));
+    }
+    if let Some(signaled) = outcome.signaled_at
+        && outcome.elapsed.saturating_sub(signaled) > CANCEL_BOUND
+    {
+        return Err(format!("xsh exited {:?} after the first signal", outcome.elapsed - signaled));
     }
 
     let deadline = Instant::now() + STRAGGLER_BOUND;
