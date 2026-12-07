@@ -66,10 +66,17 @@ pub(super) struct Checked<'c> {
     pub(super) contracts: &'c CheckedContracts,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Origin {
+/// Where a unit program came from, which decides how its exports' contracts
+/// are established.
+#[derive(Clone, Copy)]
+enum Origin<'c> {
+    /// Decoded from an image: each contract is derived from the source and
+    /// the verified program.
     Image,
-    Built,
+    /// Lowered from the workspace this process checked: each contract is the
+    /// checker's. One that will be stored is also derived, as a later decode
+    /// will derive it, and is stored only where the two agree.
+    Built { contracts: &'c CheckedContracts, stored: bool },
 }
 
 struct ImportCalls {
@@ -298,7 +305,7 @@ impl<'a> Units<'a> {
         };
         let built = build(&linked).or_else(|| if linked.is_empty() { None } else { build(&[]) });
         let finished = built.and_then(|program| {
-            self.finish(key, module, program, Origin::Built, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
+            self.finish(key, module, program, Origin::Built { contracts: checked.contracts, stored: entry.is_some() }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
         });
         let Some((unit, held)) = finished else {
             self.publish(key, None);
@@ -324,13 +331,13 @@ impl<'a> Units<'a> {
     /// was held to its declaration; a unit decoded from an image that is not,
     /// or whose schema identities its source does not derive, is refused.
     fn finish(
-        &self, key: [u8; 32], module: &ArenaUserModule, program: FullProgram, origin: Origin,
+        &self, key: [u8; 32], module: &ArenaUserModule, program: FullProgram, origin: Origin<'_>,
         unit_of: impl FnMut(Name) -> Option<Arc<PreparedUnit>>,
     ) -> Option<(Arc<PreparedUnit>, bool)> {
         #[cfg(test)]
         UNITS_VERIFIED.with(|count| count.set(count.get() + 1));
         if program.calls_utils_cache() { return None; }
-        if origin == Origin::Image && self.schemas.identities(&program, program.owned_schema_definitions()).is_none() { return None; }
+        if matches!(origin, Origin::Image) && self.schemas.identities(&program, program.owned_schema_definitions()).is_none() { return None; }
         let program = Arc::new(program);
         if !self.install(&program, unit_of) {
             return None;
@@ -352,7 +359,13 @@ impl<'a> Units<'a> {
             if !program.function_is_ground(index) { continue; }
             let Some((parameters, result)) = program.verified_ground_schemas(key, kind) else { continue };
             let Some(sig) = program.verified_callable_type(key, kind).filter(|sig| link_plain_contract(kind, sig) && sig.params.len() == parameters.len()) else { continue };
-            let Some(checked) = super::derived_ground_contract(&program, &self.schemas, key, Some(module.name), kind, definition) else {
+            let derived = || super::derived_ground_contract(&program, &self.schemas, key, Some(module.name), kind, definition);
+            let checked = match origin {
+                Origin::Image => derived(),
+                Origin::Built { contracts, stored } => contracts.get(&(Some(module.name), definition.name, kind)).cloned()
+                    .filter(|checked| !stored || derived().as_ref() == Some(checked)),
+            };
+            let Some(checked) = checked else {
                 held = false;
                 continue;
             };
