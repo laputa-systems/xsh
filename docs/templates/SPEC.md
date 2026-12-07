@@ -5131,7 +5131,16 @@ forwards the same signal to active child groups, waits a short grace period,
 kills the remaining children with `SIGKILL`, cancels live handles and network
 jobs, runs cleanup, and fails with `Canceled`; the script exits `3`. Cleanup
 is every `defer` and every `errdefer` action (8.7) of the scopes that were
-open: cancellation leaves each of them with an error. XSH does
+open: cancellation leaves each of them with an error. A scope's outcome is
+decided once, at the checkpoint immediately before its cleanup starts, so a
+signal recorded by then runs both its `errdefer` and its `defer` actions. The
+script's outcome is decided with the last scope whose statements it runs: at
+the checkpoint after its last top-level statement or, when `main` is called
+automatically, at the checkpoint before the cleanup of `main`. A signal recorded
+after the script's outcome was decided as success does not cancel it: no hook
+runs, the remaining `defer` actions run, a process wait inside one of them is
+canceled as any wait is, and the script exits `3` only if a deferred action
+fails. XSH does
 not manage descendants that move to another process group or session.
 
 OS signal handlers only record that a signal arrived. XSH code runs only at

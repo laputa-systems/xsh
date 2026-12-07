@@ -353,6 +353,15 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
     let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
     #[cfg(target_os = "macos")]
     command.current_dir(&dir);
+    // xsh keeps an inherited ignored disposition, and a shell starts
+    // background jobs with SIGINT ignored.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     let mut child = command
         .arg(&script)
         .arg(&markers_dir)
@@ -595,6 +604,49 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer", "outer-err"])).is_err());
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err", "outer", "outer"])).is_err());
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, true, &owned(scenario.completed_sequence())).is_err());
+}
+
+const SIGNAL_INSIDE_OUTER_DEFER: &str = r#"proc main(...argv: List[Str]) [fs, process, error] {
+  let dir = Path(argv[0])
+  defer {
+    process.kill(process.current_pid()?, "SIGNAL")?
+    mark(dir, "outer")?
+  }
+  errdefer { mark(dir, "outer-err")? }
+  ready(dir)?
+  print "body"
+}
+"#;
+
+const SIGNAL_BEFORE_CLEANUP: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
+  let dir = Path(argv[0])
+  defer { mark(dir, "outer")? }
+  errdefer { mark(dir, "outer-err")? }
+  ready(dir)?
+  print "body"
+  process.kill(process.current_pid()?, "SIGNAL")?
+  time.sleep(10s)?
+}
+"#;
+
+#[test]
+fn signal_storm_scope_outcome_is_decided_once_before_cleanup() {
+    for (offset, signal) in ["INT", "TERM"].into_iter().enumerate() {
+        let plan = |seed| Plan { seed, scenario: Scenario::PipelineStatus, first: None, second: None, close_stdout_after: None };
+        let late = plan(9_000_010 + offset as u64);
+        let outcome = execute(&late, &SIGNAL_INSIDE_OUTER_DEFER.replace("SIGNAL", signal));
+        let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(late.seed)));
+        assert_eq!(outcome.exit.code(), Some(0), "{signal} after the outcome: {outcome:?}");
+        assert_eq!(outcome.markers, ["outer"], "{signal} after the outcome");
+        assert_eq!(outcome.stdout, b"body\n");
+        let early = plan(9_000_020 + offset as u64);
+        let outcome = execute(&early, &SIGNAL_BEFORE_CLEANUP.replace("SIGNAL", signal));
+        let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(early.seed)));
+        assert_eq!(outcome.exit.code(), Some(3), "{signal} before cleanup: {outcome:?}");
+        assert_eq!(outcome.markers, ["outer-err", "outer"], "{signal} before cleanup");
+        assert_eq!(outcome.stdout, b"body\n");
+    }
 }
 
 #[cfg(target_os = "linux")]

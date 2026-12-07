@@ -11705,6 +11705,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if self.calls[index].defers.is_empty() {
                 return self.finish_call(index, flow);
             }
+            self.check_statement_interruptions(self.calls[index].call_span)?;
             self.calls[index].work.push(FrameWork::Finish(flow));
             return Ok(());
         }
@@ -12387,6 +12388,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_deferred_call(&mut self, index: usize, flow: StmtFlow) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = self.checked_flow_leaves_with_error(index, &flow)?;
+        if index == 0 && !leaves_with_error
+            && let FrameOwner::Function(key, _) = self.calls[index].owner
+            && self.evaluator.signal_state.run_outcome_call == Some(key)
+        {
+            self.evaluator.signal_state.outcome_decided = true;
+        }
         let released = match &flow {
             StmtFlow::Propagate(value) => {
                 self.release_call_host_resources(index, Some(value))
@@ -15456,6 +15463,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if self.calls[index].defers.is_empty() {
                     self.finish_call_with_cleanup_contexts(index, flow, &[])
                 } else {
+                    if !matches!(flow, StmtFlow::Propagate(_)) {
+                        self.check_statement_interruptions(self.calls[index].call_span)?;
+                    }
                     self.calls[index].work.push(FrameWork::Finish(flow));
                     Ok(())
                 }

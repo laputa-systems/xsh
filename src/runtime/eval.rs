@@ -938,6 +938,8 @@ struct EvaluatorSignalState {
     hook_span: Option<Span>,
     /// The harness's test cancellation has been delivered once.
     test_cancel_delivered: bool,
+    run_outcome_call: Option<LoweredFunctionKey>,
+    outcome_decided: bool,
 }
 
 /// What the evaluator still owes a harness test cancellation.
@@ -5239,6 +5241,9 @@ impl Evaluator {
         let Some(primary_number) = snapshot.primary else {
             return Ok(());
         };
+        if self.signal_state.outcome_decided && snapshot.escalation.is_none() {
+            return Ok(());
+        }
         let primary = hook_signal_from_number(primary_number);
         if let Some(escalation_number) = snapshot.escalation {
             let escalation = hook_signal_from_number(escalation_number);
@@ -6771,6 +6776,7 @@ impl Evaluator {
             && !self.signal_state.shutdown_complete
         {
             let zero = zero_span();
+            self.signal_state.run_outcome_call = Some(LoweredFunctionKey::Name(main_function));
             let call_result = match plan.compact_auto_main_invocation {
                 Ok(invocation) => self.call_indexed_direct_omitting(
                     LoweredFunctionKey::Name(main_function),
@@ -6871,6 +6877,10 @@ impl Evaluator {
             }
         }
 
+        self.signal_state.run_outcome_call = None;
+        if traceback.is_none() && abort.is_none() && !stopped && self.signal_state.shutdown_status.is_none() {
+            self.signal_state.outcome_decided = true;
+        }
         let cleanup_result = if abort.is_some_and(|signal: AbortSignal| signal.force)
             || self.signal_state.shutdown_force
         {
@@ -8755,7 +8765,7 @@ impl CancellationPolicy for Evaluator {
             }
             return CancellationDecision::Continue;
         }
-        if self.signal_hooks.contains_key(&primary.name) {
+        if self.signal_hooks.contains_key(&primary.name) && !self.signal_state.outcome_decided {
             if let Err(error) = self.service_pending_signal(zero_span()) {
                 self.pending_traceback = Some(self.traceback_for_value(
                     error.span.unwrap_or_else(zero_span),
