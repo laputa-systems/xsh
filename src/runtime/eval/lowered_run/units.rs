@@ -300,16 +300,24 @@ impl<'a> Units<'a> {
         }
         let checked = checked?;
         let declarations = checked.declarations;
-        let linked = self.linked(module.source_id, self.module_imports(module), checked);
-        let build = |linked: &[(&ArenaUserModule, Arc<PreparedUnit>)]| {
+        let (linked, reached) = self.linked(module.source_id, self.module_imports(module), checked, |candidates| {
+            CompactRootScope::unit_closure(closure.clone()).reachable_linking(self.program, &declarations.bodies, self.sources, Some(&module.key), candidates)
+        });
+        let scope = |linked: &[(&ArenaUserModule, Arc<PreparedUnit>)]| {
             let modules = linked.iter().map(|(import, _)| import.key.clone()).collect();
-            let scope = CompactRootScope::unit(self.program, module, closure.clone(), Self::links(linked), modules, &declarations.bodies, self.sources)?;
+            CompactRootScope::unit(self.program, module, closure.clone(), Self::links(linked), modules, &declarations.bodies, self.sources)
+        };
+        let build = |scope: CompactRootScope<'_>| {
             let text = unit_sources.get(module.source_id)?.text();
             FullBuilder::build_compact_with_scope(
                 self.program, declarations, text, Arc::clone(&unit_sources), module.source_id, false, StdlibLowerLinkage::External, &scope,
             ).ok()
         };
-        let built = build(&linked).or_else(|| if linked.is_empty() { None } else { build(&[]) });
+        let first = match reached {
+            Some(reached) => Some(reached.with_links(Self::links(&linked))),
+            None => scope(&linked),
+        };
+        let built = first.and_then(build).or_else(|| if linked.is_empty() { None } else { scope(&[]).and_then(build) });
         let finished = built.and_then(|program| {
             self.finish(key, module, program, Origin::Built { contracts: checked.contracts, stored: entry.is_some() }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
         });
@@ -401,12 +409,23 @@ impl<'a> Units<'a> {
 
     /// The units of the imports `importer` links: those it calls into whose
     /// every called function the unit offers at the contract the checker
-    /// gives that function. A unit is obtained only for an import some call
-    /// could link.
-    fn linked(&self, importer: SourceId, imports: Vec<&'a ArenaUserModule>, checked: Checked<'_>) -> Vec<(&'a ArenaUserModule, Arc<PreparedUnit>)> {
-        let calls = self.calls(checked.declarations).get(&importer);
-        imports.into_iter().filter_map(|import| {
-            let called = calls?.get(&import.name).filter(|called| called.offerable(self.program, checked.declarations))?;
+    /// gives that function. A unit is obtained only for a stateless import
+    /// whose called functions could be offered and that the scope `reach`
+    /// links, given the keys of all such imports: one the importer's
+    /// reachable code never names as a value. That scope is returned when
+    /// it links exactly the imports linked here.
+    fn linked<'s>(
+        &self, importer: SourceId, imports: Vec<&'a ArenaUserModule>, checked: Checked<'_>,
+        reach: impl FnOnce(FxHashSet<String>) -> CompactRootScope<'s>,
+    ) -> (Vec<(&'a ArenaUserModule, Arc<PreparedUnit>)>, Option<CompactRootScope<'s>>) {
+        let Some(calls) = self.calls(checked.declarations).get(&importer) else { return (Vec::new(), None) };
+        let offered = imports.into_iter().filter_map(|import| {
+            let called = calls.get(&import.name).filter(|called| called.offerable(self.program, checked.declarations))?;
+            self.key(import).map(|_| (import, called))
+        }).collect::<Vec<_>>();
+        if offered.is_empty() { return (Vec::new(), None); }
+        let reached = reach(offered.iter().map(|(import, _)| import.key.clone()).collect());
+        let linked = offered.into_iter().filter(|(import, _)| reached.linked_modules().contains(&import.key)).filter_map(|(import, called)| {
             let unit = self.unit(import, Some(checked))?;
             let exports = called.members.keys().map(|member| unit.exports.get(&QualifiedName::new(import.name, *member)).map(|export| (*member, export)))
                 .collect::<Option<Vec<_>>>()?;
@@ -415,7 +434,9 @@ impl<'a> Units<'a> {
                 return None;
             }
             Some((import, unit))
-        }).collect()
+        }).collect::<Vec<_>>();
+        let reached = (linked.len() == reached.linked_modules().len()).then_some(reached);
+        (linked, reached)
     }
 
     /// Obtains the unit of an import by namespace, once per namespace.
@@ -432,9 +453,13 @@ impl<'a> Units<'a> {
     }
 
     /// The units of a root's imports, built from its checked declarations
-    /// where no shared or stored unit exists.
-    pub(super) fn root_units(&self, root: SourceId, checked: Checked<'_>) -> RootUnits<'_, 'a> {
-        RootUnits { units: self, linked: self.linked(root, self.root_imports(), checked) }
+    /// where no shared or stored unit exists, and the root scope `reach`
+    /// gave when it links exactly those imports.
+    pub(super) fn root_units<'s>(
+        &self, root: SourceId, checked: Checked<'_>, reach: impl FnOnce(FxHashSet<String>) -> CompactRootScope<'s>,
+    ) -> (RootUnits<'_, 'a>, Option<CompactRootScope<'s>>) {
+        let (linked, reached) = self.linked(root, self.root_imports(), checked, reach);
+        (RootUnits { units: self, linked }, reached)
     }
 
     /// Installs the targets of a root program's links from shared or stored

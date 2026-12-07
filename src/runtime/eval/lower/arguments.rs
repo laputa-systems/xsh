@@ -1,7 +1,7 @@
 use super::{
     ArenaCallArg, ArenaCallArgKind, ArenaExprKind, BuildExprId, BuildExprRow, BuildPatternRow,
     CallArgument, CheckedCallParameters, CompactLowerConstructProbe, DurationValue, ExprId, FxHashMap,
-    LoweredArgumentValues, LoweredCallArg, LoweredFunctionKey, LoweredRecordEntry, Name,
+    LoweredArgumentValues, LoweredCallArg, LoweredFunctionKey, LoweredRecordEntry, Name, QualifiedName,
     PathValue, RuntimeOp, SlotScope, Span, Type, api_spec,
     compact_checked_type_is_concrete, compact_error_family_info,
 };
@@ -594,6 +594,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 .is_some()
                 || matches!(self.checked_expr_type(base), Some(Type::ErrorFamily(_)))
                 || matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(_) if self.source_slot(base, slots).is_none() && matches!(self.checked_expr_type(base), Some(Type::Module(_))))
+                || matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(_) if self.source_slot(base, slots).is_none()
+                    && self.bodies.selected_function_calls.get(&id).and_then(|target| Some(QualifiedName::new(target.namespace?, target.name)))
+                        .is_some_and(|qualified| self.scope.link(qualified).is_some()))
                 || matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if self.source_slot(base, slots).is_none() && (module == "Path" || api_spec().module(&module.as_str()).is_some() || self.declarations.error_families_by_name.contains_key(&module)))
                 || self
                     .bodies

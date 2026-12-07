@@ -1543,7 +1543,12 @@ verified once per process and load workspace as a unit: a program holding the
 module's functions, keyed by the text and import resolution of every module in
 its closure, and stored in the prepared cache as a `.unit.xshprep` image. A
 unit is obtained only for an import the importer calls into, and only when
-the checker's declaration of every function it calls there could be offered.
+the checker's declaration of every function it calls there could be offered
+and the importer's reachable code never names the module as a value, such as
+a function value or a variant constructor the module declares. The pass that
+finds the functions the importer reaches decides which imports it links, so
+no unit is built or stored for an import that is then copied; a call with
+named arguments links like any other.
 The importer calls a unit function through an external call that names a link
 row holding the callee's verified signature and the schema expectations of its
 parameters and result, interned in the importer's own pools. The verifier
@@ -1558,7 +1563,9 @@ declaration ids are one declaration and the comparison covers its fields,
 defaults and validation. An unresolved or differing link makes the importer
 image a miss. A unit offers only ground exports whose contracts hold no
 callables, streams or resources, and only at the contract their declaration
-derives, as a warm module is held to its source. A unit decoded from an image
+derives, as a warm module is held to its source. A unit lowered in the
+process takes each contract from its checker and derives it as well only when
+the unit is stored. A unit decoded from an image
 must derive every such export and record the identities its source derives for
 the schemas it owns; one that does not is a miss, rebuilt from source and
 stored again. An importer links a function only where the contract its own

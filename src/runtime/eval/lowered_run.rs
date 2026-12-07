@@ -1758,15 +1758,20 @@ fn prepare_dynamic_module(
                         super::lower::StdlibLowerLinkage::External,
                         scope,
                     );
-                    let root_units = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts });
-                    let linked = (!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
-                        .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
-                        .flatten()
-                        .and_then(|scope| build(&scope).ok())
-                        .filter(|built| root_units.install(built));
+                    let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
+                        super::lower::CompactRootScope::from_view(&view).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
+                    });
+                    let (linking, unlinked) = match reached {
+                        Some(reached) if root_units.is_empty() => (None, Some(reached)),
+                        Some(reached) => (Some(reached.with_links(root_units.links())), None),
+                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
+                            .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
+                            .flatten(), None),
+                    };
+                    let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
                     let built = match linked {
                         Some(built) => built,
-                        None => build(&super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources))?,
+                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
@@ -10767,6 +10772,47 @@ export let tuned = tune
             forget_workspace(&roots);
             assert_eq!((tail_hits(), links_refused()), (hits, refused), "the forged link table was installed or compared");
             assert_same_interface("own-name link", &warm, &cold);
+        });
+    }
+
+    #[test]
+    fn a_unit_is_obtained_only_for_an_import_the_importer_links() {
+        on_large_stack(|| {
+            const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
+            const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 4] = [
+                ("a named argument", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
+                ("an enum constructor argument", &[("lib", SPEED)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 0),
+                ("a function value", &[("lib", "##! Lib.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n")],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  let f = lib.twice\n  f(3)\n}\n", "6\n", 0),
+                ("a linked import beside one named as a value", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 1),
+            ];
+            let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
+            for (label, libraries, importer, expected, units) in cases {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                std::fs::create_dir_all(&directory).unwrap();
+                for (name, library) in libraries {
+                    std::fs::write(directory.join(format!("{name}.xsh")), library).unwrap();
+                }
+                let plugin = directory.join("p.xsh");
+                std::fs::write(&plugin, importer).unwrap();
+                let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+                let cache = root.path().join("cache");
+                let before = units_verified();
+                let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_prepared(&directory, &roots);
+                assert_eq!(prepared.module_program.has_links(), units > 0, "{label}: the importer's linking");
+                assert_eq!((units_verified() - before, stored_units(&cache).len()), (units, units),
+                    "{label}: a unit was built or stored for an import the importer does not link");
+                for run in ["cold", "warm"] {
+                    let output = run_host(&plugin, &roots, host, &root.path().join("run-cache"));
+                    assert_eq!((output.status, String::from_utf8_lossy(&output.stdout).into_owned()), (0, expected.to_owned()), "{label}, {run}: {:?} {:?}", output.diagnostics, output.traceback);
+                }
+            }
         });
     }
 }

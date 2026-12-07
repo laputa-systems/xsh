@@ -61,6 +61,19 @@ pub(super) fn unreachable_with_links(
     sources: &SourceMap,
     unit_root: Option<&str>,
 ) -> (FxHashSet<FunctionDefId>, bool) {
+    let (unreachable, escaped) = unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root);
+    (unreachable, !escaped.is_empty())
+}
+
+/// The functions `scope` does not reach, and the modules of its linked set
+/// that escape as a value, by key: a scope may link only modules outside it.
+pub(super) fn unreachable_and_escaped(
+    program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
+    scope: &CompactRootScope<'_>,
+    sources: &SourceMap,
+    unit_root: Option<&str>,
+) -> (FxHashSet<FunctionDefId>, FxHashSet<String>) {
     unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root)
 }
 
@@ -71,7 +84,7 @@ fn unreachable_import_functions_excluding(
     sources: &SourceMap,
     excluded_root: &FxHashSet<FunctionDefId>,
     unit_root: Option<&str>,
-) -> (FxHashSet<FunctionDefId>, bool) {
+) -> (FxHashSet<FunctionDefId>, FxHashSet<String>) {
     let user_modules = scope
         .modules
         .iter()
@@ -79,7 +92,7 @@ fn unreachable_import_functions_excluding(
         .filter(|module| !module.internal)
         .collect::<Vec<_>>();
     if user_modules.is_empty() {
-        return (FxHashSet::default(), false);
+        return (FxHashSet::default(), FxHashSet::default());
     }
     let module_index = user_modules
         .iter()
@@ -94,7 +107,7 @@ fn unreachable_import_functions_excluding(
             let Some(definition) = module_function_definition(program, statement) else { continue };
             let name = program.arena.function_def(definition).name.as_str().to_string();
             if !name.bytes().all(is_word_byte) {
-                return (FxHashSet::default(), !scope.linked_modules.is_empty());
+                return (FxHashSet::default(), (*scope.linked_modules).clone());
             }
             by_name.entry(name).or_default().push(functions.len());
             functions.push(ImportFunction { module, definition, statement });
@@ -106,7 +119,7 @@ fn unreachable_import_functions_excluding(
         });
     }
     if functions.is_empty() {
-        return (FxHashSet::default(), false);
+        return (FxHashSet::default(), FxHashSet::default());
     }
     let root = ImportContext::new(program, None, program.arena.stmt_ids(scope.root_statements), &module_index);
     let typed_namespaces = program
@@ -125,11 +138,11 @@ fn unreachable_import_functions_excluding(
         whole: vec![false; modules.len()],
         pending: Vec::new(),
         linked: user_modules.iter().map(|module| scope.linked_modules.contains(module.key.as_str())).collect(),
-        escaped: false,
+        escaped: FxHashSet::default(),
     };
     reach.keep_modules(typed_namespaces);
     if let Some(unit_root) = unit_root {
-        let Some(&module) = module_index.get(unit_root) else { return (FxHashSet::default(), true) };
+        let Some(&module) = module_index.get(unit_root) else { return (FxHashSet::default(), (*scope.linked_modules).clone()) };
         reach.keep_modules(vec![module]);
     }
     for statement in program.arena.stmt_ids(scope.root_statements) {
@@ -155,7 +168,8 @@ fn unreachable_import_functions_excluding(
         .filter(|(_, kept)| !**kept)
         .map(|(function, _)| function.definition)
         .collect();
-    (unreachable, reach.escaped)
+    let escaped = reach.escaped.into_iter().map(|module| user_modules[module].key.clone()).collect();
+    (unreachable, escaped)
 }
 
 pub(super) fn unreachable_for_entry(
@@ -214,7 +228,7 @@ struct Reach<'a> {
     whole: Vec<bool>,
     pending: Vec<usize>,
     linked: Vec<bool>,
-    escaped: bool,
+    escaped: FxHashSet<usize>,
 }
 
 impl Reach<'_> {
@@ -228,7 +242,7 @@ impl Reach<'_> {
     fn keep_modules(&mut self, modules: Vec<usize>) {
         for module in modules {
             if self.linked[module] {
-                self.escaped = true;
+                self.escaped.insert(module);
                 continue;
             }
             if std::mem::replace(&mut self.whole[module], true) {

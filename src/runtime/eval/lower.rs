@@ -715,6 +715,49 @@ impl<'a> CompactRootScope<'a> {
         (!escaped).then_some(scope)
     }
 
+    /// The scope of a unit over the module closure `modules`, before it is
+    /// reached or linked.
+    pub(in crate::runtime::eval) fn unit_closure(modules: Vec<&'a ArenaUserModule>) -> Self {
+        Self {
+            root_statements: ArenaRange::default(),
+            modules,
+            unreachable_functions: Rc::default(),
+            links: Rc::default(),
+            linked_modules: Rc::default(),
+            unit: true,
+        }
+    }
+
+    /// This scope reached with as many of `candidates`, by key, linked as
+    /// can be: each that no statement it reaches names as a value once the
+    /// others are linked. Its links are added once their units are obtained.
+    /// `unit_root` names the module a unit scope lowers whole.
+    pub(in crate::runtime::eval) fn reachable_linking(
+        mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap, unit_root: Option<&str>,
+        candidates: FxHashSet<String>,
+    ) -> Self {
+        self.linked_modules = Rc::new(candidates);
+        loop {
+            let (unreachable, escaped) = reachable_imports::unreachable_and_escaped(program, bodies, &self, sources, unit_root);
+            if escaped.is_empty() {
+                self.unreachable_functions = Rc::new(unreachable);
+                return self;
+            }
+            self.linked_modules = Rc::new(self.linked_modules.iter().filter(|module| !escaped.contains(*module)).cloned().collect());
+        }
+    }
+
+    /// The modules, by key, this scope reaches only through links.
+    pub(in crate::runtime::eval) fn linked_modules(&self) -> &FxHashSet<String> {
+        &self.linked_modules
+    }
+
+    /// This scope calling `links`, the functions of its linked modules.
+    pub(in crate::runtime::eval) fn with_links(mut self, links: FxHashMap<QualifiedName, super::indexed::full::LinkContract>) -> Self {
+        self.links = Rc::new(links);
+        self
+    }
+
     /// This root scope calling `links` in other units instead of lowering
     /// the functions of `linked_modules`. `None` when a linked module escapes.
     pub(in crate::runtime::eval) fn reachable_with_links(
