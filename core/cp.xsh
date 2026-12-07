@@ -463,7 +463,7 @@ proc copy_node(source: Path, target: Path, opts: Options, command_line: Bool,
         invalid(f"cannot create special file {gnu.quote_bytes(target.bytes())}: {gnu.strerror(failure)}")
       }
     } else if opts.attributes {
-      if ! entry_exists(target)? {
+      if ! entry_exists(target) {
         let made = fs.mknod(target, "file", if opts.mode or opts.owner { 0o600 } else if opts.no_mode { 0o666 } else { meta.mode.bit_and(0o777) })
         if let Err(failure) = made {
           created = false

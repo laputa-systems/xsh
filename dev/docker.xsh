@@ -316,10 +316,11 @@ export pure internal_argv(
 ## The source identity a distribution build was given, as container environment assignments.
 ## Only the caller's own environment supplies it: nothing here reads git.
 export proc dist_source_identity() [env, error] -> Result[List[Str], Error] {
-  var assignments: List[Str] = []
-  for name in ["XSH_SOURCE_REVISION", "XSH_SOURCE_DIRTY"] {
-    let value = env.get_or(name, "")?.trim()
-    if value != "" { assignments += [f"{name}={value}"] }
+  let assignments: List[Str] = collect {
+    for name in ["XSH_SOURCE_REVISION", "XSH_SOURCE_DIRTY"] {
+      let value = env.get_or(name, "")?.trim()
+      yield f"{name}={value}" when value != ""
+    }
   }
   assignments
 }

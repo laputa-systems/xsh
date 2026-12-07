@@ -198,7 +198,7 @@ test test_docker_argv_passes_the_dist_source_identity_into_the_container {
   assert [word for word in without if word.starts_with("XSH_SOURCE_")] == []
 }
 
-test test_dist_source_identity_is_read_from_the_environment_only { |ctx|
+test test_dist_source_identity_is_read_from_the_environment_only {
   env ({XSH_SOURCE_REVISION: "0123456789abcdef0123456789abcdef01234567", XSH_SOURCE_DIRTY: ""}) {
     assert docker_workflows.dist_source_identity()? == ["XSH_SOURCE_REVISION=0123456789abcdef0123456789abcdef01234567"]
   }

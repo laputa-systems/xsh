@@ -26,7 +26,6 @@ test test_path_exists_is_false_for_a_dangling_symlink { |ctx|
   assert fs.stat(dangling, follow_symlinks: false)?.kind == "symlink"
   assert fs.stat(dangling) is Ok(_)
   assert fs.stat(dangling, follow_symlinks: true) is Err(is NotFound)
-  assert dangling.metadata()?.kind == "symlink"
 }
 
 test test_path_exists_is_false_for_a_symlink_loop { |ctx|

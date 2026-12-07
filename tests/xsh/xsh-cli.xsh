@@ -123,7 +123,7 @@ test test_signed_integer_overflow_is_a_structured_runtime_failure { |ctx|
 }
 
 test test_xsh_prints_its_version_and_the_source_revision_when_it_was_built_with_one { |ctx|
-  let form = regex.compile(r"^xsh [0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{40}(-dirty)?\))?\n$")?
+  let form = rx"^xsh [0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{40}(-dirty)?\))?\n$"
   for flag in ["--version", "-V"] {
     let output = run.capture --text ${ctx.xsh_bin} $flag
     assert output.status.exited_with(0), output.stderr
