@@ -2031,7 +2031,7 @@ fn callable_any_flows_to_concrete(actual: &CallableType, expected: &CallableType
         .params
         .iter()
         .zip(expected.params.iter())
-        .any(|(actual, expected)| actual.ty.any_flows_to_concrete(&expected.ty))
+        .any(|(actual, expected)| expected.ty.any_flows_to_concrete(&actual.ty))
         || actual.return_ty.any_flows_to_concrete(&expected.return_ty)
 }
 

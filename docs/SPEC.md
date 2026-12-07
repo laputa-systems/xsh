@@ -1466,7 +1466,7 @@ against one without, does not; a callable export and a value export of a
 callable take this rule alike. Where only the contract names a schema and the
 export's type there holds no type parameter, the position takes the rules
 above alone: an export parameter of type `Int` admits a contract's `Port`,
-and at `.require` one of type `Any` admits a nominal `Token`. A nominal type,
+and one of type `Any` admits a nominal `Token`. A nominal type,
 a generic schema, and a schema with a default that is not a constant are
 their declarations, and only the same declaration satisfies them. A generalized export that names no schema
 for a parameter or its return satisfies a contract that names one there when

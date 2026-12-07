@@ -289,6 +289,6 @@ let cnt: kinds.Cnt = {n: 2}
 print f"{p.num(80)} {t.show(kinds.Token(id: 1))} {c.show(cnt)} {s.show(kinds.Settings(name: "a"))}"
 """, status: 0, args: [f"{root}/wide.xsh"], env: {XSH_MODULE_PATH: root})?
   assert loaded.stdout == "80 shown shown shown\n", loaded.stdout
-  let output = test.expect(ctx, f"use wide\n{WIDE_CONTRACTS}let m: P = wide\nprint \"static\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
-  assert output.stdout == "static\n", output.stdout
+  let output = test.expect(ctx, f"use wide\n{WIDE_CONTRACTS}let p: P = wide\nlet t: T = wide\nlet c: C = wide\nlet s: S = wide\nprint t.show(kinds.Token(id: 1))\n", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "shown\n", output.stdout
 }
