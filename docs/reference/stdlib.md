@@ -435,8 +435,8 @@ HTTP request, transfer, and connection-pool helpers.
 - `net.download(request: Record) -> Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Downloads one HTTP response to a destination path; timeouts must be positive.
 - `net.download_many(batch: Record) -> Result[List[Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]], Error]` — Executes a bounded batch of network operations with ordered results.
 - `net.pool(name: Str = default, max_idle_per_host: Int = default, idle_timeout: Duration = default) -> Result[{idle_timeout_ms: Int, max_idle_per_host: Int, name: Str}, Error]` — Creates a named HTTP connection pool; idle_timeout must be positive.
-- `net.request(request: Record) -> Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Performs one structured HTTP request; timeouts must be positive.
-- `net.request_many(batch: Record) -> Result[List[Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]], Error]` — Executes a bounded batch of network operations with ordered results.
+- `net.request(request: Record) -> Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, truncated: Bool, url: Str}, Error]` — Performs one structured HTTP request; timeouts must be positive.
+- `net.request_many(batch: Record) -> Result[List[Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, truncated: Bool, url: Str}, Error]], Error]` — Executes a bounded batch of network operations with ordered results.
 - `net.start(request: Record) -> Result[NetJob, Error]` — Starts an owned HTTP request and returns its NetJob handle.
 - `net.upload(request: Record) -> Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Uploads a path or byte source in one structured HTTP request; timeouts must be positive.
 - `net.validate_root_bundle(pem: Bytes) -> Result[Unit, Error]` — Validate a PEM certificate bundle without changing trust.
@@ -853,7 +853,7 @@ YAML 1.2 decoding, encoding, and files.
 ### NetJob
 
 - `NetJob.cancel() -> Result[Unit, Error]` — Cancels and consumes an owned network job.
-- `NetJob.wait() -> Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Consumes an owned network job and returns its buffered response.
+- `NetJob.wait() -> Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, truncated: Bool, url: Str}, Error]` — Consumes an owned network job and returns its buffered response.
 
 ### NonEmpty
 
@@ -1081,7 +1081,7 @@ YAML 1.2 decoding, encoding, and files.
 - `MimeParse {params: Map[Str], type: Str}` — Describes parsed media-type components.
 - `NetHeader {name: Str, value: Str}` — Describes one HTTP header.
 - `NetPool {idle_timeout_ms: Int, max_idle_per_host: Int, name: Str}` — Represents an evaluator-owned HTTP connection pool.
-- `NetResponse {body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}` — Describes one structured HTTP response.
+- `NetResponse {body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, truncated: Bool, url: Str}` — Describes one structured HTTP response.
 - `PatchResult {files: Int, hunks: Int}` — Reports files changed by a rooted patch.
 - `ProcessEntry {argv: Str, argv0: Str, command: Str, cpu_ticks: Int?, nice: Int?, parent_pid: Int, pgrp: Int?, pid: Int, priority: Int?, processor: Int?, rss_bytes: Int?, runtime_seconds: Int, session: Int?, start_ticks: Int?, start_time: Str, start_time_ms: Int, status: Str, system_ticks: Int?, thread_count: Int?, ticks_per_second: Int?, tty: Str?, tty_number: Int?, uid: Int, user: Str, user_ticks: Int?, vsize_bytes: Int?}` — Describes one process-table entry.
 - `ProcessIoPriority {class: Str, level: Int}` — Describes the I/O scheduling class and level of a process.

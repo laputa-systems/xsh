@@ -104,6 +104,7 @@ impl Evaluator {
             redirect_limit: record_redirect_limit(&record, span)?,
             fail_status: record_bool(&record, "fail_status", false, span)?,
             max_body_bytes: record_positive_u64(&record, "max_body_bytes", 10 * 1024 * 1024, span)?,
+            truncate_body: record_bool(&record, "truncate_body", false, span)?,
         })
     }
 

@@ -424,6 +424,7 @@ pub fn net_response_type(include_body: bool) -> Type {
     ]);
     if include_body {
         fields.insert("body".to_string(), Type::Bytes);
+        fields.insert("truncated".to_string(), Type::Bool);
     }
     Type::Record(fields)
 }

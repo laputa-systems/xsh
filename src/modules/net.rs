@@ -98,6 +98,7 @@ pub(crate) struct NetRequest {
     pub(crate) redirect_limit: RedirectLimit,
     pub(crate) fail_status: bool,
     pub(crate) max_body_bytes: u64,
+    pub(crate) truncate_body: bool,
 }
 
 #[cfg(not(feature = "net"))]
@@ -351,6 +352,7 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
     ]);
     if let Some(body) = response.body {
         fields.insert(Arc::from("body"), Value::Bytes(body));
+        fields.insert(Arc::from("truncated"), Value::Bool(response.truncated));
     }
     Value::Record(RecordMap::from(fields))
 }

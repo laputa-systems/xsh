@@ -1210,7 +1210,7 @@ mod tests {
                     redirects: 0,
                     redirect_limit: RedirectLimit::Error,
                     fail_status: false,
-                    max_body_bytes: 1024,
+                    max_body_bytes: 1024, truncate_body: false,
                 },
                 NetProtocol::Http1,
             )
@@ -1305,7 +1305,7 @@ mod tests {
                     redirects: 0,
                     redirect_limit: RedirectLimit::Error,
                     fail_status: false,
-                    max_body_bytes: 1024,
+                    max_body_bytes: 1024, truncate_body: false,
                 },
                 NetProtocol::Http1,
             )
@@ -1333,7 +1333,7 @@ mod tests {
                     redirects: 0,
                     redirect_limit: RedirectLimit::Error,
                     fail_status: false,
-                    max_body_bytes: 1024,
+                    max_body_bytes: 1024, truncate_body: false,
                 },
                 NetProtocol::Http1,
             )
@@ -1376,7 +1376,7 @@ mod tests {
                 timeout: Some(Duration::from_millis(20)), dns_timeout: None,
                 connect_timeout: None, tls_timeout: None, headers_timeout: None,
                 body_idle_timeout: None, redirects: 0, redirect_limit: RedirectLimit::Error,
-                fail_status: false, max_body_bytes: 1024,
+                fail_status: false, max_body_bytes: 1024, truncate_body: false,
             }, NetProtocol::Http1).unwrap();
             let error = operation.try_receive(Duration::from_secs(2)).unwrap().unwrap().unwrap_err();
             assert!(error.kind == "net-timeout" || error.kind == "net-body-file", "{error:?}");
@@ -1459,7 +1459,7 @@ mod tests {
             body: NetBody::File(source.clone()), timeout: Some(Duration::from_millis(100)),
             dns_timeout: None, connect_timeout: None, tls_timeout: None, headers_timeout: None,
             body_idle_timeout: None, redirects: 0, redirect_limit: RedirectLimit::Error,
-            fail_status: false, max_body_bytes: 1024,
+            fail_status: false, max_body_bytes: 1024, truncate_body: false,
         }, NetProtocol::Http1).unwrap();
         let error = operation.try_receive(Duration::from_secs(2)).unwrap().unwrap().unwrap_err();
         assert_eq!(error.kind, "net-timeout");
@@ -1511,7 +1511,7 @@ mod tests {
                     redirects: 0,
                     redirect_limit: RedirectLimit::Error,
                     fail_status: false,
-                    max_body_bytes: 1024,
+                    max_body_bytes: 1024, truncate_body: false,
                 },
                 NetProtocol::Http1,
             )
@@ -1599,7 +1599,7 @@ mod tests {
             redirects: 0,
             redirect_limit: RedirectLimit::Error,
             fail_status: false,
-            max_body_bytes: 1024,
+            max_body_bytes: 1024, truncate_body: false,
         };
         let mut active_operations = Vec::with_capacity(MAX_ACTIVE_TRANSPORT);
         for _ in 0..MAX_ACTIVE_TRANSPORT {

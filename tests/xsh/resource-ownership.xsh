@@ -9,6 +9,7 @@ const resource_response: NetResponse = {
   effective_url: "https://example.test/resource",
   redirect_count: 0,
   body: b"ok",
+  truncated: false,
 }
 
 type ResourceRootHolder = {root: FsRoot?}

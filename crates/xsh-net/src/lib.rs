@@ -658,6 +658,9 @@ pub struct NetRequest {
     pub redirect_limit: RedirectLimit,
     pub fail_status: bool,
     pub max_body_bytes: u64,
+    /// Cut a response body that exceeds `max_body_bytes` at the limit and
+    /// report it in `NetResponse::truncated`, instead of failing.
+    pub truncate_body: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -732,6 +735,8 @@ pub struct NetResponse {
     /// How many redirects were followed to reach the response.
     pub redirect_count: i64,
     pub body: Option<Vec<u8>>,
+    /// The body was cut at `max_body_bytes` under `truncate_body`.
+    pub truncated: bool,
 }
 
 /// Validates every certificate in a PEM root bundle without reading files or changing trust.
@@ -1105,15 +1110,22 @@ async fn h12_collect_response(
         .collect();
     let mut body = response.into_body();
     let mut bytes = Vec::new();
+    let mut truncated = false;
     while let Some(frame) = next_response_frame(&mut body, config).await? {
         let frame = frame.map_err(|error| NetError::new("net-io", error.to_string()))?;
         if let Ok(data) = frame.into_data() {
             let total = (bytes.len() as u64).saturating_add(data.len() as u64);
             if total > max_body_bytes {
-                return Err(NetError::new(
-                    "net-body-limit",
-                    format!("response body exceeds {max_body_bytes} bytes"),
-                ));
+                if !config.truncate_body {
+                    return Err(NetError::new(
+                        "net-body-limit",
+                        format!("response body exceeds {max_body_bytes} bytes"),
+                    ));
+                }
+                let room = max_body_bytes.saturating_sub(bytes.len() as u64) as usize;
+                bytes.extend_from_slice(&data[..room]);
+                truncated = true;
+                break;
             }
             bytes.extend_from_slice(&data);
         }
@@ -1125,6 +1137,7 @@ async fn h12_collect_response(
         body: bytes,
         effective_url: String::new(),
         redirects: 0,
+        truncated,
     })
 }
 
@@ -1357,6 +1370,7 @@ async fn h12_write_download_response(
         effective_url: String::new(),
         redirect_count: 0,
         body: None,
+        truncated: false,
     })
 }
 
@@ -1499,6 +1513,7 @@ async fn run_download(
         redirect_limit: download.redirect_limit,
         fail_status: download.fail_status,
         max_body_bytes: download.max_body_bytes.unwrap_or(u64::MAX),
+        truncate_body: false,
     };
     let config = request_config(&request, accepted_at);
     let client = match protocol {
@@ -1536,6 +1551,7 @@ async fn run_upload(
             redirect_limit: upload.redirect_limit,
             fail_status: upload.fail_status,
             max_body_bytes: upload.max_body_bytes,
+            truncate_body: false,
         };
         if !request
             .headers
@@ -1736,6 +1752,7 @@ fn request_config(request: &NetRequest, accepted_at: Instant) -> RequestConfig {
         redirects: request.redirects,
         redirect_limit: request.redirect_limit,
         fail_status: request.fail_status,
+        truncate_body: request.truncate_body,
     }
 }
 
@@ -1759,6 +1776,7 @@ fn response_record(
         effective_url: response.effective_url,
         redirect_count: response.redirects as i64,
         body: include_body.then_some(body),
+        truncated: response.truncated,
     })
 }
 
@@ -1984,6 +2002,7 @@ struct RequestConfig {
     redirects: usize,
     redirect_limit: RedirectLimit,
     fail_status: bool,
+    truncate_body: bool,
 }
 
 fn remaining_total_timeout(config: &RequestConfig) -> Option<Duration> {
@@ -2008,6 +2027,7 @@ struct HttpResponse {
     body: Vec<u8>,
     effective_url: String,
     redirects: usize,
+    truncated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2418,7 +2438,8 @@ mod body_limit_tests {
         NetRequest { method: "GET".to_string(), url, headers: Vec::new(), body: NetBody::Empty,
             timeout: Some(Duration::from_secs(10)), dns_timeout: None, connect_timeout: None,
             tls_timeout: None, headers_timeout: None, body_idle_timeout: None, redirects: 0,
-            redirect_limit: RedirectLimit::Error, fail_status: true, max_body_bytes }
+            redirect_limit: RedirectLimit::Error, fail_status: true, max_body_bytes,
+            truncate_body: false }
     }
 
     #[test]
@@ -2430,6 +2451,75 @@ mod body_limit_tests {
         assert_eq!((error.kind.as_str(), error.status), ("net-status", Some(404)));
         server.join().unwrap();
         owner.shutdown();
+    }
+
+    fn serve_ignoring_range(
+        body_len: usize,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> (String, thread::JoinHandle<()>) {
+        use std::sync::atomic::Ordering;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut connections = Vec::new();
+            while !stop.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                connections.push(thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    while let Ok(read) = stream.read(&mut request) {
+                        if read == 0 {
+                            break;
+                        }
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\nETag: \"v1\"\r\n\r\n"
+                        );
+                        let mut response = head.into_bytes();
+                        response.extend(std::iter::repeat_n(b'z', body_len));
+                        if stream.write_all(&response).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            for connection in connections {
+                connection.join().unwrap();
+            }
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn a_body_over_the_limit_is_cut_when_the_request_asks_for_truncation() {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (url, server) = serve_ignoring_range(262_144, stop.clone());
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        let agent = agent(&owner);
+        let truncating = |limit| NetRequest {
+            headers: vec![NetHeader { name: "Range".to_string(), value: "bytes=0-0".to_string() }],
+            fail_status: false,
+            truncate_body: true,
+            ..request(url.clone(), limit)
+        };
+        let first = owner.submit_request(agent.clone(), truncating(65_536), NetProtocol::Http1)
+            .unwrap().receive().unwrap().unwrap();
+        assert_eq!((first.status, first.truncated, first.bytes), (200, true, 65_536));
+        assert_eq!(first.body.unwrap(), vec![b'z'; 65_536]);
+        assert!(first.headers.iter().any(|header| header.name.eq_ignore_ascii_case("etag") && header.value == "\"v1\""));
+        let second = owner.submit_request(agent.clone(), truncating(262_144), NetProtocol::Http1)
+            .unwrap().receive().unwrap().unwrap();
+        assert_eq!((second.status, second.truncated, second.bytes), (200, false, 262_144));
+        let plain = NetRequest { truncate_body: false, ..truncating(65_536) };
+        let refused = owner.submit_request(agent, plain, NetProtocol::Http1).unwrap().receive().unwrap();
+        assert_eq!(refused.unwrap_err().kind, "net-body-limit");
+        owner.shutdown();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        server.join().unwrap();
     }
 
     #[test]

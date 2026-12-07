@@ -495,7 +495,7 @@ mod tests {
         NetRequest {
             method: "GET".into(), url: format!("https://localhost:{port}/"), headers: Vec::new(), body: NetBody::Empty,
             timeout: Some(Duration::from_secs(4)), dns_timeout: None, connect_timeout: None, tls_timeout: None, headers_timeout: None, body_idle_timeout: None,
-            redirects: 0, redirect_limit: RedirectLimit::Error, fail_status: true, max_body_bytes: 100,
+            redirects: 0, redirect_limit: RedirectLimit::Error, fail_status: true, max_body_bytes: 100, truncate_body: false,
         }
     }
 

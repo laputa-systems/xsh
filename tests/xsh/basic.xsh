@@ -252,6 +252,7 @@ test test_net_mock { |ctx|
       effective_url: "https://example.test/",
       redirect_count: 0,
       body: b"ok",
+      truncated: false,
     }),
   )
 

@@ -94,6 +94,7 @@ test test_network_effects_of_an_external_stream_are_charged_at_creation { |ctx|
     effective_url: url,
     redirect_count: 0,
     body: b"",
+    truncated: false,
   }
   test.mock(ctx, "net.request", {url: url}, Ok(response))
 

@@ -6834,6 +6834,13 @@ Contracts worth knowing without consulting the reference:
 - `fail_status: true` fails a final response whose status is outside 2xx
   with `NetError.Status` before its body is read, so `max_body_bytes` cannot
   replace the status error with a body-limit failure.
+- A response body larger than `max_body_bytes` (default 10 MiB) fails with
+  `NetError.Other` unless the request sets `truncate_body: true`. `net.request`,
+  `net.request_many` and `net.start` take that option: the body is cut at the
+  limit, the connection is closed instead of read to its end, and the response
+  keeps its status and headers and has `truncated: true`. `truncated` is false
+  on every other response; a body of exactly `max_body_bytes` bytes is not
+  truncated. `net.download` and `net.upload` do not take `truncate_body`.
 - `net.validate_root_bundle(pem)` validates a nonempty PEM certificate bundle
   without reading files, making connections, or changing trust. Every certificate
   must decode and be accepted by the TLS root store. Empty input, raw DER,

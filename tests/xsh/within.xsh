@@ -403,6 +403,7 @@ test test_within_passes_a_mocked_network_call_through { |ctx|
     effective_url: "https://example.test/",
     redirect_count: 0,
     body: b"ok",
+    truncated: false,
   }
   test.mock(ctx, "net.request", {url: "https://example.test/"}, Ok(response))
   let status = within 30s {

@@ -13,6 +13,7 @@ test test_net_module_with_mocks { |ctx|
     effective_url: "https://example.test/",
     redirect_count: 0,
     body: b"ok",
+    truncated: false,
   }
 
   test.mock(ctx, "net.request", {url: "https://example.test/"}, Ok(response))
@@ -121,6 +122,7 @@ test test_net_start_mock_job_is_single_consumption { |ctx|
     effective_url: "https://example.test/",
     redirect_count: 0,
     body: b"ok",
+    truncated: false,
   }
   test.mock(ctx, "net.start", {url: "https://example.test/"}, Ok(response))
 
@@ -165,6 +167,7 @@ test test_net_start_transfers_returned_job_ownership { |ctx|
     effective_url: "https://example.test/returned-job",
     redirect_count: 0,
     body: b"ok",
+    truncated: false,
   }
   test.mock(ctx, "net.start", {url: "https://example.test/returned-job"}, Ok(response))
 
@@ -182,6 +185,7 @@ test test_net_start_aliases_share_one_consumption { |ctx|
     effective_url: "https://example.test/alias",
     redirect_count: 0,
     body: b"",
+    truncated: false,
   }
   test.mock(ctx, "net.start", {url: "https://example.test/alias"}, Ok(response))
 
@@ -202,6 +206,7 @@ test test_net_start_enforces_live_job_capacity { |ctx|
     effective_url: "https://example.test/capacity",
     redirect_count: 0,
     body: b"",
+    truncated: false,
   }
   test.mock(ctx, "net.start", {url: "https://example.test/capacity"}, Ok(response), 66)
 
@@ -245,6 +250,7 @@ test test_net_start_scope_cleanup_releases_admission { |ctx|
     effective_url: "https://example.test/cleanup",
     redirect_count: 0,
     body: b"",
+    truncated: false,
   }
   test.mock(ctx, "net.start", {url: "https://example.test/cleanup"}, Ok(response), 65)
 
@@ -281,6 +287,7 @@ test test_net_start_loop_control_cleans_lexical_job_scopes { |ctx|
     effective_url: "https://example.test/loop-cleanup",
     redirect_count: 0,
     body: b"",
+    truncated: false,
   }
   test.mock(
     ctx,
@@ -486,6 +493,19 @@ test test_net_transport_error_contracts { |ctx|
   let missing_location = net.request({method: "GET", url: f"{url}/redirect-missing", redirects: 1})
   let redirect_loop = net.request({method: "GET", url: f"{url}/redirect-loop", redirects: 1})
   let body_limit = net.request({method: "GET", url: f"{url}/hello", max_body_bytes: 4})
+  let truncated = net.request({
+    method: "GET",
+    url: f"{url}/hello",
+    headers: [{name: "Range", value: "bytes=0-0"}],
+    max_body_bytes: 4,
+    truncate_body: true,
+  })?
+  let not_truncated = net.request({
+    method: "GET",
+    url: f"{url}/hello",
+    max_body_bytes: 5,
+    truncate_body: true,
+  })?
   let status = net.request({method: "GET", url: f"{url}/status", fail_status: true})
   let status_over_limit = net.request({
     method: "GET",
@@ -512,6 +532,13 @@ test test_net_transport_error_contracts { |ctx|
   test.error_kind(missing_location, "net-redirect")
   test.error_kind(redirect_loop, "net-redirect")
   test.error_kind(body_limit, "net-body-limit")
+  assert truncated.status == 200
+  assert truncated.truncated
+  assert truncated.bytes == 4
+  assert truncated.body == b"hell"
+  assert truncated.headers[0].name == "Date"
+  assert ! not_truncated.truncated
+  assert not_truncated.body == b"hello"
   test.error_kind(status, "net-status")
   test.error_kind(status_over_limit, "net-status")
   test.error_kind(existing_result, "net-dest")
@@ -950,6 +977,7 @@ test test_net_mock_empty_headers_require_a_material_response_schema { |ctx|
     effective_url: "https://example.test/",
     redirect_count: 0,
     body: b"",
+    truncated: false,
   }
   test.mock(ctx, "net.start", {url: "https://example.test/"}, Ok(response))
 }

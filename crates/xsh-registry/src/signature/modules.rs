@@ -5184,7 +5184,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "NetResponse" => (
             "Describes one structured HTTP response.",
-            "Status, headers, and body are separate data; a non-success status is not silently converted into a transport error. url is the URL the request was submitted with, effective_url is the URL the response came from after redirects were followed, and redirect_count is how many were followed.",
+            "Status, headers, and body are separate data; a non-success status is not silently converted into a transport error. url is the URL the request was submitted with, effective_url is the URL the response came from after redirects were followed, and redirect_count is how many were followed. truncated is true only when a request with truncate_body: true received a body longer than max_body_bytes, and body then holds the first max_body_bytes of it; it is false for every other response.",
             &["net", "http", "status-data"],
         ),
         "PatchResult" => (
