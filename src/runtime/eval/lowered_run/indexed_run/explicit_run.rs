@@ -4,7 +4,7 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
-use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, OperandMode};
+use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, NO_NODE, OperandMode};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -5935,6 +5935,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     #[inline(always)]
     fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
         let call = &mut self.calls[index];
+        if operand.node != NO_NODE && !self.evaluator.indexed_root_publication_pending() {
+            return super::values::eval_immediate_node(call.execution.immediate_nodes(), operand.node, &mut call.slots, span).map(Some);
+        }
         if operand.mode != OperandMode::InPlace {
             if operand.mode == OperandMode::Lazy {
                 return self.eval_immediate_lazy(index, operand.instruction);

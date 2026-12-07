@@ -11,6 +11,7 @@ use super::{
     lowered_str_predicate_text, lowered_str_value, lowered_trim_is_empty_value,
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
 };
+use crate::runtime::eval::indexed::full::in_place::ImmediateNode;
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use smallvec::SmallVec;
 
@@ -729,6 +730,71 @@ fn eval_typed_int_tree(
             let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
             typed_int_list_index(slots, slot, index, span)
         }
+    }
+}
+
+/// Evaluates a decoded operand as the in-place evaluator evaluates the
+/// instructions it was decoded from, with the same errors at the same spans:
+/// a typed tree's slot reads at `call_span` (a right integer slot read at its
+/// operator), a binary expression's operands at its own span.
+pub(super) fn eval_immediate_node(nodes: &[ImmediateNode], node: u32, slots: &mut [LoweredValue], call_span: Span) -> Result<LoweredValue, RuntimeError> {
+    Ok(match &nodes[node as usize] {
+        ImmediateNode::Int(_) | ImmediateNode::IntSlot { .. } | ImmediateNode::IntBinary { .. } => {
+            LoweredValue::Int(eval_immediate_int(nodes, node, slots, call_span)?)
+        }
+        ImmediateNode::Bool(_) | ImmediateNode::BoolSlot(_) | ImmediateNode::BoolNot(_) | ImmediateNode::IntCompare { .. } => {
+            LoweredValue::Bool(eval_immediate_bool(nodes, node, slots, call_span)?)
+        }
+        ImmediateNode::Str(text) => LoweredValue::Str(text.clone()),
+        &ImmediateNode::Param(slot) => {
+            let slot = &mut slots[slot as usize];
+            super::lowered_freeze_large_slot_list(slot);
+            slot.clone()
+        }
+        &ImmediateNode::Binary { op, left, right, span } => {
+            let left = eval_immediate_node(nodes, left, slots, span)?;
+            let right = eval_immediate_node(nodes, right, slots, span)?;
+            super::lowered_binary_value(op, left, right, span)?
+        }
+    })
+}
+
+fn eval_immediate_int(nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<i64, RuntimeError> {
+    match nodes[node as usize] {
+        ImmediateNode::Int(value) => Ok(value),
+        ImmediateNode::IntSlot { slot, span } => typed_int_slot(slots, slot as usize, span.unwrap_or(call_span)),
+        ImmediateNode::IntBinary { op, left, right, span } => {
+            let left = eval_immediate_int(nodes, left, slots, call_span)?;
+            let right = eval_immediate_int(nodes, right, slots, call_span)?;
+            checked_int_binary(op, left, right, span)
+        }
+        _ => unreachable!("the verifier decodes integer operands to integer nodes"),
+    }
+}
+
+fn eval_immediate_bool(nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
+    match nodes[node as usize] {
+        ImmediateNode::Bool(value) => Ok(value),
+        ImmediateNode::BoolSlot(slot) => match &slots[slot as usize] {
+            LoweredValue::Bool(value) => Ok(*value),
+            LoweredValue::Status(status) => Ok(status.success),
+            _ => Err(RuntimeError::new("type-error", "lowered expression expected Bool").with_span(call_span)),
+        },
+        ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(nodes, value, slots, call_span)?),
+        ImmediateNode::IntCompare { op, left, right } => {
+            let left = eval_immediate_int(nodes, left, slots, call_span)?;
+            let right = eval_immediate_int(nodes, right, slots, call_span)?;
+            Ok(match op {
+                BinaryOp::Eq => left == right,
+                BinaryOp::Ne => left != right,
+                BinaryOp::Lt => left < right,
+                BinaryOp::Le => left <= right,
+                BinaryOp::Gt => left > right,
+                BinaryOp::Ge => left >= right,
+                _ => unreachable!("verified typed comparison"),
+            })
+        }
+        _ => unreachable!("the verifier decodes boolean operands to boolean nodes"),
     }
 }
 

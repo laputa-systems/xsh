@@ -2,7 +2,9 @@ use super::schema::{InPlaceClass, InstructionKind};
 use super::IR_NONE;
 use crate::runtime::eval::AssignOp;
 use crate::source::Span;
+use crate::syntax::node::BinaryOp;
 use std::ops::Range;
+use std::sync::Arc;
 
 pub(super) const HEIGHT_LIMIT: u16 = 128;
 const UNMARKED: u16 = 0;
@@ -11,6 +13,9 @@ const TOO_DEEP: u16 = HEIGHT_LIMIT + 1;
 pub(super) fn instruction_from_offset(start: usize, offset: u32) -> Option<usize> {
     (offset != IR_NONE).then(|| start + offset as usize)
 }
+
+/// The `node` of an operand the verifier did not decode.
+pub(in crate::runtime::eval) const NO_NODE: u32 = IR_NONE;
 
 /// The `else_body` of an `if` row without an else arm.
 pub(in crate::runtime::eval) const NO_ELSE: u32 = IR_NONE;
@@ -29,11 +34,50 @@ pub(in crate::runtime::eval) enum OperandMode {
 
 /// An operand of an immediate statement: an in-place expression with no
 /// stream-factory or scheme-callable wrapper, or a lazy `and` or `or` of such
-/// operands.
+/// operands. `node` is the root of the operand's decoded nodes when the
+/// verifier decoded it, otherwise `NO_NODE`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct ImmediateOperand {
     pub(in crate::runtime::eval) instruction: u32,
     pub(in crate::runtime::eval) mode: OperandMode,
+    pub(in crate::runtime::eval) node: u32,
+}
+
+/// A node of an in-place operand the verifier decoded from the instructions
+/// it checked, so the driver evaluates the operand without decoding them.
+/// Children are node indexes. Integer nodes (`Int`, `IntSlot`, `IntBinary`)
+/// have integer children, boolean nodes (`Bool`, `BoolSlot`, `BoolNot`,
+/// `IntCompare`) the children their instructions have, and a `Binary` any
+/// node. `Int`, `Bool` and `Str` also stand for literal atoms. Each node is decoded from one instruction of one statement's
+/// operand, at most `HEIGHT_LIMIT` deep.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::runtime::eval) enum ImmediateNode {
+    Int(i64),
+    /// A slot read whose value must be `Int`; otherwise it reports at
+    /// `span`, the operator's for a right operand, or at the operand's span.
+    IntSlot { slot: u32, span: Option<Span> },
+    IntBinary { op: BinaryOp, left: u32, right: u32, span: Span },
+    Bool(bool),
+    BoolSlot(u32),
+    BoolNot(u32),
+    IntCompare { op: BinaryOp, left: u32, right: u32 },
+    Str(Arc<str>),
+    /// A parameter atom reading a slot that holds plain data.
+    Param(u32),
+    /// A binary expression whose operands evaluate at its span.
+    Binary { op: BinaryOp, left: u32, right: u32, span: Span },
+}
+
+impl ImmediateNode {
+    fn rebased(&self, base: u32) -> Self {
+        match self {
+            Self::IntBinary { op, left, right, span } => Self::IntBinary { op: *op, left: base + left, right: base + right, span: *span },
+            Self::BoolNot(value) => Self::BoolNot(base + value),
+            Self::IntCompare { op, left, right } => Self::IntCompare { op: *op, left: base + left, right: base + right },
+            Self::Binary { op, left, right, span } => Self::Binary { op: *op, left: base + left, right: base + right, span: *span },
+            node => node.clone(),
+        }
+    }
 }
 
 /// A lazy `and` (`and == true`) or `or` whose right operand runs only when
@@ -50,8 +94,10 @@ pub(in crate::runtime::eval) struct ImmediateLazy {
 }
 
 impl ImmediateOperand {
-    fn rebased(self, base: u32) -> Self {
-        if self.mode == OperandMode::Lazy { Self { instruction: base + self.instruction, ..self } } else { self }
+    fn rebased(self, (lazy_base, node_base): (u32, u32)) -> Self {
+        let instruction = if self.mode == OperandMode::Lazy { lazy_base + self.instruction } else { self.instruction };
+        let node = if self.node == NO_NODE { NO_NODE } else { node_base + self.node };
+        Self { instruction, node, ..self }
     }
 }
 
@@ -139,6 +185,7 @@ pub(super) struct InstructionProof {
     branches: Vec<ImmediateBranch>,
     arms: Vec<ImmediateArm>,
     lazies: Vec<ImmediateLazy>,
+    nodes: Vec<ImmediateNode>,
     /// The range expression of the `for` statement just entered, with the
     /// loop's body block and bounds, until that expression finishes.
     expected_range: Option<(u32, u32, ImmediateRange)>,
@@ -185,6 +232,7 @@ impl InstructionProof {
             branches: Vec::new(),
             arms: Vec::new(),
             lazies: Vec::new(),
+            nodes: Vec::new(),
             expected_range: None,
             ranges: Vec::new(),
             fallbacks: Vec::new(),
@@ -237,6 +285,23 @@ impl InstructionProof {
         index
     }
 
+    /// Records a decoded operand node and returns its index among this
+    /// owner's nodes.
+    pub(super) fn record_node(&mut self, node: ImmediateNode) -> Option<u32> {
+        let index = u32::try_from(self.nodes.len()).ok().filter(|&index| index != NO_NODE)?;
+        self.nodes.push(node);
+        Some(index)
+    }
+
+    pub(super) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Drops the nodes of an operand that did not decode completely.
+    pub(super) fn truncate_nodes(&mut self, len: usize) {
+        self.nodes.truncate(len);
+    }
+
     /// Records that the `for` statement just entered iterates the range
     /// expression `iter`. Its body counts the range only if the expression
     /// finishes with both bounds immediate.
@@ -251,47 +316,50 @@ impl InstructionProof {
     /// admitted statement, its row in the program's numbering.
     pub(super) fn copy_rows_into(
         &self, immediate: &mut [u32], rows: &mut Vec<ImmediateRow>, branches: &mut Vec<ImmediateBranch>, arms: &mut Vec<ImmediateArm>,
-        lazies: &mut Vec<ImmediateLazy>, ranges: &mut Vec<(u32, ImmediateRange)>,
+        lazies: &mut Vec<ImmediateLazy>, nodes: &mut Vec<ImmediateNode>, ranges: &mut Vec<(u32, ImmediateRange)>,
     ) -> bool {
         let Some(target) = immediate.get_mut(self.range.clone()) else { return false };
         if !self.complete() {
             return false;
         }
-        let (Ok(row_base), Ok(branch_base), Ok(arm_base), Ok(lazy_base)) =
-            (u32::try_from(rows.len()), u32::try_from(branches.len()), u32::try_from(arms.len()), u32::try_from(lazies.len()))
+        let (Ok(row_base), Ok(branch_base), Ok(arm_base), Ok(lazy_base), Ok(node_base)) =
+            (u32::try_from(rows.len()), u32::try_from(branches.len()), u32::try_from(arms.len()), u32::try_from(lazies.len()), u32::try_from(nodes.len()))
         else {
             return false;
         };
         if [rows.len() + self.rows.len(), branches.len() + self.branches.len(), arms.len() + self.arms.len(), lazies.len() + self.lazies.len()]
             .into_iter()
             .any(|len| u32::try_from(len).is_err())
+            || nodes.len() + self.nodes.len() >= NO_NODE as usize
         {
             return false;
         }
+        let base = (lazy_base, node_base);
         for (row, &statement) in (row_base..).zip(&self.row_statements) {
             if let Some(target) = target.get_mut(statement as usize) {
                 *target = row;
             }
         }
-        branches.extend(self.branches.iter().map(|branch| ImmediateBranch { condition: branch.condition.rebased(lazy_base), ..*branch }));
+        branches.extend(self.branches.iter().map(|branch| ImmediateBranch { condition: branch.condition.rebased(base), ..*branch }));
         arms.extend_from_slice(&self.arms);
-        lazies.extend(self.lazies.iter().map(|lazy| ImmediateLazy { left: lazy.left.rebased(lazy_base), right: lazy.right.rebased(lazy_base), ..*lazy }));
+        nodes.extend(self.nodes.iter().map(|node| node.rebased(node_base)));
+        lazies.extend(self.lazies.iter().map(|lazy| ImmediateLazy { left: lazy.left.rebased(base), right: lazy.right.rebased(base), ..*lazy }));
         ranges.extend(self.ranges.iter().map(|&(body, range)| {
-            (body, ImmediateRange { start: range.start.rebased(lazy_base), end: range.end.rebased(lazy_base), ..range })
+            (body, ImmediateRange { start: range.start.rebased(base), end: range.end.rebased(base), ..range })
         }));
         rows.extend(self.rows.iter().map(|&row| match row {
-            ImmediateRow::Let { slot, value } => ImmediateRow::Let { slot, value: value.rebased(lazy_base) },
+            ImmediateRow::Let { slot, value } => ImmediateRow::Let { slot, value: value.rebased(base) },
             ImmediateRow::Assign { slot, op, value, singleton, span } => {
-                ImmediateRow::Assign { slot, op, value: value.rebased(lazy_base), singleton, span }
+                ImmediateRow::Assign { slot, op, value: value.rebased(base), singleton, span }
             }
             ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
-                ImmediateRow::AssignSum { slot, value: value.rebased(lazy_base), right: right.rebased(lazy_base), sum_span, span }
+                ImmediateRow::AssignSum { slot, value: value.rebased(base), right: right.rebased(base), sum_span, span }
             }
             ImmediateRow::If { branches, count, else_body } => ImmediateRow::If { branches: branch_base + branches, count, else_body },
             ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
-                ImmediateRow::Select { tag, value: value.rebased(lazy_base), arms: arm_base + arms, count, fallback, span }
+                ImmediateRow::Select { tag, value: value.rebased(base), arms: arm_base + arms, count, fallback, span }
             }
-            ImmediateRow::Return { value } => ImmediateRow::Return { value: value.rebased(lazy_base) },
+            ImmediateRow::Return { value } => ImmediateRow::Return { value: value.rebased(base) },
             row @ (ImmediateRow::End | ImmediateRow::Break | ImmediateRow::Continue | ImmediateRow::Frames | ImmediateRow::Call { .. }) => row,
         }));
         true

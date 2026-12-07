@@ -792,6 +792,15 @@ struct FullPatternVariantSchema {
     fields: Vec<FullPatternFieldType>,
 }
 
+/// The kind of value a decoded operand node produces where its parent
+/// reads it.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum NodeKind {
+    Int,
+    Bool,
+    Value,
+}
+
 struct ProofMarks {
     in_place: Vec<bool>,
     /// The candidate row of each admitted statement, `IR_NONE` otherwise.
@@ -800,6 +809,7 @@ struct ProofMarks {
     branches: Vec<in_place::ImmediateBranch>,
     arms: Vec<in_place::ImmediateArm>,
     lazies: Vec<in_place::ImmediateLazy>,
+    nodes: Vec<in_place::ImmediateNode>,
     ranges: Vec<(u32, in_place::ImmediateRange)>,
 }
 
@@ -807,7 +817,7 @@ impl ProofMarks {
     fn new(instructions: usize) -> Self {
         Self {
             in_place: vec![false; instructions], immediate: vec![IR_NONE; instructions], rows: Vec::new(), branches: Vec::new(), arms: Vec::new(),
-            lazies: Vec::new(), ranges: Vec::new(),
+            lazies: Vec::new(), nodes: Vec::new(), ranges: Vec::new(),
         }
     }
 }
@@ -826,6 +836,8 @@ struct ImmediateRows {
     arms: Vec<in_place::ImmediateArm>,
     /// The lazy `and` and `or` operands of rows, which refer to them by index.
     lazies: Vec<in_place::ImmediateLazy>,
+    /// The decoded operand nodes of rows, which refer to them by index.
+    nodes: Vec<in_place::ImmediateNode>,
     /// The counted range of each admitted loop body whose `for` iterates
     /// `range` with immediate bounds, ordered by body block.
     ranges: Vec<(u32, in_place::ImmediateRange)>,
@@ -844,6 +856,7 @@ impl ImmediateRows {
             + self.branches.capacity() * size_of::<in_place::ImmediateBranch>()
             + self.arms.capacity() * size_of::<in_place::ImmediateArm>()
             + self.lazies.capacity() * size_of::<in_place::ImmediateLazy>()
+            + self.nodes.capacity() * size_of::<in_place::ImmediateNode>()
             + self.ranges.capacity() * size_of::<(u32, in_place::ImmediateRange)>()
     }
 }
@@ -934,6 +947,7 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
         return Err(out_of_bounds());
     }
     table.lazies = std::mem::take(&mut marks.lazies);
+    table.nodes = std::mem::take(&mut marks.nodes);
     table.ranges = marks.ranges.iter().copied().filter(|&(body, _)| table.blocks.get(body as usize).is_some_and(|&start| start != IR_NONE)).collect();
     table.ranges.sort_unstable_by_key(|&(body, _)| body);
     if table.ranges.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -8499,6 +8513,12 @@ impl<'p> FullExecution<'p> {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.lazies[lazy as usize]
     }
 
+    /// The decoded operand nodes of every admitted row.
+    #[inline]
+    pub(in crate::runtime::eval) fn immediate_nodes(&self) -> &[in_place::ImmediateNode] {
+        &self.store().in_place.get().expect("an admitted block has installed rows").immediate.nodes
+    }
+
     #[inline]
     pub(in crate::runtime::eval) fn immediate_branch(&self, branch: u32) -> in_place::ImmediateBranch {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.branches[branch as usize]
@@ -9715,10 +9735,90 @@ impl<'a> FullDecoder<'a> {
                 span,
             };
             let lazy = proof.borrow_mut().record_lazy(row);
-            return Ok(in_place::ImmediateOperand { instruction: lazy, mode: in_place::OperandMode::Lazy });
+            return Ok(in_place::ImmediateOperand { instruction: lazy, mode: in_place::OperandMode::Lazy, node: in_place::NO_NODE });
         }
-        let mode = if tag.is_eager_atom() { in_place::OperandMode::Atom } else { in_place::OperandMode::InPlace };
-        Ok(in_place::ImmediateOperand { instruction, mode })
+        if tag.is_eager_atom() {
+            return Ok(in_place::ImmediateOperand { instruction, mode: in_place::OperandMode::Atom, node: in_place::NO_NODE });
+        }
+        let node = match &self.instruction_proof {
+            Some(proof) => {
+                let start = proof.borrow().node_count();
+                let node = self.decoded_operand(instruction, NodeKind::Value, None, in_place::HEIGHT_LIMIT);
+                if node.is_none() {
+                    proof.borrow_mut().truncate_nodes(start);
+                }
+                node.unwrap_or(in_place::NO_NODE)
+            }
+            None => in_place::NO_NODE,
+        };
+        Ok(in_place::ImmediateOperand { instruction, mode: in_place::OperandMode::InPlace, node })
+    }
+
+    /// Decodes the operand at `instruction` into nodes the driver evaluates
+    /// without decoding its instructions, or `None` when some instruction of
+    /// it is not of a decoded kind or does not decode. The walk verifies each
+    /// instruction afterwards and admits the row only if all of them prove
+    /// in place. `right_of` is the operator span a right integer slot read
+    /// reports at.
+    fn decoded_operand(&self, instruction: u32, kind: NodeKind, right_of: Option<Span>, height: u16) -> Option<u32> {
+        use in_place::ImmediateNode;
+        let height = height.checked_sub(1)?;
+        let index = instruction as usize;
+        let tag = *self.store.tags.get(index)?;
+        let payload = || -> Option<FullPayload<'a>> {
+            Some(FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data.get(index)?.range()).ok()?) })
+        };
+        let node = match tag {
+            FullTag::IntInt | FullTag::IntSlot | FullTag::IntBinary if kind != NodeKind::Bool => {
+                match schema::IntView::decode_from_decoder(self, tag, payload()?).ok()? {
+                    schema::IntView::Int(value) => ImmediateNode::Int(value),
+                    schema::IntView::Slot(slot) => ImmediateNode::IntSlot { slot: u32::try_from(slot).ok()?, span: right_of },
+                    schema::IntView::Binary { op, left, right, span } => ImmediateNode::IntBinary {
+                        op,
+                        left: self.decoded_operand(left.raw(), NodeKind::Int, None, height)?,
+                        right: self.decoded_operand(right.raw(), NodeKind::Int, Some(span), height)?,
+                        span,
+                    },
+                    _ => return None,
+                }
+            }
+            FullTag::BoolBool | FullTag::BoolSlot | FullTag::BoolNot | FullTag::BoolIntCompare if kind != NodeKind::Int => {
+                match schema::BoolView::decode_from_decoder(self, tag, payload()?).ok()? {
+                    schema::BoolView::Bool(value) => ImmediateNode::Bool(value),
+                    schema::BoolView::Slot(slot) => ImmediateNode::BoolSlot(u32::try_from(slot).ok()?),
+                    schema::BoolView::Not(value) => ImmediateNode::BoolNot(self.decoded_operand(value.raw(), NodeKind::Bool, None, height)?),
+                    schema::BoolView::IntCompare { op, left, right } => ImmediateNode::IntCompare {
+                        op,
+                        left: self.decoded_operand(left.raw(), NodeKind::Int, None, height)?,
+                        right: self.decoded_operand(right.raw(), NodeKind::Int, None, height)?,
+                    },
+                    _ => return None,
+                }
+            }
+            FullTag::ExprBinary if kind == NodeKind::Value => match self.expression_view(index).ok()? {
+                schema::ExprView::Binary { op, left, right, span } if !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback) => {
+                    ImmediateNode::Binary {
+                        op,
+                        left: self.decoded_operand(left.raw(), NodeKind::Value, None, height)?,
+                        right: self.decoded_operand(right.raw(), NodeKind::Value, None, height)?,
+                        span,
+                    }
+                }
+                _ => return None,
+            },
+            FullTag::ExprParam if kind == NodeKind::Value => match self.expression_view(index).ok()? {
+                schema::ExprView::Param(slot) if self.slot_holds_plain_data(slot).ok()? => ImmediateNode::Param(u32::try_from(slot).ok()?),
+                _ => return None,
+            },
+            FullTag::ExprInt | FullTag::ExprUInt | FullTag::ExprBool | FullTag::ExprStr if kind == NodeKind::Value => match self.expression_view(index).ok()? {
+                schema::ExprView::Int(value) | schema::ExprView::UInt(value) => ImmediateNode::Int(value),
+                schema::ExprView::Bool(value) => ImmediateNode::Bool(value),
+                schema::ExprView::Str(value) => ImmediateNode::Str(Arc::from(value)),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.instruction_proof.as_ref()?.borrow_mut().record_node(node)
     }
 
     /// Whether the frame route would wrap this instruction's value as a scheme
@@ -19287,7 +19387,7 @@ impl<'a> FullDecoder<'a> {
         let complete = self.instruction_proof.as_ref().is_none_or(|proof| {
             let proof = proof.borrow();
             proof.copy_marks_into(&mut output.in_place)
-                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms, &mut output.lazies, &mut output.ranges)
+                && proof.copy_rows_into(&mut output.immediate, &mut output.rows, &mut output.branches, &mut output.arms, &mut output.lazies, &mut output.nodes, &mut output.ranges)
         });
         if complete {
             Ok(())
@@ -41110,7 +41210,7 @@ proc streams(n: Int) -> Int {\n  var total = 0\n  for i in range(n) {\n    let s
             let mut in_place = [false; 3];
             let mut immediate = [IR_NONE; 3];
             let mut rows = Vec::new();
-            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), &mut Vec::new()));
+            assert!(proof.copy_marks_into(&mut in_place) && proof.copy_rows_into(&mut immediate, &mut rows, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), &mut Vec::new()));
             assert_eq!(in_place, [false, true, true], "a wrapper keeps the operand in place for frames");
             assert_eq!(immediate[0], 0, "a loop body statement has a row");
             let expected = if wrapped { in_place::ImmediateRow::Frames } else { in_place::ImmediateRow::Break };
@@ -41176,6 +41276,46 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             forged.store.in_place.take();
             assert!(FullVerifier::verify(&forged).is_err(), "an immediate branch body belongs to its owner");
             assert!(forged.store.in_place.get().is_none());
+        });
+    }
+
+    #[test]
+    fn decoded_operands_come_from_the_verified_instructions_of_their_statement() {
+        run_with_large_stack(|| {
+            let program = fixture("decoded-operands.xsh", "proc rows(n: Int) -> Int {\n  var x = 0\n  for i in range(n) {\n    x = x + i * 3\n  }\n  x\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let marks = program.store.in_place.get().unwrap();
+            let node_of = |row: &in_place::ImmediateRow| match *row {
+                in_place::ImmediateRow::Assign { value, .. } => Some(value.node),
+                _ => None,
+            };
+            let root = marks.immediate.rows.iter().find_map(node_of).expect("the loop body's assignment is admitted");
+            assert_ne!(root, in_place::NO_NODE, "an integer tree over slots and literals is decoded");
+            let nodes = &marks.immediate.nodes;
+            let in_place::ImmediateNode::IntBinary { op: BinaryOp::Add, left, right, .. } = nodes[root as usize] else { panic!("{nodes:?}") };
+            assert!(matches!(nodes[left as usize], in_place::ImmediateNode::IntSlot { span: None, .. }), "{nodes:?}");
+            let in_place::ImmediateNode::IntBinary { op: BinaryOp::Mul, left: factor, right: three, .. } = nodes[right as usize] else { panic!("{nodes:?}") };
+            assert!(matches!(nodes[factor as usize], in_place::ImmediateNode::IntSlot { span: None, .. }), "{nodes:?}");
+            assert_eq!(nodes[three as usize], in_place::ImmediateNode::Int(3));
+            let slots = function_instruction_indices(&program, "rows", FullTag::IntSlot);
+            let read = slots.iter().map(|&slot| payload_words(&program, slot)[0]).collect::<Vec<_>>();
+            for node in [left, factor] {
+                let in_place::ImmediateNode::IntSlot { slot, .. } = nodes[node as usize] else { unreachable!() };
+                assert!(read.contains(&slot), "a decoded slot read is one the image's instructions read");
+            }
+            for &slot in &slots {
+                let mut forged = program.clone();
+                let at = forged.store.data[slot].range().start as usize;
+                forged.store.extra[at] = 100_000;
+                forged.store.in_place.take();
+                assert!(FullVerifier::verify(&forged).is_err(), "a decoded slot read is bounds-checked by the walk");
+                assert!(forged.store.in_place.get().is_none(), "a refused image installs no operand nodes");
+            }
+            let program = Arc::new(program);
+            for n in [0, 5] {
+                let outcomes = run_both_routes(&program, "rows", CallableKind::Proc, &[Value::Int(n)]);
+                assert_eq!(outcomes[0], outcomes[1]);
+            }
         });
     }
 

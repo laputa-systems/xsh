@@ -1194,3 +1194,68 @@ for w in ["x", " y ", "z"] {
 }
 """, status: 0, stdout: "bb+22\n13\n1\n3\n")
 }
+
+test test_decoded_operands_compute_like_frames { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int, label: Str) [io] {
+  var x = 0
+  var y = 7
+  var hits = 0
+  var named = 0
+  var flag = false
+  for i in range(n) {
+    let t = (i * 3 + y) % 5 - (x - i * i) / 2
+    x = x + t * 2 - i
+    y = -y + i * 2
+    flag = !(i < n - 1) or flag
+    if i % 3 == 0 and !flag { hits += 1 } else if t >= y { hits = hits + 2 }
+    if label == "a" { named = named + i }
+    let same = label + "b" == "ab"
+    if same and i > 2 { named -= 1 }
+  }
+  print $x $y $hits $named $flag
+}
+work(9, "a")
+work(4, "z")
+var total = 0
+var s = 1
+for i in range(6) {
+  total = total + i * s - total % 7
+  s = 0 - s
+}
+print $total $s
+""", status: 0, stdout: "64 1 9 30 true\n14 11 3 0 true\n-5 1\n")
+}
+
+test test_decoded_operand_failures_keep_their_spans_across_routes { |ctx|
+  compare_routes(ctx, r"""proc work(n: Int) -> Int {
+  var x = 0
+  var d = 3
+  for i in range(n) {
+    x = x + 12 / (d - i)
+  }
+  x
+}
+print ${work(5)}
+""", status: 3, stdout: "", stderr: ["division by zero", ":5:13"])
+  compare_routes(ctx, r"""proc work(n: Int) -> Int {
+  var big = 9223372036854775000
+  var x = 0
+  for i in range(n) {
+    let t = i * 400
+    x = 1 + (big + t)
+  }
+  x
+}
+print ${work(5)}
+""", status: 3, stdout: "", stderr: ["integer overflow", ":6:14"])
+  compare_routes(ctx, r"""proc work(n: Int) -> Bool {
+  var big = 9223372036854775000
+  var seen = false
+  for i in range(n) {
+    seen = big + i * 400 > 0
+  }
+  seen
+}
+print ${work(5)}
+""", status: 3, stdout: "", stderr: ["integer overflow", ":5:12"])
+}
