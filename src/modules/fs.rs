@@ -1665,7 +1665,9 @@ fn list_filesystem_unnamed(
     }
     let mut items = Vec::with_capacity(children.len());
     for (path, entry) in children {
-        let value = direct_directory_entry_value(entry, path, stat, span)?;
+        let Some(value) = direct_directory_entry_value(entry, path, stat, span)? else {
+            continue;
+        };
         items.push(StreamItem {
             value,
             index: items.len(),
@@ -1683,31 +1685,45 @@ struct DirectDirectoryStream {
 
 impl LiveStream for DirectDirectoryStream {
     fn next(&mut self, _span: Span) -> Result<Option<Value>, RuntimeError> {
-        let Some(entry) = self.entries.next() else {
-            return Ok(None);
-        };
-        let entry =
-            entry.map_err(|error| RuntimeError::host("fs-ls", &error).with_span(self.span))?;
-        let path = entry.path();
-        direct_directory_entry_value(entry, path, self.stat, self.span).map(Some)
+        loop {
+            let Some(entry) = self.entries.next() else {
+                return Ok(None);
+            };
+            let entry =
+                entry.map_err(|error| RuntimeError::host("fs-ls", &error).with_span(self.span))?;
+            let path = entry.path();
+            if let Some(value) = direct_directory_entry_value(entry, path, self.stat, self.span)? {
+                return Ok(Some(value));
+            }
+        }
     }
 }
 
+/// The listed entry as a value, or `None` when it left the directory between
+/// `readdir` and its own lookup; any other failure names the entry.
 fn direct_directory_entry_value(
     entry: std::fs::DirEntry,
     path: PathBuf,
     stat: bool,
     span: Span,
-) -> Result<Value, RuntimeError> {
+) -> Result<Option<Value>, RuntimeError> {
+    let entry_error = |path: &Path, error: std::io::Error| {
+        let shown = path.display().to_string();
+        let failure = Err(RuntimeError::host("fs-ls", &error).with_span(span));
+        name_error_path::<()>(&shown, failure).unwrap_err()
+    };
     if stat {
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|error| RuntimeError::host("fs-ls", &error).with_span(span))?;
-        return fs_entry_record(&path, &metadata);
+        return match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => fs_entry_record(&path, &metadata).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(entry_error(&path, error)),
+        };
     }
-    let file_type = entry
-        .file_type()
-        .map_err(|error| RuntimeError::host("fs-ls", &error).with_span(span))?;
-    Ok(Value::FsEntry(FsEntryValue::new(path, file_type)))
+    match entry.file_type() {
+        Ok(file_type) => Ok(Some(Value::FsEntry(FsEntryValue::new(path, file_type)))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(entry_error(&path, error)),
+    }
 }
 
 pub(crate) fn disk_usage(path: PathBuf, span: Span) -> Result<i64, RuntimeError> {
@@ -3779,6 +3795,70 @@ mod tests {
 
         assert!(listing.source.is_some());
         assert!(listing.items.is_empty());
+    }
+
+    #[test]
+    fn listing_skips_an_entry_removed_after_readdir_returned_it() {
+        let root = tempfile::tempdir().expect("create directory listing fixture");
+        for name in ["a", "b", "c"] {
+            std::fs::write(root.path().join(name), name).expect("write entry");
+        }
+        let listing = list_filesystem(root.path().to_path_buf(), true, false, test_span())
+            .expect("list directory");
+        let first = listing
+            .next_live(test_span())
+            .expect("pull first entry")
+            .expect("first entry exists");
+        assert!(matches!(first, Value::Record(_)));
+        for name in ["a", "b", "c"] {
+            let _ = std::fs::remove_file(root.path().join(name));
+        }
+        assert!(
+            listing
+                .next_live(test_span())
+                .expect("a removed entry is skipped, not an error")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn listing_a_removed_directory_still_fails() {
+        let root = tempfile::tempdir().expect("create directory listing fixture");
+        let gone = root.path().join("gone");
+        std::fs::create_dir(&gone).expect("create directory");
+        std::fs::remove_dir(&gone).expect("remove directory");
+        for ordered in [false, true] {
+            let error = list_filesystem(gone.clone(), true, ordered, test_span())
+                .err()
+                .expect("a missing directory fails");
+            assert_eq!(error.errno(), Some(i64::from(libc::ENOENT)));
+            assert!(error.message.contains(&gone.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn listing_error_names_the_entry_not_the_directory() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("create directory listing fixture");
+        std::fs::write(root.path().join("entry"), "x").expect("write entry");
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o444))
+            .expect("drop search permission");
+        let listing = list_filesystem(root.path().to_path_buf(), true, false, test_span())
+            .expect("list directory");
+        let outcome = listing.next_live(test_span());
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("restore permission");
+        let error = outcome.expect_err("an unreadable entry is an error");
+        assert_eq!(error.errno(), Some(i64::from(libc::EACCES)));
+        assert!(
+            error
+                .message
+                .starts_with(&root.path().join("entry").display().to_string()),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
