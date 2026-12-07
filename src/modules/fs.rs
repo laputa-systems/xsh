@@ -64,7 +64,7 @@ static FS_ENTRY_SHAPE: LazyLock<RecordShape> = LazyLock::new(|| {
         K_WORLD_WRITABLE.clone(),
     ])
 });
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -901,6 +901,24 @@ fn atomic_destination(
     .with_span(span))
 }
 
+/// Creates the staged file of an atomic write in `parent` under a fresh name of
+/// the form `atomic_temp_builder` draws, which is drawn again while it is taken.
+fn rooted_create_temp(
+    parent: &Root,
+    prefix: &OsStr,
+    options: &RootOpenOptions,
+) -> std::io::Result<(std::fs::File, OsString)> {
+    let staged = atomic_temp_builder(prefix)
+        // The caller removes the file itself when its write fails.
+        .disable_cleanup(true)
+        .make_in(".", |candidate| {
+            let name = candidate.file_name().expect("a generated path has a final component");
+            parent.open_with(Path::new(name), options)
+        })?;
+    let name = staged.path().file_name().expect("a generated path has a final component").to_os_string();
+    Ok((staged.into_parts().0, name))
+}
+
 /// Replaces `path` below `root` with `data` through a temporary beside it.
 ///
 /// The data and the temporary's metadata reach the disk before the rename, and
@@ -920,21 +938,13 @@ pub(crate) fn rooted_write_atomic(
     span: Span,
 ) -> Result<(), RuntimeError> {
     let (parent, leaf) = rooted_parent_root_and_leaf(root, path, "fs-root-write", span)?;
-    let leaf_text = leaf.to_string_lossy();
-    let temp_name = OsString::from(format!(
-        ".{}.tmp.{}.{}",
-        leaf_text,
-        std::process::id(),
-        unix_time_nanos()
-    ));
-    let temp_path = PathBuf::from(&temp_name);
     let mut options = RootOpenOptions::new();
     options.write(true).create_new(true);
     if let Some(mode) = mode {
         options.mode(mode);
     }
-    let mut temp = parent
-        .open_with(&temp_path, &options)
+    let prefix = atomic_temp_prefix(&leaf);
+    let (mut temp, temp_name) = rooted_create_temp(&parent, &prefix, &options)
         .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))?;
     let discard = |error: RuntimeError| {
         let _ = rooted_remove_at(&parent, &temp_name, false);
@@ -3031,6 +3041,24 @@ pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), Runtim
         .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))
 }
 
+/// The one form of the hidden temporary file an atomic writer stages beside
+/// its destination: `.NAME.RANDOM.tmp`, where `NAME` is the final component of
+/// the destination and `RANDOM` is six letters and digits. `temp_sibling_name`,
+/// `write_atomic_unnamed` and `rooted_write_atomic` take their names from this
+/// one builder.
+fn atomic_temp_prefix(leaf: &OsStr) -> OsString {
+    let mut prefix = OsString::from(".");
+    prefix.push(leaf);
+    prefix.push(".");
+    prefix
+}
+
+fn atomic_temp_builder(prefix: &OsStr) -> tempfile::Builder<'_, 'static> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix).suffix(".tmp");
+    builder
+}
+
 /// The final component of a hidden temporary path beside `path`:
 /// `.NAME.RANDOM.tmp`, where `NAME` is the final component of `path`.
 ///
@@ -3056,12 +3084,8 @@ pub(crate) fn temp_sibling_name(path: &Path, span: Span) -> Result<OsString, Run
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let mut prefix = OsString::from(".");
-    prefix.push(name);
-    prefix.push(".");
-    let unused = tempfile::Builder::new()
-        .prefix(&prefix)
-        .suffix(".tmp")
+    let prefix = atomic_temp_prefix(name);
+    let unused = atomic_temp_builder(&prefix)
         // Nothing is created, so there is nothing to remove when this drops.
         .disable_cleanup(true)
         .make_in(parent, |candidate| {
@@ -3105,7 +3129,8 @@ fn write_atomic_unnamed(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(RuntimeError::host("fs-write", &error).with_span(span)),
     };
-    let mut temp = tempfile::Builder::new()
+    let prefix = atomic_temp_prefix(path.file_name().unwrap_or_default());
+    let mut temp = atomic_temp_builder(&prefix)
         .permissions(std::fs::Permissions::from_mode(0o666))
         .tempfile_in(parent)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
@@ -3554,6 +3579,7 @@ mod tests {
         AtomicReplace, Durability, df_capacity_percent, list_filesystem, mount_for,
         mount_listing_skips, mounts, rooted_children, rooted_write_atomic,
     };
+    use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use crate::runtime::value::Value;
@@ -3663,14 +3689,127 @@ mod tests {
         std::fs::read_dir(directory)
             .expect("list fixture")
             .filter(|entry| {
-                entry
-                    .as_ref()
-                    .expect("fixture entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".tmp.")
+                let name = entry.as_ref().expect("fixture entry").file_name();
+                let name = name.to_string_lossy();
+                name.starts_with('.') && name.ends_with(".tmp")
             })
             .count()
+    }
+
+    /// Whether `name` is `.LEAF.RANDOM.tmp` with six letters and digits.
+    fn is_temp_name_of(name: &OsStr, leaf: &str) -> bool {
+        let name = name.to_string_lossy();
+        let Some(random) = name
+            .strip_prefix(&format!(".{leaf}."))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+        else {
+            return false;
+        };
+        random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    }
+
+    /// The names created in `directory` while `action` runs, as the kernel
+    /// reports them, so the name a write stages under is seen even though the
+    /// write removes or renames it before returning.
+    #[cfg(target_os = "linux")]
+    fn names_created_during(directory: &Path, action: impl FnOnce()) -> Vec<OsString> {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        // SAFETY: inotify_init1 takes no pointers; the descriptor is checked and owned below.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+        // SAFETY: fd is a fresh descriptor that nothing else owns.
+        let mut events = unsafe { std::fs::File::from_raw_fd(fd) };
+        let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
+        // SAFETY: path is a NUL-terminated string that outlives the call.
+        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) };
+        assert!(watch >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+        action();
+        let mut buffer = vec![0_u8; 16 * 1024];
+        let read = match events.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
+            Err(error) => panic!("read inotify events: {error}"),
+        };
+        let header = std::mem::size_of::<libc::inotify_event>();
+        let mut names = Vec::new();
+        let mut offset = 0;
+        while offset + header <= read {
+            let length = u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
+            let raw = &buffer[offset + header..offset + header + length];
+            let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
+            names.push(OsStr::from_bytes(&raw[..end]).to_os_string());
+            offset += header + length;
+        }
+        names
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rooted_write_atomic_stages_its_file_as_a_hidden_tmp_sibling() {
+        let (directory, root) = atomic_fixture();
+        let created = names_created_during(directory.path(), || {
+            write_atomic_for_test(&root, "target", b"data", None, AtomicReplace::Any).unwrap();
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(is_temp_name_of(&created[0], "target"), "{created:?}");
+        assert_eq!(std::fs::read(directory.path().join("target")).unwrap(), b"data");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_rooted_write_stages_under_the_same_form_and_removes_it() {
+        let (directory, root) = atomic_fixture();
+        std::fs::create_dir(directory.path().join("dir")).unwrap();
+        let created = names_created_during(directory.path(), || {
+            let error = write_atomic_for_test(&root, "dir", b"data", None, AtomicReplace::RegularOrAbsent)
+                .unwrap_err();
+            assert_eq!(error.errno(), Some(i64::from(libc::EISDIR)));
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(is_temp_name_of(&created[0], "dir"), "{created:?}");
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn path_write_atomic_stages_its_file_as_a_hidden_tmp_sibling() {
+        let directory = tempfile::tempdir().expect("create atomic write fixture");
+        let target = directory.path().join("target");
+        let created = names_created_during(directory.path(), || {
+            super::write_atomic(target.clone(), b"data", Durability::Full, test_span()).unwrap();
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(is_temp_name_of(&created[0], "target"), "{created:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"data");
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_path_write_atomic_stages_under_the_same_form_and_removes_it() {
+        let directory = tempfile::tempdir().expect("create atomic write fixture");
+        let target = directory.path().join("dir");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("child"), b"child").unwrap();
+        let created = names_created_during(directory.path(), || {
+            assert!(super::write_atomic(target.clone(), b"data", Durability::Full, test_span()).is_err());
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(is_temp_name_of(&created[0], "dir"), "{created:?}");
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[test]
+    fn temp_sibling_names_the_same_form_without_creating_it() {
+        let directory = tempfile::tempdir().expect("create atomic write fixture");
+        let target = directory.path().join("image.tar");
+        let first = super::temp_sibling_name(&target, test_span()).unwrap();
+        let second = super::temp_sibling_name(&target, test_span()).unwrap();
+        assert!(is_temp_name_of(&first, "image.tar"), "{first:?}");
+        assert!(is_temp_name_of(&second, "image.tar"), "{second:?}");
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     #[test]

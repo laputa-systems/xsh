@@ -7146,11 +7146,21 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   filesystem that refuses the request fails with its errno; neither falls back
   to a weaker call. `write_atomic` synchronizes the new file before its rename
   and `FsRoot.write_atomic` the directory after it, both at the chosen
-  durability; `Path.write_atomic` leaves the directory to `fs.fsync`. `fs.root_install_file`
+  durability; `Path.write_atomic` leaves the directory to `fs.fsync`.
+  Both `write_atomic` forms stage their file under the one name that
+  `fs.temp_sibling` (8.7) draws: `.NAME.RANDOM.tmp` in the destination's own
+  directory, where `NAME` is the destination's final component and `RANDOM`
+  is six ASCII letters and digits drawn anew for each write. The file is
+  created exclusively, so a name that exists is drawn again. A write that is
+  killed leaves its file under that name, and a cleanup that sweeps them
+  matches that form for each destination `NAME`. `fs.root_install_file`
   stages the destination and publishes it by rename, so a failed copy leaves
   the prior destination intact. `fs.root_install_file_sha256` takes the same
   arguments and returns the `Digest` of the bytes it copied, so the installed
   bytes can be checked against an expected digest without a second read.
+  Their staged file is not in the `write_atomic` form: `fs.root_install_file`
+  stages as `.NAME.install.PID.NANOS`, exclusively, and `fs.install` as
+  `.tmpRANDOM` (six letters and digits) in the destination's directory.
   `FsRoot.mkdir(path, mode:, parents:)` creates directories the way
   `Path.mkdir` does. Without `mode` each new directory is created as `0o777`
   narrowed by the process umask (`fs.umask()`), so under umask `022` it is

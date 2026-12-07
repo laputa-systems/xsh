@@ -126,6 +126,7 @@ test test_fs_temp_sibling_names_an_unused_hidden_path_and_creates_nothing { |ctx
     assert sibling.parent() == dest.parent()
     assert sibling.name().starts_with(".image.tar.")
     assert sibling.name().ends_with(".tmp")
+    assert regex.compile(r"^\.image\.tar\.[A-Za-z0-9]{6}\.tmp$")?.matches(sibling.name())
     assert ! sibling.exists()?
   }
 
