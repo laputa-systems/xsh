@@ -897,7 +897,7 @@ test test_copy_file_from_a_stalled_fifo_ends_on_term_and_int { |ctx|
     let dest = fp"{root}/out.bin"
     let stdout = fp"{root}/stdout"
     let stderr = fp"{root}/stderr"
-    fs.mkfifo(fifo, 0o600)?
+    fs.mkfifo(fifo, 0o600)
     let child_script = fp"{root}/child.xsh"
     child_script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\")?\n")
     let writer = spawn process.command_argv(
