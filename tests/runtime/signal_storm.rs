@@ -713,6 +713,19 @@ const SIGNAL_INSIDE_OUTER_DEFER: &str = r#"proc main(...argv: List[Str]) [fs, pr
 }
 "#;
 
+const HOOKED_SIGNAL_INSIDE_OUTER_DEFER: &str = r#"let dir = Path(args[0])
+on SIGNAL [fs, error] { mark(dir, "hook")? }
+proc main(...argv: List[Str]) [fs, process, error] {
+  defer {
+    process.kill(process.current_pid()?, "SIGNAL")?
+    mark(Path(argv[0]), "outer")?
+  }
+  errdefer { mark(Path(argv[0]), "outer-err")? }
+  ready(Path(argv[0]))?
+  print "body"
+}
+"#;
+
 const SIGNAL_BEFORE_CLEANUP: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
@@ -733,6 +746,12 @@ fn signal_storm_scope_outcome_is_decided_once_before_cleanup() {
         let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(late.seed)));
         assert_eq!(outcome.exit.code(), Some(0), "{signal} after the outcome: {outcome:?}");
         assert_eq!(outcome.markers, ["outer"], "{signal} after the outcome");
+        assert_eq!(outcome.stdout, b"body\n");
+        let hooked = plan(9_000_030 + offset as u64);
+        let outcome = execute(&hooked, &HOOKED_SIGNAL_INSIDE_OUTER_DEFER.replace("SIGNAL", signal));
+        let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(hooked.seed)));
+        assert_eq!(outcome.exit.code(), Some(0), "hooked {signal} after the outcome: {outcome:?}");
+        assert_eq!(outcome.markers, ["hook", "outer"], "hooked {signal} after the outcome");
         assert_eq!(outcome.stdout, b"body\n");
         let early = plan(9_000_020 + offset as u64);
         let outcome = execute(&early, &SIGNAL_BEFORE_CLEANUP.replace("SIGNAL", signal));

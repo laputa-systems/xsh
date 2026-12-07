@@ -5136,11 +5136,12 @@ decided once, at the checkpoint immediately before its cleanup starts, so a
 signal recorded by then runs both its `errdefer` and its `defer` actions. The
 script's outcome is decided with the last scope whose statements it runs: at
 the checkpoint after its last top-level statement or, when `main` is called
-automatically, at the checkpoint before the cleanup of `main`. A signal with no
-hook recorded after the script's outcome was decided as success does not cancel
-it: the remaining `defer` actions run, a process wait inside one of them is
-canceled as any wait is, and the script exits `3` only if a deferred action
-fails. A signal with a hook still runs it (12.2). XSH does
+automatically, at the checkpoint before the cleanup of `main`. A signal
+recorded after the script's outcome was decided as success does not cancel it,
+with or without a hook: a hook still runs (12.2), the remaining `defer` actions
+run, a process wait inside one of them is canceled as any wait is, and the
+script keeps its exit status unless a deferred action or the hook fails (`3`)
+or the hook runs `exit`. XSH does
 not manage descendants that move to another process group or session.
 
 OS signal handlers only record that a signal arrived. XSH code runs only at
@@ -5209,7 +5210,8 @@ An entry script may declare one hook per signal at its top level:
 Hook exit status: `exit status` in the hook commits `status`, still
 cancelling owned children (`force: true` also skips defers). A hook that
 finishes normally exits `3` for `INT` and `TERM` and `128 + signal` for other
-signals. A hook that fails exits `3` with a traceback.
+signals, unless the script's outcome was already decided as success (12.1),
+which it then keeps. A hook that fails exits `3` with a traceback.
 
 `unix.signal_setup(signals)` installs evaluator-owned capture before unblocking
 those signals inherited from a daemon launcher. `unix.take_signals()` returns

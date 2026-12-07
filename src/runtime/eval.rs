@@ -5349,7 +5349,9 @@ impl Evaluator {
                 )
             }
             Ok(Flow::Continue(_)) => {
-                self.signal_state.shutdown_status = Some(default_signal_status(&primary));
+                if !self.signal_state.outcome_decided {
+                    self.signal_state.shutdown_status = Some(default_signal_status(&primary));
+                }
                 self.signal_state.shutdown_complete = true;
                 Ok(())
             }
