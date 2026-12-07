@@ -1572,10 +1572,6 @@ pub(crate) enum CliEntryProjection {
 }
 
 impl<'a> ArenaProgramBuilder<'a> {
-    pub(crate) fn signal_hooks(&self) -> &[ArenaSignalHook] {
-        &self.lowerer.arena.signal_hooks
-    }
-
     pub(crate) fn project_cli_entry(
         &mut self,
         statements: ArenaRange,

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::runtime::spawn::{Child, ChildStdio, Command, SignalReset};
 use std::process::ChildStdout;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
@@ -448,35 +448,38 @@ impl Drop for SignalsRoutedToWorker {
     }
 }
 
-static PREPARATION_STOP_SIGNALS: AtomicU64 = AtomicU64::new(0);
+static PREPARING: AtomicBool = AtomicBool::new(false);
 
-const PREPARATION_OWNS_PROCESS: u64 = 1;
+/// Marks the process as preparing a script until it drops: a recorded `SIGINT`
+/// or `SIGTERM` then ends the process at the next preparation checkpoint,
+/// because no hook can be armed before the first statement runs.
+#[must_use]
+pub(crate) struct Preparation(());
 
-pub(crate) fn begin_process_preparation() {
-    PREPARATION_STOP_SIGNALS.store(PREPARATION_OWNS_PROCESS, Ordering::SeqCst);
+impl Preparation {
+    pub(crate) fn begin() -> Self {
+        PREPARING.store(true, Ordering::SeqCst);
+        Self(())
+    }
 }
 
-pub(crate) fn stop_preparation_on(signals: impl IntoIterator<Item = i32>) {
-    let mask = signals.into_iter().fold(PREPARATION_OWNS_PROCESS, |mask, signal| mask | 1 << signal);
-    let _ = PREPARATION_STOP_SIGNALS.compare_exchange(PREPARATION_OWNS_PROCESS, mask, Ordering::SeqCst, Ordering::SeqCst);
-}
-
-pub(crate) fn finish_preparation() {
-    PREPARATION_STOP_SIGNALS.store(0, Ordering::SeqCst);
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        PREPARING.store(false, Ordering::SeqCst);
+    }
 }
 
 #[inline]
 pub(crate) fn preparation_checkpoint() {
-    let signal = PRIMARY_SIGNAL.load(Ordering::Relaxed);
-    if signal != 0 {
-        end_canceled_preparation(signal);
+    if PRIMARY_SIGNAL.load(Ordering::Relaxed) != 0 {
+        end_canceled_preparation();
     }
 }
 
 #[cold]
 #[inline(never)]
-fn end_canceled_preparation(signal: i32) {
-    if PREPARATION_STOP_SIGNALS.load(Ordering::SeqCst) & 1u64.checked_shl(signal as u32).unwrap_or(0) != 0 {
+fn end_canceled_preparation() {
+    if PREPARING.load(Ordering::SeqCst) {
         std::process::exit(3);
     }
 }
@@ -4875,6 +4878,23 @@ pub fn path_bytes(path: &Path) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_ends_on_every_path_out_of_it() {
+        let failed: Result<(), &str> = (|| {
+            let _preparing = Preparation::begin();
+            assert!(PREPARING.load(Ordering::SeqCst));
+            Err("check failed")
+        })();
+        assert!(failed.is_err());
+        assert!(!PREPARING.load(Ordering::SeqCst), "a failed preparation left the process preparing");
+        let unwound = std::panic::catch_unwind(|| {
+            let _preparing = Preparation::begin();
+            std::panic::resume_unwind(Box::new("preparation panicked"));
+        });
+        assert!(unwound.is_err());
+        assert!(!PREPARING.load(Ordering::SeqCst), "an unwound preparation left the process preparing");
+    }
 
     #[test]
     fn pipeline_clone_failure_reaps_started_stage() {

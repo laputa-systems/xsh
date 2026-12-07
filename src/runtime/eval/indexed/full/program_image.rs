@@ -2498,7 +2498,6 @@ fn decode_program<T>(
 
 pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
     let (program, state) = decode_image(bytes, sources, digests)?;
-    crate::runner::stop_preparation_without_hooks(&program.signal_hook_names().unwrap_or_else(|_| vec!["INT".into(), "TERM".into()]));
     FullVerifier::verify_entry(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
     Ok((program, state))
 }

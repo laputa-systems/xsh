@@ -3811,17 +3811,6 @@ impl FullProgram {
                 [parameter] if parameter.rest && !parameter.defaulted && matches!(&parameter.ty, crate::sema::types::Type::List(item) if **item == crate::sema::types::Type::Bytes)))
     }
 
-    pub(in crate::runtime::eval) fn signal_hook_names(&self) -> Result<Vec<String>, IrVerifyError> {
-        (0..self.store.driver_steps.len()).filter(|&index| self.store.driver_steps[index].tag == FullDriverTag::SignalHook).map(|index| {
-            let view = self.driver_step_view_absolute(index)?;
-            let execution = view.execution()?;
-            match view.decode_payload(&execution, view.payload()?)? {
-                schema::DriverPayloadView::SignalHook { signal, .. } => Ok(signal.as_str().to_string()),
-                _ => Err(IrVerifyError::new("a signal hook step carries another payload")),
-            }
-        }).collect()
-    }
-
     pub(in crate::runtime::eval) fn driver_step_count(&self) -> Result<usize, IrVerifyError> {
         Ok(self.driver_root_steps()?.len())
     }

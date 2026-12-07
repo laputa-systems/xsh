@@ -322,7 +322,7 @@ fn slow_preparation_modules() -> Vec<(String, String)> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn signal_during_a_slow_preparation_ends_it_only_without_a_hook() {
+fn signal_during_a_slow_preparation_ends_it_with_or_without_a_hook() {
     let modules = slow_preparation_modules();
     let uses: String = (0..SLOW_MODULES).map(|module| format!("use gen{module}\n")).collect();
     for (signal, name) in [(libc::SIGINT, "INT"), (libc::SIGTERM, "TERM")] {
@@ -339,11 +339,7 @@ fn signal_during_a_slow_preparation_ends_it_only_without_a_hook() {
             assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
             assert_eq!(stdout, "", "{name} hook={hook}");
             assert_eq!(stderr, "", "{name} hook={hook}");
-            if hook {
-                assert!(elapsed >= Duration::from_secs(1), "{name} with a hook ended preparation after {elapsed:?}");
-            } else {
-                assert!(elapsed < Duration::from_secs(1), "{name} took {elapsed:?} to end preparation");
-            }
+            assert!(elapsed < Duration::from_secs(1), "{name} hook={hook} took {elapsed:?} to end preparation");
         }
     }
 }
