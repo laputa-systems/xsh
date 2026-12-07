@@ -695,7 +695,7 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
     source_overrides: Vec<(String, Vec<u8>)>,
     cancellation_requested: impl FnMut() -> bool,
 ) -> Result<(SourceMap, ArenaParseOutput), LoadCancelled> {
-    load_entry_source(&entry_import_path(Path::new(file)), entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, None, cancellation_requested)
+    load_entry_source(&entry_import_path(Path::new(file)), entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, None, |_| {}, cancellation_requested)
         .map(|(sources, parsed, _)| (sources, parsed))
 }
 
@@ -751,8 +751,13 @@ impl<'path> EntryOperand<'path> {
 pub(crate) fn load_entry_for_run(
     operand: &EntryOperand<'_>, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope, probes: Option<&mut EntryProbes>,
 ) -> (SourceMap, ArenaParseOutput, EntryScope) {
-    load_entry_source(&operand.importer, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, probes, || false)
-        .expect("unconditional entry loading cannot be cancelled")
+    load_entry_source(&operand.importer, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, probes,
+        crate::runner::stop_preparation_without_hooks,
+        || {
+            crate::runtime::process::preparation_checkpoint();
+            false
+        })
+        .expect("entry loading ends the process instead of cancelling")
 }
 
 fn load_entry_source(
@@ -763,6 +768,7 @@ fn load_entry_source(
     source_overrides: Vec<(String, Vec<u8>)>,
     requested: EntryScope,
     probes: Option<&mut EntryProbes>,
+    entry_parsed: impl FnOnce(&[crate::syntax::arena::ArenaSignalHook]),
     mut cancellation_requested: impl FnMut() -> bool,
 ) -> Result<(SourceMap, ArenaParseOutput, EntryScope), LoadCancelled> {
     check_load_cancellation(&mut cancellation_requested)?;
@@ -789,6 +795,7 @@ fn load_entry_source(
     let token_capacity = text.len() / 4 + 1;
     let mut builder = ArenaProgramBuilder::with_token_capacity(token_capacity);
     let root = Parser::parse_source_into_arena_builder(source_id, text, &mut builder);
+    entry_parsed(builder.signal_hooks());
     check_load_cancellation(&mut cancellation_requested)?;
     let cst = root.cst;
     let mut diagnostics = root.diagnostics;

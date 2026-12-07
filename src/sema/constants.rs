@@ -1576,6 +1576,7 @@ impl RecordConstructors {
         if let Some(known) = walk.known(id, arguments, argument_contexts) {
             return Ok(known);
         }
+        crate::runtime::process::preparation_checkpoint();
         // Resolution owns validity and recursion bounds; provenance never
         // manufactures an instance from a structurally equal record shape.
         self.instantiate_checked(arena, id, arguments)?;

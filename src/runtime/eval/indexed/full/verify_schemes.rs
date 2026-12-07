@@ -420,6 +420,7 @@ fn verify_function_schemes(store: &FullStore, effects: &mut effects::EffectCover
     let mut guard_call_coverage = vec![false; store.scheme_guard_calls.len()];
 
     for (function_index, function) in store.functions.iter().enumerate() {
+        crate::runtime::process::preparation_checkpoint();
         let FullCallableContract::Scheme(scheme_id) = function.contract else {
             continue;
         };

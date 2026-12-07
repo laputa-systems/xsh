@@ -235,8 +235,10 @@ pub fn run_script_with_profile(options: RunOptions) -> (ScriptOutput, Option<Scr
 /// the process's stdout and stderr before any child that shares them runs, so
 /// script output and child output keep their order.
 pub fn run_script_with_shared_stdio(options: RunOptions) -> ScriptOutput {
+    crate::runtime::process::begin_process_preparation();
     let attempt = match try_prepare_program(&options) {
         Ok(Ok(mut prepared)) => {
+            crate::runtime::process::finish_preparation();
             prepared.evaluator = prepared.evaluator.with_shared_stdio();
             prepared.run()
         }
@@ -589,6 +591,18 @@ fn try_prepare_program_observed(
         prepared.route_witness = route_witness;
         prepared
     }))
+}
+
+pub(crate) fn stop_preparation_without_hooks(hooks: &[crate::syntax::arena::ArenaSignalHook]) {
+    let hooked = |name: &str| hooks.iter().any(|hook| {
+        let declared = hook.signal.as_str().to_ascii_uppercase();
+        declared.strip_prefix("SIG").unwrap_or(&declared) == name
+    });
+    crate::runtime::process::stop_preparation_on(
+        [("INT", libc::SIGINT), ("TERM", libc::SIGTERM)].into_iter()
+            .filter(|(name, _)| !hooked(name))
+            .map(|(_, signal)| signal),
+    );
 }
 
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.

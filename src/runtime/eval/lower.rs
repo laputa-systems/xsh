@@ -2875,6 +2875,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         scc_member_count: usize,
         scc_group: Option<usize>,
     ) -> LoweredFunctionUnit {
+        crate::runtime::process::preparation_checkpoint();
         let def = self.program.arena.function_def(function.id);
         let source_span = self
             .program

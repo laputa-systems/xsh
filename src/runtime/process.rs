@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::runtime::spawn::{Child, ChildStdio, Command, SignalReset};
 use std::process::ChildStdout;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
@@ -418,6 +418,39 @@ pub(crate) fn record_signal(signal: i32) {
         let _ = ESCALATION_SIGNAL.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
     }
     ring_signal_wake();
+}
+
+static PREPARATION_STOP_SIGNALS: AtomicU64 = AtomicU64::new(0);
+
+const PREPARATION_OWNS_PROCESS: u64 = 1;
+
+pub(crate) fn begin_process_preparation() {
+    PREPARATION_STOP_SIGNALS.store(PREPARATION_OWNS_PROCESS, Ordering::SeqCst);
+}
+
+pub(crate) fn stop_preparation_on(signals: impl IntoIterator<Item = i32>) {
+    let mask = signals.into_iter().fold(PREPARATION_OWNS_PROCESS, |mask, signal| mask | 1 << signal);
+    let _ = PREPARATION_STOP_SIGNALS.compare_exchange(PREPARATION_OWNS_PROCESS, mask, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+pub(crate) fn finish_preparation() {
+    PREPARATION_STOP_SIGNALS.store(0, Ordering::SeqCst);
+}
+
+#[inline]
+pub(crate) fn preparation_checkpoint() {
+    let signal = PRIMARY_SIGNAL.load(Ordering::Relaxed);
+    if signal != 0 {
+        end_canceled_preparation(signal);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn end_canceled_preparation(signal: i32) {
+    if PREPARATION_STOP_SIGNALS.load(Ordering::SeqCst) & 1u64.checked_shl(signal as u32).unwrap_or(0) != 0 {
+        std::process::exit(3);
+    }
 }
 
 static SIGNAL_WAKE_WRITER: AtomicI32 = AtomicI32::new(-1);

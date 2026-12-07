@@ -354,6 +354,7 @@ impl Checker {
         // Suppressed embedded outputs still need the transfer-site facts used by lowering.
         let mut suppressed_resource_transfers = ResourceTransferFacts::default();
         for module in view.modules.iter().copied() {
+            crate::runtime::process::preparation_checkpoint();
             let record = records
                 .module(&module.key)
                 .expect("reachable module has a prepared record")

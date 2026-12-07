@@ -22206,6 +22206,7 @@ impl FullVerifier {
         let owned_blocks = owned_block_counts(store);
         let mut previous_slot_type_fact_end = 0usize;
         for (index, function) in store.functions.iter().enumerate() {
+            crate::runtime::process::preparation_checkpoint();
             store.string(function.name)?;
             let metadata = store.function_metadata[index];
             if metadata.owner != IR_NONE {

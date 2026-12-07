@@ -196,6 +196,130 @@ fn sigterm_during_script_source_read_is_not_lost_before_execution() {
     assert!(stderr.is_empty(), "unexpected idle cancellation diagnostic: {stderr:?}");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const SHARED_MODULE: &[u8] = b"##! Shared.\n\n## One.\nexport pure one() -> Int { 1 }\n";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct PreparationRun {
+    root: PathBuf,
+    child: Child,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl PreparationRun {
+    fn blocked_on_module(name: &str, entry: &str) -> Self {
+        use std::os::unix::process::CommandExt;
+
+        let root = temp_path(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create preparation signal root");
+        std::fs::write(root.join("main.xsh"), entry).expect("write entry script");
+        let module = std::ffi::CString::new(root.join("shared.xsh").as_os_str().as_bytes())
+            .expect("FIFO path has no NUL bytes");
+        assert_eq!(unsafe { libc::mkfifo(module.as_ptr(), 0o600) }, 0);
+        let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+        command
+            .arg(root.join("main.xsh"))
+            .env("XSH_PREPARED_CACHE", "off")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // A shell starts background jobs with SIGINT ignored, and xsh keeps an
+        // inherited ignored disposition, so the test sets both explicitly.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let child = command.spawn().expect("spawn xsh");
+        Self { root, child }
+    }
+
+    fn module_writer(&mut self) -> std::fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).custom_flags(libc::O_NONBLOCK);
+            match options.open(self.root.join("shared.xsh")) {
+                Ok(writer) => return writer,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline => {
+                    if let Some(status) = self.child.try_wait().expect("poll xsh") {
+                        panic!("xsh exited before reading its module: {status}");
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => {
+                    let _ = self.child.kill();
+                    panic!("open module FIFO writer: {error}");
+                }
+            }
+        }
+    }
+
+    fn signal(&self, signal: i32) {
+        assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0);
+    }
+
+    fn finish(mut self, bound: Duration) -> (std::process::ExitStatus, Duration, String, String) {
+        let started = Instant::now();
+        let status = wait_child_status(&mut self.child, bound);
+        let elapsed = started.elapsed();
+        let mut stdout = String::new();
+        self.child.stdout.take().expect("stdout").read_to_string(&mut stdout).expect("read stdout");
+        let mut stderr = String::new();
+        self.child.stderr.take().expect("stderr").read_to_string(&mut stderr).expect("read stderr");
+        let _ = std::fs::remove_dir_all(&self.root);
+        (status, elapsed, stdout, stderr)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn signal_recorded_before_the_first_statement_cancels_the_run() {
+    for (signal, name) in [(libc::SIGINT, "INT"), (libc::SIGTERM, "TERM")] {
+        for hook in [false, true] {
+            let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
+            let entry = format!("{hook_source}use shared\nprint \"ran\"\n");
+            let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry);
+            let mut writer = run.module_writer();
+            run.signal(signal);
+            writer.write_all(SHARED_MODULE).expect("write module");
+            drop(writer);
+            let (status, _, stdout, stderr) = run.finish(Duration::from_secs(20));
+            assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
+            assert_eq!(stdout, "", "{name} hook={hook}: a statement ran");
+            assert_eq!(stderr, "", "{name} hook={hook}");
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn signal_without_a_hook_ends_a_slow_check_promptly() {
+    let mut types = String::from("type P0[T] = {n: Int}\n");
+    for level in 1..=26 {
+        types.push_str(&format!("type P{level}[T] = P{previous}[P{previous}[T]]\n", previous = level - 1));
+    }
+    let entry = format!("use shared\n{types}proc slow(x: P26[Int]) -> Int {{ x.n }}\nprint \"ran\"\n");
+    for (signal, name) in [(libc::SIGINT, "INT"), (libc::SIGTERM, "TERM")] {
+        let mut run = PreparationRun::blocked_on_module(&format!("slow-check-{name}"), &entry);
+        let mut writer = run.module_writer();
+        writer.write_all(SHARED_MODULE).expect("write module");
+        drop(writer);
+        std::thread::sleep(Duration::from_millis(200));
+        run.signal(signal);
+        let (status, elapsed, stdout, stderr) = run.finish(Duration::from_secs(10));
+        assert_eq!(status.code(), Some(3), "{name}: {stderr}");
+        assert_eq!(stdout, "", "{name}");
+        assert_eq!(stderr, "", "{name}");
+        assert!(elapsed < Duration::from_secs(5), "{name} took {elapsed:?} to end the check");
+    }
+}
+
 #[cfg(all(feature = "net", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn sigterm_cancels_live_net_jobs_without_a_signal_hook() {
