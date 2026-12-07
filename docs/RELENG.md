@@ -33,6 +33,24 @@ Darwin products link through the system C compiler driver without ICF: Apple's
 TAPI files. Darwin `dist` products are therefore larger than an ICF-capable link
 would produce. Revisit ICF when the pinned LLVM reads the installed SDK.
 
+### Source revision in the version text
+
+`xsh --version` prints `xsh 0.0.1 (REVISION)` when the build was given
+`XSH_SOURCE_REVISION`, the 40 lowercase hex digits of the commit, and
+`(REVISION-dirty)` when it was also given `XSH_SOURCE_DIRTY=1`. A build given
+neither prints `xsh 0.0.1`, and a malformed revision fails the compile. The
+value reaches the binary only through Cargo's environment (`option_env!`), so
+no build script reads git and an ordinary `cargo dev build` does not rebuild
+when a commit is made. Cargo rebuilds the `xsh` library, and so every product,
+when either variable changes.
+
+The release workflow sets `XSH_SOURCE_REVISION` to `github.sha` for the
+package job, the same hex as the `release-SHA` tag, so a release asset's
+`--version` names the revision in its tag. `cargo dev dist` passes both
+variables to the container it builds in and reads nothing else. For one
+revision, target and toolchain the added bytes are the same, so builds stay
+byte-identical; two revisions differ in those bytes, and so in the build ID.
+
 ## Historical P0 product sizes
 
 The scoped-verification P0 built these products on `fcdae517e` in the pinned

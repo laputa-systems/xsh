@@ -183,6 +183,7 @@ export pure internal_argv(
   confinement: Confinement = Default,
   cidfile: Path? = null,
   build_only = false,
+  source_identity: List[Str] = [],
 ) -> Result[List[Str], Error] {
   let git_mount = if git_common_dir == null { [] } else { ["-v", f"{git_common_dir}:{git_common_dir}:ro"] }
   let lease_mount = if shared_lease_dir == null { [] } else { ["-v", f"{shared_lease_dir}:{shared_lease_dir}"] }
@@ -275,6 +276,9 @@ export pure internal_argv(
   if stress_repeat.trim() != "" {
     argv += ["-e", f"XSH_OS_STRESS_REPEAT={stress_repeat}"]
   }
+  for assignment in source_identity {
+    argv += ["-e", assignment]
+  }
 
   argv += [
     "-v",
@@ -309,6 +313,17 @@ export pure internal_argv(
   if build_only { argv } else { argv.extend(extra) }
 }
 
+## The source identity a distribution build was given, as container environment assignments.
+## Only the caller's own environment supplies it: nothing here reads git.
+export proc dist_source_identity() [env, error] -> Result[List[Str], Error] {
+  var assignments: List[Str] = []
+  for name in ["XSH_SOURCE_REVISION", "XSH_SOURCE_DIRTY"] {
+    let value = env.get_or(name, "")?.trim()
+    if value != "" { assignments += [f"{name}={value}"] }
+  }
+  assignments
+}
+
 proc internal_command(
   ctx: context.Context,
   operation: Str,
@@ -327,6 +342,7 @@ proc internal_command(
   let selected_platform = platform(ctx)?
   let identity = unix.id()?
   let stress_repeat = if operation == "test-linux" { env.get_or("XSH_OS_STRESS_REPEAT", "")? } else { "" }
+  let source_identity = if operation == "dist" { dist_source_identity()? } else { [] }
   let available_link_tools = host_link_tools(ctx)?
   var common_git = null
   let git_entry = fp"{ctx.root}/.git"
@@ -358,6 +374,7 @@ proc internal_command(
     confinement:,
     cidfile:,
     build_only:,
+    source_identity:,
   )?
   stages.command(
       f"docker-{operation}",

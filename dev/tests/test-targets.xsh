@@ -187,6 +187,26 @@ test test_docker_argv_is_direct_and_carries_mount_environment_policy {
   assert "--memory-swap=1g" not in argv
 }
 
+test test_docker_argv_passes_the_dist_source_identity_into_the_container {
+  let ctx = fixtures.linux_aarch64_context(p"/repo", "dist")?
+  let revision = "0123456789abcdef0123456789abcdef01234567"
+  let with_identity = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [],
+    source_identity: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
+  assert f"XSH_SOURCE_REVISION={revision}" in with_identity
+  assert "XSH_SOURCE_DIRTY=1" in with_identity
+  let without = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [])?
+  assert [word for word in without if word.starts_with("XSH_SOURCE_")] == []
+}
+
+test test_dist_source_identity_is_read_from_the_environment_only { |ctx|
+  env ({XSH_SOURCE_REVISION: "0123456789abcdef0123456789abcdef01234567", XSH_SOURCE_DIRTY: ""}) {
+    assert docker_workflows.dist_source_identity()? == ["XSH_SOURCE_REVISION=0123456789abcdef0123456789abcdef01234567"]
+  }
+  env ({XSH_SOURCE_REVISION: "", XSH_SOURCE_DIRTY: ""}) {
+    assert docker_workflows.dist_source_identity()? == []
+  }
+}
+
 test test_docker_argv_applies_split_resource_limits_before_the_image { |ctx|
   for profile in ["verification", "release"] {
     let linux_ctx = fixtures.linux_aarch64_context(p"/repo", profile)?

@@ -65,7 +65,7 @@ pub fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::Version) => {
-            println!("xshi {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", xsh::version::version_line("xshi", env!("CARGO_PKG_VERSION")));
             ExitCode::SUCCESS
         }
         Ok(Command::Refuse) => {

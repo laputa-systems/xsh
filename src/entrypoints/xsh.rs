@@ -11,12 +11,13 @@ struct OptionSpec {
 }
 
 const HELP: OptionSpec = OptionSpec { names: &["-h", "--help"], description: "Print this reference and exit" };
+const VERSION: OptionSpec = OptionSpec { names: &["-V", "--version"], description: "Print the version and source revision and exit" };
 const STARTUP: OptionSpec = OptionSpec { names: &["--startup"], description: "Boot the interpreter and exit without running a program" };
 const EXAMPLES: &[&[&str]] = &[&["hello.xsh"], &["hello.xsh", "--", "word"]];
 
 fn help() -> String {
-    let mut text = format!("xsh {}\n\nUsage:\n  xsh SCRIPT [ARGS...]\n  xsh -- SCRIPT [ARGS...]\n  xsh SCRIPT -- [ARGS...]\n  xsh --startup\n\nArguments:\n  SCRIPT    Required script path; no default\n  ARGS...   Optional, repeated script arguments\n\nOptions:\n", env!("CARGO_PKG_VERSION"));
-    for option in [&HELP, &STARTUP] {
+    let mut text = format!("{}\n\nUsage:\n  xsh SCRIPT [ARGS...]\n  xsh -- SCRIPT [ARGS...]\n  xsh SCRIPT -- [ARGS...]\n  xsh --startup\n  xsh -V | --version\n\nArguments:\n  SCRIPT    Required script path; no default\n  ARGS...   Optional, repeated script arguments\n\nOptions:\n", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION")));
+    for option in [&HELP, &VERSION, &STARTUP] {
         text.push_str(&format!("  {:<16} {}\n", option.names.join(", "), option.description));
     }
     text.push_str("\nUse -- before a script path or first script argument that could be ambiguous.\nRun xsht --help for checking, testing, tracing and other tooling.\n\nExamples:\n");
@@ -39,6 +40,15 @@ pub fn main() -> ExitCode {
         }
     };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+
+    if args.first().and_then(|word| word.to_str()).is_some_and(|word| VERSION.names.contains(&word)) {
+        if let Err(message) = validate_text_arguments(&args) {
+            eprintln!("xsh: {message}");
+            return ExitCode::from(2);
+        }
+        println!("{}", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION")));
+        return ExitCode::SUCCESS;
+    }
 
     if args.first().and_then(|word| word.to_str()) == Some(STARTUP.names[0]) {
         if let Err(message) = validate_text_arguments(&args) {

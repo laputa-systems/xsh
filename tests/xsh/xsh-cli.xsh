@@ -121,3 +121,16 @@ test test_integer_remainder_by_zero_is_a_structured_runtime_failure { |ctx|
 test test_signed_integer_overflow_is_a_structured_runtime_failure { |ctx|
   assert_arithmetic_failure(ctx, "9223372036854775807 + 1", "integer overflow")
 }
+
+test test_xsh_prints_its_version_and_the_source_revision_when_it_was_built_with_one { |ctx|
+  let form = regex.compile(r"^xsh [0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{40}(-dirty)?\))?\n$")?
+  for flag in ["--version", "-V"] {
+    let output = run.capture --text ${ctx.xsh_bin} $flag
+    assert output.status.exited_with(0), output.stderr
+    assert form.matches(output.stdout), output.stdout
+    assert output.stderr == ""
+  }
+  let help = run.capture --text ${ctx.xsh_bin} --help
+  assert help.stdout.starts_with("xsh "), help.stdout
+  assert "-V, --version" in help.stdout, help.stdout
+}

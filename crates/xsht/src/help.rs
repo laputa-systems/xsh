@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 pub(crate) fn root_help() -> String {
     let mut help = String::new();
-    writeln!(help, "xsht {}", env!("CARGO_PKG_VERSION")).expect("write help heading");
+    writeln!(help, "{}", xsh::version::version_line("xsht", env!("CARGO_PKG_VERSION"))).expect("write help heading");
     help.push_str(
         r#"
 Usage:

@@ -15,6 +15,7 @@ Usage:
   xsh -- SCRIPT [ARGS...]
   xsh SCRIPT -- [ARGS...]
   xsh --startup
+  xsh -V | --version
 
 Arguments:
   SCRIPT    Required script path; no default
@@ -22,6 +23,7 @@ Arguments:
 
 Options:
   -h, --help       Print this reference and exit
+  -V, --version    Print the version and source revision and exit
   --startup        Boot the interpreter and exit without running a program
 
 Use -- before a script path or first script argument that could be ambiguous.

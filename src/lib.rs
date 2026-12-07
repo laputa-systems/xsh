@@ -71,3 +71,5 @@ pub(crate) mod symbol;
 pub(crate) mod syntax;
 pub(crate) mod terminal;
 pub mod trace;
+/// The version line the products print, with the source revision a build was given.
+pub mod version;
