@@ -292,3 +292,54 @@ print f"{p.num(80)} {t.show(kinds.Token(id: 1))} {c.show(cnt)} {s.show(kinds.Set
   let output = test.expect(ctx, f"use wide\n{WIDE_CONTRACTS}let p: P = wide\nlet t: T = wide\nlet c: C = wide\nlet s: S = wide\nprint t.show(kinds.Token(id: 1))\n", status: 0, env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "shown\n", output.stdout
 }
+
+const VARIANCE = """##! Variance exports.
+## Takes an Int.
+export pure take(s: Int) -> Int { s + 1 }
+## Shows anything.
+export pure show(s: Any) -> Str { "x" }
+## Takes a list of Int.
+export pure takes(xs: List[Int]) -> Int { xs[0] + 1 }
+## Calls its callback with text.
+export pure apply(f: pure(x: Any) -> Int) -> Int { f("text") }
+## Returns Any.
+export pure give() -> Any { "text" }
+## A record of Int.
+export type RI = {n: Int}
+## Takes a record of Int.
+export pure rec(r: RI) -> Int { r.n + 1 }
+"""
+
+# `Any` on either side of a parameter is checked at each call against the
+# export's own parameter, so a static contract takes it as `.require` does;
+# `Any` in a return, or inside a parameter's list, callback or record, is
+# refused on both routes.
+test test_static_contract_takes_any_in_a_parameter_as_require_does { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-variance")?
+  fp"{root}/variance.xsh".write(VARIANCE)
+  fp"{root}/shapes.xsh".write("##! Shapes.\n## Any record.\nexport type RA = {n: Any}\n")
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let entries = [
+    {entry: "export pure take(s: Any) -> Int", outcome: "accepted"},
+    {entry: "export pure show(s: Str) -> Str", outcome: "accepted"},
+    {entry: "export pure takes(xs: List[Any]) -> Int", outcome: "refused"},
+    {entry: "export pure apply(f: pure(x: Int) -> Int) -> Int", outcome: "refused"},
+    {entry: "export pure give() -> Int", outcome: "refused"},
+    {entry: "export pure rec(r: shapes.RA) -> Int", outcome: "refused"},
+  ]
+  for case in entries {
+    let entry = case.entry
+    let outcome = case.outcome
+    let contract = f"use shapes\ntype C = module {{ {entry} }}\n"
+    let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/variance.xsh"], env: vars)?
+    assert loaded.stdout == f"{outcome}\n", f"{entry}: {loaded.stdout}"
+    if outcome == "accepted" {
+      let output = test.expect(ctx, f"use variance\n{contract}let m: C = variance\nprint \"accepted\"\n", status: 0, env: vars)?
+      assert output.stdout == "accepted\n", f"{entry}: {output.stdout}"
+    } else {
+      test.expect(ctx, f"use variance\n{contract}let m: C = variance\n", status: 2, env: vars)?
+    }
+  }
+  let call = test.expect(ctx, "use variance\ntype C = module { export pure take(s: Any) -> Int }\nlet m: C = variance\nprint m.take(\"s\")\n", status: 3, env: vars)?
+  assert "lowered call expected Int, found Str" in call.stderr, call.stderr
+}

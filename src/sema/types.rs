@@ -2037,13 +2037,12 @@ pub(crate) fn callable_kind_mismatch(expected: CallableKind, found: CallableKind
     }
 }
 
+/// A callable export's return is the only place `Any` flows into a concrete
+/// type: a call through the contract checks each argument against the
+/// export's own parameter, so `Any` on either side of a parameter is checked
+/// at the call.
 fn callable_any_flows_to_concrete(actual: &CallableType, expected: &CallableType) -> bool {
-    actual
-        .params
-        .iter()
-        .zip(expected.params.iter())
-        .any(|(actual, expected)| expected.ty.any_flows_to_concrete(&actual.ty))
-        || actual.return_ty.any_flows_to_concrete(&expected.return_ty)
+    actual.return_ty.any_flows_to_concrete(&expected.return_ty)
 }
 
 /// Why a callable export with signature `found` does not satisfy a module
