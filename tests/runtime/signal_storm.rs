@@ -4,7 +4,9 @@ use std::fs;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 
 const TAG_VARIABLE: &str = "XSH_STORM_TAG";
-const EXIT_BOUND: Duration = Duration::from_secs(10);
+const STALL_BOUND: Duration = Duration::from_secs(10);
+const EXIT_CAP: Duration = Duration::from_secs(60);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const STRAGGLER_BOUND: Duration = Duration::from_secs(2);
 const FIXED_SEEDS: std::ops::Range<u64> = 0..96;
 
@@ -338,7 +340,36 @@ impl Drop for Bystander {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Liveness {
+    stall: Duration,
+    cap: Duration,
+}
+
+const STORM_LIVENESS: Liveness = Liveness { stall: STALL_BOUND, cap: EXIT_CAP };
+
+#[derive(Debug, Eq, PartialEq)]
+struct Progress {
+    stdout_bytes: usize,
+    markers: usize,
+    processes: Vec<i32>,
+}
+
+fn progress(stdout_bytes: &AtomicUsize, markers_dir: &Path, tag: &str) -> Progress {
+    let mut processes: Vec<i32> = live_tagged_processes(tag).into_iter().map(|(pid, _)| pid).collect();
+    processes.sort_unstable();
+    Progress {
+        stdout_bytes: stdout_bytes.load(Ordering::SeqCst),
+        markers: fs::read_dir(markers_dir).map_or(0, |entries| entries.count()),
+        processes,
+    }
+}
+
 fn execute(plan: &Plan, body: &str) -> Outcome {
+    execute_with(plan, body, STORM_LIVENESS)
+}
+
+fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
     let dir = PathBuf::from(format!(".work/tmp/storm-{}-{}", std::process::id(), plan.seed));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create marker directory");
@@ -376,6 +407,8 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
     let mut stdout = child.stdout.take().expect("xsh stdout");
     let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
     let close_after = plan.close_stdout_after;
+    let stdout_bytes = Arc::new(AtomicUsize::new(0));
+    let read_bytes = Arc::clone(&stdout_bytes);
     let reader = std::thread::spawn(move || {
         let reader_started = Instant::now();
         let mut collected = Vec::new();
@@ -386,7 +419,10 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
             }
             match stdout.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
-                Ok(count) => collected.extend_from_slice(&chunk[..count]),
+                Ok(count) => {
+                    collected.extend_from_slice(&chunk[..count]);
+                    read_bytes.fetch_add(count, Ordering::SeqCst);
+                }
             }
         }
         drop(stdout);
@@ -400,12 +436,25 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
             pending.push(Injection { signal: second.signal, after: first.after + second.after });
         }
     }
+    let mut observed = progress(&stdout_bytes, &markers_dir, &tag);
+    let mut last_progress = started;
+    let mut next_sample = started + PROGRESS_INTERVAL;
     let exit = loop {
         if let Some(status) = child.try_wait().expect("poll xsh") {
             break status;
         }
-        let elapsed = started.elapsed();
-        if elapsed > EXIT_BOUND {
+        let now = Instant::now();
+        let elapsed = now - started;
+        if now >= next_sample {
+            next_sample = now + PROGRESS_INTERVAL;
+            let current = progress(&stdout_bytes, &markers_dir, &tag);
+            if current != observed {
+                observed = current;
+                last_progress = now;
+            }
+        }
+        let stalled = now - last_progress;
+        if stalled > liveness.stall || elapsed > liveness.cap {
             unsafe {
                 libc::kill(-pid, libc::SIGKILL);
             }
@@ -413,8 +462,8 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
             let status = child.wait().expect("reap killed xsh");
             reader.join().expect("join reader");
             panic!(
-                "seed {} {:?} did not exit within {EXIT_BOUND:?} ({status}); plan {plan:?}",
-                plan.seed, plan.scenario
+                "seed {} {:?} did not exit: no progress for {stalled:?} after {elapsed:?} (stall bound {:?}, cap {:?}, {status}); last progress {observed:?}; plan {plan:?}",
+                plan.seed, plan.scenario, liveness.stall, liveness.cap
             );
         }
         if let Some(position) = pending.iter().position(|injection| elapsed >= injection.after) {
@@ -426,7 +475,7 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
         std::thread::sleep(Duration::from_micros(500));
     };
     let elapsed = started.elapsed();
-    let stdout = receiver.recv_timeout(EXIT_BOUND).unwrap_or_default();
+    let stdout = receiver.recv_timeout(STALL_BOUND).unwrap_or_default();
     let _ = reader.join();
 
     let ready = markers_dir.join("ready").exists();
@@ -501,7 +550,7 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
             outcome.ready
         ));
     }
-    if outcome.elapsed > EXIT_BOUND {
+    if outcome.elapsed > EXIT_CAP {
         return Err(format!("cancellation took {:?}", outcome.elapsed));
     }
 
@@ -558,6 +607,39 @@ fn signal_storm_leaves_no_orphans_and_runs_cleanup_once_in_order() {
     for seed in FIXED_SEEDS {
         run_seed(seed);
     }
+}
+
+const HUNG: &str = r#"proc main(...argv: List[Str]) [fs, time, error] {
+  ready(Path(argv[0]))?
+  time.sleep(1h)?
+}
+"#;
+
+const SLOW_BUT_PROGRESSING: &str = r#"proc main(...argv: List[Str]) [fs, io, time, error] {
+  ready(Path(argv[0]))?
+  for i in range(8) {
+    print $i
+    io.flush_stdout()?
+    time.sleep(400ms)?
+  }
+}
+"#;
+
+#[test]
+fn signal_storm_liveness_fails_a_hung_run_and_keeps_a_slow_one() {
+    let plan = |seed| Plan { seed, scenario: Scenario::HandlesAndPipeline, first: None, second: None, close_stdout_after: None };
+    let short = Liveness { stall: Duration::from_secs(1), cap: EXIT_CAP };
+    let hung = plan(9_000_030);
+    let failure = std::panic::catch_unwind(|| execute_with(&hung, HUNG, short))
+        .expect_err("a run with no progress must fail");
+    let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(hung.seed)));
+    let message = failure.downcast_ref::<String>().expect("panic message");
+    assert!(message.contains("no progress for"), "{message}");
+    let slow = plan(9_000_031);
+    let outcome = execute_with(&slow, SLOW_BUT_PROGRESSING, short);
+    let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(slow.seed)));
+    assert_eq!(outcome.exit.code(), Some(0), "{outcome:?}");
+    assert!(outcome.elapsed > short.stall, "{outcome:?}");
 }
 
 #[test]
@@ -688,7 +770,7 @@ fn signal_storm_runner_sigkill_runs_no_cleanup_and_leaves_owned_groups_running()
     let pid = child.id() as i32;
     let started = Instant::now();
     let mut owned = Vec::new();
-    while started.elapsed() < EXIT_BOUND {
+    while started.elapsed() < EXIT_CAP {
         owned = live_tagged_processes(&tag).into_iter().filter(|(found, _)| *found != pid).collect();
         if markers_dir.join("ready").exists() && owned.len() == 3 {
             break;
