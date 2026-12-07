@@ -6828,7 +6828,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 body,
                 span: value_span,
             } => {
-                if let Some(range) = execution.immediate_range(body.block_id()) && self.scalar_fast_path_ready() {
+                if let Some(range) = execution.immediate_range(body.block_id(), iter.raw()) && self.scalar_fast_path_ready() {
                     return self.start_range_loop(index, slot, range, body.block_id(), value_span);
                 }
                 self.step_for_statement(

@@ -73,10 +73,13 @@ pub(in crate::runtime::eval) struct ImmediateArm {
 }
 
 /// A `for` over `range(start, end)` whose bounds are immediate operands, so
-/// the driver counts the range itself instead of pulling a stream. `span` is
-/// the range expression's, where its bound errors report.
+/// the driver counts the range itself instead of pulling a stream. `iter` is
+/// the range expression the `for` iterates, which a statement sharing the
+/// body must match. `span` is the range expression's, where its bound errors
+/// report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime::eval) struct ImmediateRange {
+    pub(in crate::runtime::eval) iter: u32,
     pub(in crate::runtime::eval) start: ImmediateOperand,
     pub(in crate::runtime::eval) end: ImmediateOperand,
     pub(in crate::runtime::eval) span: Span,

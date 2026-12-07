@@ -8114,12 +8114,12 @@ impl<'p> FullExecution<'p> {
     }
 
     /// The counted range of an admitted loop body whose `for` iterates
-    /// `range` with immediate bounds.
+    /// `range` with immediate bounds through the expression `iter`.
     #[inline]
-    pub(in crate::runtime::eval) fn immediate_range(&self, body: u32) -> Option<in_place::ImmediateRange> {
+    pub(in crate::runtime::eval) fn immediate_range(&self, body: u32, iter: u32) -> Option<in_place::ImmediateRange> {
         let block = u32::try_from(IrBlockId::from_raw(body)?.index()).ok()?;
         let ranges = &self.store().in_place.get()?.immediate.ranges;
-        ranges.binary_search_by_key(&block, |&(body, _)| body).ok().map(|found| ranges[found].1)
+        ranges.binary_search_by_key(&block, |&(body, _)| body).ok().map(|found| ranges[found].1).filter(|range| range.iter == iter)
     }
 
     /// The first row of the arm whose key is `key`, among `count` arms.
@@ -9264,7 +9264,12 @@ impl<'a> FullDecoder<'a> {
         let schema::ExprView::Range { start, end, span } = self.expression_view(iter)? else {
             unreachable!("range expression tag and generated view disagree")
         };
-        let range = in_place::ImmediateRange { start: self.immediate_operand(start.raw())?, end: self.immediate_operand(end.raw())?, span };
+        let range = in_place::ImmediateRange {
+            iter: u32::try_from(iter).map_err(|_| IrVerifyError::new("range expression index is out of bounds"))?,
+            start: self.immediate_operand(start.raw())?,
+            end: self.immediate_operand(end.raw())?,
+            span,
+        };
         Ok(Some((iter, body.block_identity().index() as u32, range)))
     }
 
@@ -40506,6 +40511,39 @@ proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n   
             assert_eq!(table.arms.len(), 1);
             let pool = |(start, len): (u32, u32)| std::str::from_utf8(&program.store.string_bytes[start as usize..][..len as usize]).unwrap().to_owned();
             assert_eq!(pool(table.arms[0].key), "a", "an arm key refers to its verified spelling");
+        });
+    }
+
+    #[test]
+    fn a_counted_range_belongs_to_its_own_for_statement() {
+        run_with_large_stack(|| {
+            let mut program = fixture("immediate-range-owner.xsh",
+                "proc f(d: Int) -> Int {\n  for i in range(0, 3) {}\n  for v in [1 / d] {}\n  d\n}\n");
+            FullVerifier::verify(&program).unwrap();
+            let fors = function_instruction_indices(&program, "f", FullTag::StmtFor);
+            assert_eq!(fors.len(), 2);
+            let ranges = program.store.in_place.get().unwrap().immediate.ranges.clone();
+            assert_eq!(ranges.len(), 1);
+            let (counted, range) = ranges[0];
+            let range_for = *fors.iter().find(|&&statement| payload_words(&program, statement)[1] == range.iter).expect("the counted loop iterates its range");
+            let list_for = *fors.iter().find(|&&statement| statement != range_for).unwrap();
+            let range_words = payload_words(&program, range_for);
+            assert_eq!(IrBlockId::from_raw(range_words[2]).unwrap().index(), counted as usize);
+            let (list_body, list_body_words) = block_words(&program, payload_words(&program, list_for)[2]);
+            assert_eq!(list_body_words, [0], "the list loop's body is empty");
+            assert_ne!(list_body, counted as usize);
+            let start = program.store.data[list_for].range().start as usize;
+            program.store.extra[start] = range_words[0];
+            program.store.extra[start + 2] = range_words[2];
+            program.store.blocks[counted as usize].owner = IR_NONE;
+            program.store.blocks[list_body].owner = IR_NONE;
+            program.store.in_place.take();
+            FullVerifier::verify(&program).unwrap();
+            assert_eq!(program.store.in_place.get().unwrap().immediate.ranges, ranges, "the forged image keeps its counted range");
+            let program = Arc::new(program);
+            let outcomes = run_both_routes(&program, "f", CallableKind::Proc, &[Value::Int(0)]);
+            assert_eq!(outcomes[0], outcomes[1], "a loop sharing a counted loop's body iterates its own operand");
+            assert!(outcomes[1].contains("division"), "{outcomes:?}");
         });
     }
 
