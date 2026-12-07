@@ -328,8 +328,7 @@ test test_static_contract_takes_any_in_a_parameter_as_require_does { |ctx|
     {entry: "export pure rec(r: shapes.RA) -> Int", outcome: "refused"},
   ]
   for case in entries {
-    let entry = case.entry
-    let outcome = case.outcome
+    let {entry, outcome, ..} = case
     let contract = f"use shapes\ntype C = module {{ {entry} }}\n"
     let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/variance.xsh"], env: vars)?
     assert loaded.stdout == f"{outcome}\n", f"{entry}: {loaded.stdout}"

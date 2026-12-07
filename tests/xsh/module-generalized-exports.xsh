@@ -42,6 +42,13 @@ let row: item.Item = ROW
 print f"{m.select("kept", row)} {m.same(row).value}"
 """
 
+const WIDE_PARAMETER_CONTRACTS = """use rows
+use other
+type W = module { export pure w(x: rows.Row[Int]) -> Int }
+type O = module { export pure o(x: rows.Row[Int]) -> Int }
+type Wrong = module { export pure w(x: other.Row[Int]) -> Int }
+"""
+
 const UNION_RETURN_CONTRACTS = """use rows
 use other
 type S = module { export pure s(x: Int) -> Union[rows.Row[Int], Str] }
@@ -470,13 +477,6 @@ use rows
 export pure w(x: Union[rows.Row[Int], Str]) -> Int { 1 }
 ## A row or none.
 export pure o(x: rows.Row[Int]?) -> Int { 1 }
-"""
-
-const WIDE_PARAMETER_CONTRACTS = """use rows
-use other
-type W = module { export pure w(x: rows.Row[Int]) -> Int }
-type O = module { export pure o(x: rows.Row[Int]) -> Int }
-type Wrong = module { export pure w(x: other.Row[Int]) -> Int }
 """
 
 # An export parameter may widen the contract's to a union or an optional;
