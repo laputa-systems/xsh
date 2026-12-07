@@ -832,10 +832,25 @@ impl ImmediateRows {
     }
 }
 
+/// The rows of each statement block the driver runs. A loop body whose
+/// statements are all `Frames` rows stays on frames: entering the driver
+/// there would only hand each statement back, at more than the frame route's
+/// own block costs. A branch body keeps its rows, since its `if` or `match`
+/// row runs on the driver.
 fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<ImmediateRows, IrVerifyError> {
     use in_place::ImmediateRow;
     let out_of_bounds = || IrVerifyError::new("full IR statement block entry is out of bounds");
     let mut table = ImmediateRows { blocks: vec![IR_NONE; store.blocks.len()], ..ImmediateRows::default() };
+    let mut nested = vec![false; store.blocks.len()];
+    let bodies = marks.branches.iter().map(|branch| branch.body).chain(marks.arms.iter().map(|arm| arm.body)).chain(marks.rows.iter().map(|row| match *row {
+        ImmediateRow::If { else_body: body, .. } | ImmediateRow::Select { fallback: body, .. } => body,
+        _ => IR_NONE,
+    }));
+    for body in bodies {
+        if let Some(nested) = nested.get_mut(body as usize) {
+            *nested = true;
+        }
+    }
     for (index, block) in store.blocks.iter().enumerate() {
         if block.flags & BLOCK_SEQUENCE_KIND_MASK != BLOCK_STATEMENTS {
             continue;
@@ -863,7 +878,8 @@ fn immediate_rows(store: &FullStore, marks: &mut ProofMarks) -> Result<Immediate
             table.rows.push(row);
             table.statements.push(statement);
         }
-        if !admitted {
+        let frames_only = !nested[index] && table.rows.len() > start && table.rows[start..].iter().all(|&row| row == ImmediateRow::Frames);
+        if !admitted || frames_only {
             table.rows.truncate(start);
             table.statements.truncate(start);
             continue;
@@ -40209,6 +40225,17 @@ proc values(n: Int) -> Int {
   for i in range(n) { s = s.trim() }
   t.byte_len()
 }
+proc printer(n: Int) [io] -> Int {
+  for i in range(n) {
+    print $i
+    if i > 2 { print $i }
+  }
+  for i in range(n) {
+    print $i
+    print $n
+  }
+  n
+}
 "#;
         let mut program = fixture("immediate-blocks.xsh", source);
         FullVerifier::verify(&program).unwrap();
@@ -40260,6 +40287,12 @@ proc values(n: Int) -> Int {
         assert_eq!(noisy.len(), 1);
         assert!(marks.immediate.admits(noisy[0]));
         assert_eq!(row_of(noisy_print), in_place::ImmediateRow::Frames);
+        let printed = function_instruction_indices(&program, "printer", FullTag::StmtPrint);
+        assert_eq!(printed.len(), 4);
+        let printing = printed.iter().flat_map(|&site| statement_blocks_of(&program, site)).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(printing.len(), 3);
+        let admitted = printing.iter().filter(|&&block| marks.immediate.admits(block)).count();
+        assert_eq!(admitted, 2, "a body with an `if` row and the branch it selects enter the driver; a body of `Frames` rows alone does not");
         let mut values = function_instruction_indices(&program, "values", FullTag::StmtAssign).into_iter()
             .map(|site| matches!(row_of(site), in_place::ImmediateRow::Call { .. } | in_place::ImmediateRow::Frames)).collect::<Vec<_>>();
         values.sort();
@@ -40644,8 +40677,8 @@ proc counted(n: Int, xs: List[Int]) [io] -> Int {\n  var x = 0\n  for i in range
                 (body.block_identity().index() as u32, decoder.expression_view(iter.raw() as usize).unwrap())
             }).collect::<Vec<_>>();
             let counted = table.ranges.iter().map(|&(body, _)| body).collect::<Vec<_>>();
-            assert_eq!(counted, [views[0].0, views[1].0, views[3].0], "only the range loops with in-place bounds are counted");
-            for (&(_, range), (_, view)) in table.ranges.iter().zip([&views[0], &views[1], &views[3]]) {
+            assert_eq!(counted, [views[0].0, views[1].0], "only the range loops with in-place bounds and a body the driver runs are counted");
+            for (&(_, range), (_, view)) in table.ranges.iter().zip(&views) {
                 let schema::ExprView::Range { start, end, span } = view else { panic!("a counted loop iterates a range") };
                 assert_eq!((range.start.instruction, range.end.instruction, range.span), (start.raw(), end.raw(), *span), "a counted range carries its verified bounds");
             }
