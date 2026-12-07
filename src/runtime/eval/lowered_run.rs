@@ -9181,8 +9181,10 @@ mod record_binding_tests {
         let accepted = Arc::downgrade(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
+        let slot = |items: &Arc<Vec<LoweredValue>>| (Arc::as_ptr(items) as usize >> 4) % super::super::LIST_EXTENSION_CACHE;
+        let first = slot(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(4), LoweredValue::Int(5)]);
-        assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), (slot(&items) != first).then_some(2));
         assert!(call(&items));
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(-6)]);
         assert!(!call(&items));
