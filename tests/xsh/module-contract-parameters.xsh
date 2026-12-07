@@ -244,7 +244,7 @@ test test_static_value_callable_entries_agree_with_require { |ctx|
   var outcomes = []
   for contract in contracts {
     let loaded = test.expect(ctx, header + contract + "\nmatch module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/value_pick.xsh"], env: vars)?
-    outcomes = outcomes + [loaded.stdout]
+    outcomes = [@outcomes, loaded.stdout]
     let source = header + contract + "\nlet m: K = value_pick\nprint \"accepted\"\n"
     if loaded.stdout == "accepted\n" {
       test.expect(ctx, source, status: 0, env: vars)?

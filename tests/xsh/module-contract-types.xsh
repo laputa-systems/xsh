@@ -391,7 +391,7 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
   for schema in ["Same", "Bare"] {
     let contract = f"use settings\nuse tuner\ntype C = module {{ export pure tune(s: settings.{schema}) -> settings.{schema} }}\n"
     let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/tuner.xsh"], env: vars)?
-    outcomes = outcomes + [loaded.stdout]
+    outcomes = [@outcomes, loaded.stdout]
     for form in forms {
       if loaded.stdout == "accepted\n" {
         let output = test.expect(ctx, contract + form + "\nprint \"accepted\"\n", status: 0, env: vars)?
