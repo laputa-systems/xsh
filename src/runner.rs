@@ -593,9 +593,9 @@ fn try_prepare_program_observed(
     }))
 }
 
-pub(crate) fn stop_preparation_without_hooks(hooks: &[crate::syntax::arena::ArenaSignalHook]) {
+pub(crate) fn stop_preparation_without_hooks<S: AsRef<str>>(hooks: &[S]) {
     let hooked = |name: &str| hooks.iter().any(|hook| {
-        let declared = hook.signal.as_str().to_ascii_uppercase();
+        let declared = hook.as_ref().to_ascii_uppercase();
         declared.strip_prefix("SIG").unwrap_or(&declared) == name
     });
     crate::runtime::process::stop_preparation_on(

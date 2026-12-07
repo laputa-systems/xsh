@@ -207,13 +207,16 @@ struct PreparationRun {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl PreparationRun {
-    fn blocked_on_module(name: &str, entry: &str) -> Self {
+    fn blocked_on_module(name: &str, entry: &str, modules: &[(String, String)]) -> Self {
         use std::os::unix::process::CommandExt;
 
         let root = temp_path(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create preparation signal root");
         std::fs::write(root.join("main.xsh"), entry).expect("write entry script");
+        for (module, source) in modules {
+            std::fs::write(root.join(format!("{module}.xsh")), source).expect("write module");
+        }
         let module = std::ffi::CString::new(root.join("shared.xsh").as_os_str().as_bytes())
             .expect("FIFO path has no NUL bytes");
         assert_eq!(unsafe { libc::mkfifo(module.as_ptr(), 0o600) }, 0);
@@ -284,7 +287,7 @@ fn signal_recorded_before_the_first_statement_cancels_the_run() {
         for hook in [false, true] {
             let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
             let entry = format!("{hook_source}use shared\nprint \"ran\"\n");
-            let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry);
+            let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry, &[]);
             let mut writer = run.module_writer();
             run.signal(signal);
             writer.write_all(SHARED_MODULE).expect("write module");
@@ -297,26 +300,51 @@ fn signal_recorded_before_the_first_statement_cancels_the_run() {
     }
 }
 
+const SLOW_MODULES: usize = 16;
+const SLOW_MODULE_PROCS: usize = 500;
+
+fn slow_preparation_modules() -> Vec<(String, String)> {
+    (0..SLOW_MODULES).map(|module| {
+        let mut source = format!("##! Generated module {module}.\n");
+        for step in 0..SLOW_MODULE_PROCS {
+            source.push_str(&format!(
+                "\n## Step {step}.\nexport proc step{step}(xs: List[Int], k: Int) -> Int {{\n  \
+                 let ys = [x * {scale} + k for x in xs if x > {floor}]\n  var total = 0\n  \
+                 for y in ys {{\n    if y % 3 == 0 {{ total += y }} else {{ total -= 1 }}\n  }}\n  \
+                 let r = {{a: total, b: ys.len()}}\n  r.a + r.b\n}}\n",
+                scale = step + 1,
+                floor = step % 7,
+            ));
+        }
+        (format!("gen{module}"), source)
+    }).collect()
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn signal_without_a_hook_ends_a_slow_check_promptly() {
-    let mut types = String::from("type P0[T] = {n: Int}\n");
-    for level in 1..=26 {
-        types.push_str(&format!("type P{level}[T] = P{previous}[P{previous}[T]]\n", previous = level - 1));
-    }
-    let entry = format!("use shared\n{types}proc slow(x: P26[Int]) -> Int {{ x.n }}\nprint \"ran\"\n");
+fn signal_during_a_slow_preparation_ends_it_only_without_a_hook() {
+    let modules = slow_preparation_modules();
+    let uses: String = (0..SLOW_MODULES).map(|module| format!("use gen{module}\n")).collect();
     for (signal, name) in [(libc::SIGINT, "INT"), (libc::SIGTERM, "TERM")] {
-        let mut run = PreparationRun::blocked_on_module(&format!("slow-check-{name}"), &entry);
-        let mut writer = run.module_writer();
-        writer.write_all(SHARED_MODULE).expect("write module");
-        drop(writer);
-        std::thread::sleep(Duration::from_millis(200));
-        run.signal(signal);
-        let (status, elapsed, stdout, stderr) = run.finish(Duration::from_secs(10));
-        assert_eq!(status.code(), Some(3), "{name}: {stderr}");
-        assert_eq!(stdout, "", "{name}");
-        assert_eq!(stderr, "", "{name}");
-        assert!(elapsed < Duration::from_secs(5), "{name} took {elapsed:?} to end the check");
+        for hook in [false, true] {
+            let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
+            let entry = format!("{hook_source}use shared\n{uses}print f\"{{gen0.step0([1], 0)}}\"\n");
+            let mut run = PreparationRun::blocked_on_module(&format!("slow-preparation-{name}-{hook}"), &entry, &modules);
+            let mut writer = run.module_writer();
+            writer.write_all(SHARED_MODULE).expect("write module");
+            drop(writer);
+            std::thread::sleep(Duration::from_millis(200));
+            run.signal(signal);
+            let (status, elapsed, stdout, stderr) = run.finish(Duration::from_secs(120));
+            assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
+            assert_eq!(stdout, "", "{name} hook={hook}");
+            assert_eq!(stderr, "", "{name} hook={hook}");
+            if hook {
+                assert!(elapsed >= Duration::from_secs(1), "{name} with a hook ended preparation after {elapsed:?}");
+            } else {
+                assert!(elapsed < Duration::from_secs(1), "{name} took {elapsed:?} to end preparation");
+            }
+        }
     }
 }
 

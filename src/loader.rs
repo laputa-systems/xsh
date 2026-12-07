@@ -752,7 +752,8 @@ pub(crate) fn load_entry_for_run(
     operand: &EntryOperand<'_>, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope, probes: Option<&mut EntryProbes>,
 ) -> (SourceMap, ArenaParseOutput, EntryScope) {
     load_entry_source(&operand.importer, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, probes,
-        crate::runner::stop_preparation_without_hooks,
+        |hooks: &[crate::syntax::arena::ArenaSignalHook]| crate::runner::stop_preparation_without_hooks(
+            &hooks.iter().map(|hook| hook.signal.as_str().to_string()).collect::<Vec<_>>()),
         || {
             crate::runtime::process::preparation_checkpoint();
             false

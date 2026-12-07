@@ -241,6 +241,7 @@ impl<'a> Parser<'a> {
         let start = arena.root_statement_count();
         self.skip_separators();
         while !self.at(TokenKindMatch::Eof) {
+            crate::runtime::process::preparation_checkpoint();
             if self.parse_statement_arena_only(arena).is_none() {
                 self.recover_statement();
             }

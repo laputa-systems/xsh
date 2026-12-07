@@ -5152,14 +5152,17 @@ with a `canceled` error before its next read. CPU-bound expression evaluation
 and blocking host calls other than those waits observe a signal at the next
 checkpoint. A
 top-level runner clears prior signal state before installing its handlers.
-While the `xsh` runner prepares a program from source, a `SIGINT` or `SIGTERM`
-the entry script declares no hook for ends the run with status `3` and no
-output: preparation observes it once per loaded module, checked top-level
-statement, type expansion, lowered function, and verified function, so no
-statement runs and no partial prepared-cache entry is published. Any other
-signal recorded after the handlers are installed, including one recorded while
-a cached preparation is read, remains pending and is handled at the first
-execution checkpoint. An embedding host
+While the `xsh` runner prepares a program, a `SIGINT` or `SIGTERM` the entry
+script declares no hook for ends the run with status `3` and no output.
+Preparation observes it once per parsed top-level statement of a module, loaded
+module, checked top-level statement, type expansion, lowered function, and
+verified function, including the verification of a prepared-cache image, so no
+statement runs and no partial prepared-cache entry is published. The entry
+script's own parse and the decoding of a cached image come before the runner
+knows the entry's hooks and do not observe it. Any other signal recorded after
+the handlers are installed remains pending and is handled at the first
+execution checkpoint; it arrived before any hook was armed, so it is handled as
+a signal with no hook (12.2). An embedding host
 that starts another independent run in the same process clears old state before
 preparing that run; nested work shares the active run's signal state.
 At startup, the script runner leaves inherited `SIGINT` and `SIGTERM` actions
