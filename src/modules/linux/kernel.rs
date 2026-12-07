@@ -129,7 +129,8 @@ pub(super) fn depmod_impl_in_root(root: &Path, span: Span) -> Result<(), Runtime
     // replaced atomically; a write failure is reported rather than partial
     // content being advertised as a usable index.
     for (name, contents) in [("modules.dep", lines.concat()), ("modules.alias", aliases.concat()), ("modules.softdep", softdeps.concat())] {
-        let mut temporary = tempfile::NamedTempFile::new_in(root)
+        let prefix = crate::modules::fs::atomic_temp_prefix(std::ffi::OsStr::new(name));
+        let mut temporary = crate::modules::fs::atomic_temp_builder(&prefix).tempfile_in(root)
             .map_err(|error| RuntimeError::host("linux-depmod", &error).with_span(span))?;
         std::io::Write::write_all(&mut temporary, contents.as_bytes())
             .map_err(|error| RuntimeError::host("linux-depmod", &error).with_span(span))?;
@@ -760,4 +761,23 @@ pub(super) fn test_module_plan(root: &Path, text: &str, name: &str, params: &str
     build_module_plan(&index, &config, name, params, remove, span)
         .map(|plan| plan.into_iter().map(|module| (module.entry.name.clone(), module.params)).collect())
         .map_err(|error| error.message.clone())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod staged_name_tests {
+    use super::depmod_impl_in_root;
+    use crate::source::{SourceId, Span};
+
+    #[test]
+    fn each_depmod_index_is_staged_under_the_atomic_name() {
+        let root = tempfile::tempdir().unwrap();
+        let created = crate::modules::fs::names_created_during(root.path(), || {
+            depmod_impl_in_root(root.path(), Span::new(SourceId::new(0), 0, 0)).unwrap();
+        });
+        assert_eq!(created.len(), 3, "{created:?}");
+        for name in ["modules.dep", "modules.alias", "modules.softdep"] {
+            assert!(created.iter().any(|created| crate::modules::fs::is_temp_name_of(created, name)), "{name}: {created:?}");
+            assert!(root.path().join(name).exists());
+        }
+    }
 }

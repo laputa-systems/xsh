@@ -1312,7 +1312,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "download") => Some((
             "Downloads one HTTP response to a destination path; timeouts must be positive.",
-            "All request timeouts must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed.",
+            "All request timeouts must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed. With the default atomic: true the body is staged beside the destination as NAME.tmp.PID.COUNT, created exclusively, and renamed into place; this is not the .NAME.RANDOM.tmp form of the filesystem writers, so a cleanup of killed downloads matches it separately.",
             &["net", "http", "filesystem"],
         )),
         ("net", "upload") => Some((

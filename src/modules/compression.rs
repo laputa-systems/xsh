@@ -117,7 +117,8 @@ fn transform_io(request: TransformRequest<'_>) -> io::Result<()> {
     let mut temp = request.destination.map(|path| {
         use std::os::unix::fs::PermissionsExt;
         let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o666)).tempfile_in(parent)
+        let prefix = crate::modules::fs::atomic_temp_prefix(path.file_name().unwrap_or_default());
+        crate::modules::fs::atomic_temp_builder(&prefix).permissions(fs::Permissions::from_mode(0o666)).tempfile_in(parent)
     }).transpose()?;
     let output: Box<dyn Write + '_> = if request.test {
         Box::new(io::sink())
@@ -240,4 +241,35 @@ fn decode<R: Read + Send + 'static, W: Write>(mut input: R, output: W, formats: 
     io::copy(&mut reader, &mut writer)?;
     writer.flush()?;
     Ok(mtime)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{TransformRequest, transform};
+    use crate::source::{SourceId, Span};
+
+    #[test]
+    fn a_compressed_destination_is_staged_under_the_atomic_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("data");
+        let destination = directory.path().join("data.gz");
+        std::fs::write(&source, b"payload").unwrap();
+        let created = crate::modules::fs::names_created_during(directory.path(), || {
+            let request = TransformRequest {
+                source: Some(&source),
+                destination: Some(&destination),
+                format: "gzip",
+                decode: false,
+                level: 6,
+                test: false,
+                metadata: false,
+                overwrite: true,
+                pass_through: false,
+            };
+            transform(request, Span::new(SourceId::new(0), 0, 0)).unwrap();
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(crate::modules::fs::is_temp_name_of(&created[0], "data.gz"), "{created:?}");
+        assert!(destination.exists());
+    }
 }

@@ -1326,19 +1326,11 @@ fn rooted_install(
         rooted_create_dir_all(dest_root, parent_path, None, "fs-root-install", span)?;
     }
     let (parent, leaf) = rooted_parent_root_and_leaf(dest_root, dest, "fs-root-install", span)?;
-    let staged = OsString::from(format!(
-        ".{}.install.{}.{}",
-        leaf.to_string_lossy(),
-        std::process::id(),
-        unix_time_nanos()
-    ));
     let host = |error: std::io::Error| RuntimeError::host("fs-root-install", &error).with_span(span);
-    let mut output = parent
-        .open_with(
-            Path::new(&staged),
-            RootOpenOptions::new().write(true).create_new(true).no_symlinks(true).mode(0o600),
-        )
-        .map_err(host)?;
+    let mut stage_options = RootOpenOptions::new();
+    stage_options.write(true).create_new(true).no_symlinks(true).mode(0o600);
+    let prefix = atomic_temp_prefix(&leaf);
+    let (mut output, staged) = rooted_create_temp(&parent, &prefix, &stage_options).map_err(host)?;
     let published = std::io::copy(&mut input, &mut DigestingWriter { inner: &mut output, digest })
         .and_then(|_| rooted_set_mode_file(&output, mode as u32))
         .and_then(|()| {
@@ -2865,7 +2857,9 @@ pub(crate) fn install_file(
 
     let mut input = std::fs::File::open(&source)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)
+    let prefix = atomic_temp_prefix(dest.file_name().unwrap_or_default());
+    let mut temp = atomic_temp_builder(&prefix)
+        .tempfile_in(parent)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
     std::io::copy(&mut input, &mut temp)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
@@ -3052,17 +3046,16 @@ pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), Runtim
 
 /// The one form of the hidden temporary file an atomic writer stages beside
 /// its destination: `.NAME.RANDOM.tmp`, where `NAME` is the final component of
-/// the destination and `RANDOM` is six letters and digits. `temp_sibling_name`,
-/// `write_atomic_unnamed` and `rooted_write_atomic` take their names from this
-/// one builder.
-fn atomic_temp_prefix(leaf: &OsStr) -> OsString {
+/// the destination and `RANDOM` is six letters and digits. Every writer that
+/// stages a file beside its destination takes its name from this one builder.
+pub(crate) fn atomic_temp_prefix(leaf: &OsStr) -> OsString {
     let mut prefix = OsString::from(".");
     prefix.push(leaf);
     prefix.push(".");
     prefix
 }
 
-fn atomic_temp_builder(prefix: &OsStr) -> tempfile::Builder<'_, 'static> {
+pub(crate) fn atomic_temp_builder(prefix: &OsStr) -> tempfile::Builder<'_, 'static> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(prefix).suffix(".tmp");
     builder
@@ -3582,13 +3575,63 @@ pub(crate) fn fs_entry_record(
     )))
 }
 
+/// Whether `name` is `.LEAF.RANDOM.tmp` with six letters and digits.
+#[cfg(test)]
+pub(crate) fn is_temp_name_of(name: &OsStr, leaf: &str) -> bool {
+    let name = name.to_string_lossy();
+    let Some(random) = name
+        .strip_prefix(&format!(".{leaf}."))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The names created in `directory` while `action` runs, as the kernel
+/// reports them, so the name a write stages under is seen even though the
+/// write removes or renames it before returning.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn names_created_during(directory: &Path, action: impl FnOnce()) -> Vec<OsString> {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    // SAFETY: inotify_init1 takes no pointers; the descriptor is checked and owned below.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+    // SAFETY: fd is a fresh descriptor that nothing else owns.
+    let mut events = unsafe { std::fs::File::from_raw_fd(fd) };
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
+    // SAFETY: path is a NUL-terminated string that outlives the call.
+    let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) };
+    assert!(watch >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+    action();
+    let mut buffer = vec![0_u8; 16 * 1024];
+    let read = match events.read(&mut buffer) {
+        Ok(read) => read,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
+        Err(error) => panic!("read inotify events: {error}"),
+    };
+    let header = std::mem::size_of::<libc::inotify_event>();
+    let mut names = Vec::new();
+    let mut offset = 0;
+    while offset + header <= read {
+        let length = u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
+        let raw = &buffer[offset + header..offset + header + length];
+        let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
+        names.push(OsStr::from_bytes(&raw[..end]).to_os_string());
+        offset += header + length;
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        AtomicReplace, Durability, df_capacity_percent, list_filesystem, mount_for,
+        AtomicReplace, Durability, df_capacity_percent, is_temp_name_of, list_filesystem, mount_for,
         mount_listing_skips, mounts, rooted_children, rooted_write_atomic,
     };
-    use std::ffi::{OsStr, OsString};
+    #[cfg(target_os = "linux")]
+    use super::names_created_during;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use crate::runtime::value::Value;
@@ -3678,6 +3721,35 @@ mod tests {
         assert_eq!(std::fs::read_dir(directory.path().join("nested")).unwrap().count(), 1);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rooted_install_stages_its_file_under_the_atomic_name() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("src"), b"new").unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        let created = names_created_during(directory.path(), || {
+            super::rooted_install_file(&root, Path::new("src"), &root, Path::new("out"), install_options(false)).unwrap();
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(is_temp_name_of(&created[0], "out"), "{created:?}");
+        assert_eq!(std::fs::read(directory.path().join("out")).unwrap(), b"new");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn install_stages_its_file_under_the_atomic_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("src");
+        let dest = directory.path().join("out");
+        std::fs::write(&source, b"new").unwrap();
+        let created = names_created_during(directory.path(), || {
+            super::install_file(source.clone(), dest.clone(), 0o640, false, false, None, None, test_span()).unwrap();
+        });
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert!(is_temp_name_of(&created[0], "out"), "{created:?}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
     fn atomic_fixture() -> (tempfile::TempDir, Root) {
         let directory = tempfile::tempdir().expect("create atomic write fixture");
         let root = Root::open(directory.path()).expect("open atomic write fixture");
@@ -3703,54 +3775,6 @@ mod tests {
                 name.starts_with('.') && name.ends_with(".tmp")
             })
             .count()
-    }
-
-    /// Whether `name` is `.LEAF.RANDOM.tmp` with six letters and digits.
-    fn is_temp_name_of(name: &OsStr, leaf: &str) -> bool {
-        let name = name.to_string_lossy();
-        let Some(random) = name
-            .strip_prefix(&format!(".{leaf}."))
-            .and_then(|rest| rest.strip_suffix(".tmp"))
-        else {
-            return false;
-        };
-        random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    }
-
-    /// The names created in `directory` while `action` runs, as the kernel
-    /// reports them, so the name a write stages under is seen even though the
-    /// write removes or renames it before returning.
-    #[cfg(target_os = "linux")]
-    fn names_created_during(directory: &Path, action: impl FnOnce()) -> Vec<OsString> {
-        use std::io::Read;
-        use std::os::fd::FromRawFd;
-        // SAFETY: inotify_init1 takes no pointers; the descriptor is checked and owned below.
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-        assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
-        // SAFETY: fd is a fresh descriptor that nothing else owns.
-        let mut events = unsafe { std::fs::File::from_raw_fd(fd) };
-        let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
-        // SAFETY: path is a NUL-terminated string that outlives the call.
-        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) };
-        assert!(watch >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
-        action();
-        let mut buffer = vec![0_u8; 16 * 1024];
-        let read = match events.read(&mut buffer) {
-            Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
-            Err(error) => panic!("read inotify events: {error}"),
-        };
-        let header = std::mem::size_of::<libc::inotify_event>();
-        let mut names = Vec::new();
-        let mut offset = 0;
-        while offset + header <= read {
-            let length = u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
-            let raw = &buffer[offset + header..offset + header + length];
-            let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
-            names.push(OsStr::from_bytes(&raw[..end]).to_os_string());
-            offset += header + length;
-        }
-        names
     }
 
     #[cfg(target_os = "linux")]
