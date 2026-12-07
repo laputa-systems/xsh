@@ -144,6 +144,20 @@ pub(super) struct InstructionProof {
     expected_range: Option<(u32, u32, ImmediateRange)>,
     /// Each body block whose `for` counts a range with immediate bounds.
     ranges: Vec<(u32, ImmediateRange)>,
+    /// The `Call` row each row with one runs as when its statement proves
+    /// not immediate, ordered by row.
+    fallbacks: Vec<(u32, ImmediateRow)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OpenRole {
+    Expression,
+    Statement,
+    /// The range expression a `for` statement expects.
+    Range,
+    /// A lazy `and` or `or`, immediate when its operands are although it is
+    /// not in place.
+    Lazy,
 }
 
 struct OpenInstruction {
@@ -151,18 +165,10 @@ struct OpenInstruction {
     height: u16,
     depth: u16,
     immediate: bool,
-    statement: bool,
+    role: OpenRole,
     /// Inside a loop's body, where the driver may run this instruction.
     looped: bool,
-    /// The range expression a `for` statement expects.
-    range: bool,
-    /// A lazy `and` or `or`, immediate when its operands are although it is
-    /// not in place.
-    lazy: bool,
     row: u32,
-    /// The `Call` row the statement runs as when its operand proves not
-    /// immediate.
-    fallback: Option<ImmediateRow>,
 }
 
 impl InstructionProof {
@@ -181,6 +187,7 @@ impl InstructionProof {
             lazies: Vec::new(),
             expected_range: None,
             ranges: Vec::new(),
+            fallbacks: Vec::new(),
         }
     }
 
@@ -209,7 +216,7 @@ impl InstructionProof {
             row => row,
         };
         let open = self.open.last_mut().expect("a row belongs to an entered statement");
-        debug_assert!(open.statement && open.row == IR_NONE);
+        debug_assert!(open.role == OpenRole::Statement && open.row == IR_NONE);
         open.row = u32::try_from(self.rows.len()).expect("statement rows fit a u32 index");
         self.rows.push(row);
         self.row_statements.push(IR_NONE);
@@ -217,9 +224,9 @@ impl InstructionProof {
 
     pub(super) fn record_call_fallback(&mut self, row: ImmediateRow) {
         debug_assert!(matches!(row, ImmediateRow::Call { .. }));
-        let open = self.open.last_mut().expect("a row belongs to an entered statement");
-        debug_assert!(open.statement && open.row != IR_NONE);
-        open.fallback = Some(row);
+        let open = self.open.last().expect("a row belongs to an entered statement");
+        debug_assert!(open.role == OpenRole::Statement && open.row != IR_NONE);
+        self.fallbacks.push((open.row, row));
     }
 
     /// Records a lazy operand of the statement about to be entered and
@@ -234,7 +241,7 @@ impl InstructionProof {
     /// expression `iter`. Its body counts the range only if the expression
     /// finishes with both bounds immediate.
     pub(super) fn expect_range(&mut self, iter: usize, body: u32, range: ImmediateRange) {
-        debug_assert!(self.open.last().is_some_and(|open| open.statement));
+        debug_assert!(self.open.last().is_some_and(|open| open.role == OpenRole::Statement));
         if let Some(local) = iter.checked_sub(self.range.start).filter(|_| self.range.contains(&iter)) {
             self.expected_range = Some((local as u32, body, range));
         }
@@ -301,7 +308,15 @@ impl InstructionProof {
             looped |= parent.looped;
         }
         let statement = kind == InstructionKind::Stmt;
-        let range = self.expected_range.is_some_and(|(iter, ..)| iter == local);
+        let role = if statement {
+            OpenRole::Statement
+        } else if self.expected_range.is_some_and(|(iter, ..)| iter == local) {
+            OpenRole::Range
+        } else if lazy {
+            OpenRole::Lazy
+        } else {
+            OpenRole::Expression
+        };
         self.statements[local as usize] = if statement {
             local
         } else {
@@ -311,7 +326,7 @@ impl InstructionProof {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local, height, depth: 1, immediate, statement, looped, range, lazy, row: IR_NONE, fallback: None });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, role, looped, row: IR_NONE });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {
@@ -320,7 +335,7 @@ impl InstructionProof {
         debug_assert_eq!(finished.local as usize, local, "generated verification is properly nested");
         let height = finished.height;
         self.marks[local] = (1..=HEIGHT_LIMIT).contains(&height);
-        let (mut immediate, mut depth) = if finished.statement || finished.lazy {
+        let (mut immediate, mut depth) = if matches!(finished.role, OpenRole::Statement | OpenRole::Lazy) {
             (finished.immediate && finished.depth <= HEIGHT_LIMIT, finished.depth)
         } else {
             (self.marks[local] && finished.immediate, height)
@@ -328,14 +343,15 @@ impl InstructionProof {
         if let Some(statement) = self.row_statements.get_mut(finished.row as usize) {
             *statement = finished.local;
             if !immediate && !matches!(self.rows[finished.row as usize], ImmediateRow::Call { .. }) {
-                self.rows[finished.row as usize] = finished.fallback.unwrap_or(ImmediateRow::Frames);
+                let fallback = self.fallbacks.binary_search_by_key(&finished.row, |&(row, _)| row).ok().map(|found| self.fallbacks[found].1);
+                self.rows[finished.row as usize] = fallback.unwrap_or(ImmediateRow::Frames);
             }
             if matches!(self.rows[finished.row as usize], ImmediateRow::Frames | ImmediateRow::Call { .. }) {
                 depth = 1;
             }
             immediate = true;
         }
-        if finished.range && let Some((_, body, range)) = self.expected_range.take() && finished.immediate {
+        if finished.role == OpenRole::Range && let Some((_, body, range)) = self.expected_range.take() && finished.immediate {
             self.ranges.push((body, range));
         }
 
