@@ -5241,10 +5241,10 @@ impl Evaluator {
         let Some(primary_number) = snapshot.primary else {
             return Ok(());
         };
-        if self.signal_state.outcome_decided && snapshot.escalation.is_none() {
+        let primary = hook_signal_from_number(primary_number);
+        if self.signal_state.outcome_decided && snapshot.escalation.is_none() && !self.signal_hooks.contains_key(&primary.name) {
             return Ok(());
         }
-        let primary = hook_signal_from_number(primary_number);
         if let Some(escalation_number) = snapshot.escalation {
             let escalation = hook_signal_from_number(escalation_number);
             self.trace_signal_escalate(&primary, &escalation, span);
@@ -8765,7 +8765,7 @@ impl CancellationPolicy for Evaluator {
             }
             return CancellationDecision::Continue;
         }
-        if self.signal_hooks.contains_key(&primary.name) && !self.signal_state.outcome_decided {
+        if self.signal_hooks.contains_key(&primary.name) {
             if let Err(error) = self.service_pending_signal(zero_span()) {
                 self.pending_traceback = Some(self.traceback_for_value(
                     error.span.unwrap_or_else(zero_span),
