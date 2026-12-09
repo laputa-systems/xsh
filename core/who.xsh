@@ -222,10 +222,9 @@ proc read_sessions(file: Path) [process, env, error] -> List[UnixUtmp] {
 }
 
 # The default utmp file often lacks a BOOT_TIME record (containers, systemd
-# hosts). Like gnulib, a file that exists but has none is given one stamped
-# with the file's modification time, and a missing file one derived from the
-# host uptime. An explicit FILE is reported as it is.
-proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs, process, time] -> List[UnixUtmp] {
+# hosts). A file without one uses its modification time; a missing file
+# uses the kernel boot epoch. An explicit FILE is reported as it is.
+proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs] -> List[UnixUtmp] {
   for entry in sessions {
     return sessions when entry.kind == "boot_time"
   }
@@ -235,11 +234,11 @@ proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs, process, time] 
   if let Ok(info) = fs.stat(file) {
     stamp = info.mtime_ns / 1000000000
   } else {
-    guard let up = unix.uptime_seconds() else {
+    guard let boot = kernel_boot_seconds() else {
       return sessions
     }
 
-    stamp = time.now() / 1000 - up
+    stamp = boot
   }
 
   sessions + [
@@ -259,6 +258,17 @@ proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs, process, time] 
       user: "reboot",
     },
   ]
+}
+
+proc kernel_boot_seconds() [fs] -> Int? {
+  let stat = p"/proc/stat".read_text() ?? ""
+  for line in stat.lines() {
+    continue unless line.starts_with("btime ")
+    if let Ok(seconds) = line.byte_slice(6).trim().parse_int() {
+      return seconds
+    }
+  }
+  null
 }
 
 pure is_user(entry: UnixUtmp) -> Bool {
