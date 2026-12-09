@@ -992,13 +992,23 @@ fn export_arithmetic_document(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let strings = (1..=store.strings.len()).map(|index| {
+    let mut strings = (1..=store.strings.len()).map(|index| {
         store.string(index as u32).map(str::to_string).map_err(|error| error.message.clone())
     }).collect::<Result<Vec<_>, _>>()?;
     let mut extra = store.extra.clone();
     let mut names = Vec::<String>::new();
     let _symbols = program.symbol_owner().enter();
     for row in &rows {
+        if row.tag == ProjectedTag::ExprField {
+            let word = extra.get_mut(row.lhs as usize + 1).ok_or("missing field label")?;
+            let spelling = Name::from_symbol(Symbol::from_raw(*word)).as_str();
+            if spelling == "<invalid-symbol>" { return Err("field label has no spelling".to_string()); }
+            let index = match strings.iter().position(|text| text == spelling.as_str()) {
+                Some(index) => index,
+                None => { strings.push(spelling.to_string()); strings.len() - 1 }
+            };
+            *word = u32::try_from(index + 1).map_err(|error| error.to_string())?;
+        }
         if row.tag != ProjectedTag::ExprRecord { continue; }
         let raw = *extra.get(row.lhs as usize).ok_or("missing record block")?;
         let block = blocks.get(raw.checked_sub(1).ok_or("missing record block")? as usize).ok_or("invalid record block")?;

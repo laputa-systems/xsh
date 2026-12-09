@@ -5523,6 +5523,14 @@ impl Checker {
         {
             let init_span = expr_or_run_span_arena(arena, initializer);
             self.expect_type(expected, &actual, init_span);
+            if let (Type::Module(_), ArenaExprOrRun::Expr(expression), Some(context)) = (expected, initializer, schema.as_ref())
+                && actual.matches_expected(expected)
+                && let ArenaExprKind::Ident(namespace) = arena.arena.expr_kind(expression)
+                && let super::ValueBindingLookup::Found(binding) = self.lookup_value_binding_for_expr(arena, expression)
+                && binding.static_namespace
+            {
+                self.check_static_module_schemas(arena, expected, context, namespace, init_span);
+            }
         }
         if record_target_requires_schema_check(arena, target, &actual) {
             self.error(

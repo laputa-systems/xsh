@@ -1891,7 +1891,7 @@ impl<'a> Parser<'a> {
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<BindingTargetId> {
         if self.at(TokenKindMatch::LBrace) {
-            return self.parse_destructure_target_arena_only(arena);
+            return self.nested(arena, Self::parse_destructure_target_arena_only);
         }
         let name = self.expect_ident(message)?;
         Some(arena.push_binding_target_name(name))

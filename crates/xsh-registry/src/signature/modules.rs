@@ -2012,7 +2012,10 @@ fn fs_module() -> ModuleSig {
         (
             "fsync",
             sig(
-                vec![param("path", Type::Path)],
+                vec![
+                    param("path", Type::Path),
+                    default_param("durability", Type::Enum(crate::enums::FS_DURABILITY)),
+                ],
                 result(Type::Unit),
                 false,
                 RuntimeOp::FsFsync,
@@ -2186,6 +2189,11 @@ fn hash_module() -> ModuleSig {
             "digest_stdin",
             sig(vec![param("algorithm", Type::Str), default_param("length", Type::Int)],
                 result(Type::Digest), false, RuntimeOp::HashDigestStdin),
+        ),
+        (
+            "digest_stream",
+            sig(vec![param("chunks", Type::Stream(Box::new(Type::Bytes))), param("algorithm", Type::Str), default_param("length", Type::Int)],
+                result(Type::Digest), false, RuntimeOp::HashDigestStream),
         ),
         (
             "checksum",

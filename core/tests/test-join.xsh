@@ -200,3 +200,11 @@ test test_join_multibyte_separator_follows_character_locale { |ctx|
   assert utf8.status == 0, utf8.stderr
   assert utf8.stdout == bytes.from_text("a§b§c\n")
 }
+
+test test_join_separated_fields_and_records_keep_undecodable_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join")?
+  fp"{root}/one".write(b"a,\xff1,\xfex\nb,,2\nc\xff\n")
+  fp"{root}/two".write(b"a,\xfe\nb,\xff\nc\xff,y\n")
+  assert join_run(ctx, root, ["-t,", "one", "two"])?.stdout == b"a,\xff1,\xfex,\xfe\nb,,2,\xff\nc\xff,y\n"
+  assert join_run(ctx, root, ["-t,", "-a1", "-a2", "-o", "auto", "-e", "E", "one", "two"])?.stdout == b"a,\xff1,\xfex,\xfe\nb,E,2,\xff\nc\xff,E,E,y\n"
+}

@@ -50,6 +50,12 @@ export const default_triple = "x86_64-unknown-linux-musl"
 ## symbol.
 export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=-fuse-ld=mold -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol"
 
+## The linker argument that gives every Linux distribution product a
+## content-derived `NT_GNU_BUILD_ID` note, which names the build to the
+## prepared-program cache. `sha1` is the one style GNU ld, lld, and mold all
+## accept; lld rejects `sha256`.
+export const build_id_link_argument = "--build-id=sha1"
+
 const linux_test_rustflags = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
 
 ## Returns the host-native target triple used when TARGET is unset.
@@ -194,6 +200,8 @@ export pure target_rustflags(target: Target, inherited: Str) -> Str {
       "link-arg=--defsym=__isoc23_sscanf=sscanf",
       "-C",
       "link-arg=--defsym=__isoc23_strtol=strtol",
+      "-C",
+      f"link-arg={build_id_link_argument}",
     ]
   }
 
@@ -320,10 +328,11 @@ export pure cflags_variable(triple: Str) -> Result[Str, Error] {
   }
 }
 
-## Uses C-driver forwarding for the two musl symbol aliases.
+## Uses C-driver forwarding for the two musl symbol aliases and the build ID.
 export pure mold_driver_rustflags(flags: Str) -> Str {
   flags.replace("link-arg=--defsym=__isoc23_sscanf=sscanf", with: "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf")
     .replace("link-arg=--defsym=__isoc23_strtol=strtol", with: "link-arg=-Wl,--defsym=__isoc23_strtol=strtol")
+    .replace(f"link-arg={build_id_link_argument}", with: f"link-arg=-Wl,{build_id_link_argument}")
 }
 
 ## Produces the static-link flags needed by Linux container test builds.

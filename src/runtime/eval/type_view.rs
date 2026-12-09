@@ -150,7 +150,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::SqliteDb(_) => Type::SqliteDb,
                 LoweredValue::Unit => Type::Unit,
                 LoweredValue::Tag(tag) => Type::Tag(tag.type_name),
-                LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
+                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
                 | LoweredValue::Map(_) | LoweredValue::Set(_) | LoweredValue::Stream(_)
                 | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) | LoweredValue::Module(_)
@@ -306,9 +306,9 @@ impl<'a> ValueView<'a> {
 
     fn field(self, name: Name) -> Option<Self> {
         match self {
-            Self::Runtime(Value::Record(fields) | Value::Module(fields)) => name.with_str(|name| fields.get(name).map(Self::Runtime)),
+            Self::Runtime(Value::Record(fields) | Value::Module(fields)) => fields.get_name(name).map(Self::Runtime),
             Self::Lowered(LoweredValue::Record(fields) | LoweredValue::Module(fields)) => name.with_str(|name| fields.get::<str>(name).map(Self::Lowered)),
-            Self::Lowered(LoweredValue::RecordVec(fields)) => fields.iter().find(|(key, _)| *key == name).map(|(_, value)| Self::Lowered(value)),
+            Self::Lowered(LoweredValue::RecordVec(fields)) => super::lowered_record_vec_get(fields, name).map(Self::Lowered),
             Self::Runtime(Value::FsEntry(entry)) | Self::Lowered(LoweredValue::FsEntry(entry)) => name.with_str(|name| Self::entry_field(entry, name)),
             Self::Lowered(LoweredValue::Stats { blanks, code, comments }) => name.with_str(|name| match name {
                 "blanks" => Some(Self::Int(*blanks)),
@@ -398,7 +398,7 @@ impl CallableContractView<'_> {
         if self.kind() != actual.kind { return false; }
         match self {
             Self::Value(expected) => expected.mismatch(actual.kind, &actual.sig, true).is_none(),
-            Self::Export { sig: expected, .. } => super::module_contract::signature_mismatch(&actual.sig, expected).is_none(),
+            Self::Export { sig: expected, .. } => crate::sema::types::contract_signature_mismatch(&actual.sig, expected).is_none(),
         }
     }
 }
@@ -477,7 +477,12 @@ pub(super) fn value_matches_type_with_contract_paths(
                     present += 1;
                     match export {
                         ModuleExportType::Value { ty, .. } => child(field, ty, path, SchemaComponent::Field(*name), accepts_contract),
-                        ModuleExportType::Callable { kind, sig, .. } => accepts_contract(field, RetainedValueContract::Callable(CallableContractView::Export { kind: *kind, sig }), path),
+                        ModuleExportType::Callable { kind, sig, .. } => {
+                            path.push(SchemaComponent::Field(*name));
+                            let result = accepts_contract(field, RetainedValueContract::Callable(CallableContractView::Export { kind: *kind, sig }), path);
+                            path.pop();
+                            result
+                        }
                         ModuleExportType::GenericCallable { kind, .. } => accepts_contract(field, RetainedValueContract::GenericCallable(*kind), path),
                     }
                 }
@@ -493,7 +498,8 @@ pub(super) fn value_matches_type_with_contract_paths(
         Type::SchemeCallable(id) => accepts_contract(value, RetainedValueContract::SchemeCallable(*id), path),
         Type::Callable(callable) => accepts_contract(value, RetainedValueContract::Callable(CallableContractView::Value(callable)), path),
         Type::Optional(inner) => value.scalar_type() == Some(Type::Null) || child(value, inner, path, SchemaComponent::Optional, accepts_contract),
-        Type::Union(members) => crate::sema::types::first_accepting_union_member(members, |ty| value_matches_type_with_contract_paths(value, ty, path, accepts_contract)).is_some(),
+        Type::Union(members) => members.iter().enumerate()
+            .any(|(index, ty)| child(value, ty, path, SchemaComponent::UnionMember(index as u32), accepts_contract)),
         Type::Validated(validated) => value_matches_type_with_contract_paths(value, validated.base(), path, accepts_contract) && value.passes(validated.validation()),
     }
 }

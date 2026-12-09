@@ -71,7 +71,7 @@ use indexed::full::{
     FullProgram, LoweredPipelineStage, PreparedInvocationBindings,
 };
 mod lowered_ops;
-use lowered_ops::lowered_value_from_runtime;
+use lowered_ops::{lowered_binding_for_kind, lowered_value_from_runtime_any, stored_binding_value};
 pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 mod module_contract;
@@ -608,50 +608,93 @@ pub struct Propagation {
     pub traceback: Traceback,
 }
 
+type BindingStore = indexmap::IndexMap<RuntimeBindingIdentity, Binding, rustc_hash::FxBuildHasher>;
+
 #[derive(Clone, Debug)]
 struct Binding {
-    value: Value,
+    revision: u64,
+    value: LoweredValue,
     mutable: bool,
-    identity: Option<RuntimeBindingIdentity>,
 }
 
 #[derive(Debug)]
 struct ScriptArguments {
     binding: Binding,
-    lowered: std::sync::OnceLock<Option<LoweredValue>>,
     all_text: std::sync::OnceLock<bool>,
     all_bytes: std::sync::OnceLock<bool>,
+    byte_entry: bool,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum ScriptArgumentWord {
+    Text = 1,
+    Bytes = 2,
+}
+
+impl ScriptArgumentWord {
+    fn for_type(ty: &Type) -> Option<Self> {
+        let Type::List(item) = ty else { return None; };
+        match item.as_ref() {
+            Type::Str => Some(Self::Text),
+            Type::Bytes => Some(Self::Bytes),
+            _ => None,
+        }
+    }
+
+    fn for_capture(header: &FunctionHeader) -> Option<Self> {
+        let [capture] = header.captures.as_slice() else { return None; };
+        if capture.kind != LoweredType::List
+            || !capture.runtime_identity.as_ref().is_some_and(RuntimeBindingIdentity::is_script_args)
+        {
+            return None;
+        }
+        Self::for_type(capture.checked_type.as_ref()?)
+    }
 }
 
 impl ScriptArguments {
-    fn new(words: Vec<Value>) -> Self {
+    fn new(words: Vec<Value>, byte_entry: bool) -> Self {
+        let words = words.iter()
+            .map(|word| lowered_value_from_runtime_any(word).expect("script argument words are lowerable"))
+            .collect::<Vec<_>>();
+        let value = if words.is_empty() {
+            LoweredValue::List(words)
+        } else {
+            LoweredValue::SharedList(Arc::new(words))
+        };
         Self {
-            binding: Binding { value: Value::List(words), mutable: false, identity: None },
-            lowered: std::sync::OnceLock::new(),
+            byte_entry,
+            binding: Binding { revision: 0, value, mutable: false },
             all_text: std::sync::OnceLock::new(),
             all_bytes: std::sync::OnceLock::new(),
         }
     }
 
     fn matches(&self, ty: &Type) -> bool {
-        let validate = || value_matches_static_type(ValueView::Runtime(&self.binding.value), ty);
-        if let Type::List(item) = ty {
-            match item.as_ref() {
-                Type::Str => return *self.all_text.get_or_init(validate),
-                Type::Bytes => return *self.all_bytes.get_or_init(validate),
-                _ => {}
-            }
+        if let Some(word) = ScriptArgumentWord::for_type(ty) {
+            return self.matches_word(word);
         }
-        validate()
+        value_matches_static_type(ValueView::Lowered(&self.binding.value), ty)
     }
 
-    fn lowered(&self) -> Option<LoweredValue> {
-        self.lowered.get_or_init(|| {
-            lowered_value_from_runtime(&self.binding.value, LoweredType::List).map(|value| match value {
-                LoweredValue::List(ref words) if words.is_empty() => value,
-                value => Evaluator::share_indexed_root_value(value),
-            })
-        }).clone()
+    #[inline]
+    fn matches_word(&self, word: ScriptArgumentWord) -> bool {
+        let cache = match word {
+            ScriptArgumentWord::Text => &self.all_text,
+            ScriptArgumentWord::Bytes => &self.all_bytes,
+        };
+        *cache.get_or_init(|| {
+            let item = match word {
+                ScriptArgumentWord::Text => Type::Str,
+                ScriptArgumentWord::Bytes => Type::Bytes,
+            };
+            value_matches_static_type(ValueView::Lowered(&self.binding.value), &Type::List(Box::new(item)))
+        })
+    }
+
+    fn lowered(&self) -> LoweredValue {
+        self.binding.value.clone()
     }
 }
 
@@ -800,9 +843,9 @@ struct RegisteredSignalHook {
     pre_cancel: DurationValue,
     indexed_body: RegisteredIndexedSignalBody,
     lowered_slots: Vec<LoweredTopLevelSlot>,
-    scope: FxHashMap<Name, Binding>,
+    scope: FxHashMap<Name, RuntimeBindingIdentity>,
     script_arguments: Arc<ScriptArguments>,
-    binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     span: Span,
     ignore_pending_primary: bool,
@@ -1807,12 +1850,74 @@ struct LoweredBindingIdentity {
     exported: bool,
 }
 
+struct RootBinding {
+    identity: RuntimeBindingIdentity,
+    kind: LoweredType,
+    index: usize,
+    keys_revision: u64,
+    write_revision: u64,
+}
+
+impl RootBinding {
+    fn track(
+        bindings: &mut Vec<Option<Self>>, slot: &LoweredTopLevelSlot,
+        identity: &RuntimeBindingIdentity, store: &BindingStore, keys_revision: u64, write_revision: u64,
+    ) {
+        if bindings.len() <= slot.slot { bindings.resize_with(slot.slot + 1, || None); }
+        bindings[slot.slot] = Some(Self {
+            identity: identity.clone(),
+            kind: slot.kind,
+            index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
+            keys_revision,
+            write_revision,
+        });
+    }
+
+    fn store_index(&mut self, store: &BindingStore, keys_revision: u64) -> Option<usize> {
+        if self.keys_revision != keys_revision {
+            self.index = store.get_index_of(&self.identity)?;
+            self.keys_revision = keys_revision;
+        }
+        Some(self.index)
+    }
+}
+
 // A driver owns slot copies of surrounding bindings. Script calls use scopes,
 // so their writes and direct slot writes must meet at each evaluation boundary.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
-    bindings: Vec<(LoweredTopLevelSlot, LoweredValue)>,
+    bindings: Vec<Option<RootBinding>>,
+    faults: Vec<(usize, RootRefreshFault)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RootRefreshFault {
+    Missing,
+    WrongType { revision: u64, actual: &'static str },
+}
+
+impl RootRefreshFault {
+    fn error(self, binding: &RootBinding, span: Span) -> RuntimeError {
+        let mut error = match self {
+            Self::Missing => RuntimeError::new("unknown-name", binding.identity.name.to_string()),
+            Self::WrongType { actual, .. } => RuntimeError::new("type-error", format!(
+                "driver binding `{}` no longer matches its checked type (found {actual})", binding.identity.name)),
+        }.with_span(span);
+        error.root_refresh_fault = true;
+        error
+    }
+}
+
+impl IndexedRootSlots {
+    fn clear_fault(&mut self, slot: usize) {
+        if !self.faults.is_empty() { self.faults.retain(|&(index, _)| index != slot); }
+    }
+
+    fn fault(&self, span: Span) -> Option<RuntimeError> {
+        let &(slot, reason) = self.faults.first()?;
+        Some(reason.error(self.bindings[slot].as_ref().expect("only tracked bindings have refresh faults"), span))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2483,6 +2588,7 @@ enum LoweredValue {
     Tag(Box<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
+    UnavailableBinding,
 }
 
 fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
@@ -2542,15 +2648,7 @@ impl LoweredStatsValue {
     }
 
     pub(in crate::runtime::eval) fn to_record_vec(&self) -> Vec<(Name, LoweredValue)> {
-        vec![
-            (Name::intern("blanks"), LoweredValue::Int(self.blanks)),
-            (
-                Name::intern("blobs"),
-                LoweredValue::Map(Arc::new(self.blobs.clone())),
-            ),
-            (Name::intern("code"), LoweredValue::Int(self.code)),
-            (Name::intern("comments"), LoweredValue::Int(self.comments)),
-        ]
+        lowered_stats_to_record_vec(self.blanks, self.blobs.clone(), self.code, self.comments)
     }
 
     pub(in crate::runtime::eval) fn to_record_map(&self) -> RecordMap {
@@ -2598,11 +2696,17 @@ pub(in crate::runtime::eval) fn lowered_inline_stats_to_record_vec(
     code: i64,
     comments: i64,
 ) -> Vec<(Name, LoweredValue)> {
+    lowered_stats_to_record_vec(blanks, BTreeMap::new(), code, comments)
+}
+
+fn lowered_stats_to_record_vec(
+    blanks: i64, blobs: BTreeMap<MapKey, LoweredValue>, code: i64, comments: i64,
+) -> Vec<(Name, LoweredValue)> {
     vec![
         (Name::intern("blanks"), LoweredValue::Int(blanks)),
         (
             Name::intern("blobs"),
-            LoweredValue::Map(Arc::new(BTreeMap::new())),
+            LoweredValue::Map(Arc::new(blobs)),
         ),
         (Name::intern("code"), LoweredValue::Int(code)),
         (Name::intern("comments"), LoweredValue::Int(comments)),
@@ -2667,22 +2771,21 @@ fn lowered_stats_from_record_vec(record: &[(Name, LoweredValue)]) -> Option<Lowe
     })
 }
 
-pub(in crate::runtime::eval) fn lowered_record_vec_get<'a>(
-    record: &'a [(Name, LoweredValue)],
-    field: &str,
-) -> Option<&'a LoweredValue> {
-    record
-        .iter()
-        .find_map(|(key, value)| (key.as_str() == field).then_some(value))
+#[inline]
+fn lowered_record_vec_field_index(record: &[(Name, LoweredValue)], field: Name) -> Option<usize> {
+    record.iter().position(|(name, _)| *name == field)
 }
 
-pub(in crate::runtime::eval) fn lowered_record_vec_get_mut<'a>(
-    record: &'a mut [(Name, LoweredValue)],
-    field: &str,
-) -> Option<&'a mut LoweredValue> {
-    record
-        .iter_mut()
-        .find_map(|(key, value)| (key.as_str() == field).then_some(value))
+#[inline]
+fn lowered_record_vec_get(record: &[(Name, LoweredValue)], field: Name) -> Option<&LoweredValue> {
+    lowered_record_vec_field_index(record, field).map(|index| &record[index].1)
+}
+
+fn lowered_record_vec_get_mut(
+    record: &mut [(Name, LoweredValue)],
+    field: Name,
+) -> Option<&mut LoweredValue> {
+    lowered_record_vec_field_index(record, field).map(|index| &mut record[index].1)
 }
 
 pub(in crate::runtime::eval) fn lowered_record_vec_insert(
@@ -2690,7 +2793,7 @@ pub(in crate::runtime::eval) fn lowered_record_vec_insert(
     field: Name,
     value: LoweredValue,
 ) {
-    if let Some((_, slot)) = record.iter_mut().find(|(key, _)| *key == field) {
+    if let Some(slot) = lowered_record_vec_get_mut(record, field) {
         *slot = value;
     } else {
         record.push((field, value));
@@ -2765,17 +2868,11 @@ fn lowered_record_vec_eq_stats_value_with(
     equal: impl Fn(&LoweredValue, &LoweredValue) -> bool,
 ) -> bool {
     record.len() == 4
-        && lowered_record_vec_get(record, "blanks").is_some_and(|value| {
-            lowered_stats_value_field(stats, "blanks").is_some_and(|field| equal(value, &field))
-        })
-        && lowered_record_vec_get(record, "blobs").is_some_and(|value| {
-            lowered_stats_value_field(stats, "blobs").is_some_and(|field| equal(value, &field))
-        })
-        && lowered_record_vec_get(record, "code").is_some_and(|value| {
-            lowered_stats_value_field(stats, "code").is_some_and(|field| equal(value, &field))
-        })
-        && lowered_record_vec_get(record, "comments").is_some_and(|value| {
-            lowered_stats_value_field(stats, "comments").is_some_and(|field| equal(value, &field))
+        && ["blanks", "blobs", "code", "comments"].into_iter().all(|field| {
+            let value = Name::with_lookup(field, |name| lowered_record_vec_get(record, name)).flatten();
+            value.is_some_and(|value| {
+                lowered_stats_value_field(stats, field).is_some_and(|field| equal(value, &field))
+            })
         })
 }
 
@@ -3099,7 +3196,127 @@ mod semantic_float_equality_tests {
     }
 }
 
+const INERT_LIST_CACHE: usize = 16;
+const INERT_LIST_CACHE_MIN_LEN: usize = 64;
+
+thread_local! {
+    static INERT_SHARED_LISTS: std::cell::RefCell<[Option<std::sync::Weak<Vec<LoweredValue>>>; INERT_LIST_CACHE]> =
+        const { std::cell::RefCell::new([const { None }; INERT_LIST_CACHE]) };
+}
+
+/// Whether every item of a shared list is inert at every depth: no host
+/// resource, stream, error payload, callable or view can be reached from it.
+/// A short list answers only for its own leaves, so an unremembered answer
+/// never costs more than the walk it would save. A positive answer for a long
+/// list is remembered by identity: the weak entry
+/// keeps the address from being reused, and `Arc::make_mut` moves a list that
+/// has a weak reference, so a remembered identity always names the contents
+/// that were scanned.
+fn shared_list_is_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
+    if items.len() < INERT_LIST_CACHE_MIN_LEN {
+        return items.iter().all(LoweredValue::is_inert_leaf);
+    }
+    let address = Arc::as_ptr(items);
+    let entry = (address as usize >> 4) % INERT_LIST_CACHE;
+    if INERT_SHARED_LISTS.with_borrow(|cache| cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address))) {
+        return true;
+    }
+    let inert = items.iter().all(LoweredValue::is_inert);
+    if inert {
+        INERT_SHARED_LISTS.with_borrow_mut(|cache| cache[entry] = Some(Arc::downgrade(items)));
+    }
+    inert
+}
+
+const LIST_EXTENSION_CACHE: usize = 16;
+const LIST_EXTENSION_DEPTH: usize = 4;
+
+struct ListExtension {
+    source: std::sync::Weak<Vec<LoweredValue>>,
+    prefix: usize,
+    target: std::sync::Weak<Vec<LoweredValue>>,
+}
+
+thread_local! {
+    static LIST_EXTENSIONS: std::cell::RefCell<[Option<ListExtension>; LIST_EXTENSION_CACHE]> =
+        const { std::cell::RefCell::new([const { None }; LIST_EXTENSION_CACHE]) };
+}
+
+/// Append to a shared list. When another holder remembers the list by
+/// identity (it has a weak reference), the new identity is recorded as an
+/// extension of the old one, so a check that accepted the old contents need
+/// only examine the appended items. Both weak entries pin their addresses, and
+/// a list with a weak reference is moved by every write, so a recorded pair
+/// always names the old contents and a list that begins with them.
+fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<LoweredValue>) {
+    if std::sync::Arc::weak_count(items) == 0 {
+        Arc::make_mut(items).append(suffix);
+        return;
+    }
+    let source = Arc::downgrade(items);
+    let prefix = items.len();
+    Arc::make_mut(items).append(suffix);
+    let target = Arc::downgrade(items);
+    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
+}
+
+/// The length of the prefix that `items` shares with `accepted` when `items`
+/// was built from it by appends recorded through [`append_shared_list`].
+fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &Arc<Vec<LoweredValue>>) -> Option<usize> {
+    let goal = accepted.as_ptr();
+    let mut current = Arc::as_ptr(items);
+    let mut prefix = items.len();
+    LIST_EXTENSIONS.with_borrow(|cache| {
+        for _ in 0..LIST_EXTENSION_DEPTH {
+            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+                .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
+            prefix = prefix.min(entry.prefix);
+            current = entry.source.as_ptr();
+            if std::ptr::eq(current, goal) { return Some(prefix); }
+        }
+        None
+    })
+}
+
 impl LoweredValue {
+    fn is_inert_leaf(&self) -> bool {
+        matches!(
+            self,
+            Self::Null | Self::Unit | Self::Int(_) | Self::Float(_) | Self::Duration(_) | Self::Bool(_)
+                | Self::Str(_) | Self::Bytes(_) | Self::Path(_)
+        )
+    }
+
+    fn is_inert(&self) -> bool {
+        match self {
+            Self::Record(fields) => fields.values().all(Self::is_inert),
+            Self::RecordVec(fields) => fields.iter().all(|(_, value)| value.is_inert()),
+            Self::Map(values) => values.values().all(Self::is_inert),
+            Self::List(items) => items.iter().all(Self::is_inert),
+            Self::SharedList(items) => shared_list_is_inert(items),
+            Self::Tag(tag) => tag.fields.iter().all(Self::is_inert),
+            Self::ResultOk(value) => value.is_inert(),
+            value => value.is_inert_leaf(),
+        }
+    }
+
+    fn visit_children_mut(&mut self, visit: &mut impl FnMut(&mut LoweredValue), visit_runtime: &mut impl FnMut(&mut Value)) {
+        match self {
+            LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { visit(value); },
+            LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { visit(value); },
+            LoweredValue::StatsBlob(stats) => for value in stats.blobs.values_mut() { visit(value); },
+            LoweredValue::List(values) => for value in values { visit(value); },
+            LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
+            LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
+            LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
+            LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+            LoweredValue::ResultOk(value) => visit(value),
+            LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
+            _ => {}
+        }
+    }
+
     fn materialize_validated_list(self, ty: &Type) -> Self {
         if matches!(ty.unvalidated(), Type::List(_)) { self.materialize_list() } else { self }
     }
@@ -3111,8 +3328,17 @@ impl LoweredValue {
         }
     }
 
+    fn into_list_items(self) -> Option<Vec<LoweredValue>> {
+        match self.materialize_list() {
+            Self::List(items) => Some(items),
+            Self::SharedList(items) => Some(lower::take_shared(items)),
+            _ => None,
+        }
+    }
+
     fn into_value(self) -> Value {
         match self {
+            Self::UnavailableBinding => unreachable!("unavailable root binding escaped its frame"),
             Self::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
             Self::Null => Value::Null,
             Self::Unit => Value::Unit,
@@ -3461,7 +3687,7 @@ impl Evaluator {
 /// Signature of a function exported by a dynamically loaded module, captured
 /// from the compact declaration probe so `module.require` can validate
 /// `export proc`/`export pure` contract fields.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ModuleExportSignature {
     pub(super) kind: CallableKind,
     pub(super) sig: CallableType,
@@ -3472,9 +3698,9 @@ pub struct Evaluator {
     command_name: String,
     script_operand: Option<Arc<str>>,
     exe_path: String,
-    scopes: Vec<FxHashMap<Name, Binding>>,
+    scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
-    binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_keys_revision: u64,
     dynamic_functions_revision: u64,
@@ -3492,6 +3718,7 @@ pub struct Evaluator {
     stream_consumer_program: Option<usize>,
     indexed_root_slots: Option<IndexedRootSlots>,
     scope_write_revision: u64,
+    root_refresh_pending: bool,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
     lowered_slot_pool: Vec<Vec<LoweredValue>>,
     tag_variants: FxHashMap<Name, usize>,
@@ -3516,7 +3743,9 @@ pub struct Evaluator {
     last_status: Option<ProcessStatus>,
     trace_enabled: bool,
     profile: Option<Box<ProfileState>>,
+    scalar_call_recorder: profile::ScalarCallRecorder,
     coverage: Option<CoverageCounts>,
+    module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     pending_value_block_flow: Option<StmtFlow>,
     // An eager stage error was wrapped before it entered explicit unwinding.
     // Consume this once so an outer pending map callback does not wrap it too.
@@ -3665,47 +3894,175 @@ struct CoverageData {
     hits: BTreeMap<Span, CoverageSpan>,
 }
 
-type CoverageCounts = Arc<Mutex<CoverageData>>;
+impl CoverageSpan {
+    fn merge(&mut self, other: CoverageSpan) {
+        if let Some(count) = other.statement { *self.statement.get_or_insert(0) += count; }
+        for (outcome, count) in other.outcomes { *self.outcomes.entry(outcome).or_default() += count; }
+        for (key, count) in other.match_keys { *self.match_keys.entry(key).or_default() += count; }
+    }
+}
 
-thread_local! {
-    static COVERAGE_REGISTERED: RefCell<(std::sync::Weak<Mutex<CoverageData>>, FxHashSet<(usize, Span, CoverageOutcome<'static>)>)> = RefCell::new((std::sync::Weak::new(), FxHashSet::default()));
+impl CoverageData {
+    /// The collector's id for `file`, registering the file and keeping
+    /// `sources` alive the first time it is seen.
+    fn source_id(&mut self, identity: usize, file: &crate::source::SourceFile, sources: &SourceMap) -> SourceId {
+        if let Some(&id) = self.source_ids.get(&identity) { return id; }
+        let id = match self.sources.files().iter().find(|candidate| candidate.name() == file.name() && candidate.text() == file.text()) {
+            Some(candidate) => candidate.id(),
+            None => self.sources.add_file(file.name(), file.text()),
+        };
+        self.source_snapshots.push(sources.clone());
+        self.source_ids.insert(identity, id);
+        id
+    }
+}
+
+/// One evaluator's handle on the shared coverage collector. Counts gather
+/// in the handle and merge into the collector when it is flushed or
+/// dropped, so a counted event takes no lock.
+struct CoverageCounts {
+    shared: Arc<Mutex<CoverageData>>,
+    local: RefCell<CoverageLocal>,
+}
+
+#[derive(Default)]
+struct CoverageLocal {
+    last_source: Option<(usize, SourceId)>,
+    source_ids: FxHashMap<usize, SourceId>,
+    index: FxHashMap<Span, u32>,
+    recent: [Option<(Span, u32)>; 4],
+    spans: Vec<(Span, LocalCoverageSpan)>,
+}
+
+/// A span's counts in one handle. Boolean and loop decisions, the counts
+/// a loop updates on every pass, are held apart from the other outcomes.
+#[derive(Default)]
+struct LocalCoverageSpan {
+    decisions: [[Option<u64>; 2]; 2],
+    counts: CoverageSpan,
+}
+
+impl LocalCoverageSpan {
+    fn into_counts(self) -> CoverageSpan {
+        let mut counts = self.counts;
+        for (kind, values) in self.decisions.into_iter().enumerate() {
+            for (value, count) in values.into_iter().enumerate() {
+                let Some(count) = count else { continue };
+                let value = value == 1;
+                let outcome = if kind == CoverageDecision::Bool as usize { CoverageOutcome::Bool(value) } else { CoverageOutcome::Loop(value) };
+                *counts.outcomes.entry(outcome).or_default() += count;
+            }
+        }
+        counts
+    }
+}
+
+impl CoverageLocal {
+    fn span(&mut self, span: Span) -> &mut LocalCoverageSpan {
+        let slot = (span.start() ^ span.end().rotate_left(2)) as usize & 3;
+        let index = match self.recent[slot] {
+            Some((recent, index)) if recent == span => index,
+            _ => {
+                let next = self.spans.len() as u32;
+                let index = *self.index.entry(span).or_insert(next);
+                if index == next {
+                    self.spans.push((span, LocalCoverageSpan::default()));
+                }
+                self.recent[slot] = Some((span, index));
+                index
+            }
+        };
+        &mut self.spans[index as usize].1
+    }
+}
+
+impl CoverageCounts {
+    fn new(shared: Arc<Mutex<CoverageData>>) -> Self {
+        Self { shared, local: RefCell::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CoverageData> {
+        self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn flush(&self) {
+        let spans = {
+            let mut local = self.local.borrow_mut();
+            local.index.clear();
+            local.recent = Default::default();
+            std::mem::take(&mut local.spans)
+        };
+        if spans.is_empty() { return; }
+        let mut data = self.lock();
+        for (span, counts) in spans {
+            data.hits.entry(span).or_default().merge(counts.into_counts());
+        }
+    }
+}
+
+impl Clone for CoverageCounts {
+    fn clone(&self) -> Self {
+        Self::new(Arc::clone(&self.shared))
+    }
+}
+
+impl Drop for CoverageCounts {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+impl CoverageCounts {
+    /// The handle's counts for `span`, registering its source file with the
+    /// collector the first time the handle sees it.
+    fn span_counts<'a>(&self, local: &'a mut CoverageLocal, sources: &SourceMap, span: Span) -> &'a mut LocalCoverageSpan {
+        let file = sources.get(span.source_id).expect("coverage span source is missing");
+        let identity = file as *const _ as usize;
+        let id = match local.last_source {
+            Some((last, id)) if last == identity => id,
+            _ => {
+                let id = match local.source_ids.get(&identity) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.lock().source_id(identity, file, sources);
+                        local.source_ids.insert(identity, id);
+                        id
+                    }
+                };
+                local.last_source = Some((identity, id));
+                id
+            }
+        };
+        local.span(Span::new(id, span.start(), span.end()))
+    }
+
+    /// Counts a two-way decision: `taken` once, the other outcome zero times.
+    fn decide(&self, sources: &SourceMap, span: Span, kind: CoverageDecision, taken: bool) {
+        let mut local = self.local.borrow_mut();
+        let counts = &mut self.span_counts(&mut local, sources, span).decisions[kind as usize];
+        *counts[usize::from(taken)].get_or_insert(0) += 1;
+        counts[usize::from(!taken)].get_or_insert(0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CoverageDecision {
+    Bool = 0,
+    Loop = 1,
 }
 
 fn coverage_count(coverage: &CoverageCounts, sources: &SourceMap, span: Span, outcome: Option<CoverageOutcome<'_>>, count: u64) {
-    let file = sources.get(span.source_id).expect("coverage span source is missing");
-    let identity = file as *const _ as usize;
-    if count == 0 && let Some(outcome) = &outcome {
-        let registered = COVERAGE_REGISTERED.with_borrow_mut(|cache| {
-            if !std::sync::Weak::ptr_eq(&cache.0, &Arc::downgrade(coverage)) {
-                cache.0 = Arc::downgrade(coverage);
-                cache.1.clear();
-            }
-            if cache.1.contains(&(identity, span, outcome.clone())) { true } else {
-                cache.1.insert((identity, span, outcome.owned()));
-                false
-            }
-        });
-        if registered { return; }
-    }
-    let mut coverage = coverage.lock().expect("coverage collector poisoned");
-    let id = if let Some(&id) = coverage.source_ids.get(&identity) { id } else {
-        let id = match coverage.sources.files().iter().find(|candidate| candidate.name() == file.name() && candidate.text() == file.text()) {
-            Some(candidate) => candidate.id(),
-            None => coverage.sources.add_file(file.name(), file.text()),
-        };
-        coverage.source_snapshots.push(sources.clone());
-        coverage.source_ids.insert(identity, id);
-        id
-    };
-    let span = Span::new(id, span.start(), span.end());
-    let hits = coverage.hits.entry(span).or_default();
+    let mut local = coverage.local.borrow_mut();
+    let hits = coverage.span_counts(&mut local, sources, span);
     match outcome {
-        None => *hits.statement.get_or_insert(0) += count,
+        None => *hits.counts.statement.get_or_insert(0) += count,
+        Some(CoverageOutcome::Bool(value)) => *hits.decisions[CoverageDecision::Bool as usize][usize::from(value)].get_or_insert(0) += count,
+        Some(CoverageOutcome::Loop(value)) => *hits.decisions[CoverageDecision::Loop as usize][usize::from(value)].get_or_insert(0) += count,
         Some(CoverageOutcome::MatchKey(key)) => {
-            if let Some(value) = hits.match_keys.get_mut(key.as_ref()) { *value += count; }
-            else { hits.match_keys.insert(key.into_owned(), count); }
+            if let Some(value) = hits.counts.match_keys.get_mut(key.as_ref()) { *value += count; }
+            else { hits.counts.match_keys.insert(key.into_owned(), count); }
         }
-        Some(outcome) => *hits.outcomes.entry(outcome.owned()).or_default() += count,
+        Some(outcome) => *hits.counts.outcomes.entry(outcome.owned()).or_default() += count,
     }
 }
 
@@ -3716,13 +4073,14 @@ struct LoweredSharedState {
     /// owns the scope.
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
-    coverage: Option<CoverageCounts>,
+    coverage: Option<Arc<Mutex<CoverageData>>>,
+    module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     command_name: String,
     script_operand: Option<Arc<str>>,
     exe_path: String,
-    scopes: Vec<FxHashMap<Name, Binding>>,
+    scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
-    binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_namespace_leases: BindingNamespaceLeases,
     module_export_signatures:
@@ -3951,6 +4309,11 @@ impl Evaluator {
         self
     }
 
+    pub(crate) fn with_module_cache(mut self, cache: Option<Arc<crate::prepared_cache::PreparedCache>>) -> Self {
+        self.module_cache = cache;
+        self
+    }
+
     pub fn new(argv: Vec<String>) -> Self {
         Self::new_with_sources(argv, SourceMap::new())
     }
@@ -4021,8 +4384,8 @@ impl Evaluator {
                 .and_then(|arg| arg.into_string().ok())
                 .unwrap_or_default(),
             scopes: vec![FxHashMap::default()],
-            script_arguments: Arc::new(ScriptArguments::new(argv)),
-            binding_values: Arc::new(FxHashMap::default()),
+            script_arguments: Arc::new(ScriptArguments::new(argv, false)),
+            binding_values: Arc::new(BindingStore::default()),
             binding_graph_edges: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
@@ -4035,6 +4398,7 @@ impl Evaluator {
             stream_consumer_program: None,
             indexed_root_slots: None,
             scope_write_revision: 0,
+            root_refresh_pending: false,
             indexed_dynamic_functions: Arc::new(FxHashMap::default()),
             lowered_slot_pool: Vec::new(),
             tag_variants: FxHashMap::default(),
@@ -4055,7 +4419,9 @@ impl Evaluator {
             last_status: None,
             trace_enabled: false,
             profile: None,
+            scalar_call_recorder: Default::default(),
             coverage: None,
+            module_cache: None,
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
@@ -4197,6 +4563,105 @@ impl Evaluator {
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind, definition, call_site, module: None, function_name: None }); }
     }
 
+    /// Whether a scalar call's route must record the calls it runs: a
+    /// profile or a trace attributes each call to its own site, and coverage
+    /// counts the statements of each plan it keeps.
+    #[inline]
+    pub(in crate::runtime::eval) fn observes_scalar_calls(&self) -> bool {
+        self.profile.is_some() || self.trace_enabled || self.coverage.is_some()
+    }
+
+    /// Runs one scalar call on `plan` under observation. Under coverage a
+    /// plan whose branches or calls need their own events declines, and a
+    /// kept result counts each of the plan's statements once, as the frame
+    /// route does for a call that completes.
+    #[inline(never)]
+    pub(in crate::runtime::eval) fn observe_scalar_plan<T>(
+        &mut self,
+        sources: &SourceMap,
+        site: indexed::full::scalar_calls::ScalarCallSite,
+        (statement_spans, needs_frame_for_observation): (&[Span], bool),
+        evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, RuntimeError>,
+    ) -> Result<Option<T>, RuntimeError> {
+        if self.coverage.is_some() && needs_frame_for_observation {
+            return Ok(None);
+        }
+        let result = self.observe_scalar_call(sources, site, evaluate);
+        if let Ok(Some(_)) = &result {
+            for &span in statement_spans {
+                self.coverage_hit(sources, span, None);
+            }
+        }
+        result
+    }
+
+    /// Runs one scalar call on its plan and records it, with every call the
+    /// plan runs inside it, only when the plan's result is kept.
+    #[inline(never)]
+    pub(in crate::runtime::eval) fn observe_scalar_call<T, E>(
+        &mut self,
+        sources: &SourceMap,
+        site: indexed::full::scalar_calls::ScalarCallSite,
+        evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
+        let result = recorder.observe_call(site, evaluate);
+        self.replay_scalar_calls(&mut recorder, sources);
+        result
+    }
+
+    /// Runs a scalar plan body whose own call was already entered on the
+    /// frame route, and records the calls it runs inside.
+    #[inline(never)]
+    pub(in crate::runtime::eval) fn observe_scalar_body<T, E>(
+        &mut self,
+        sources: &SourceMap,
+        evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
+        let result = recorder.observe_body(evaluate);
+        self.replay_scalar_calls(&mut recorder, sources);
+        result
+    }
+
+    fn replay_scalar_calls(&mut self, recorder: &mut profile::ScalarCallRecorder, sources: &SourceMap) {
+        if let Some(profile) = &mut self.profile {
+            profile.replay_scalar_calls(recorder, sources);
+        }
+        if self.trace_enabled {
+            let mut open = Vec::new();
+            for (site, at) in recorder.calls() {
+                match site {
+                    Some(site) => {
+                        match site {
+                            indexed::full::scalar_calls::ScalarSite::Call(call) => {
+                                let name = call.function.display_name();
+                                self.trace_enter_at(TraceKind::PureEnter, Some(call.call_span), Some(call.definition_span), Some(&name), at);
+                            }
+                            indexed::full::scalar_calls::ScalarSite::Method(method) => {
+                                let name = format!("{}.{}", method.receiver, method.name);
+                                self.trace_enter_at(TraceKind::MethodCall, Some(method.span), None, Some(&name), at);
+                            }
+                        }
+                        open.push(site);
+                    }
+                    None => match open.pop().expect("a recorded exit closes a recorded call") {
+                        indexed::full::scalar_calls::ScalarSite::Call(call) => {
+                            let name = call.function.display_name();
+                            self.trace_exit_at(TraceKind::PureExit, Some(call.call_span), Some(&name), at);
+                        }
+                        indexed::full::scalar_calls::ScalarSite::Method(method) => {
+                            let name = format!("{}.{}", method.receiver, method.name);
+                            self.trace_exit_at(TraceKind::MethodResult, Some(method.span), Some(&name), at);
+                        }
+                    },
+                }
+            }
+        }
+        recorder.reset();
+        self.scalar_call_recorder = std::mem::take(recorder);
+    }
+
     fn profile_exit(&mut self) {
         if let Some(profile) = &mut self.profile { profile.exit(); }
     }
@@ -4211,7 +4676,7 @@ impl Evaluator {
     }
 
     pub fn with_coverage(mut self) -> Self {
-        self.coverage = Some(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() })));
+        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() }))));
         self
     }
 
@@ -4223,9 +4688,8 @@ impl Evaluator {
 
     fn coverage_decision(&self, sources: &SourceMap, span: Span, kind: &str, taken: bool) {
         if let Some(coverage) = &self.coverage {
-            for value in [false, true] {
-                coverage_count(coverage, sources, span, Some(match kind { "bool" => CoverageOutcome::Bool(value), "loop" => CoverageOutcome::Loop(value), _ => unreachable!() }), u64::from(taken == value));
-            }
+            let kind = match kind { "bool" => CoverageDecision::Bool, "loop" => CoverageDecision::Loop, _ => unreachable!() };
+            coverage.decide(sources, span, kind, taken);
         }
     }
 
@@ -4244,7 +4708,8 @@ impl Evaluator {
 
     fn take_trace_events(&mut self) -> Vec<TraceEvent> {
         if let Some(coverage) = self.coverage.take() {
-            let mut coverage = coverage.lock().expect("coverage collector poisoned");
+            coverage.flush();
+            let mut coverage = coverage.lock();
             self.sources = Arc::new(coverage.sources.clone());
             let mut hits = Vec::new();
             for (span, counts) in std::mem::take(&mut coverage.hits) {
@@ -4352,7 +4817,8 @@ impl Evaluator {
             par_map_depth: self.par_map_depth(),
             within_deadlines: self.within_deadlines.clone(),
             sources: self.sources.clone(),
-            coverage: self.coverage.clone(),
+            coverage: self.coverage.as_ref().map(|coverage| Arc::clone(&coverage.shared)),
+            module_cache: self.module_cache.clone(),
             command_name: self.command_name.clone(),
             script_operand: self.script_operand.clone(),
             exe_path: self.exe_path.clone(),
@@ -4406,6 +4872,7 @@ impl Evaluator {
             stream_consumer_program: None,
             indexed_root_slots: None,
             scope_write_revision: 0,
+            root_refresh_pending: false,
             indexed_dynamic_functions: shared.indexed_dynamic_functions.clone(),
             lowered_slot_pool: Vec::new(),
             tag_variants: shared.tag_variants.clone(),
@@ -4432,7 +4899,9 @@ impl Evaluator {
             last_status: None,
             trace_enabled: false,
             profile: None,
-            coverage: shared.coverage.clone(),
+            scalar_call_recorder: Default::default(),
+            coverage: shared.coverage.clone().map(CoverageCounts::new),
+            module_cache: shared.module_cache.clone(),
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
@@ -4507,6 +4976,32 @@ impl Evaluator {
     pub(super) fn shutting_down(&self) -> bool {
         self.signal_state.shutdown_complete
             && (self.cleanup_depth == 0 || self.signal_state.shutdown_force)
+    }
+
+    #[inline]
+    pub(super) fn shutdown_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        if self.shutting_down() {
+            return Err(self.shutdown_abort_error(span));
+        }
+        Ok(())
+    }
+
+    pub(super) fn blocking_wait_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        let escalated =
+            self.signal_state.shutdown_complete && signal_snapshot().escalation.is_some();
+        if escalated || self.shutting_down() {
+            return Err(self.shutdown_abort_error(span));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn shutdown_abort_error(&self, span: Span) -> RuntimeError {
+        RuntimeError::abort(
+            self.signal_state.shutdown_status.unwrap_or(3),
+            self.signal_state.shutdown_force,
+        )
+        .with_span(span)
     }
 
     #[cfg(feature = "native-tests")]
@@ -4683,16 +5178,16 @@ impl Evaluator {
                 .is_some_and(|abandoned| abandoned.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Whether the fast routes may run. Observation does not change the
+    /// answer: each route emits the profile, trace and coverage events the
+    /// frame route emits, or declines where it cannot.
     #[inline]
     pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.coverage.is_none()
-            && !self.trace_enabled
             && self.within_deadlines.is_empty()
             && self.process_handles.is_empty()
-            && self.signal_hooks.is_empty()
             && self.live_process_streams == 0
             && self.net_jobs.is_empty()
             && self.network_wait_depth == 0
@@ -4881,6 +5376,7 @@ impl Evaluator {
         self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         self.indexed_root_slots = saved_root_slots;
+        self.update_root_refresh_pending();
         self.scopes = saved_scopes;
         result
     }
@@ -4889,6 +5385,7 @@ impl Evaluator {
         let call_span = hook.span;
         let slot_count = hook.indexed_body.slot_count;
         let mut slots = vec![LoweredValue::Unit; slot_count];
+        let mut bindings = Vec::new();
         for slot_info in &hook.lowered_slots {
             let Some(identity) = slot_info.runtime_identity.as_ref() else {
                 return Err(RuntimeError::new(
@@ -4913,7 +5410,7 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             }
-            let Some(value) = lowered_value_from_runtime(&binding.value, slot_info.kind) else {
+            let Some(value) = lowered_binding_for_kind(&binding.value, slot_info.kind) else {
                 return Err(RuntimeError::new(
                     "type-error",
                     format!("signal hook binding `{}` no longer matches its checked type", slot_info.name),
@@ -4921,6 +5418,9 @@ impl Evaluator {
                 .with_span(call_span));
             };
             slots[slot_info.slot] = Self::share_indexed_root_value(value);
+            if slot_info.mutable {
+                RootBinding::track(&mut bindings, slot_info, identity, &self.binding_values, self.binding_keys_revision, binding.revision);
+            }
         }
         let indexed_body = &hook.indexed_body;
         let program = Arc::clone(&indexed_body.program);
@@ -4928,14 +5428,12 @@ impl Evaluator {
             .driver_step_view_absolute(indexed_body.driver_step)
             .map_err(|error| RuntimeError::new("indexed-ir", error.message.clone()).with_span(call_span))?;
         self.indexed_root_slots = Some(IndexedRootSlots {
+            faults: Vec::new(),
             address: slots.as_ptr() as usize,
             scope_revision: self.scope_write_revision,
-            bindings: hook.lowered_slots
-                .iter()
-                .filter(|slot| slot.mutable)
-                .map(|slot| (slot.clone(), slots[slot.slot].clone()))
-                .collect(),
+            bindings,
         });
+        self.root_refresh_pending = false;
         let result = self.eval_indexed_body_as_signal_hook(
             view, indexed_body.body, &mut slots, call_span,
         );
@@ -5606,7 +6104,7 @@ impl Evaluator {
         &mut self,
         program: &ArenaProgram,
         root: &[StmtId],
-        indexed: FullProgram,
+        mut indexed: FullProgram,
         main_scheme: Option<&TypeScheme>,
         allow_checker_only: bool,
         signature_cli: impl FnOnce(&Self) -> Result<Option<SignatureCliRunPlan>, Diagnostic>,
@@ -5630,20 +6128,12 @@ impl Evaluator {
             ));
         }
         let signature_cli = signature_cli(self)?;
-        let auto_main_required = signature_cli.is_some()
-            || compact_root_proc_main_requires_auto_call_indexed(program, root, &indexed)?;
-        let entry_functions = signature_cli
-            .as_ref()
-            .map_or_else(|| vec![Name::intern("main")], |cli| match cli.preparation {
-                CliPreparationScope::Selected(selected) => selected.map(|index| cli.functions[index]).into_iter().collect(),
-                CliPreparationScope::Eager => cli.functions.clone(),
-            });
-        if auto_main_required
-            && !entry_functions.iter().all(|name| {
-                indexed
-                    .contains_function(LoweredFunctionKey::Name(*name), CallableKind::Proc)
-            })
-        {
+        indexed.lower_script_driver(program, root);
+        let dispatch = indexed.script_dispatch(signature_cli.is_some()).map_err(|error| {
+            compact_lowerability_diagnostic(zero_span(), &error.message, DiagnosticCode::CompactIndexedDriver)
+        })?;
+        let auto_main_required = dispatch.automatic;
+        if auto_main_required && !compact_main_functions_lowered(&indexed, signature_cli.as_ref()) {
             let span = root
                 .iter()
                 .copied()
@@ -5679,8 +6169,7 @@ impl Evaluator {
         };
         let mut statements = Vec::with_capacity(root.len());
         for (index, stmt) in root.iter().copied().enumerate() {
-            let skip_auto_main =
-                compact_should_skip_auto_main_stmt(program, root, index, auto_main_required);
+            let skip_auto_main = dispatch.forward_arguments && index + 1 == root.len();
             let encoded = !indexed.driver_step_is_skip(index).map_err(|error| {
                 compact_lowerability_diagnostic(
                     program.arena.stmt(stmt).span,
@@ -6541,10 +7030,9 @@ impl Evaluator {
 
     fn compact_auto_main_args(&self, invocation: Option<&PreparedInvocationBindings>) -> Option<Vec<Value>> {
         let binding = self.lookup(Name::intern("args"))?;
-        let Value::List(args) = &binding.value else {
+        let Value::List(mut args) = binding.value.clone().into_value() else {
             return None;
         };
-        let mut args = args.clone();
         let main_name = Name::intern("main");
         let default_invocation = PreparedInvocationBindings::default();
         let indexed_param_types = self.indexed_program.as_ref().and_then(|program| {
@@ -6925,7 +7413,7 @@ impl Evaluator {
     }
 
     fn signature_cli_argv(&self) -> Option<Vec<String>> {
-        self.lookup(Name::intern("args")).and_then(|binding| match &binding.value {
+        self.lookup(Name::intern("args")).and_then(|binding| match binding.value.clone().into_value() {
             Value::List(values) => values
                 .iter()
                 .map(|value| match value {
@@ -6949,7 +7437,7 @@ impl Evaluator {
             return Err(compact_lowerability_diagnostic(zero_span(),
                 "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
         };
-        let Value::List(words) = &binding.value else {
+        let Value::List(words) = binding.value.clone().into_value() else {
             return Err(compact_lowerability_diagnostic(zero_span(),
                 "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
         };
@@ -6960,7 +7448,7 @@ impl Evaluator {
         }).collect::<Option<Vec<_>>>().ok_or_else(|| compact_lowerability_diagnostic(
             zero_span(), "byte script arguments must be bytes or UTF-8 words",
             DiagnosticCode::CompactMainArgs))?;
-        self.script_arguments = Arc::new(ScriptArguments::new(words));
+        self.script_arguments = Arc::new(ScriptArguments::new(words, true));
         Ok(())
     }
 
@@ -7136,6 +7624,47 @@ impl Evaluator {
         self.record_trace_event(event);
     }
 
+    /// Records a call entered at `at`, a past instant, as a trace enter event.
+    fn trace_enter_at(&mut self, kind: TraceKind, span: Option<Span>, definition_span: Option<Span>, name: Option<&str>, at: Instant) {
+        let event_id = next_event_id(&self.trace_events);
+        let start_time_us = trace_epoch_us().saturating_sub(elapsed_micros(at));
+        let event = self
+            .make_trace_event_with_definition(
+                event_id,
+                kind,
+                span,
+                definition_span,
+                name,
+                TracePayload::None,
+                TraceNesting {
+                    parent_event_id: self.event_stack.last().map(|frame| frame.event_id),
+                    depth: self.event_stack.len() as u32,
+                },
+            )
+            .with_timing(TraceTiming::new(Some(start_time_us), None));
+        self.event_stack.push(TraceFrame { event_id, start_time_us, started_at: at });
+        self.record_trace_event(event);
+    }
+
+    /// Records the exit, at `at`, of the call [`Self::trace_enter_at`] entered last.
+    fn trace_exit_at(&mut self, kind: TraceKind, span: Option<Span>, name: Option<&str>, at: Instant) {
+        let frame = self.event_stack.pop().expect("a recorded exit closes a recorded enter");
+        let event_id = next_event_id(&self.trace_events);
+        let duration = at.saturating_duration_since(frame.started_at).as_micros().min(u64::MAX as u128) as u64;
+        let event = self
+            .make_trace_event_with_definition(
+                event_id,
+                kind,
+                span,
+                None,
+                name,
+                TracePayload::None,
+                TraceNesting { parent_event_id: Some(frame.event_id), depth: self.event_stack.len() as u32 },
+            )
+            .with_timing(TraceTiming::new(Some(frame.start_time_us), Some(duration)));
+        self.record_trace_event(event);
+    }
+
     fn trace_exit(
         &mut self,
         kind: TraceKind,
@@ -7300,52 +7829,40 @@ impl Evaluator {
 
     fn lookup<N: Into<Name>>(&self, name: N) -> Option<std::borrow::Cow<'_, Binding>> {
         let name = name.into();
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(&name))
-            .or_else(|| (name == Name::intern("args")).then_some(&self.script_arguments.binding)).map(|binding| {
-                if binding.identity.as_ref().is_none_or(|identity| !self.binding_graph_edges.contains_key(identity)) {
-                    return std::borrow::Cow::Borrowed(binding);
-                }
-                let mut binding = binding.clone();
-                self.promote_binding_value(&mut binding.value);
-                std::borrow::Cow::Owned(binding)
-            })
-    }
-
-    fn define<N: Into<Name>>(&mut self, name: N, mut binding: Binding) {
-        self.publish_binding_identity(&binding);
-        if let Some(identity) = &binding.identity && self.binding_graph_edges.contains_key(identity)
-            && let Some(stored) = self.binding_values.get(identity)
-        { binding.value = stored.value.clone(); }
-        self.scopes
-            .last_mut()
-            .expect("evaluator has a scope")
-            .insert(name.into(), binding);
-    }
-
-    fn publish_binding_identity(&mut self, binding: &Binding) {
-        if let Some(identity) = binding.identity.clone() {
-            let value = self.internalize_stored_binding(&identity, binding.value.clone());
-            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-            Arc::make_mut(&mut self.binding_values).insert(
-                identity,
-                Binding {
-                    value,
-                    mutable: binding.mutable,
-                    identity: None,
-                },
-            );
+        match self.scopes.iter().rev().find_map(|scope| scope.get(&name)) {
+            Some(identity) => self.binding_by_identity(identity),
+            None => (name == Name::intern("args"))
+                .then_some(std::borrow::Cow::Borrowed(&self.script_arguments.binding)),
         }
     }
 
-    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, mut value: Value) -> Value {
+    fn define<N: Into<Name>>(&mut self, name: N, identity: RuntimeBindingIdentity, binding: Binding) {
+        self.publish_binding_identity(&identity, binding);
+        self.scopes
+            .last_mut()
+            .expect("evaluator has a scope")
+            .insert(name.into(), identity);
+    }
+
+    fn publish_binding_identity(&mut self, identity: &RuntimeBindingIdentity, binding: Binding) {
+        let value = self.internalize_stored_binding(identity, binding.value);
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
+        let bindings = Arc::make_mut(&mut self.binding_values);
+        let revision = bindings.get(identity).map_or(0, |previous| {
+            self.root_refresh_pending = self.indexed_root_slots.is_some();
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            previous.revision.wrapping_add(1)
+        });
+        bindings.insert(identity.clone(), Binding { revision, value, mutable: binding.mutable });
+    }
+
+    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
+        let mut value = stored_binding_value(value);
         if self.binding_graph_edges.is_empty()
             && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
         { return value; }
         let mut edges = Vec::new();
-        lowered_run::module_utils::internalize_binding_value(&mut value, &mut edges);
+        lowered_run::module_utils::internalize_lowered_binding_value(&mut value, &mut edges);
         edges.sort_unstable();
         edges.dedup();
         if !edges.is_empty() || self.binding_graph_edges.contains_key(identity) {
@@ -7363,7 +7880,7 @@ impl Evaluator {
         let binding = self.binding_values.get(identity)?;
         if !self.binding_graph_edges.contains_key(identity) { return Some(std::borrow::Cow::Borrowed(binding)); }
         let mut binding = binding.clone();
-        self.promote_binding_value(&mut binding.value);
+        self.promote_lowered_binding_value(&mut binding.value);
         Some(std::borrow::Cow::Owned(binding))
     }
 
@@ -7440,17 +7957,24 @@ impl Evaluator {
         if dead.is_empty() {
             return;
         }
+        debug_assert!(self.indexed_root_slots.as_ref().is_none_or(|root|
+            root.bindings.iter().flatten().all(|binding| !dead.contains(&binding.identity.namespace))
+        ), "pruning would invalidate an active root frame");
         let bindings = Arc::make_mut(&mut self.binding_values);
         let identities: Vec<_> = bindings.keys().filter(|identity| dead.contains(&identity.namespace)).cloned().collect();
         let mut removed = Vec::new();
-        for identity in identities { if let Some(binding) = bindings.remove(&identity) { removed.push(binding); } }
+        for identity in identities { if let Some(binding) = bindings.swap_remove(&identity) { removed.push(binding); } }
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let mut removed_scope_binding = false;
         for scope in &mut self.scopes {
-            let names: Vec<_> = scope.iter().filter_map(|(&name, binding)|
-                binding.identity.as_ref().is_some_and(|identity| dead.contains(&identity.namespace)).then_some(name)).collect();
-            for name in names { if let Some(binding) = scope.remove(&name) { removed.push(binding); removed_scope_binding = true; } }
+            let len = scope.len();
+            scope.retain(|_, identity| !dead.contains(&identity.namespace));
+            removed_scope_binding |= scope.len() != len;
         }
-        if removed_scope_binding { self.scope_write_revision = self.scope_write_revision.wrapping_add(1); }
+        if removed_scope_binding {
+            self.root_refresh_pending = self.indexed_root_slots.is_some();
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+        }
         if !self.binding_graph_edges.is_empty() {
             Arc::make_mut(&mut self.binding_graph_edges).retain(|identity, _| !dead.contains(&identity.namespace));
         }
@@ -7488,22 +8012,29 @@ impl Evaluator {
         (!always_live).then(|| self.binding_namespace_leases.acquire(namespace))
     }
 
-    pub(super) fn assign_binding_identity(
+    fn assign_binding_identity(
         &mut self,
         identity: &RuntimeBindingIdentity,
-        value: Value,
+        value: LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        if let LoweredValue::SharedList(items) = &value
+            && let Some(Binding { mutable: true, value: LoweredValue::SharedList(stored), .. }) = self.binding_values.get(identity)
+            && Arc::ptr_eq(items, stored)
+        {
+            return Ok(());
+        }
         // An Int carries no resources or binding edges. An exclusive map can
         // validate and replace its entry through the same lookup.
-        if matches!(value, Value::Int(_))
+        if matches!(value, LoweredValue::Int(_))
             && self.binding_graph_edges.is_empty()
             && let Some(binding) = Arc::get_mut(&mut self.binding_values)
                 .and_then(|bindings| bindings.get_mut(identity))
             && binding.mutable
         {
             binding.value = value;
-            Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
+            binding.revision = binding.revision.wrapping_add(1);
+            self.root_refresh_pending = self.indexed_root_slots.is_some();
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             return Ok(());
         }
@@ -7522,29 +8053,16 @@ impl Evaluator {
             .with_span(span));
         }
         let target_scope = self.scope_ids.first().copied().unwrap_or(0);
-        self.transfer_owned_host_resources_in_value(&value, target_scope);
-        let stored = self.internalize_stored_binding(identity, value.clone());
+        self.transfer_owned_host_resources_in_lowered_value(&value, target_scope);
+        let stored = self.internalize_stored_binding(identity, value);
         let binding = Arc::make_mut(&mut self.binding_values)
             .get_mut(identity)
             .expect("binding existence checked");
         binding.value = stored;
-        Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
+        binding.revision = binding.revision.wrapping_add(1);
+        self.root_refresh_pending = self.indexed_root_slots.is_some();
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         Ok(())
-    }
-
-    fn mirror_binding_value(
-        scopes: &mut [FxHashMap<Name, Binding>],
-        identity: &RuntimeBindingIdentity,
-        value: &Value,
-    ) {
-        for scope in scopes {
-            for scoped in scope.values_mut() {
-                if scoped.identity.as_ref() == Some(identity) {
-                    scoped.value = value.clone();
-                }
-            }
-        }
     }
 
     fn current_scope_id(&self) -> u64 {
@@ -7892,10 +8410,10 @@ impl Evaluator {
             }
             LoweredValue::Stream(stream) => self.collect_stream_resources(stream, worklist),
             LoweredValue::List(values) => {
-                for value in values { self.collect_lowered_resources(value, worklist); }
+                for value in values.iter().filter(|value| !value.is_inert_leaf()) { self.collect_lowered_resources(value, worklist); }
             }
-            LoweredValue::SharedList(values) => {
-                for value in values.iter() { self.collect_lowered_resources(value, worklist); }
+            LoweredValue::SharedList(values) if !shared_list_is_inert(values) => {
+                for value in values.iter().filter(|value| !value.is_inert_leaf()) { self.collect_lowered_resources(value, worklist); }
             }
             LoweredValue::Map(values) => {
                 for value in values.values() { self.collect_lowered_resources(value, worklist); }
@@ -8545,6 +9063,7 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
                 propagated: false,
                 propagated_run_error: Some(original),
                 enclosing_result: false,
+                root_refresh_fault: false,
                 family_name: Name::PROCESS_ERROR,
                 family_identity: Name::PROCESS_ERROR,
                 variant_name,
@@ -9439,36 +9958,15 @@ fn compact_reveal_type_call_span(
     })
 }
 
-fn compact_root_proc_main_requires_auto_call_indexed(
-    program: &ArenaProgram,
-    root: &[StmtId],
-    indexed: &FullProgram,
-) -> Result<bool, Diagnostic> {
-    if !root
-        .iter()
-        .copied()
-        .any(|stmt| compact_root_proc_main_exists(program, stmt))
-    {
-        return Ok(false);
+fn compact_main_functions_lowered(program: &FullProgram, cli: Option<&SignatureCliRunPlan>) -> bool {
+    let contains = |name| program.contains_function(LoweredFunctionKey::Name(name), CallableKind::Proc);
+    match cli {
+        None => contains(Name::intern("main")),
+        Some(cli) => match cli.preparation {
+            CliPreparationScope::Selected(selected) => selected.is_none_or(|index| cli.functions.get(index).copied().is_some_and(contains)),
+            CliPreparationScope::Eager => cli.functions.iter().copied().all(contains),
+        },
     }
-    let Some((last_index, last_stmt)) = root.iter().copied().enumerate().next_back() else {
-        return Ok(false);
-    };
-    if !compact_is_main_at_args_call(program, last_stmt) {
-        return Ok(true);
-    }
-    if compact_is_main_spliced_args_call(program, last_stmt)
-        && !compact_root_binds_name_before(program, root, last_index, Name::intern("args"))
-    {
-        return Ok(true);
-    }
-    indexed.driver_step_is_skip(last_index).map_err(|error| {
-        compact_lowerability_diagnostic(
-            program.arena.stmt(last_stmt).span,
-            &format!("indexed driver verification failed: {}", error.message),
-            DiagnosticCode::CompactIndexedDriver,
-        )
-    })
 }
 
 fn compact_should_skip_auto_main_stmt(
@@ -9950,7 +10448,7 @@ mod capture_transfer_tests {
         let value: Arc<str> = Arc::from("retained binding");
         let weak = Arc::downgrade(&value);
         let identity = RuntimeBindingIdentity { namespace, name: Arc::from("binding"), source: Arc::from(""), start: 0, len: 0, owner: None };
-        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: Value::Str(value), mutable: false, identity: None });
+        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { revision: 0, value: LoweredValue::Str(value), mutable: false });
         evaluator.prune_binding_values();
         assert!(weak.upgrade().is_some());
         drop(lease);

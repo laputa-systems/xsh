@@ -140,3 +140,10 @@ test test_comm_rechecks_final_pair_after_an_unpairable_record { |ctx|
   assert checked.stdout == b"\t\tb\n"
   assert checked.stderr == "comm: file 1 is not in sorted order\n", checked.stderr
 }
+
+test test_comm_zero_records_keep_undecodable_bytes_and_an_unterminated_tail { |ctx|
+  let root = test.temp_dir(ctx, name: "comm")?
+  fp"{root}/a".write(b"\0a\xff\0b\xfe")
+  fp"{root}/b".write(b"a\xff\0c\0")
+  assert comm_run(ctx, root, ["-z", "a", "b"])?.stdout == b"\0\t\ta\xff\0b\xfe\0\tc\0"
+}

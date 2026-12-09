@@ -1,0 +1,156 @@
+use super::decode::RecordEntryView;
+use super::schema::{ExprView, StmtView};
+use super::{ExecutableOwner, FullCallableContract, FullExecution, FullTag, PreparedInvocationBindings};
+use crate::runtime::eval::{IndexOperand, ScriptArgumentWord, ScriptArguments};
+use crate::syntax::node::BinaryOp;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const MAX_INLINE_DEPTH: u8 = 6;
+const SCALAR_CONTEXT: u8 = 16;
+const SCRIPT_ARGUMENT_WORD_SHIFT: u8 = 5;
+const UNAVAILABLE: u8 = u8::MAX;
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime::eval) struct InlineExpr(u8);
+
+impl InlineExpr {
+    #[inline]
+    pub(in crate::runtime::eval) fn fits(self, depth: u8, args: &ScriptArguments) -> bool {
+        if self.0 & (SCALAR_CONTEXT - 1) > depth {
+            return false;
+        }
+        let words = self.0 >> SCRIPT_ARGUMENT_WORD_SHIFT;
+        (words & ScriptArgumentWord::Text as u8 == 0 || args.matches_word(ScriptArgumentWord::Text))
+            && (words & ScriptArgumentWord::Bytes as u8 == 0 || args.matches_word(ScriptArgumentWord::Bytes))
+    }
+
+    #[inline]
+    pub(in crate::runtime::eval) fn needs_scalar_context(self) -> bool {
+        self.0 & SCALAR_CONTEXT != 0
+    }
+
+    fn include(&mut self, child: Self) {
+        let depth = (self.0 & (SCALAR_CONTEXT - 1)).max(child.0 & (SCALAR_CONTEXT - 1));
+        self.0 = depth | ((self.0 | child.0) & !(SCALAR_CONTEXT - 1));
+    }
+}
+
+impl FullExecution<'_> {
+    #[inline]
+    pub(in crate::runtime::eval) fn inline_expr(&self, instruction: u32) -> InlineExpr {
+        let marks = self.store().in_place.get().expect("verified full IR has an in-place mark table");
+        let site = &marks.inline_exprs[instruction as usize];
+        let cached = site.load(Ordering::Relaxed);
+        if cached == 0 {
+            self.learn_inline_expr(instruction, site)
+        } else {
+            InlineExpr(cached - 1)
+        }
+    }
+
+    #[cold]
+    fn learn_inline_expr(&self, instruction: u32, site: &AtomicU8) -> InlineExpr {
+        let proof = self.prove_inline_expr(instruction, MAX_INLINE_DEPTH).unwrap_or(InlineExpr(UNAVAILABLE - 1));
+        site.store(proof.0 + 1, Ordering::Relaxed);
+        proof
+    }
+
+    fn prove_inline_expr(&self, instruction: u32, remaining: u8) -> Option<InlineExpr> {
+        let (tag, payload) = self.instruction_id(instruction).ok()?;
+        let program = self.program();
+        if program.has_scheme_callable_values() && program.scheme_callable_expression(instruction).ok()?.is_some() {
+            return None;
+        }
+        if super::stream_factory_tag(Some(tag)) {
+            let owner = ExecutableOwner::from_raw(self.owner).ok()?;
+            if let ExecutableOwner::Function(function) = owner
+                && matches!(self.store().functions[function.index()].contract, FullCallableContract::Scheme(_))
+            {
+                return None;
+            }
+            let mut ty = program.expression_return_type(self.owner, instruction, &PreparedInvocationBindings::default()).ok()?;
+            loop {
+                match ty {
+                    Some(crate::sema::types::Type::Stream(_)) => return None,
+                    Some(crate::sema::types::Type::Result(ok, _) | crate::sema::types::Type::Optional(ok)) => ty = Some(*ok),
+                    _ => break,
+                }
+            }
+        }
+        if self.is_in_place(instruction) || (tag.is_eager_atom() && tag != FullTag::ExprParam) {
+            return Some(InlineExpr(0));
+        }
+        let remaining = remaining.checked_sub(1)?;
+        let mut proof = InlineExpr(0);
+        let mut child = |id| {
+            proof.include(self.prove_inline_expr(id, remaining)?);
+            Some(())
+        };
+        let needs_scalar_context = match ExprView::decode(self, tag, payload).ok()? {
+            ExprView::Record(entries) => {
+                for entry in entries {
+                    let RecordEntryView::Field(_, value) = entry.ok()? else { return None };
+                    child(value.raw())?;
+                }
+                true
+            }
+            ExprView::IfExpr { branches, else_value, .. } => {
+                for branch in branches {
+                    let (condition, value) = branch.ok()?;
+                    child(condition.raw())?;
+                    child(value.raw())?;
+                }
+                child(else_value.raw())?;
+                true
+            }
+            ExprView::ValueBlock { mut body, .. } => {
+                if body.len() != 1 { return None; }
+                let statement = body.next()?.ok()?.raw();
+                if self.transfers_resource(statement) { return None; }
+                let (tag, payload) = self.instruction_id(statement).ok()?;
+                let StmtView::Value { value } = StmtView::decode(self, tag, payload).ok()? else { return None };
+                child(value.raw())?;
+                true
+            }
+            ExprView::Method { receiver, name, args, .. } if name != "collect" => {
+                child(receiver.raw())?;
+                for arg in args {
+                    child(arg.ok()?.raw())?;
+                }
+                false
+            }
+            ExprView::StrByteLen { receiver, .. } => {
+                child(receiver.raw())?;
+                false
+            }
+            ExprView::Binary { op, left, right, .. } if !matches!(op, BinaryOp::And | BinaryOp::Or) => {
+                child(left.raw())?;
+                child(right.raw())?;
+                false
+            }
+            ExprView::Index { base, index: IndexOperand::Ordinary(key), .. } => {
+                if self.store().sealed_operation_ordinal(self.owner, instruction).ok()?.is_some() {
+                    return None;
+                }
+                child(base.raw())?;
+                child(key.raw())?;
+                false
+            }
+            ExprView::ResultFallback { left, right } => {
+                child(left.raw())?;
+                child(right.raw())?;
+                false
+            }
+            _ if tag == FullTag::ExprDirectPureCall => {
+                let words = self.scalar_call(instruction)?.inline_script_argument_words()?;
+                proof.0 |= words << SCRIPT_ARGUMENT_WORD_SHIFT;
+                true
+            }
+            _ => return None,
+        };
+        if needs_scalar_context {
+            proof.0 |= SCALAR_CONTEXT;
+        }
+        Some(InlineExpr(proof.0 + 1))
+    }
+}

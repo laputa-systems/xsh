@@ -1080,8 +1080,7 @@ impl<'a> Linter<'a> {
                     return false;
                 };
                 match self.expr_types.get(&self.arena.expr(base).span) {
-                    Some(Type::Str) => matches!(name.as_str().as_str(), "find" | "byte_at"),
-                    Some(Type::Bytes) => name == "byte_at",
+                    Some(Type::Str | Type::Bytes) => matches!(name.as_str().as_str(), "find" | "byte_at"),
                     _ => false,
                 }
             }

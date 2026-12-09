@@ -1972,6 +1972,34 @@ fn coverage_reports_match_loop_and_assertion_decisions() {
 }
 
 #[test]
+fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/routes.xsh");
+    let source = fs::read_to_string(&fixture).unwrap();
+    let report = |forced: bool| {
+        let root = cli_tempdir();
+        fs::create_dir(root.path().join("tests")).unwrap();
+        fs::copy(&fixture, root.path().join("tests/routes.xsh")).unwrap();
+        let report = root.path().join("report.json");
+        let mut command = Command::new(coverage_xsht_binary());
+        if forced { command.env("XSH_INTERNAL_TEST_FORCE_FRAMES", "1"); }
+        let output = command.args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(stdout.contains("tests/routes.xsh::fast_routes ... ok"), "{stdout}");
+        assert!(stdout.contains("tests/routes.xsh::failing_plan ... FAILED"), "{stdout}");
+        let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
+        let file = native_event_field(&parsed, "source_coverage").as_seq().unwrap().iter()
+            .find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/routes.xsh").unwrap().clone();
+        (format!("{:?}", native_event_field(&file, "line_tests")), format!("{:?}", native_event_field(&file, "branches")), coverage_line_sets(&file))
+    };
+    let frames = report(true);
+    assert_eq!(report(false), frames);
+    let line = |text: &str| source[..source.find(text).unwrap()].matches('\n').count() as u64 + 1;
+    let (covered, uncovered) = &frames.2;
+    assert!(covered.contains(&line("let b = a / (value - value)")), "{covered:?}");
+    assert!(uncovered.contains(&line("let c = b + 1")), "{uncovered:?}");
+}
+
+#[test]
 fn coverage_reports_fused_line_scan_decisions() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();
@@ -2114,7 +2142,7 @@ fn profile_dynamic_module_preparation_and_cache() {
     for (script, paths, calls) in [("modules.xsh", vec!["one.xsh", "two.xsh", "three.xsh"], 1), ("modules-repeated.xsh", vec!["one.xsh"], 3)] {
         let temp = cli_tempdir();
         let json = temp.path().join("profile.json");
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).output().unwrap();
+        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).env("XSH_PREPARED_CACHE", "off").output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
         assert!(report.complete);
@@ -2137,6 +2165,41 @@ fn profile_dynamic_module_preparation_and_cache() {
         }
         assert_eq!(report.sites.iter().filter(|s| s.kind == "module-prepare").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
         assert_eq!(report.sites.iter().filter(|s| s.kind == "module-init").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
+    }
+}
+
+#[test]
+fn profile_reports_a_reused_dynamic_module_without_a_check_phase() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
+    let temp = cli_tempdir();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    let profile = |name: &str| {
+        let json = temp.path().join(name);
+        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg("modules.xsh").current_dir(&fixtures).env("XSH_PREPARED_CACHE", &cache).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
+        assert!(report.complete);
+        report
+    };
+    let phases = |report: &ProfileTestReport, path: &str| {
+        let (prepare, prepared) = report.sites.iter().enumerate().find(|(_, site)| site.kind == "module-prepare" && site.name == path).unwrap_or_else(|| panic!("missing module-prepare {path}"));
+        assert_eq!(prepared.calls, 1, "{path}");
+        let mut phases = report.edges.iter().filter(|edge| edge.caller == prepare && report.sites[edge.callee].kind == "prepare-phase")
+            .map(|edge| report.sites[edge.callee].name.clone()).collect::<Vec<_>>();
+        phases.sort();
+        phases
+    };
+    let cold = profile("cold.json");
+    let warm = profile("warm.json");
+    for path in ["one.xsh", "two.xsh", "three.xsh"] {
+        assert_eq!(phases(&cold, path), ["check", "lower", "parse"], "{path}");
+        assert_eq!(phases(&warm, path), ["lower", "parse"], "{path}");
+        let init = |report: &ProfileTestReport| report.sites.iter().find(|site| site.kind == "module-init" && site.name == path).map(|site| site.calls);
+        assert_eq!(init(&cold), Some(1), "{path}");
+        assert_eq!(init(&warm), Some(1), "{path}");
     }
 }
 
@@ -2166,6 +2229,146 @@ fn profile_keeps_scalar_routes_for_inlined_forwarded_and_pipeline_calls() {
     for (name, calls) in [("both", 100), ("apply", 100), ("bump", 50), ("sq", 150), ("inc", 200)] {
         assert_eq!(totals(name), (calls, calls), "{name} runs on its scalar plan and is attributed once per call");
     }
+}
+
+#[derive(Debug, PartialEq, deser::Deserialize)]
+struct TraceTestLocation { start_offset: usize, end_offset: usize }
+
+#[derive(Debug, PartialEq, deser::Deserialize)]
+struct TraceTestEvent {
+    event_id: u64,
+    parent_event_id: Option<u64>,
+    depth: u64,
+    kind: String,
+    name: Option<String>,
+    source_span: Option<TraceTestLocation>,
+    definition_span: Option<TraceTestLocation>,
+}
+
+/// The trace events and profile attribution of a profile fixture on the
+/// default route or on forced frames, without timings.
+fn observed_fixture(name: &str, forced: bool) -> (Vec<TraceTestEvent>, Vec<(String, String, Option<(usize, usize)>, u64)>, Vec<(usize, usize, u64)>, Vec<u8>) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile").join(name);
+    let temp = cli_tempdir();
+    let command = || {
+        let mut command = Command::new(test_bin!("xsht"));
+        if forced { command.env("XSH_INTERNAL_TEST_FORCE_FRAMES", "1"); }
+        command
+    };
+    let events = temp.path().join("events.jsonl");
+    let traced = command().args(["trace", "--raw", "--trace-format", "jsonl", "--trace-file"]).arg(&events).arg(&fixture).output().unwrap();
+    assert!(traced.status.success(), "{}", String::from_utf8_lossy(&traced.stderr));
+    let events = fs::read_to_string(&events).unwrap().lines().map(|line| deser_json::from_str::<TraceTestEvent>(line).unwrap()).collect();
+    let json = temp.path().join("profile.json");
+    let profiled = command().args(["profile", "--quiet", "--json"]).arg(&json).arg(&fixture).output().unwrap();
+    assert!(profiled.status.success(), "{}", String::from_utf8_lossy(&profiled.stderr));
+    assert_eq!(profiled.stdout, traced.stdout);
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    let key = |site: &ProfileTestSite| (site.kind.clone(), site.name.clone(), site.call_site_span.as_ref().map(|span| (span.start, span.end)), site.calls);
+    let mut sites = report.sites.iter().map(key).collect::<Vec<_>>();
+    sites.sort();
+    let mut edges = report.edges.iter().map(|edge| {
+        let position = |site: usize| sites.iter().position(|other| *other == key(&report.sites[site])).unwrap();
+        (position(edge.caller), position(edge.callee), edge.calls)
+    }).collect::<Vec<_>>();
+    edges.sort();
+    (events, sites, edges, traced.stdout)
+}
+
+#[test]
+fn trace_and_profile_keep_scalar_routes_and_report_the_frame_events() {
+    for (fixture, stdout, pure, methods) in [("scalar-routes.xsh", "338450\n40475\n", 600, 0), ("scalar-methods.xsh", "3952\n", 150, 250)] {
+        let scalar = observed_fixture(fixture, false);
+        assert_eq!(scalar, observed_fixture(fixture, true), "{fixture}");
+        let (events, sites, _, output) = scalar;
+        assert_eq!(String::from_utf8(output).unwrap(), stdout);
+        let count = |kind: &str| events.iter().filter(|event| event.kind == kind).count();
+        assert_eq!((count("pure.enter"), count("method.call")), (pure, methods), "{fixture}");
+        assert_eq!(sites.iter().filter(|site| site.0 == "method").map(|site| site.3).sum::<u64>(), methods as u64, "{fixture}");
+    }
+}
+
+#[test]
+fn profile_and_trace_preserve_value_method_sites() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/value-methods.xsh");
+    let source = fs::read_to_string(&fixture).unwrap();
+    let temp = cli_tempdir();
+    let json = temp.path().join("profile.json");
+    let events = temp.path().join("events.jsonl");
+    let methods = [
+        ("Bytes.sha256", "field.sha256()"),
+        ("Digest.hex", "digest.hex()"),
+        ("Bytes.trim", "field.trim()"),
+    ];
+    #[derive(deser::Deserialize)]
+    struct Event { kind: String, name: Option<String>, source_span: Option<Location> }
+    #[derive(deser::Deserialize)]
+    struct Location { start_offset: usize, end_offset: usize }
+
+    for forced in [false, true] {
+        let command = || {
+            let mut command = Command::new(test_bin!("xsht"));
+            if forced { command.env("XSH_INTERNAL_TEST_FORCE_FRAMES", "1"); }
+            command
+        };
+        let profiled = command().args(["profile", "--quiet", "--json"]).arg(&json).arg(&fixture).output().unwrap();
+        assert!(profiled.status.success(), "{}", String::from_utf8_lossy(&profiled.stderr));
+        assert_eq!(profiled.stdout, b"101\n99\n99\n");
+        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+        let (caller, _) = profile_site(&report, "field_size");
+        let mut expected = Vec::new();
+        for (qualified, expression) in methods {
+            let (_, name) = qualified.split_once('.').unwrap();
+            let (callee, method) = profile_site(&report, name);
+            let site = method.call_site_span.as_ref().unwrap();
+            assert_eq!((&*method.kind, method.calls), ("method", 3));
+            assert_eq!(&source[site.start..site.end], expression);
+            assert!(report.edges.iter().any(|e| e.caller == caller && e.callee == callee && e.calls == 3));
+            for kind in ["method.call", "method.result"] {
+                expected.push((kind.to_owned(), qualified.to_owned(), site.start, site.end));
+            }
+        }
+        let traced = command().args(["trace", "--raw", "--trace-format", "jsonl", "--trace-file"])
+            .arg(&events).arg(&fixture).output().unwrap();
+        assert!(traced.status.success(), "{}", String::from_utf8_lossy(&traced.stderr));
+        assert_eq!(traced.stdout, profiled.stdout);
+        let mut calls = Vec::new();
+        for line in fs::read_to_string(&events).unwrap().lines() {
+            let event: Event = deser_json::from_str(line).unwrap();
+            if event.kind.starts_with("method.") {
+                let span = event.source_span.unwrap();
+                calls.push((event.kind, event.name.unwrap(), span.start_offset, span.end_offset));
+            }
+        }
+        assert_eq!(calls, expected.iter().cycle().take(expected.len() * 3).cloned().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn coverage_preserves_value_method_sites() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    fs::write(root.path().join("tests/scan.xsh"), r#"test test_digest {
+  let field = b" a ".trim()
+  let digest = field.sha256()
+  assert field == b"a" and digest.hex().byte_len() == 64
+}
+"#).unwrap();
+    let report = root.path().join("coverage.json");
+    let coverage = |forced| {
+        let mut command = Command::new(coverage_xsht_binary());
+        command.arg("test");
+        if forced { command.arg("--force-frames"); }
+        let output = command.arg("--cov-json").arg(&report).current_dir(root.path()).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        let parsed = xsh::host::json::parse(&fs::read_to_string(&report).unwrap()).unwrap();
+        let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
+        let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan.xsh").unwrap();
+        assert!(native_event_number(native_event_field(file, "covered_branch_arms")) > 0);
+        assert_eq!(coverage_line_sets(file).0, [2, 3, 4]);
+        file.clone()
+    };
+    assert_eq!(coverage(false), coverage(true));
 }
 
 #[test]

@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev.performance.abstraction import Sample, call_routes, evaluate, execute, expected_output, rank, ratio
+from dev.performance.abstraction import (CONTEXTS, FIXTURES, Sample, call_routes, context_gaps, evaluate, execute,
+                                         expected_output, rank, ratio, with_context)
 
 
 def sample(output, cpu, wall=3, execution=1, preparation=1):
@@ -76,6 +77,55 @@ class AbstractionTests(unittest.TestCase):
                    return_value=subprocess.CompletedProcess(['xsh'], 0, 'ok', 'warning')):
             with self.assertRaisesRegex(RuntimeError, 'stderr'):
                 execute(['xsh'], '.')
+
+    def test_contexts_wrap_statements_after_declarations(self):
+        source = 'pure step(value: Int) -> Int { value }\nvar total = 0\nprint $total\n'
+        ready = Path('/scratch/child-ready')
+        wrapped = {context: with_context(source, context, ready) for context in CONTEXTS}
+        for context, text in wrapped.items():
+            lines = text.splitlines()
+            self.assertEqual(lines[0], 'pure step(value: Int) -> Int { value }')
+            self.assertIn('  var total = 0', lines)
+            self.assertIn('  print $total', lines)
+        self.assertIn('within 1h {', wrapped['deadline'].splitlines())
+        self.assertNotIn('within 1h {', wrapped['none'])
+        self.assertIn('on USR1 [] {', wrapped['hook'])
+        self.assertIn('let context_ready = Path("/scratch/child-ready")', wrapped['child'])
+        self.assertTrue(wrapped['child'].endswith('context_child.cancel(signal: "TERM", kill_after: 1s)?\n'))
+        with self.assertRaisesRegex(ValueError, 'unknown context'):
+            with_context(source, 'network', ready)
+
+    def test_context_gaps_compare_each_side_with_no_context(self):
+        def row(context, a, b):
+            return {**evaluate('pair', 'a', 'b', 'ok', [Sample('ok', 1, 1, 1, 1, 1, 1, 1, 1, a)],
+                               [Sample('ok', 1, 1, 1, 1, 1, 1, 1, 1, b)]), 'context': context}
+        gaps = context_gaps([row('none', 100, 200), row('hook', 103, 200), row('child', 100, 300)])
+        by_cell = {(gap['side'], gap['context']): gap['gap'] for gap in gaps}
+        self.assertAlmostEqual(by_cell['a', 'hook'], 0.03)
+        self.assertAlmostEqual(by_cell['b', 'child'], 0.5)
+        self.assertEqual(by_cell['a', 'none'], 0)
+        self.assertEqual(context_gaps([{**row('hook', 1, 1)}]), [])
+
+    def test_context_preserves_whole_fixture_declarations(self):
+        for name in ('local-return-b', 'record-b', 'import-b'):
+            original = (FIXTURES / f'{name}.xsh').read_text()
+            declarations, workload = original.split('var total', 1)
+            with self.subTest(name=name):
+                wrapped = with_context(original, 'deadline', Path('/scratch/child-ready'))
+                self.assertTrue(wrapped.startswith(declarations + 'within 1h {\n'), wrapped)
+                self.assertIn(f'  var total{workload.splitlines()[0]}', wrapped)
+
+    def test_context_ignores_delimiters_in_comments_and_strings(self):
+        declarations = (
+            'type Input = {\n  text: Str,\n}\n'
+            'proc format(input: Input) [] -> Str { # {\n'
+            '  let suffix = r"}"\n'
+            '  input.text + suffix\n'
+            '}\n'
+        )
+        wrapped = with_context(declarations + 'let _ = format(Input(text: "entry"))\n',
+                               'deadline', Path('/scratch/child-ready'))
+        self.assertEqual(wrapped, declarations + 'within 1h {\n  let _ = format(Input(text: "entry"))\n}\n')
 
     def test_explanation_requires_cited_cause(self):
         unexplained = evaluate('pair', 'a', 'b', 'ok', [sample('ok', 1)], [sample('ok', 2)])

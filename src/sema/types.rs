@@ -279,6 +279,19 @@ impl TypedCallable {
         None
     }
 
+    /// [`Self::mismatch`] for a module export held to a contract: where a
+    /// parameter of `actual` admits what the contract's does
+    /// ([`contract_parameter_fits`]), or its return is no wider
+    /// ([`contract_return_fits`]), that position is taken as written.
+    pub(crate) fn export_mismatch(&self, actual_kind: CallableKind, actual: &CallableType) -> Option<String> {
+        let mut widened = self.clone();
+        for (expected, found) in widened.sig.params.iter_mut().zip(&actual.params) {
+            if contract_parameter_fits(&found.ty, &expected.ty) { expected.ty = found.ty.clone(); }
+        }
+        if contract_return_fits(&actual.return_ty, &widened.sig.return_ty) { widened.sig.return_ty = actual.return_ty.clone(); }
+        widened.mismatch(actual_kind, actual, true)
+    }
+
     /// Why a callable with signature `actual` (`actual_pure` for a pure
     /// function) cannot be used where `self` is expected, or `None` when it
     /// can. The rule is deliberately narrow: the same kind, the same
@@ -420,6 +433,47 @@ pub(crate) fn callable_return_fits(actual: &Type, expected: &Type) -> bool {
     }
 }
 
+/// Whether an export returning `actual` satisfies a module contract entry
+/// returning `expected`. The caller reads the result at the contract's type
+/// and nothing between the export and the caller converts it, so this is
+/// `matches_expected` except that `Int` never stands where `UInt` is
+/// expected, at any depth: a `UInt` is never negative. A record with more
+/// fields than the contract's, a validated type for its base, and a
+/// narrower error still fit.
+pub(crate) fn contract_return_fits(actual: &Type, expected: &Type) -> bool {
+    if actual == expected {
+        return true;
+    }
+    match (actual, expected) {
+        (Type::Int, Type::UInt) => false,
+        (Type::Validated(actual), Type::Validated(expected)) => {
+            actual.validation().implies(expected.validation())
+                && contract_return_fits(actual.base(), expected.base())
+        }
+        (Type::Union(members), Type::Union(_)) => members
+            .iter()
+            .all(|member| contract_return_fits(member, expected)),
+        (actual, Type::Union(members)) => members
+            .iter()
+            .any(|member| contract_return_fits(actual, member)),
+        (Type::Result(actual_ok, actual_err), Type::Result(expected_ok, expected_err)) => {
+            contract_return_fits(actual_ok, expected_ok)
+                && contract_return_fits(actual_err, expected_err)
+        }
+        (Type::Record(actual_fields), Type::Record(expected_fields)) => {
+            expected_fields.iter().all(|(name, expected)| {
+                actual_fields
+                    .get(name)
+                    .is_some_and(|actual| contract_return_fits(actual, expected))
+            })
+        }
+        (Type::Null | Type::Optional(_), Type::Optional(_)) => actual.matches_expected(expected),
+        (actual, Type::Optional(expected)) => contract_return_fits(actual, expected),
+        (Type::Validated(actual), expected) => contract_return_fits(actual.base(), expected),
+        _ => actual.matches_expected(expected),
+    }
+}
+
 fn effect_list(effects: &[Effect]) -> String {
     effects
         .iter()
@@ -537,10 +591,11 @@ impl ModuleType {
             match actual.get(name) {
                 None if expected.optional() => {}
                 None => reasons.push(format!("missing export `{name}`")),
-                Some(found) if module_export_matches_expected(found, expected) => {}
-                Some(_) => reasons.push(format!(
-                    "mismatched export `{name}`: its kind or signature differs from the contract"
-                )),
+                Some(found) => {
+                    if let Some(mismatch) = module_export_mismatch(found, expected) {
+                        reasons.push(format!("mismatched export `{name}`: {}", mismatch.reason()));
+                    }
+                }
             }
         }
         if self.exact {
@@ -1218,6 +1273,21 @@ impl Type {
         }
     }
 
+    pub(crate) fn reaches_module_callable_export(&self) -> bool {
+        match self {
+            Self::Module(module) => module.exports.values().any(|export| match export {
+                ModuleExportType::Value { ty, .. } => ty.contains_typed_callable() || ty.reaches_module_callable_export(),
+                ModuleExportType::Callable { .. } | ModuleExportType::GenericCallable { .. } => true,
+            }),
+            Self::List(inner) | Self::Stream(inner) | Self::Optional(inner) | Self::Set(inner) => inner.reaches_module_callable_export(),
+            Self::Map(key, value) | Self::Result(key, value) => key.reaches_module_callable_export() || value.reaches_module_callable_export(),
+            Self::Record(fields) => fields.values().any(Self::reaches_module_callable_export),
+            Self::Union(members) => members.iter().any(Self::reaches_module_callable_export),
+            Self::Validated(validated) => validated.base().reaches_module_callable_export(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn contains_scheme_callable(&self) -> bool { self.summary().scheme_callable }
 
     pub fn contains_any(&self) -> bool {
@@ -1852,17 +1922,69 @@ fn module_export_any_flows_to_concrete(
 }
 
 fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleExportType) -> bool {
+    module_export_mismatch(actual, expected).is_none()
+}
+
+/// Why an export of type `actual` does not satisfy the contract entry
+/// `expected`, or `None` when it does. An entry the actual type marks
+/// optional may be absent, so it never satisfies a required entry.
+fn module_export_mismatch<'a>(actual: &'a ModuleExportType, expected: &'a ModuleExportType) -> Option<ExportMismatch<'a>> {
+    if actual.optional() && !expected.optional() {
+        return Some(ExportMismatch::Optional);
+    }
     match (actual, expected) {
+        (ModuleExportType::Value { ty: actual, .. }, ModuleExportType::Value { ty: expected, .. }) => {
+            (!actual.matches_expected(expected)).then_some(ExportMismatch::ValueType(actual, expected))
+        }
+        (ModuleExportType::Value { .. }, _) => Some(ExportMismatch::ExpectedCallable),
+        (_, ModuleExportType::Value { .. }) => Some(ExportMismatch::ExpectedValue),
         (
-            ModuleExportType::Value { ty: actual, .. },
-            ModuleExportType::Value { ty: expected, .. },
-        ) => actual.matches_expected(expected),
-        (
-            ModuleExportType::Callable { kind: actual_kind, sig: actual, .. },
-            ModuleExportType::Callable { kind: expected_kind, sig: expected, .. },
-        ) if actual_kind == expected_kind => callable_matches_expected(actual, expected),
-        (ModuleExportType::GenericCallable { kind: actual, .. }, ModuleExportType::GenericCallable { kind: expected, .. }) => actual == expected,
-        _ => false,
+            ModuleExportType::Callable { kind: actual, .. } | ModuleExportType::GenericCallable { kind: actual, .. },
+            ModuleExportType::Callable { kind: expected, .. } | ModuleExportType::GenericCallable { kind: expected, .. },
+        ) if actual != expected => Some(ExportMismatch::Kind { expected: *expected, found: *actual }),
+        (ModuleExportType::Callable { sig: actual, .. }, ModuleExportType::Callable { sig: expected, .. }) => {
+            contract_signature_mismatch(actual, expected).map(ExportMismatch::Signature)
+        }
+        (ModuleExportType::GenericCallable { .. }, ModuleExportType::GenericCallable { .. }) => None,
+        (ModuleExportType::GenericCallable { .. }, ModuleExportType::Callable { .. }) => Some(ExportMismatch::Generalized),
+        (ModuleExportType::Callable { .. }, ModuleExportType::GenericCallable { .. }) => Some(ExportMismatch::ExpectedGeneric),
+    }
+}
+
+/// Why an export does not satisfy a contract entry. Matching only asks
+/// whether there is one; the text is built for a diagnostic.
+enum ExportMismatch<'a> {
+    Optional,
+    ValueType(&'a Type, &'a Type),
+    ExpectedCallable,
+    ExpectedValue,
+    Kind { expected: CallableKind, found: CallableKind },
+    Signature(String),
+    Generalized,
+    ExpectedGeneric,
+}
+
+impl ExportMismatch<'_> {
+    fn reason(self) -> String {
+        match self {
+            Self::Optional => "the value's type marks it optional, the contract requires it".to_string(),
+            Self::ValueType(actual, expected) => format!("the value type is {actual}, the contract declares {expected}"),
+            Self::ExpectedCallable => "the contract declares a callable, the module exports a value".to_string(),
+            Self::ExpectedValue => "the contract declares a value, the module exports a callable".to_string(),
+            Self::Kind { expected, found } => callable_kind_mismatch(expected, found),
+            Self::Signature(reason) => reason,
+            Self::Generalized => "the export is generalized and the contract names a signature".to_string(),
+            Self::ExpectedGeneric => "the contract declares a generic callable, the module exports a different value kind".to_string(),
+        }
+    }
+}
+
+/// Why an export of kind `found` does not satisfy a contract entry of kind `expected`.
+pub(crate) fn callable_kind_mismatch(expected: CallableKind, found: CallableKind) -> String {
+    match (expected, found) {
+        (CallableKind::Proc, CallableKind::Pure) => "the contract declares a proc, the module exports a pure function".to_string(),
+        (CallableKind::Pure, CallableKind::Proc) => "the contract declares a pure function, the module exports a proc".to_string(),
+        _ => format!("the contract declares {}, the module exports {}", expected.value_type_name(), found.value_type_name()),
     }
 }
 
@@ -1875,18 +1997,137 @@ fn callable_any_flows_to_concrete(actual: &CallableType, expected: &CallableType
         || actual.return_ty.any_flows_to_concrete(&expected.return_ty)
 }
 
-fn callable_matches_expected(actual: &CallableType, expected: &CallableType) -> bool {
-    actual.params.len() == expected.params.len()
-        && actual
-            .params
-            .iter()
-            .zip(expected.params.iter())
-            .all(|(actual_param, expected_param)| {
-                actual_param.rest == expected_param.rest
-                    && actual_param.ty.matches_expected(&expected_param.ty)
-            })
-        && actual.return_ty.matches_expected(&expected.return_ty)
-        && callable_effects_match(&actual.effects, &expected.effects)
+/// Why a callable export with signature `found` does not satisfy a module
+/// contract entry of kind `kind` with signature `expected`: the rule of
+/// [`contract_signature_mismatch`], where a pure export with no effect
+/// clause holds no effects.
+pub(crate) fn module_signature_mismatch(
+    found: &CallableType,
+    expected: &CallableType,
+    kind: CallableKind,
+) -> Option<String> {
+    if kind == CallableKind::Pure
+        && !matches!(found.effects.concrete(), Ok(Some(_)))
+    {
+        let mut normalized = found.clone();
+        normalized.effects = CallableEffects::finite([]);
+        return contract_signature_mismatch(&normalized, expected);
+    }
+    contract_signature_mismatch(found, expected)
+}
+
+/// Why an export with signature `found` does not satisfy a module contract
+/// entry with signature `expected`, or `None` when it does. Parameter names,
+/// rest markers and defaults match exactly. A contract parameter fits the
+/// export's, or is wider only where the call checks each argument against
+/// the export's own parameter type. Effects match as a set, and the return
+/// fits by [`contract_return_fits`]. `.require`, a statically imported
+/// module bound to a contract, and a module-typed parameter or return
+/// inside a contract all hold an export to this rule.
+pub(crate) fn contract_signature_mismatch(found: &CallableType, expected: &CallableType) -> Option<String> {
+    if found.params.len() != expected.params.len() {
+        return Some(format!(
+            "the contract declares {}, the export takes {}",
+            parameter_count(expected.params.len()),
+            parameter_count(found.params.len()),
+        ));
+    }
+    for (index, (found, expected)) in found.params.iter().zip(&expected.params).enumerate() {
+        let position = index + 1;
+        if found.rest != expected.rest {
+            return Some(format!(
+                "parameter {position} is a rest parameter on one side only"
+            ));
+        }
+        if found.name != expected.name {
+            return Some(format!(
+                "parameter {position} is named `{}`, expected `{}`",
+                found.name, expected.name
+            ));
+        }
+        if !contract_parameter_fits(&found.ty, &expected.ty) {
+            return Some(format!(
+                "parameter {position} has type {}, the contract declares {}",
+                found.ty, expected.ty
+            ));
+        }
+        match (found.defaulted, expected.defaulted) {
+            (false, true) => {
+                return Some(format!(
+                    "parameter {position} has a default in the contract, the export has none"
+                ));
+            }
+            (true, false) => {
+                return Some(format!(
+                    "parameter {position} has a default in the export, the contract declares none"
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !callable_effects_match(&found.effects, &expected.effects) {
+        return Some(format!(
+            "the effects are {}, the contract declares {}",
+            render_effects(found).unwrap_or_else(|| "undeclared".to_string()),
+            render_effects(expected).unwrap_or_else(|| "none".to_string()),
+        ));
+    }
+    if !contract_return_fits(&found.return_ty, &expected.return_ty) {
+        return Some(format!(
+            "the return type is {}, the contract declares {}",
+            found.return_ty, expected.return_ty
+        ));
+    }
+    None
+}
+
+/// Whether an export's parameter of type `found` takes every argument a
+/// contract's parameter of type `expected` admits, or is narrower only where
+/// the call checks each argument against `found`.
+pub(crate) fn contract_parameter_fits(found: &Type, expected: &Type) -> bool {
+    expected.matches_expected(found) || found.matches_expected(expected) && argument_checked_at_call(found)
+}
+
+fn argument_checked_at_call(ty: &Type) -> bool {
+    match ty {
+        Type::Callable(_) | Type::SchemeCallable(_) | Type::Module(_) | Type::Stream(_) => false,
+        Type::Validated(validated) => {
+            !matches!(validated.validation(), crate::sema::validated::Validation::Nominal(_))
+                && argument_checked_at_call(validated.base())
+        }
+        Type::List(inner) | Type::Optional(inner) | Type::Set(inner) => argument_checked_at_call(inner),
+        Type::Map(key, value) | Type::Result(key, value) => {
+            argument_checked_at_call(key) && argument_checked_at_call(value)
+        }
+        Type::Record(fields) => fields.values().all(argument_checked_at_call),
+        Type::Union(members) => members.iter().all(argument_checked_at_call),
+        _ => true,
+    }
+}
+
+fn parameter_count(count: usize) -> String {
+    if count == 1 {
+        "1 parameter".to_string()
+    } else {
+        format!("{count} parameters")
+    }
+}
+
+pub(crate) fn render_effects(sig: &CallableType) -> Option<String> {
+    let effects = match sig.effects.concrete() {
+        Ok(effects) => effects,
+        Err(_) => return Some("[<effects need inference>]".to_string()),
+    };
+    effects.as_ref().map(|effects| {
+        format!(
+            "[{}]",
+            effects
+                .iter()
+                .map(|effect| effect.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 pub(crate) fn callable_effects_match(

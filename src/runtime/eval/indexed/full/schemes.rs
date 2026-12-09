@@ -1802,6 +1802,7 @@ impl FullBuilder {
                     self.intern_string(name.as_str().as_str())?.raw(),
                 ),
                 SchemaComponent::CallableReturn => (FullSchemeSchemaComponentTag::CallableReturn, IR_NONE),
+                SchemaComponent::UnionMember(index) => (FullSchemeSchemaComponentTag::UnionMember, *index),
             };
             children.push(FullSchemeSchemaChild {
                 component,

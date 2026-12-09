@@ -126,10 +126,9 @@ impl PreparedSignatureCli {
             if let Some(SignatureDefault::Value(default)) = &parameter.default {
                 descriptor.insert(Arc::from("default"), default.clone());
             }
-            schema.insert(
-                Arc::from(parameter.name.as_str()),
-                Value::Record(descriptor),
-            );
+            if schema.insert(Arc::from(parameter.name.as_str()), Value::Record(descriptor)).is_some() {
+                return Err(cli_error(format!("parameter `{}` is declared more than once", parameter.name), span));
+            }
         }
         let mut specs = parse_schema(schema, span)?;
         for (index, parameter) in parameters.iter().enumerate() {
@@ -484,15 +483,24 @@ struct CliDescriptorTypes {
     symbol_owner: Option<crate::symbol::SymbolOwner>,
 }
 
+/// The descriptor a plan normalizes. A program image stores it and decoding
+/// normalizes it again, so a decoded plan is one a fresh build produces.
+#[derive(Clone, Debug)]
+pub(crate) enum CliPlanSource {
+    Options { schema: RecordMap, policy: ParsePolicy },
+    Commands { schema: RecordMap, fallback: Option<RecordMap> },
+}
+
 /// One normalized descriptor supplies both checked field types and argument
 /// parsing policy. Prepared calls retain this plan without exposing it as a
 /// language value; dynamic descriptors use the same normalization at runtime.
 #[derive(Clone, Debug)]
 pub(crate) struct CliDescriptorPlan {
+    source: CliPlanSource,
     specs: BTreeMap<String, OptionSpec>,
     gnu: Option<GnuConfig>,
     policy: ParsePolicy,
-    commands: Option<(BTreeMap<String, CommandSpec>, Option<CommandSpec>)>,
+    commands: Option<(BTreeMap<String, Arc<CommandSpec>>, Option<CommandSpec>)>,
     types: OnceLock<CliDescriptorTypes>,
 }
 
@@ -514,8 +522,10 @@ impl CliDescriptorPlan {
         policy: ParsePolicy,
         origins: &BTreeMap<String, Span>,
     ) -> Result<Self, RuntimeError> {
+        let source = CliPlanSource::Options { schema: schema.clone(), policy };
         let (specs, gnu) = parse_schema_inner(schema, span, policy, origins, true)?;
         Ok(Self {
+            source,
             specs,
             gnu,
             policy,
@@ -531,6 +541,7 @@ impl CliDescriptorPlan {
         origins: &BTreeMap<String, Span>,
         fallback_span: Span,
     ) -> Result<Self, RuntimeError> {
+        let source = CliPlanSource::Commands { schema: schema.clone(), fallback: fallback.clone() };
         let specs = parse_command_schema_at(schema, span, origins)?;
         let fallback = fallback
             .map(|descriptor| {
@@ -542,12 +553,24 @@ impl CliDescriptorPlan {
             })
             .transpose()?;
         Ok(Self {
+            source,
             specs: BTreeMap::new(),
             gnu: None,
             policy: ParsePolicy::Strict,
             commands: Some((specs, fallback)),
             types: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn source(&self) -> &CliPlanSource {
+        &self.source
+    }
+
+    pub(crate) fn from_source(source: CliPlanSource, span: Span) -> Result<Self, RuntimeError> {
+        match source {
+            CliPlanSource::Options { schema, policy } => Self::normalize(schema, span, policy, &BTreeMap::new()),
+            CliPlanSource::Commands { schema, fallback } => Self::normalize_commands(schema, fallback, span, &BTreeMap::new(), span),
+        }
     }
 
     pub(crate) fn matches_operation(&self, op: xsh_registry::RuntimeOp) -> bool {
@@ -570,6 +593,7 @@ impl CliDescriptorPlan {
         if let Some((commands, fallback)) = &self.commands {
             let mut shapes = commands
                 .values()
+                .map(Arc::as_ref)
                 .chain(fallback.iter())
                 .map(command_value_type);
             let mut common = shapes.next().unwrap_or_else(|| {
@@ -1177,17 +1201,17 @@ fn parse_command_schema_at(
     schema: RecordMap,
     span: Span,
     origins: &BTreeMap<String, Span>,
-) -> Result<BTreeMap<String, CommandSpec>, RuntimeError> {
+) -> Result<BTreeMap<String, Arc<CommandSpec>>, RuntimeError> {
     let mut specs = BTreeMap::new();
     for (name, descriptor) in schema {
-        let spec = parse_command_descriptor(
+        let spec = Arc::new(parse_command_descriptor(
             &name,
             descriptor,
             origins.get(name.as_ref()).copied().unwrap_or(span),
-        )?;
+        )?);
         for alias in &spec.aliases {
             let key = command_key(alias);
-            if specs.insert(key, spec.clone()).is_some() {
+            if specs.insert(key, Arc::clone(&spec)).is_some() {
                 return Err(cli_commands_error(
                     format!("duplicate command alias `{alias}`"),
                     span,
@@ -1480,8 +1504,9 @@ fn parse_form_descriptor(
 }
 
 fn merge_arg_names(mut first: Vec<String>, second: Vec<String>) -> Vec<String> {
+    let mut seen = first.iter().cloned().collect::<FxHashSet<_>>();
     for name in second {
-        if !first.contains(&name) {
+        if seen.insert(name.clone()) {
             first.push(name);
         }
     }
@@ -1837,23 +1862,18 @@ fn descriptor_usize(
 }
 
 fn parse_type_name(name: &str, span: Span) -> Result<(ArgValueType, bool), RuntimeError> {
-    let trimmed = name.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("List[")
-        .and_then(|value| value.strip_suffix(']'))
-    {
-        let (inner, inner_repeated) = parse_type_name(inner, span)?;
-        if inner_repeated {
-            return Err(cli_error(
-                "nested List option types are not supported",
-                span,
-            ));
-        }
-        return Ok((inner, true));
+    let mut lists = 0usize;
+    let mut inner = name.trim();
+    while let Some(item) = inner.strip_prefix("List[").and_then(|value| value.strip_suffix(']')) {
+        lists += 1;
+        inner = item.trim();
     }
-    ArgValueType::parse_scalar(trimmed)
-        .map(|ty| (ty, false))
-        .ok_or_else(|| cli_error(format!("unsupported option type `{trimmed}`"), span))
+    let ty = ArgValueType::parse_scalar(inner)
+        .ok_or_else(|| cli_error(format!("unsupported option type `{inner}`"), span))?;
+    if lists > 1 {
+        return Err(cli_error("nested List option types are not supported", span));
+    }
+    Ok((ty, lists == 1))
 }
 
 fn normalize_default(
@@ -2296,7 +2316,7 @@ fn push_positional_value(
 fn parse_command_values(
     argv: &[String],
     rootless_default: &str,
-    specs: &BTreeMap<String, CommandSpec>,
+    specs: &BTreeMap<String, Arc<CommandSpec>>,
     fallback: Option<&CommandSpec>,
     span: Span,
 ) -> Result<RecordMap, RuntimeError> {
@@ -2920,252 +2940,26 @@ impl PreparedSignatureCli {
     }
 }
 
-pub(crate) mod image {
-    use super::{ArgValueType, BTreeMap, CliDescriptorPlan, CommandSpec, GnuConfig, LongNames, OnceLock, OptionSpec, ParsePolicy, Value};
-
-    #[derive(Clone, Debug)]
-    pub(crate) enum Atom {
-        Flag(bool),
-        Int(i64),
-        Count(usize),
-        Text(String),
-        Value(Value),
+#[cfg(test)]
+impl PreparedSignatureCli {
+    pub(crate) fn with_unprepared_parameters(mut self, parameters: Vec<SignatureParameter>) -> Self {
+        self.parameters = parameters;
+        self
     }
+}
 
-    pub(crate) struct Writer(pub(crate) Vec<Atom>);
-
-    impl Writer {
-        pub(super) fn flag(&mut self, value: bool) { self.0.push(Atom::Flag(value)); }
-        pub(super) fn int(&mut self, value: i64) { self.0.push(Atom::Int(value)); }
-        pub(super) fn count(&mut self, value: usize) { self.0.push(Atom::Count(value)); }
-        pub(super) fn text(&mut self, value: &str) { self.0.push(Atom::Text(value.to_owned())); }
-        pub(super) fn value(&mut self, value: &Value) { self.0.push(Atom::Value(value.clone())); }
-
-        pub(super) fn optional<T>(&mut self, value: Option<&T>, put: impl FnOnce(&mut Self, &T)) {
-            self.flag(value.is_some());
-            if let Some(value) = value {
-                put(self, value);
-            }
-        }
-
-        pub(super) fn texts(&mut self, values: &[String]) {
-            self.count(values.len());
-            for value in values {
-                self.text(value);
-            }
-        }
-    }
-
-    pub(crate) struct Reader(pub(crate) std::vec::IntoIter<Atom>);
-
-    impl Reader {
-        fn next(&mut self, kind: &str) -> Result<Atom, String> {
-            self.0.next().ok_or_else(|| format!("CLI plan image ends before a {kind}"))
-        }
-
-        pub(super) fn flag(&mut self) -> Result<bool, String> {
-            match self.next("flag")? { Atom::Flag(value) => Ok(value), other => Err(format!("CLI plan image has {other:?} where a flag belongs")) }
-        }
-
-        pub(super) fn int(&mut self) -> Result<i64, String> {
-            match self.next("integer")? { Atom::Int(value) => Ok(value), other => Err(format!("CLI plan image has {other:?} where an integer belongs")) }
-        }
-
-        pub(super) fn count(&mut self) -> Result<usize, String> {
-            match self.next("count")? { Atom::Count(value) => Ok(value), other => Err(format!("CLI plan image has {other:?} where a count belongs")) }
-        }
-
-        pub(super) fn text(&mut self) -> Result<String, String> {
-            match self.next("text")? { Atom::Text(value) => Ok(value), other => Err(format!("CLI plan image has {other:?} where text belongs")) }
-        }
-
-        pub(super) fn value(&mut self) -> Result<Value, String> {
-            match self.next("value")? { Atom::Value(value) => Ok(value), other => Err(format!("CLI plan image has {other:?} where a value belongs")) }
-        }
-
-        pub(super) fn optional<T>(&mut self, take: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<Option<T>, String> {
-            if self.flag()? { take(self).map(Some) } else { Ok(None) }
-        }
-
-        pub(super) fn texts(&mut self) -> Result<Vec<String>, String> {
-            (0..self.count()?).map(|_| self.text()).collect()
-        }
-
-        pub(crate) fn finish(mut self) -> Result<(), String> {
-            match self.0.next() { None => Ok(()), Some(atom) => Err(format!("CLI plan image has trailing {atom:?}")) }
-        }
-    }
-
-    const VALUE_TYPES: [ArgValueType; 6] = [ArgValueType::Str, ArgValueType::Int, ArgValueType::UInt, ArgValueType::Bool, ArgValueType::Path, ArgValueType::Duration];
-
-    fn put_value_type(output: &mut Writer, value: &ArgValueType) {
-        output.count(VALUE_TYPES.iter().position(|candidate| candidate == value).expect("every argument type has an image ordinal"));
-    }
-
-    fn take_value_type(input: &mut Reader) -> Result<ArgValueType, String> {
-        let ordinal = input.count()?;
-        VALUE_TYPES.get(ordinal).cloned().ok_or_else(|| format!("argument type ordinal {ordinal} is unknown"))
-    }
-
-    fn put_option(output: &mut Writer, spec: &OptionSpec) {
-        let OptionSpec {
-            value_ty, repeated, required, flag, positional, long, long_names, short, form, help, hidden, deprecated,
-            optional_value, optional_default, choices, conflicts, requires, required_group, env, min, max, positive,
-            nonzero, exists, file, dir, default, positional_order, numeric, stop,
-        } = spec;
-        put_value_type(output, value_ty);
-        for value in [*repeated, *required, *flag, *positional] { output.flag(value); }
-        output.texts(long);
-        output.flag(*long_names == LongNames::DeclaredAliases);
-        output.texts(short);
-        output.optional(form.as_ref(), |output, value| output.text(value));
-        output.optional(help.as_ref(), |output, value| output.text(value));
-        output.flag(*hidden);
-        output.optional(deprecated.as_ref(), |output, value| output.text(value));
-        output.flag(*optional_value);
-        output.optional(optional_default.as_ref(), Writer::value);
-        output.texts(choices);
-        output.texts(conflicts);
-        output.texts(requires);
-        output.optional(required_group.as_ref(), |output, value| output.text(value));
-        output.optional(env.as_ref(), |output, value| output.text(value));
-        output.optional(min.as_ref(), |output, value| output.int(*value));
-        output.optional(max.as_ref(), |output, value| output.int(*value));
-        for value in [*positive, *nonzero, *exists, *file, *dir] { output.flag(value); }
-        output.optional(default.as_ref(), Writer::value);
-        output.optional(positional_order.as_ref(), |output, value| output.count(*value));
-        output.flag(*numeric);
-        output.flag(*stop);
-    }
-
-    fn take_option(input: &mut Reader) -> Result<OptionSpec, String> {
-        Ok(OptionSpec {
-            value_ty: take_value_type(input)?,
-            repeated: input.flag()?,
-            required: input.flag()?,
-            flag: input.flag()?,
-            positional: input.flag()?,
-            long: input.texts()?,
-            long_names: if input.flag()? { LongNames::DeclaredAliases } else { LongNames::FieldOrAlias },
-            short: input.texts()?,
-            form: input.optional(Reader::text)?,
-            help: input.optional(Reader::text)?,
-            hidden: input.flag()?,
-            deprecated: input.optional(Reader::text)?,
-            optional_value: input.flag()?,
-            optional_default: input.optional(Reader::value)?,
-            choices: input.texts()?,
-            conflicts: input.texts()?,
-            requires: input.texts()?,
-            required_group: input.optional(Reader::text)?,
-            env: input.optional(Reader::text)?,
-            min: input.optional(Reader::int)?,
-            max: input.optional(Reader::int)?,
-            positive: input.flag()?,
-            nonzero: input.flag()?,
-            exists: input.flag()?,
-            file: input.flag()?,
-            dir: input.flag()?,
-            default: input.optional(Reader::value)?,
-            positional_order: input.optional(Reader::count)?,
-            numeric: input.flag()?,
-            stop: input.flag()?,
-        })
-    }
-
-    fn put_options(output: &mut Writer, specs: &BTreeMap<String, OptionSpec>) {
-        output.count(specs.len());
-        for (name, spec) in specs {
-            output.text(name);
-            put_option(output, spec);
-        }
-    }
-
-    fn take_options(input: &mut Reader) -> Result<BTreeMap<String, OptionSpec>, String> {
-        let mut specs = BTreeMap::new();
-        for _ in 0..input.count()? {
-            let name = input.text()?;
-            if specs.insert(name.clone(), take_option(input)?).is_some() {
-                return Err(format!("CLI plan image repeats option {name}"));
-            }
-        }
-        Ok(specs)
-    }
-
-    fn put_command(output: &mut Writer, spec: &CommandSpec) {
-        let CommandSpec { canonical, aliases, positionals, types, options, rest, min_rest, command_like } = spec;
-        output.text(canonical);
-        output.texts(aliases);
-        output.texts(positionals);
-        output.count(types.len());
-        for (name, value) in types {
-            output.text(name);
-            put_value_type(output, value);
-        }
-        put_options(output, options);
-        output.optional(rest.as_ref(), |output, value| output.text(value));
-        output.count(*min_rest);
-        output.flag(*command_like);
-    }
-
-    fn take_command(input: &mut Reader) -> Result<CommandSpec, String> {
-        let canonical = input.text()?;
-        let aliases = input.texts()?;
-        let positionals = input.texts()?;
-        let mut types = BTreeMap::new();
-        for _ in 0..input.count()? {
-            let name = input.text()?;
-            if types.insert(name.clone(), take_value_type(input)?).is_some() {
-                return Err(format!("CLI plan image repeats command type {name}"));
-            }
-        }
-        Ok(CommandSpec {
-            canonical, aliases, positionals, types,
-            options: take_options(input)?,
-            rest: input.optional(Reader::text)?,
-            min_rest: input.count()?,
-            command_like: input.flag()?,
-        })
-    }
-
-    pub(crate) fn put_plan(plan: &CliDescriptorPlan) -> Vec<Atom> {
-        let CliDescriptorPlan { specs, gnu, policy, commands, types: _ } = plan;
-        let mut output = Writer(Vec::new());
-        put_options(&mut output, specs);
-        output.optional(gnu.as_ref(), GnuConfig::put_image);
-        output.flag(*policy == ParsePolicy::Applet);
-        output.optional(commands.as_ref(), |output, (commands, fallback)| {
-            output.count(commands.len());
-            for (name, spec) in commands {
-                output.text(name);
-                put_command(output, spec);
-            }
-            output.optional(fallback.as_ref(), put_command);
-        });
-        output.0
-    }
-
-    pub(crate) fn take_plan(input: &mut Reader) -> Result<CliDescriptorPlan, String> {
-        let specs = take_options(input)?;
-        let gnu = input.optional(GnuConfig::take_image)?;
-        let policy = if input.flag()? { ParsePolicy::Applet } else { ParsePolicy::Strict };
-        let commands = input.optional(|input| {
-            let mut commands = BTreeMap::new();
-            for _ in 0..input.count()? {
-                let name = input.text()?;
-                if commands.insert(name.clone(), take_command(input)?).is_some() {
-                    return Err(format!("CLI plan image repeats command {name}"));
-                }
-            }
-            Ok((commands, input.optional(take_command)?))
-        })?;
-        Ok(CliDescriptorPlan { specs, gnu, policy, commands, types: OnceLock::new() })
+#[cfg(test)]
+impl CliDescriptorPlan {
+    pub(crate) fn forge_descriptor(&mut self, option: &str, field: &str, value: Value) {
+        let CliPlanSource::Options { schema, .. } = &mut self.source else { panic!("an options plan") };
+        let Some(Value::Record(descriptor)) = schema.get_mut(option) else { panic!("a record descriptor for {option}") };
+        descriptor.insert(Arc::from(field), value);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ArgTokenKind, ArgValueType, CliDescriptorPlan, ParsePolicy, parse_type_name};
+    use super::{ArgTokenKind, ArgValueType, CliDescriptorPlan, ParsePolicy, merge_arg_names, parse_command_schema_at, parse_type_name};
     use crate::runtime::value::{RecordMap, Value};
     use crate::sema::types::Type;
     use crate::source::{SourceId, Span};
@@ -3214,6 +3008,45 @@ mod tests {
         assert!(ArgValueType::parse_scalar("Dir").is_none());
         assert!(ArgValueType::parse_scalar("List[Str]").is_none());
         assert!(ArgValueType::parse_scalar("Nope").is_none());
+    }
+
+    #[test]
+    fn command_aliases_share_one_parsed_command() {
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let symbols = SymbolOwner::new();
+        let _current = symbols.enter();
+        let count = 2_000;
+        let aliases = (0..count).map(|index| Value::Str(format!("a{index}").into())).collect::<Vec<_>>();
+        let schema = RecordMap::from([(Arc::from("run"), Value::Record(RecordMap::from([(Arc::from("aliases"), Value::List(aliases))])))]);
+        let specs = parse_command_schema_at(schema, span, &BTreeMap::new()).expect("the aliases parse");
+        assert_eq!(specs.len(), count + 1);
+        let run = &specs["run"];
+        assert!(specs.values().all(|spec| Arc::ptr_eq(spec, run)), "an alias holds its own copy of the command");
+    }
+
+    #[test]
+    fn merged_option_names_take_time_linear_in_their_count() {
+        let count = 200_000;
+        let first = (0..count).map(|index| format!("a{index}")).collect::<Vec<_>>();
+        let second = (0..count).map(|index| format!("b{index}")).chain(first.iter().cloned()).collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        let merged = merge_arg_names(first.clone(), second);
+        let elapsed = started.elapsed();
+        assert_eq!(merged.len(), 2 * count);
+        assert_eq!(merged[..count], first[..]);
+        assert_eq!(merged[count], "b0");
+        assert!(elapsed < std::time::Duration::from_secs(10), "merging {count} names took {elapsed:?}");
+    }
+
+    #[test]
+    fn parse_type_name_refuses_deep_list_nesting_without_recursing() {
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let depth = 1_000_000;
+        let name = format!("{}Str{}", "List[".repeat(depth), "]".repeat(depth));
+        let error = parse_type_name(&name, span).expect_err("a nested List type parses");
+        assert_eq!(error.message, "nested List option types are not supported");
+        let error = parse_type_name("List[List[Nope]]", span).expect_err("an unknown nested type parses");
+        assert_eq!(error.message, "unsupported option type `Nope`");
     }
 
     #[test]

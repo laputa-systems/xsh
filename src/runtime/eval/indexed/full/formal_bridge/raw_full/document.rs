@@ -261,7 +261,7 @@ impl LeanShapes {
                 PayloadShape::Choice(variants) => {
                     if !self.recursive.contains_key(name) && !self.expanding.contains(name) {
                         self.expanding.push(name);
-                        let (tags, shapes) = self.variants(&variants);
+                        let (tags, shapes) = self.variants(variants);
                         self.expanding.pop();
                         self.recursive.insert(name, format!("{tags}, {shapes}"));
                     }
@@ -270,7 +270,7 @@ impl LeanShapes {
                 fields => {
                     assert!(!self.expanding.contains(name), "record shape {name} contains itself without a tag");
                     self.expanding.push(name);
-                    let rendered = self.render(&fields);
+                    let rendered = self.render(fields);
                     self.expanding.pop();
                     rendered
                 }
@@ -294,7 +294,7 @@ fn instruction_kind(tag: FullTag) -> &'static str {
     }
 }
 
-fn lean_table<T: Copy>(shapes: &mut LeanShapes, definition: &str, tags: &[T], row: impl Fn(T) -> (String, u32, &'static str, Vec<PayloadShape>)) -> String {
+fn lean_table<T: Copy>(shapes: &mut LeanShapes, definition: &str, tags: &[T], row: impl Fn(T) -> (String, u32, &'static str, &'static [PayloadShape])) -> String {
     let rows = tags.iter().map(|tag| {
         let (name, ordinal, kind, fields) = row(*tag);
         let fields = fields.iter().map(|field| shapes.render(field)).collect::<Vec<_>>().join(", ");

@@ -185,6 +185,7 @@ raw_full_rows! {
 
 #[derive(Clone, Debug)]
 pub(super) struct RawFullProgram {
+    script_driver: ScriptDriver,
     pub(super) rows: RawFullRows,
     pub(super) sources: Arc<SourceMap>,
     pub(super) binding_namespace: u64,
@@ -198,6 +199,7 @@ impl RawFullProgram {
     pub(super) fn capture(program: &FullProgram) -> Self {
         Self {
             rows: RawFullRows::capture(program),
+            script_driver: *program.script_driver,
             sources: Arc::clone(&program.sources),
             binding_namespace: program.binding_namespace,
             dynamic_module: program.dynamic_identities.is_some(),
@@ -212,6 +214,7 @@ impl RawFullProgram {
         let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         let statement_match_indexes = statement_matches::StatementMatchIndexes::from_tags(&store.tags);
         FullProgram {
+            script_driver: Box::new(self.script_driver),
             store,
             statement_match_indexes,
             statement_spans: self.statement_spans,
@@ -247,7 +250,7 @@ pub(super) fn unsupported<T>(message: impl Into<String>) -> ImageResult<T> {
 pub(super) enum SymbolCanon {
     #[default]
     Raw,
-    Collect(BTreeSet<Name>),
+    Collect(rustc_hash::FxHashSet<Name>),
     Canonical(FxHashMap<u32, u32>),
 }
 
@@ -264,6 +267,8 @@ pub(super) struct ImageWriter {
     effect_ids: BTreeMap<u64, u64>,
     owners: BTreeMap<u64, u64>,
     symbols: SymbolCanon,
+    sources: Option<Arc<SourceMap>>,
+    module_layout: Option<Arc<ModuleImageLayout>>,
 }
 
 impl ImageWriter {
@@ -275,10 +280,12 @@ impl ImageWriter {
         match &mut self.symbols {
             SymbolCanon::Raw => Ok(raw),
             SymbolCanon::Collect(names) => {
-                if name.as_str().as_str() == INVALID_SYMBOL_TEXT {
-                    return unsupported(format!("symbol {raw} has no live spelling"));
+                if !names.contains(&name) {
+                    if name.as_str().as_str() == INVALID_SYMBOL_TEXT {
+                        return unsupported(format!("symbol {raw} has no live spelling"));
+                    }
+                    names.insert(name);
                 }
-                names.insert(name);
                 Ok(raw)
             }
             SymbolCanon::Canonical(table) => table.get(&raw).copied()
@@ -327,11 +334,13 @@ pub(super) struct ImageReader<'a> {
     owners: BTreeMap<u64, crate::sema::scheme_callable::SchemeCallableOwner>,
     symbols: Option<Vec<Name>>,
     sources: Option<&'a SourceMap>,
+    module_layout: Option<&'a ModuleImageLayout>,
+    regexes: BTreeMap<String, Arc<regex_lite::Regex>>,
 }
 
 impl<'a> ImageReader<'a> {
     pub(super) fn new(input: &'a [u8]) -> Self {
-        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None }
+        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None, module_layout: None, regexes: BTreeMap::new() }
     }
 
     fn with_sources(input: &'a [u8], sources: &'a SourceMap) -> Self {
@@ -531,7 +540,7 @@ impl<T: ImageCodec> ImageCodec for Vec<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let len = input.len()?;
-        let mut values = Vec::with_capacity(len);
+        let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<T>().max(1)));
         for _ in 0..len {
             values.push(T::take(input)?);
         }
@@ -689,13 +698,25 @@ impl ImageCodec for FunctionName {
 
 impl ImageCodec for SourceId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        let Ok(raw) = u32::try_from(self.raw()) else { return unsupported("source id exceeds u32") };
-        output.u32(raw);
+        let word = match (&output.module_layout, &output.sources) {
+            (Some(layout), _) => layout.sources.iter().position(|id| id == self)
+                .ok_or_else(|| ImageError::Unsupported("source outside the module closure".into()))?,
+            (_, Some(sources)) => sources.files().binary_search_by_key(self, crate::source::SourceFile::id)
+                .map_err(|_| ImageError::Unsupported("a source id names no file of the program's source map".into()))?,
+            (_, None) => self.raw(),
+        };
+        let Ok(word) = u32::try_from(word) else { return unsupported("source id exceeds u32") };
+        output.u32(word);
         Ok(())
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        Ok(SourceId::new(input.u32()? as usize))
+        let word = input.u32()? as usize;
+        match (input.module_layout, input.sources) {
+            (Some(layout), _) => layout.sources.get(word).copied().map_or_else(|| malformed("source outside the module closure"), Ok),
+            (_, Some(sources)) => sources.files().get(word).map(crate::source::SourceFile::id).map_or_else(|| malformed("a source ordinal names no loaded file"), Ok),
+            (_, None) => Ok(SourceId::new(word)),
+        }
     }
 }
 
@@ -808,6 +829,7 @@ image_unit_enums! {
         Each, TablePrint, TablePrintConfigured, Enumerate, Zip, Sort, SortBy, GroupBy, CountBy, Any, AnyBlock, All, AllBlock,
         UniqueBy, Count, Sum, Collect, First, Last, Min, Max, Take, Drop, Repeat, Range,
     }
+    ScriptTail { Ordinary, MainCall, ForwardScriptArgs }
     FullDriverTag { Skip, Use, Let, LetRecord, Assign, Discard, Stmt, Expr, Defer, SignalHook }
     TypeTag {
         Any, Null, Bool, Int, Float, Duration, Str, Bytes, Digest, Regex, Path, List, Map, Stream, Record, Module, Result, Status,
@@ -819,7 +841,7 @@ image_unit_enums! {
         Ground, SchemeCallable, Parameter, Callable, List, Map, Stream, Set, Result, Optional, Record, Union, Validated,
     }
     crate::runtime::eval::indexed::full::schema::FullSchemeValidationTag { NonEmpty, RelPath, Nominal, Range }
-    crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error, CallableParameter, CallableReturn }
+    crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error, CallableParameter, CallableReturn, UnionMember }
     value_materialization::FullMaterializationKind { Keep, Callable, Record, List, MapValues, Optional, Result }
     CallableKind { Pure, Proc, Stream }
     crate::sema::callable_application::CallableKindRequirement { Pure, Effectful }
@@ -1032,8 +1054,6 @@ image_structs! {
     schemes::FullSchemeField { name, ty }
     schemes::FullSchemeValidation { name, low, high, tag, reserved }
     schemes::FullSchemeSchemaExpectation { instances, children, constructor_instruction, ground_return_function, ground_parameter_function, ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults }
-    schemes::FullSchemeSchemaDefinition { definition, parameters, result, context, defaults }
-    schemes::FullSchemeSchemaInstance { definition, arguments }
     schemes::FullSchemeSchemaChild { component, reserved, name, expectation }
     schemes::FullCallInstantiation { instruction, arguments }
     schemes::FullInstantiation {
@@ -1070,7 +1090,43 @@ image_structs! {
     crate::sema::wire_enums::WireEnumMapping { type_name, variants }
     LoweredTagValue { type_name, name, fields, wire }
     DurationValue { millis }
-    PathValue { bytes }
+}
+
+impl ImageCodec for crate::map_key::MapKey {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        use crate::map_key::MapKey;
+        match self {
+            MapKey::Str(text) => { output.u8(0); text.put(output) }
+            MapKey::Int(value) => { output.u8(1); value.put(output) }
+            MapKey::Bool(value) => { output.u8(2); value.put(output) }
+            MapKey::Bytes(bytes) => { output.u8(3); bytes.put(output) }
+            MapKey::Path(bytes) => { output.u8(4); bytes.put(output) }
+            MapKey::Duration(millis) => { output.u8(5); millis.put(output) }
+        }
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        use crate::map_key::MapKey;
+        Ok(match input.u8()? {
+            0 => MapKey::Str(ImageCodec::take(input)?),
+            1 => MapKey::Int(ImageCodec::take(input)?),
+            2 => MapKey::Bool(ImageCodec::take(input)?),
+            3 => MapKey::Bytes(ImageCodec::take(input)?),
+            4 => MapKey::Path(Arc::from(PathValue::take(input)?.bytes)),
+            5 => MapKey::Duration(ImageCodec::take(input)?),
+            _ => return malformed("map key tag is invalid"),
+        })
+    }
+}
+
+impl ImageCodec for PathValue {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.bytes.put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        PathValue::new(Vec::<u8>::take(input)?).or_else(|error| malformed(error.message.clone()))
+    }
 }
 
 image_enums! {
@@ -1132,7 +1188,6 @@ image_enums! {
     guard_schemes::FullGuardBinding { NonNull(instance) = 0, Optional(instance) = 1, Null = 2, Call(index) = 3, Recursive = 4 }
     guard_schemes::FullGuardCallTarget { Scope(index) = 0, Call(index) = 1 }
     crate::sema::sealed_operation::IndexSyntax { Ordinary = 0, NegativeLiteral(index) = 1 }
-    crate::map_key::MapKey { Str(text) = 0, Int(value) = 1, Bool(value) = 2, Bytes(bytes) = 3, Path(bytes) = 4, Duration(millis) = 5 }
 }
 
 macro_rules! registered_id_codec {
@@ -1194,8 +1249,12 @@ impl ImageCodec for RegexValue {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let pattern = String::take(input)?;
-        let regex = regex_lite::Regex::new(&pattern).or_else(|error| malformed(error.to_string()))?;
-        Ok(RegexValue { pattern, regex: Arc::new(regex) })
+        if let Some(regex) = input.regexes.get(&pattern) {
+            return Ok(RegexValue { regex: regex.clone(), pattern });
+        }
+        let regex = Arc::new(regex_lite::Regex::new(&pattern).or_else(|error| malformed(format!("image regex does not compile: {error}")))?);
+        input.regexes.insert(pattern.clone(), regex.clone());
+        Ok(RegexValue { pattern, regex })
     }
 }
 
@@ -1341,42 +1400,103 @@ pub(super) fn take_runtime_value(input: &mut ImageReader<'_>) -> ImageResult<cra
     Ok(LoweredValue::take(input)?.into_value())
 }
 
-impl ImageCodec for crate::modules::cli::image::Atom {
-    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        use crate::modules::cli::image::Atom;
-        match self {
-            Atom::Flag(value) => { 0u8.put(output)?; value.put(output) }
-            Atom::Int(value) => { 1u8.put(output)?; value.put(output) }
-            Atom::Count(value) => { 2u8.put(output)?; value.put(output) }
-            Atom::Text(value) => { 3u8.put(output)?; value.put(output) }
-            Atom::Value(value) => { 4u8.put(output)?; put_runtime_value(value, output) }
+fn put_cli_value(value: &crate::runtime::value::Value, output: &mut ImageWriter) -> ImageResult<()> {
+    use crate::runtime::value::Value;
+    match value {
+        Value::Record(record) => {
+            output.u8(0);
+            let mut fields = record.iter().collect::<Vec<_>>();
+            fields.sort_unstable_by_key(|(name, _)| *name);
+            output.len(fields.len())?;
+            for (name, value) in fields {
+                output.raw(name.as_bytes())?;
+                put_cli_value(value, output)?;
+            }
+            Ok(())
+        }
+        Value::List(items) => {
+            output.u8(1);
+            output.len(items.len())?;
+            items.iter().try_for_each(|item| put_cli_value(item, output))
+        }
+        value => {
+            output.u8(2);
+            put_runtime_value(value, output)
         }
     }
+}
 
-    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        use crate::modules::cli::image::Atom;
-        input.nested(|input| Ok(match u8::take(input)? {
-            0 => Atom::Flag(ImageCodec::take(input)?),
-            1 => Atom::Int(ImageCodec::take(input)?),
-            2 => Atom::Count(ImageCodec::take(input)?),
-            3 => Atom::Text(ImageCodec::take(input)?),
-            4 => Atom::Value(take_runtime_value(input)?),
-            _ => return malformed("CLI plan atom tag is invalid"),
-        }))
+fn take_cli_value(input: &mut ImageReader<'_>) -> ImageResult<crate::runtime::value::Value> {
+    use crate::runtime::value::{RecordMap, Value};
+    input.nested(|input| match input.u8()? {
+        0 => {
+            let mut record = RecordMap::new();
+            for _ in 0..input.len()? {
+                let name = std::str::from_utf8(input.raw()?).or_else(|_| malformed("CLI plan field name is not UTF-8"))?;
+                let name = Arc::<str>::from(name);
+                if record.insert(name, take_cli_value(input)?).is_some() {
+                    return malformed("CLI plan schema repeats a field");
+                }
+            }
+            Ok(Value::Record(record))
+        }
+        1 => {
+            let mut items = Vec::new();
+            for _ in 0..input.len()? {
+                items.push(take_cli_value(input)?);
+            }
+            Ok(Value::List(items))
+        }
+        2 => take_runtime_value(input),
+        _ => malformed("CLI plan value tag is invalid"),
+    })
+}
+
+fn put_cli_schema(schema: &crate::runtime::value::RecordMap, output: &mut ImageWriter) -> ImageResult<()> {
+    put_cli_value(&crate::runtime::value::Value::Record(schema.clone()), output)
+}
+
+fn take_cli_schema(input: &mut ImageReader<'_>) -> ImageResult<crate::runtime::value::RecordMap> {
+    match take_cli_value(input)? {
+        crate::runtime::value::Value::Record(schema) => Ok(schema),
+        _ => malformed("CLI plan schema is not a record"),
     }
 }
 
 impl ImageCodec for crate::modules::cli::CliDescriptorPlan {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        crate::modules::cli::image::put_plan(self).put(output)
+        use crate::modules::cli::{CliPlanSource, ParsePolicy};
+        match self.source() {
+            CliPlanSource::Options { schema, policy } => {
+                output.u8(0);
+                (*policy == ParsePolicy::Applet).put(output)?;
+                put_cli_schema(schema, output)
+            }
+            CliPlanSource::Commands { schema, fallback } => {
+                output.u8(1);
+                put_cli_schema(schema, output)?;
+                fallback.is_some().put(output)?;
+                fallback.as_ref().map_or(Ok(()), |fallback| put_cli_schema(fallback, output))
+            }
+        }
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        let atoms = Vec::<crate::modules::cli::image::Atom>::take(input)?;
-        let mut reader = crate::modules::cli::image::Reader(atoms.into_iter());
-        let plan = crate::modules::cli::image::take_plan(&mut reader).map_err(ImageError::Malformed)?;
-        reader.finish().map_err(ImageError::Malformed)?;
-        Ok(plan)
+        use crate::modules::cli::{CliPlanSource, ParsePolicy};
+        let source = match input.u8()? {
+            0 => {
+                let policy = if bool::take(input)? { ParsePolicy::Applet } else { ParsePolicy::Strict };
+                CliPlanSource::Options { schema: take_cli_schema(input)?, policy }
+            }
+            1 => {
+                let schema = take_cli_schema(input)?;
+                let fallback = if bool::take(input)? { Some(take_cli_schema(input)?) } else { None };
+                CliPlanSource::Commands { schema, fallback }
+            }
+            _ => return malformed("CLI plan tag is invalid"),
+        };
+        crate::modules::cli::CliDescriptorPlan::from_source(source, crate::runtime::eval::zero_span())
+            .or_else(|error| malformed(format!("CLI plan does not normalize: {}", error.message)))
     }
 }
 
@@ -1757,12 +1877,58 @@ fn semantic_pool_image_preserves_scheme_callable_owner() {
     assert_eq!(reencoded.bytes, output.bytes);
 }
 
+impl ImageCodec for schemes::FullSchemeSchemaInstance {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        if self.definition == u32::MAX { return unsupported("schema definition index overflows"); }
+        crate::syntax::arena::TypeDefId::from_index(self.definition as usize).put(output)?;
+        self.arguments.put(output)?;
+        Ok(())
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self {
+            definition: crate::syntax::arena::TypeDefId::take(input)?.index() as u32,
+            arguments: ImageCodec::take(input)?,
+        })
+    }
+}
+
+impl ImageCodec for schemes::FullSchemeSchemaDefinition {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        if self.definition == u32::MAX { return unsupported("schema definition index overflows"); }
+        crate::syntax::arena::TypeDefId::from_index(self.definition as usize).put(output)?;
+        self.parameters.put(output)?;
+        self.result.put(output)?;
+        self.context.put(output)?;
+        self.defaults.put(output)?;
+        Ok(())
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self {
+            definition: crate::syntax::arena::TypeDefId::take(input)?.index() as u32,
+            parameters: ImageCodec::take(input)?,
+            result: ImageCodec::take(input)?,
+            context: ImageCodec::take(input)?,
+            defaults: ImageCodec::take(input)?,
+        })
+    }
+}
+
 impl ImageCodec for crate::syntax::arena::TypeDefId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        u32::try_from(self.index()).map_err(|_| ImageError::Malformed("schema definition index overflows".into()))?.put(output)
+        let index = match &output.module_layout {
+            Some(layout) => layout.definitions.iter().position(|id| id == self)
+                .ok_or_else(|| ImageError::Unsupported("schema outside the module closure".into()))?,
+            None => self.index(),
+        };
+        u32::try_from(index).map_err(|_| ImageError::Malformed("schema definition index overflows".into()))?.put(output)
     }
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let index = u32::take(input)?;
+        if let Some(layout) = input.module_layout {
+            return layout.definitions.get(index as usize).copied().map_or_else(|| malformed("schema outside the module closure"), Ok);
+        }
         if index == u32::MAX { return malformed("schema definition index overflows"); }
         Ok(Self::from_index(index as usize))
     }
@@ -1781,6 +1947,7 @@ impl ImageCodec for crate::sema::constants::SchemaComponent {
             C::Error => 6u8.put(output),
             C::CallableParameter(name) => { 7u8.put(output)?; name.put(output) }
             C::CallableReturn => 8u8.put(output),
+            C::UnionMember(index) => { 9u8.put(output)?; index.put(output) }
         }
     }
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
@@ -1795,12 +1962,13 @@ impl ImageCodec for crate::sema::constants::SchemaComponent {
             6 => C::Error,
             7 => C::CallableParameter(Name::take(input)?),
             8 => C::CallableReturn,
+            9 => C::UnionMember(u32::take(input)?),
             _ => return malformed("schema component is invalid"),
         })
     }
 }
 
-impl ImageCodec for crate::sema::constants::SchemaInstance<Type> {
+impl<T: ImageCodec> ImageCodec for crate::sema::constants::SchemaInstance<T> {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         self.definition.put(output)?;
         self.arguments.put(output)
@@ -1810,7 +1978,7 @@ impl ImageCodec for crate::sema::constants::SchemaInstance<Type> {
     }
 }
 
-impl ImageCodec for crate::sema::constants::SchemaExpectation<Type> {
+impl<T: ImageCodec> ImageCodec for crate::sema::constants::SchemaExpectation<T> {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         self.instances.put(output)?;
         self.children.put(output)
@@ -1826,6 +1994,7 @@ impl ImageCodec for crate::sema::check::SchemaSemantics {
         match self {
             S::Structural(ty) => { 0u8.put(output)?; ty.put(output) }
             S::Retained => 1u8.put(output),
+            S::Content(content) => { 2u8.put(output)?; content.ty.put(output)?; content.defaults.put(output)?; content.alias.put(output) }
         }
     }
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
@@ -1833,6 +2002,9 @@ impl ImageCodec for crate::sema::check::SchemaSemantics {
         Ok(match input.u8()? {
             0 => S::Structural(ImageCodec::take(input)?),
             1 => S::Retained,
+            2 => S::Content(std::sync::Arc::new(crate::sema::check::SchemaContent {
+                ty: ImageCodec::take(input)?, defaults: ImageCodec::take(input)?, alias: ImageCodec::take(input)?,
+            })),
             _ => return malformed("schema semantics are invalid"),
         })
     }
@@ -2006,7 +2178,8 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG03";
+pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG06";
+const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD05";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
@@ -2027,8 +2200,14 @@ pub(super) fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32
     Ok(())
 }
 
+fn spelling_ordered(names: rustc_hash::FxHashSet<Name>) -> Vec<Name> {
+    let mut table = names.into_iter().collect::<Vec<_>>();
+    table.sort_unstable();
+    table
+}
+
 pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) -> ImageResult<()>) -> ImageResult<Vec<Name>> {
-    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };
+    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), ..ImageWriter::default() };
     let mut packed = rows.clone();
     map_packed_symbols(&mut packed, |word| {
         collector.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
@@ -2036,7 +2215,7 @@ pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut Im
     })?;
     encode(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
-    Ok(names.into_iter().collect())
+    Ok(spelling_ordered(names))
 }
 
 pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows)> {
@@ -2079,6 +2258,8 @@ pub(in crate::runtime::eval) struct ImageRunState {
     pub(in crate::runtime::eval) error_families: Vec<Name>,
     pub(in crate::runtime::eval) signature_cli: Option<ImageSignatureCli>,
     pub(in crate::runtime::eval) byte_arguments: bool,
+    pub(in crate::runtime::eval) auto_main_required: bool,
+    pub(in crate::runtime::eval) skip_final_main: bool,
 }
 
 image_enums! {
@@ -2086,8 +2267,44 @@ image_enums! {
 }
 
 image_structs! {
+    ScriptDriver { main_declaration, tail }
     ImageSignatureCli { commands, functions, statements, preparation }
-    ImageRunState { tag_variants, error_families, signature_cli, byte_arguments }
+    ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
+}
+
+mod module_tail;
+pub(in crate::runtime::eval) use module_tail::ModuleImageTail;
+
+pub(crate) struct ModuleImageLayout {
+    pub(crate) sources: Vec<SourceId>,
+    definitions: Vec<crate::syntax::arena::TypeDefId>,
+}
+
+impl ModuleImageLayout {
+    pub(crate) fn new(program: &crate::syntax::arena::ArenaProgram, entry: SourceId, sources: &SourceMap) -> Option<Self> {
+        use crate::syntax::arena::ArenaStmtKind;
+        let mut units = program.modules.iter().map(|module| {
+            Some((sources.get(module.source_id)?.name(), module.source_id, module.statements))
+        }).collect::<Option<Vec<_>>>()?;
+        units.sort_unstable_by_key(|unit| unit.0);
+        if units.windows(2).any(|pair| pair[0].0 == pair[1].0) { return None; }
+        let mut layout = Self { sources: Vec::new(), definitions: Vec::new() };
+        for (source, statements) in std::iter::once((entry, program.statements)).chain(
+            units.into_iter().map(|(_, source, statements)| (source, statements)),
+        ) {
+            layout.sources.push(source);
+            for statement in program.arena.stmt_ids(statements) {
+                let mut statement = program.arena.core_stmt_id(statement);
+                if let ArenaStmtKind::Export(inner) = program.arena.stmt_kind(statement) {
+                    statement = program.arena.core_stmt_id(inner);
+                }
+                if let ArenaStmtKind::TypeDef(definition) = program.arena.stmt_kind(statement) {
+                    layout.definitions.push(definition);
+                }
+            }
+        }
+        Some(layout)
+    }
 }
 
 pub(crate) type SourceDigests = Vec<(String, [u8; 32])>;
@@ -2097,6 +2314,59 @@ pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDig
 }
 
 pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &ImageRunState) -> ImageResult<EncodedImage> {
+    encode_program(program, &source_digests(&program.sources), None, IMAGE_MAGIC, |output| {
+        let start = output.position();
+        program.script_driver.put(output)?;
+        state.put(output)?;
+        Ok(vec![("runtime declarations", output.position() - start)])
+    }).map(|(image, _)| image)
+}
+
+pub(in crate::runtime::eval) fn encode_module_image(
+    program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>, tail: Option<&ModuleImageTail>,
+) -> ImageResult<Vec<u8>> {
+    let encode = |tail: Option<&ModuleImageTail>| encode_program(program, digests, Some(Arc::clone(&layout)), MODULE_IMAGE_MAGIC, |output| {
+        let identities = module_tail::TailIdentities::of(output);
+        let start = output.position();
+        match tail {
+            None => output.u8(0),
+            Some(tail) => {
+                output.u8(1);
+                tail.put(output)?;
+            }
+        }
+        identities.unchanged(output)?;
+        Ok(vec![("module tail", output.position() - start)])
+    });
+    let (image, identities) = match encode(tail) {
+        Err(ImageError::Unsupported(_)) if tail.is_some() => encode(None)?,
+        encoded => encoded?,
+    };
+    if !identities.program_owned() {
+        return unsupported("the module program shares identities with its checker");
+    }
+    Ok(image.bytes)
+}
+
+struct ImageIdentities {
+    scheme_callable_owners: usize,
+    type_variables: usize,
+    effect_variables: usize,
+}
+
+impl ImageIdentities {
+    fn program_owned(&self) -> bool {
+        self.scheme_callable_owners <= 1 && self.type_variables == 0 && self.effect_variables == 0
+    }
+}
+
+fn encode_program(
+    program: &FullProgram,
+    digests: &SourceDigests,
+    module_layout: Option<Arc<ModuleImageLayout>>,
+    magic: &[u8; 8],
+    put_tail: impl Fn(&mut ImageWriter) -> ImageResult<Vec<(&'static str, usize)>>,
+) -> ImageResult<(EncodedImage, ImageIdentities)> {
     if program.dynamic_identities.is_some() {
         return unsupported("dynamic module callable identities");
     }
@@ -2111,33 +2381,58 @@ pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &Imag
         program.statement_spans.put(output)?;
         sizes.push(("statement spans", output.position() - start));
         sizes.extend(rows.put_image(output)?);
-        let start = output.position();
-        state.put(output)?;
-        sizes.push(("runtime declarations", output.position() - start));
+        sizes.extend(put_tail(output)?);
         Ok(sizes)
     };
     let table = canonical_symbol_table(&rows, |collector| put_named(collector, &rows).map(drop))?;
     let (canonical, packed) = canonical_packed_rows(rows, &table)?;
-    let mut output = ImageWriter { symbols: SymbolCanon::Canonical(canonical), ..ImageWriter::default() };
-    output.bytes.extend_from_slice(IMAGE_MAGIC);
+    let mut output = ImageWriter {
+        symbols: SymbolCanon::Canonical(canonical),
+        sources: Some(Arc::clone(&program.sources)),
+        module_layout,
+        ..ImageWriter::default()
+    };
+    output.bytes.extend_from_slice(magic);
     let mut sizes = Vec::new();
     let start = output.position();
-    source_digests(&program.sources).put(&mut output)?;
+    digests.put(&mut output)?;
     sizes.push(("source digests", output.position() - start));
     let start = output.position();
     table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>().put(&mut output)?;
     sizes.push(("symbol table", output.position() - start));
     sizes.extend(put_named(&mut output, &packed)?);
-    Ok(EncodedImage {
+    let identities = ImageIdentities {
+        scheme_callable_owners: output.owners.len(),
+        type_variables: output.type_ids.len(),
+        effect_variables: output.effect_ids.len(),
+    };
+    Ok((EncodedImage {
         bytes: output.bytes,
         #[cfg(test)]
         sizes,
-    })
+    }, identities))
 }
 
 pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
+    let (mut program, (driver, state), _) = decode_program(bytes, sources, digests, SymbolOwner::new(), None, IMAGE_MAGIC, |input| {
+        Ok((ScriptDriver::take(input)?, ImageRunState::take(input)?))
+    })?;
+    *program.script_driver = driver;
+    Ok((program, state))
+}
+
+fn decode_program<T>(
+    bytes: &[u8],
+    sources: Arc<SourceMap>,
+    digests: &SourceDigests,
+    symbols: SymbolOwner,
+    module_layout: Option<&ModuleImageLayout>,
+    magic: &[u8; 8],
+    take_tail: impl FnOnce(&mut ImageReader<'_>) -> ImageResult<T>,
+) -> ImageResult<(FullProgram, T, ImageIdentities)> {
     let mut input = ImageReader::with_sources(bytes, &sources);
-    if &input.array::<8>()? != IMAGE_MAGIC {
+    input.module_layout = module_layout;
+    if &input.array::<8>()? != magic {
         return malformed("image magic differs");
     }
     if Vec::<(String, [u8; 32])>::take(&mut input)? != *digests {
@@ -2147,7 +2442,6 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
     if !table.is_sorted_by(|left, right| left < right) {
         return malformed("image symbol table is not strictly ordered by spelling");
     }
-    let symbols = SymbolOwner::new();
     let names = table.iter().map(|text| {
         let name = symbols.intern(text);
         if name.is_preloaded() { malformed(format!("image symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
@@ -2157,13 +2451,19 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
     let function_definition_spans = ImageCodec::take(&mut input)?;
     let statement_spans: Arc<[Option<Span>]> = ImageCodec::take(&mut input)?;
     let mut rows = RawFullRows::take_image(&mut input, symbols.clone())?;
-    let state = ImageRunState::take(&mut input)?;
+    let tail = take_tail(&mut input)?;
     map_packed_symbols(&mut rows, |word| input.symbol(word).map(|name| name.symbol().raw()))?;
+    let identities = ImageIdentities {
+        scheme_callable_owners: input.owners.len(),
+        type_variables: input.type_ids.len(),
+        effect_variables: input.effect_ids.len(),
+    };
     input.finish()?;
     if statement_spans.len() != rows.tags.len() {
         return malformed("statement spans do not match the instruction count");
     }
     let program = RawFullProgram {
+        script_driver: ScriptDriver::default(),
         rows,
         sources,
         binding_namespace: FullProgram::fresh_binding_namespace(),
@@ -2171,7 +2471,7 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
         function_definition_spans,
         statement_spans,
     }.into_program();
-    Ok((program, state))
+    Ok((program, tail, identities))
 }
 
 pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
@@ -2180,14 +2480,31 @@ pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc
     Ok((program, state))
 }
 
-const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN01";
+pub(in crate::runtime::eval) fn decode_verified_module_image(
+    bytes: &[u8],
+    sources: Arc<SourceMap>,
+    digests: &SourceDigests,
+    symbols: SymbolOwner,
+    module_layout: &ModuleImageLayout,
+) -> ImageResult<(FullProgram, Option<ModuleImageTail>)> {
+    let (program, tail, identities) = decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |input| {
+        <Option<ModuleImageTail> as ImageCodec>::take(input)
+    })?;
+    if !identities.program_owned() {
+        return malformed("the module image shares identities with a checker");
+    }
+    FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded module program failed verification: {}", error.message)))?;
+    Ok((program, tail))
+}
+
+const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN02";
 
 pub(in crate::runtime::eval) fn encode_run_state(state: &ImageRunState) -> ImageResult<Vec<u8>> {
-    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(BTreeSet::new()), ..ImageWriter::default() };
+    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), ..ImageWriter::default() };
     state.put(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
     let first = first_dynamic_symbol();
-    let table = names.into_iter().collect::<Vec<_>>();
+    let table = spelling_ordered(names);
     let canonical = table.iter().enumerate().map(|(index, name)| {
         u32::try_from(index).ok().and_then(|index| first.checked_add(index)).map(|word| (name.symbol().raw(), word))
             .map_or_else(|| unsupported("the symbol table exceeds the symbol word space"), Ok)
@@ -2220,4 +2537,68 @@ pub(in crate::runtime::eval) fn decode_run_state(bytes: &[u8]) -> ImageResult<(I
     };
     input.finish()?;
     Ok((state, symbols))
+}
+
+#[test]
+fn image_vectors_reserve_no_more_than_the_image_holds() {
+    let elements = 1u32 << 16;
+    let mut bytes = elements.to_le_bytes().to_vec();
+    bytes.resize(4 + elements as usize, 0);
+    crate::mem_track::enable_tracking();
+    crate::mem_track::begin_stage();
+    let decoded = Vec::<[u64; 16]>::take(&mut ImageReader::new(&bytes));
+    let traffic = crate::mem_track::end_stage();
+    assert!(decoded.is_err());
+    assert!(traffic.alloc_bytes <= 2 * bytes.len(), "decoding reserved {} bytes for a {}-byte image", traffic.alloc_bytes, bytes.len());
+}
+
+#[test]
+fn module_tail_tables_are_no_longer_than_the_image() {
+    let bytes = (1u32 << 20).to_le_bytes();
+    let decoded = ModuleImageTail::take(&mut ImageReader::new(&bytes));
+    assert_eq!(decoded, Err(ImageError::Malformed("a pool is longer than the rest of the image".into())));
+}
+
+#[test]
+fn image_regexes_compile_once_each_under_the_fresh_build_limit() {
+    let decode = |patterns: Vec<String>| {
+        let mut output = ImageWriter::default();
+        patterns.put(&mut output).unwrap();
+        Vec::<RegexValue>::take(&mut ImageReader::new(&output.bytes)).map(|regexes| regexes.len())
+    };
+    assert_eq!(decode(vec![r"[a-z]+\d{2}".to_owned(); 64]), Ok(64));
+    assert_eq!(decode(vec!["a{300}{300}".to_owned(); 4]), Ok(4));
+    assert!(regex_lite::Regex::new("a{1000}{400}").is_err(), "a fresh build compiles the over-limit pattern");
+    assert!(matches!(decode(vec!["a{1000}{400}".to_owned()]), Err(ImageError::Malformed(_))));
+}
+
+#[test]
+fn an_image_compiles_a_repeated_regex_once() {
+    let mut output = ImageWriter::default();
+    vec!["a{1000}{300}".to_owned(); 60].put(&mut output).unwrap();
+    let regexes = Vec::<RegexValue>::take(&mut ImageReader::new(&output.bytes)).unwrap();
+    assert_eq!(regexes.len(), 60);
+    assert!(regexes.iter().all(|regex| Arc::ptr_eq(&regex.regex, &regexes[0].regex)));
+}
+
+#[test]
+fn an_image_path_key_holds_no_nul() {
+    let decode = |bytes: &[u8]| {
+        let mut output = ImageWriter::default();
+        crate::map_key::MapKey::Path(Arc::from(bytes)).put(&mut output).unwrap();
+        crate::map_key::MapKey::take(&mut ImageReader::new(&output.bytes))
+    };
+    assert_eq!(decode(b"/tmp/a"), Ok(crate::map_key::MapKey::Path(Arc::from(&b"/tmp/a"[..]))));
+    assert!(matches!(decode(b"a\0b"), Err(ImageError::Malformed(_))));
+}
+
+#[test]
+fn an_image_path_holds_no_nul() {
+    let decode = |bytes: &[u8]| {
+        let mut output = ImageWriter::default();
+        PathValue { bytes: bytes.to_vec() }.put(&mut output).unwrap();
+        PathValue::take(&mut ImageReader::new(&output.bytes))
+    };
+    assert_eq!(decode(b"/tmp/a").map(|path| path.bytes), Ok(b"/tmp/a".to_vec()));
+    assert!(matches!(decode(b"a\0b"), Err(ImageError::Malformed(_))));
 }

@@ -3,7 +3,8 @@ use super::{
     fs_module, lowered_bool_arg_or, lowered_bytes_or_str_owned, lowered_fs_root_dir,
     lowered_fs_root_read_result, lowered_int_arg, lowered_int_arg_or, lowered_optional_int_arg,
     lowered_path_arg, lowered_path_list_arg, lowered_record_arg, lowered_result_err_value,
-    lowered_result_ok, lowered_root_id, lowered_runtime_result, lowered_str_arg_owned,
+    lowered_result_ok, lowered_root_id, lowered_runtime_result, lowered_runtime_stream_result,
+    lowered_str_arg_owned,
     lowered_unit_result, lowered_value_from_runtime_any, pathbuf_from_path_value, record_int_field,
 };
 
@@ -135,6 +136,24 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
+    pub(super) fn eval_lowered_fs_root_read_chunks_values(
+        &mut self, values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let path = lowered_path_arg(
+            values.get(1).cloned().expect("checked value length"),
+            "FsRoot.read_chunks",
+            span,
+        )?;
+        let root = values.first().expect("checked value length");
+        let rel = pathbuf_from_path_value(&path);
+        let value = lowered_runtime_stream_result(
+            lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, root, span)
+                .and_then(|dir| fs_module::rooted_read_chunks(dir, &rel, span)),
+            span,
+        )?;
+        Ok(ControlFlow::Continue(value))
+    }
+
     pub(super) fn eval_lowered_fs_root_read_text_values(
         &mut self, mut values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
@@ -187,9 +206,10 @@ impl Evaluator {
                 }
                 None => fs_module::AtomicReplace::Any,
             };
-            Ok((mode, replace))
+            let durability = super::lowered_durability_arg(values.get(5), operation, span)?;
+            Ok((mode, replace, durability))
         });
-        let (mode, replace) = match options {
+        let (mode, replace, durability) = match options {
             Ok(options) => options,
             Err(error) if error.kind == "type-error" => return Err(error),
             Err(error) => return Ok(ControlFlow::Continue(lowered_result_err_value(error))),
@@ -208,7 +228,7 @@ impl Evaluator {
             let result = lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
                 .and_then(|dir| {
                     if atomic {
-                        fs_module::rooted_write_atomic(dir, &rel, &data, mode, replace, span)
+                        fs_module::rooted_write_atomic(dir, &rel, &data, mode, replace, durability, span)
                     } else {
                         fs_module::rooted_write(dir, &rel, &data, span)
                     }

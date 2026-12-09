@@ -2,6 +2,10 @@ use crate::sema::types::Composite;
 use super::super::*;
 use crate::sema::check::Checker;
 
+fn field_view(program: &FullProgram, instruction: usize) -> schema::ExprView<'_> {
+    stage_view_decoder(&program.store).expression_view(instruction).unwrap()
+}
+
 fn module_fixture(entry_source: &str, module_source: &str) -> FullProgram {
     module_graph_fixture(entry_source, &[("model", module_source)])
 }
@@ -54,17 +58,16 @@ fn imported_generic_callable_storage_authenticates_selected_export() {
     program.store.in_place.take();
     FullVerifier::verify(&program).unwrap();
     execute_both_routes(program.clone());
-    let identity = (1..=program.store.strings.len() as u32)
-        .find(|&raw| program.store.string(raw).unwrap() == "identity").unwrap();
-    let invert = (1..=program.store.strings.len() as u32)
-        .find(|&raw| program.store.string(raw).unwrap() == "invert").unwrap();
-    let field = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
+    let identity = owned_field_symbol(&program, "identity");
+    let invert = owned_field_symbol(&program, "invert");
+    let (instruction, field) = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
         if *tag != FullTag::ExprField { return None; }
         let words = program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap();
-        (program.store.extra[words.start + 1] == identity).then_some(words.start + 1)
+        (program.store.extra[words.start + 1] == identity).then_some((instruction, words.start + 1))
     }).unwrap();
     program.store.extra[field] = invert;
-    assert!(FullVerifier::verify(&program).is_err());
+    assert!(matches!(field_view(&program, instruction), schema::ExprView::Field { name, .. } if name == "invert"));
+    assert_eq!(FullVerifier::verify(&program).unwrap_err().message, "materialized callable has no immutable function reference source");
 }
 
 #[test]
@@ -187,14 +190,15 @@ fn imported_module_storage_rejects_forged_member_context() {
         "##! Module storage fixture.\n## The count.\nexport let marker: Int = 7\n## The text.\nexport let text: Str = \"wrong\"\n",
     );
     FullVerifier::verify(&program).unwrap();
-    let marker = (1..=program.store.strings.len() as u32).find(|raw| program.store.string(*raw).unwrap() == "marker").unwrap();
-    let text = (1..=program.store.strings.len() as u32).find(|raw| program.store.string(*raw).unwrap() == "text").unwrap();
+    let marker = owned_field_symbol(&program, "marker");
+    let text = owned_field_symbol(&program, "text");
     let (instruction, field) = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
         if *tag != FullTag::ExprField { return None; }
         let words = program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap();
         (program.store.extra[words.start + 1] == marker).then_some((instruction, words.start + 1))
     }).unwrap();
     program.store.extra[field] = text;
+    assert!(matches!(field_view(&program, instruction), schema::ExprView::Field { name, .. } if name == "text"));
     let owner = (0..program.store.functions.len()).find(|index| program.store.function_instruction_range(*index).unwrap().contains(&instruction)).unwrap();
     let int = SemanticPoolBuilder::default().intern_type(&mut program.store.semantic, &Type::Int).unwrap();
     program.store.checked_expr_types.retain(|fact| fact.instruction != instruction as u32);
@@ -205,4 +209,52 @@ fn imported_module_storage_rejects_forged_member_context() {
     });
     let error = FullVerifier::verify(&program).unwrap_err();
     assert!(error.message.contains("ground producer value disagrees with its checked contract") || error.message.contains("compound storage writer has incompatible operands"), "{}", error.message);
+}
+
+#[test]
+fn union_member_schema_children_keep_their_positions() {
+    let program = module_fixture(
+        "use model\nlet value = model.same(\"s\")\nassert value is Str\n",
+        "##! Union fixture.\ntype Row[T] = {value: Int}\n## Returns its argument.\nexport pure same(r: Union[Row[Int], Str]) -> Union[Row[Int], Str] { r }\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let members = program.store.scheme_schema_children.iter().enumerate()
+        .filter(|(_, child)| child.component == schema::FullSchemeSchemaComponentTag::UnionMember)
+        .map(|(index, child)| (index, child.name)).collect::<Vec<_>>();
+    assert!(members.windows(2).any(|pair| pair[0].0 + 1 == pair[1].0 && (pair[0].1, pair[1].1) == (0, 1)), "{members:?}");
+    let (first, _) = members[0];
+    let mut unpositioned = program.clone();
+    unpositioned.store.scheme_schema_children[first].name = IR_NONE;
+    assert_eq!(FullVerifier::verify(&unpositioned).unwrap_err().message, "scheme schema union member has no position");
+    let mut repeated = program.clone();
+    repeated.store.scheme_schema_children[first + 1].name = repeated.store.scheme_schema_children[first].name;
+    assert_eq!(FullVerifier::verify(&repeated).unwrap_err().message, "scheme schema children are duplicated or unsorted");
+}
+
+#[test]
+fn union_member_schema_children_stay_within_their_union() {
+    let program = module_fixture(
+        "use model\nlet value = model.same(\"s\")\nassert value is Str\n",
+        "##! Union fixture.\ntype Row[T] = {value: Int}\n## Returns its argument.\nexport pure same(r: Union[Str, Row[Int]]) -> Union[Str, Row[Int]] { r }\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let last = program.store.scheme_schema_children.iter().rposition(|child| child.component == schema::FullSchemeSchemaComponentTag::UnionMember).unwrap();
+    assert_eq!(program.store.scheme_schema_children[last].name, 1);
+    let mut beyond = program.clone();
+    beyond.store.scheme_schema_children[last].name = 2;
+    assert_eq!(FullVerifier::verify(&beyond).unwrap_err().message, "scheme schema union member position is out of range");
+}
+
+#[test]
+fn union_member_schema_children_need_a_union_parent() {
+    let program = module_fixture(
+        "use model\nlet value = model.same([{value: 1}])\nassert value[0].value == 1\n",
+        "##! Row fixture.\ntype Row[T] = {value: Int}\n## Returns its argument.\nexport pure same(r: List[Row[Int]]) -> List[Row[Int]] { r }\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let item = program.store.scheme_schema_children.iter().rposition(|child| child.component == schema::FullSchemeSchemaComponentTag::Item).unwrap();
+    let mut orphan = program.clone();
+    orphan.store.scheme_schema_children[item].component = schema::FullSchemeSchemaComponentTag::UnionMember;
+    orphan.store.scheme_schema_children[item].name = 0;
+    assert_eq!(FullVerifier::verify(&orphan).unwrap_err().message, "scheme schema union member has no union parent");
 }

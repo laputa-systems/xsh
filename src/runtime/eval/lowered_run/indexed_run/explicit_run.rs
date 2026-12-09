@@ -4,6 +4,7 @@ use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
+use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, OperandMode};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -12,8 +13,10 @@ use super::serial_pipeline::{
     indexed_for_pipeline_input, indexed_value_pipeline_input, indexed_work_list_input,
     par_map_jobs,
 };
+use super::operands::single_value_block_tail;
 use super::work_list::{CallbackFlow, WorkList, WorkListStep};
 use super::super::LoweredRetryDelays;
+use super::driver::{RootPrefix, RootUpdate, SlotAssignment, insert_root_entries};
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, BindingNamespaceLease, ControlFlow,
     Evaluator,
@@ -33,7 +36,8 @@ use super::{
     decode_match_expr,
     decode_record_updates, match_expr_arm_at, record_update_at,
     MatchExprPosition, RecordUpdatePosition,
-    decode_fmt, finish_record_entries, indexed_assignment_operand, indexed_callable_identity,
+    decode_fmt, finish_record_entries, indexed_assignment_operand, indexed_assignment_takes_target,
+    indexed_callable_identity,
     indexed_error, indexed_value, lowered_binary_value, lowered_bytes_parts,
     lowered_comp_iterable, lowered_condition_bool, lowered_err_with_cause, lowered_fallback_value,
     lowered_map_literal_key, lowered_match_no_arm,
@@ -93,11 +97,13 @@ fn frame_strategy_error(tag: FullTag, span: Span) -> RuntimeError {
     .with_span(span)
 }
 
-/// The next statement in a preflighted block, single statement, or empty body.
+/// The next statement in a preflighted block, single statement, or empty body,
+/// or the next row of an admitted block the driver resumes.
 pub(super) enum StatementCursor {
     Block(StatementListPosition),
     Single(Option<u32>),
     Empty,
+    Rows(u32),
 }
 
 impl StatementCursor {
@@ -134,6 +140,7 @@ impl StatementCursor {
             Self::Block(position) => position.next(execution).map_err(|error| indexed_error(error, span)),
             Self::Single(statement) => Ok(statement.take()),
             Self::Empty => Ok(None),
+            Self::Rows(_) => unreachable!("the driver resumes a block of rows"),
         }
     }
 }
@@ -1318,6 +1325,7 @@ struct CheckedValueState {
     }
 
 struct AssignState {
+        root_prefix: Option<RootPrefix>,
         slot: usize,
         op: AssignOp,
         singleton: bool,
@@ -1422,7 +1430,7 @@ struct BinaryRightState {
 struct FieldState {
         instruction: u32,
         mode: Option<crate::sema::wrapper_operation::WrapperMode>,
-        name: String,
+        name: Name,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -2023,6 +2031,7 @@ struct WorkForStreamState {
         body: u32,
         span: Span,
         fast_pattern_eligible: bool,
+        immediate: bool,
     }
 
 struct WorkListSetup {
@@ -2069,6 +2078,16 @@ enum FrameWork {
     ForScalars {
         target: Box<LoweredCompTarget>,
         cursor: LoweredScalarCursor,
+        body: u32,
+        span: Span,
+    },
+    /// A `for` over a range the verifier proved countable in place: the next
+    /// item and how many remain, as the range stream would yield them.
+    ForRange {
+        slot: usize,
+        next: i64,
+        remaining: u64,
+        descending: bool,
         body: u32,
         span: Span,
     },
@@ -2357,6 +2376,12 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     open_context_boundaries: usize,
     pipeline_frame_bound: usize,
     identities: FunctionIdentities,
+    /// While a block the driver runs hands a statement to frames: the
+    /// statement, then the row each open block resumes at, innermost first.
+    hand_off: smallvec::SmallVec<[u32; 4]>,
+    /// The `Call` row the driver stopped at: its statement is started, and
+    /// frames evaluate only its call operand.
+    pending_call: Option<PendingCall>,
 }
 
 struct ResolvedCall<'p> {
@@ -2591,15 +2616,6 @@ fn context_assignment_escape(span: Span) -> RuntimeError {
 }
 
 /// The slot a receiver instruction reads, when it reads exactly one.
-/// Typed integer and boolean bindings evaluate only typed operands, which read
-/// slots and never scopes, so they need no published script bindings.
-fn statement_reads_only_slots(tag: FullTag) -> bool {
-    matches!(
-        tag,
-        FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
-    )
-}
-
 fn indexed_slot_read(
     execution: &FullExecution<'_>,
     instruction: u32,
@@ -2664,6 +2680,43 @@ enum InlineOperand {
     Pending,
     Value(LoweredValue),
     Escaped,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SlotStore {
+    Stored,
+    Escaped,
+    Pending,
+}
+
+enum BlockRun {
+    Completed,
+    Continued,
+    Left,
+    /// A nested block stopped before a statement for frames; `hand_off`
+    /// holds the statement and the rows to resume.
+    HandOff,
+}
+
+/// A `Call` row whose in-place evaluation was pending: the driver pushes its
+/// operand with the continuation that stores the value, and the driver
+/// resumes at the next row once it has.
+#[derive(Clone, Copy)]
+struct PendingCall {
+    store: CallStore,
+    slot: usize,
+    op: AssignOp,
+    value: u32,
+    span: Span,
+}
+
+/// Where a run of rows entered: a nested block of a row, the body the
+/// driver started, or a block record frames resumed.
+#[derive(Clone, Copy)]
+enum HandOffEntry {
+    Nested,
+    Block,
+    Record,
 }
 
 fn call_argument_at(
@@ -2767,20 +2820,50 @@ fn module_argument_at(
 /// statement stores, so the take only happens while the slot still holds the
 /// very value the receiver came from.
 fn take_consumed_receiver(
+    evaluator: &Evaluator,
+    retain_prefix: impl FnOnce(RootPrefix),
     slots: &mut [LoweredValue],
     consume: Option<usize>,
     receiver: LoweredValue,
+    arguments: &[LoweredValue],
 ) -> LoweredValue {
     let Some(slot) = consume else {
         return receiver;
     };
-    let Some(current) = slots.get_mut(slot) else {
+    if !slots
+        .get(slot)
+        .is_some_and(|current| super::lowered_shares_backing(current, &receiver))
+    {
         return receiver;
-    };
-    if super::lowered_shares_backing(current, &receiver) {
-        std::mem::replace(current, LoweredValue::Unit)
-    } else {
-        receiver
+    }
+    if evaluator.indexed_root_binds(slots, slot) {
+        let same_domain = |first: Option<&crate::map_key::MapKey>, key: &LoweredValue| {
+            crate::runtime::eval::lowered_ops::lowered_scalar_key_ref(key)
+                .is_some_and(|key| first.is_none_or(|first| first.as_ref().same_domain(key)))
+        };
+        return match (receiver, arguments) {
+            (LoweredValue::SharedList(items), _) => {
+                retain_prefix(RootPrefix::List(items));
+                LoweredValue::List(Vec::new())
+            }
+            (LoweredValue::Map(entries), [key, _]) if same_domain(entries.keys().next(), key) => {
+                retain_prefix(RootPrefix::Map(entries));
+                LoweredValue::Map(Arc::default())
+            }
+            (LoweredValue::Set(elements), [element]) if same_domain(elements.first(), element) => {
+                retain_prefix(RootPrefix::Set(elements));
+                LoweredValue::Set(Arc::default())
+            }
+            (receiver, _) => receiver,
+        };
+    }
+    std::mem::replace(&mut slots[slot], LoweredValue::Unit)
+}
+
+fn assignment_root_prefix(next: &mut FrameContinuation) -> impl FnOnce(RootPrefix) + '_ {
+    move |prefix| {
+        let FrameContinuation::Assign(state) = next else { unreachable!("a consumed operand has an assignment destination") };
+        state.root_prefix = Some(prefix);
     }
 }
 
@@ -2790,6 +2873,8 @@ fn take_consumed_receiver(
 /// Only a list sum with a list is infallible, so the slot is never left empty
 /// by a failing operation.
 fn take_consumed_list_operand(
+    evaluator: &Evaluator,
+    retain_prefix: impl FnOnce(RootPrefix),
     slots: &mut [LoweredValue],
     consume: Option<usize>,
     left: LoweredValue,
@@ -2798,7 +2883,7 @@ fn take_consumed_list_operand(
     if matches!(left, LoweredValue::SharedList(_))
         && matches!(right, LoweredValue::List(_) | LoweredValue::SharedList(_))
     {
-        take_consumed_receiver(slots, consume, left)
+        take_consumed_receiver(evaluator, retain_prefix, slots, consume, left, &[])
     } else {
         left
     }
@@ -3018,6 +3103,7 @@ impl ProducerFrameState {
                 }
                 FrameWork::Statements { .. }
                 | FrameWork::ForScalars { .. }
+                | FrameWork::ForRange { .. }
                 | FrameWork::While { .. }
                 | FrameWork::PatternWhile { .. }
                 | FrameWork::FinishError => {}
@@ -3241,6 +3327,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             block_flow: None,
             open_context_boundaries: 0,
             pipeline_frame_bound: 0,
+            hand_off: smallvec::SmallVec::new(),
+            pending_call: None,
             identities: FunctionIdentities::default(),
         }
     }
@@ -3673,7 +3761,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // A failure that starts to unwind is a `within` checkpoint: what
         // fails after the deadline, such as the child the deadline stopped,
         // leaves as the scope's timeout.
-        if error.abort.is_none() && error.within.is_none() && self.pending_error.is_none() {
+        if !error.root_refresh_fault && error.abort.is_none() && error.within.is_none() && self.pending_error.is_none() {
             let span = self
                 .calls
                 .last()
@@ -3684,7 +3772,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 stage_error_was_wrapped = false;
             }
         }
-        if !stage_error_was_wrapped && error.abort.is_none() && self.pending_error.is_none() {
+        if !error.root_refresh_fault && !stage_error_was_wrapped && error.abort.is_none() && self.pending_error.is_none() {
             // A block callback leaves statement and function frames above the
             // pipeline continuation while an item error unwinds.
             let stage_item = self.calls[..self.calls.len().min(self.pipeline_frame_bound)].iter().rev().find_map(|call| {
@@ -3701,6 +3789,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .evaluator
                     .stream_item_runtime_error(stage, item_index, error);
             }
+        }
+        if error.root_refresh_fault
+            && let Some(prior) = self.pending_error.take_if(|prior| prior.abort.is_none() && !prior.root_refresh_fault)
+        {
+            error.cause = Some(crate::runtime::value::ErrorCause::new(Value::Error(Box::new(prior))));
         }
         if self.pending_error.is_some() {
             self.evaluator.report_cleanup_error(
@@ -3865,6 +3958,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     // Callee cleanup completes before searching its caller for a local capture.
     // The selected boundary remains live while its inner lexical scopes unwind.
     fn unwind_error_frame(&mut self, index: usize) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending
+            && let Some(root) = self.damaged_root(index)
+            && let Some(mut fault) = root.fault(self.calls[index].call_span)
+            && let Some(prior) = self.pending_error.take_if(|error| error.abort.is_none() && (error.propagated || error.within.is_some()))
+        {
+            fault.cause = Some(crate::runtime::value::ErrorCause::new(Value::Error(Box::new(prior))));
+            self.pending_error = Some(fault);
+        }
         // A `within` timeout stops at its own scope and nowhere before it.
         let timeout = self.pending_error.as_ref().and_then(|error| error.within);
         let mut boundary = match timeout {
@@ -4190,7 +4291,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, span))?
         {
             for (value, parameter) in values.iter_mut().zip(parameters.iter()) {
-                if let LoweredValue::Str(text) = value
+                if let Some(text) = super::lowered_str_value(value)
                     && let Some(path) = crate::runtime::eval::script_main_path_argument(parameter, text)
                 { *value = LoweredValue::Path(path); }
             }
@@ -4296,9 +4397,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &self, index: usize, target: &ResolvedCall<'_>, values: &mut [LoweredValue], span: Span,
     ) -> Result<(), RuntimeError> {
         let caller = self.calls[index].execution.program_owner();
-        if std::ptr::eq(caller.program(), target.program.program())
-            || !values.iter().any(super::super::module_utils::has_unowned_callable)
-        { return Ok(()); }
+        if std::ptr::eq(caller.program(), target.program.program()) { return Ok(()); }
+        if !values.iter().any(super::super::module_utils::has_unowned_callable) {
+            for value in values { super::super::module_utils::own_cross_program_record_keys(value); }
+            return Ok(());
+        }
         let owner = caller.dispatch_arc(self.evaluator.indexed_program.as_ref())
             .ok_or_else(|| RuntimeError::new("indexed-ir", "callback lost its executable program owner").with_span(span))?;
         self.evaluator.retain_cross_program_values(&owner, target.program.program(), values, span)
@@ -4314,7 +4417,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         consume: Option<usize>,
         mut values: Vec<LoweredValue>,
         span: Span,
-        next: FrameContinuation,
+        mut next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         while let Some((argument, next_position)) = method_argument_at(
             &self.calls[index].execution,
@@ -4349,7 +4452,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         }
         let receiver =
-            take_consumed_receiver(&mut self.calls[index].slots, consume, receiver);
+            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, receiver, &values);
         if let Some(plan) = self.calls[index].execution.registered_call_plan(instruction) {
             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver, values, span)?;
             let value = match result {
@@ -4373,131 +4476,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
-    fn can_eval_inline_operand(
-        &self,
-        index: usize,
-        instruction: u32,
-        span: Span,
-    ) -> Result<bool, RuntimeError> {
-        if self.evaluator.route_witness_sink.is_some() {
-            return Ok(false);
-        }
-        let in_place = self.expr_in_place(index, instruction);
-        let (tag, _) = indexed_value(self.calls[index].execution.instruction_id(instruction), span)?;
-        if !in_place && (!tag.is_eager_atom() || tag == FullTag::ExprParam) {
-            return Ok(false);
-        }
-        Ok(self.expr_wrappers(index, instruction, span)?.is_empty())
-    }
-
-    fn can_eval_inline_expr(
-        &self,
-        index: usize,
-        instruction: u32,
-        span: Span,
-        depth: u8,
-    ) -> Result<bool, RuntimeError> {
-        if self.can_eval_inline_operand(index, instruction, span)? {
-            return Ok(true);
-        }
-        if depth == 0
-            || self.evaluator.force_frames
+    #[inline]
+    fn can_eval_inline_expr(&self, index: usize, instruction: u32, depth: u8) -> bool {
+        if self.evaluator.force_frames
             || self.evaluator.route_witness_sink.is_some()
             || self.evaluator.pending_value_block_flow.is_some()
         {
-            return Ok(false);
+            return false;
         }
-        if !self.expr_wrappers(index, instruction, span)?.is_empty() {
-            return Ok(false);
-        }
-        let execution = &self.calls[index].execution;
-        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
-        match tag {
-            FullTag::ExprMethod => {
-                let ExprView::Method { receiver, name, args, span: value_span } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                if name == "collect" {
-                    return Ok(false);
-                }
-                if !self.can_eval_inline_expr(index, receiver.raw(), value_span, depth - 1)? {
-                    return Ok(false);
-                }
-                for arg in args {
-                    let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                    if !self.can_eval_inline_expr(index, arg.raw(), value_span, depth - 1)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-            FullTag::ExprDirectPureCall => {
-                Ok(self.scalar_fast_path_ready()
-                    && execution.scalar_call(instruction).is_some())
-            }
-            FullTag::ExprStrByteLen => {
-                let ExprView::StrByteLen { receiver, span: value_span } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                self.can_eval_inline_expr(index, receiver.raw(), value_span, depth - 1)
-            }
-            FullTag::ExprBinary => {
-                let ExprView::Binary { op, left, right, span: value_span } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                if matches!(op, BinaryOp::And | BinaryOp::Or) {
-                    return Ok(false);
-                }
-                Ok(
-                    self.can_eval_inline_expr(index, left.raw(), value_span, depth - 1)?
-                        && self.can_eval_inline_expr(index, right.raw(), value_span, depth - 1)?,
-                )
-            }
-            FullTag::ExprIndex => {
-                let ExprView::Index { base, index: operand, span: value_span, .. } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                let crate::runtime::eval::IndexOperand::Ordinary(key) = operand else {
-                    return Ok(false);
-                };
-                if execution
-                    .index_key_check(instruction, &self.calls[index].applications)
-                    .map_err(|error| indexed_error(error, value_span))?
-                    != PreparedIndexKeyCheck::Ordinary
-                {
-                    return Ok(false);
-                }
-                Ok(
-                    self.can_eval_inline_expr(index, base.raw(), value_span, depth - 1)?
-                        && self.can_eval_inline_expr(index, key.raw(), value_span, depth - 1)?,
-                )
-            }
-            FullTag::ExprResultFallback => {
-                let ExprView::ResultFallback { left, right } =
-                    ExprView::decode(execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(false);
-                };
-                Ok(
-                    self.can_eval_inline_expr(index, left.raw(), span, depth - 1)?
-                        && self.can_eval_inline_expr(index, right.raw(), span, depth - 1)?,
-                )
-            }
-            _ => Ok(false),
-        }
+        let proof = self.calls[index].execution.inline_expr(instruction);
+        proof.fits(depth, &self.evaluator.script_arguments)
+            && (!proof.needs_scalar_context() || self.scalar_fast_path_ready())
     }
 
     fn eval_inline_expr(
@@ -4507,21 +4496,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        match self.eval_inline_operand(index, instruction, span)? {
-            InlineOperand::Pending => {}
-            done => return Ok(done),
+        if self.can_eval_inline_expr(index, instruction, depth) {
+            self.eval_inline_child(index, instruction, span)
+        } else {
+            self.eval_inline_operand(index, instruction, span)
         }
-        if depth == 0
-            || self.evaluator.force_frames
-            || self.evaluator.route_witness_sink.is_some()
-            || self.evaluator.pending_value_block_flow.is_some()
-        {
-            return Ok(InlineOperand::Pending);
-        }
-        if !self.can_eval_inline_expr(index, instruction, span, depth)? {
-            return Ok(InlineOperand::Pending);
-        }
-        self.eval_inline_tree(index, instruction, span, depth)
     }
 
     fn eval_inline_child(
@@ -4529,38 +4508,37 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         instruction: u32,
         span: Span,
-        depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        match self.eval_inline_operand(index, instruction, span)? {
-            InlineOperand::Pending => match self.eval_inline_tree(index, instruction, span, depth)? {
-                InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
-                done => Ok(done),
-            },
-            done => Ok(done),
+        let call = &mut self.calls[index];
+        let (tag, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
+        if tag.is_eager_atom() && tag != FullTag::ExprParam {
+            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            return Ok(InlineOperand::Value(value));
         }
+        if tag == FullTag::ExprParam {
+            return self.eval_inline_operand(index, instruction, span);
+        }
+        if call.execution.is_in_place(instruction) && !self.inline_tree_evaluates_in_place(index, tag) {
+            return self.eval_inline_in_place(index, instruction, span);
+        }
+        self.eval_inline_tree(index, instruction, span)
     }
 
-    fn eval_inline_required(
+    fn inline_tree_evaluates_in_place(&self, index: usize, tag: FullTag) -> bool {
+        matches!(tag, FullTag::ExprBinary | FullTag::ExprMethod | FullTag::ExprStrByteLen)
+            && self.evaluator.route_witness_sink.is_none()
+            && self.evaluator.pending_value_block_flow.is_none()
+            && !self.calls[index].execution.program().has_scheme_callable_values()
+    }
+
+    fn eval_inline_in_place(
         &mut self,
         index: usize,
         instruction: u32,
         span: Span,
-        depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        match self.eval_inline_expr(index, instruction, span, depth)? {
-            InlineOperand::Pending => self.eval_inline_nested(index, instruction, span),
-            done => Ok(done),
-        }
-    }
-
-    fn eval_inline_nested(
-        &mut self,
-        index: usize,
-        instruction: u32,
-        span: Span,
-    ) -> Result<InlineOperand, RuntimeError> {
-        let execution = self.calls[index].execution.thread_local();
-        match self.evaluator.eval_indexed_expr(&execution, instruction, &mut self.calls[index].slots, span)? {
+        let call = &mut self.calls[index];
+        match self.evaluator.eval_indexed_expr(&call.execution, instruction, &mut call.slots, span)? {
             ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
             ControlFlow::Break(value) => {
                 self.complete_expression_escape(index, value)?;
@@ -4574,11 +4552,62 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         instruction: u32,
         span: Span,
-        depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         match tag {
+            FullTag::ExprRecord | FullTag::ExprIf | FullTag::ExprValueBlock => {
+                let view = ExprView::decode(&execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?;
+                match view {
+                    ExprView::Record(entries) => {
+                        let mut fields = Vec::with_capacity(entries.len());
+                        for entry in entries {
+                            let RecordEntryView::Field(name, value) = entry.map_err(|error| indexed_error(error, span))? else {
+                                unreachable!("checked inline record field");
+                            };
+                            match self.eval_inline_child(index, value.raw(), span)? {
+                                InlineOperand::Value(value) => fields.push((name, value)),
+                                InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                                InlineOperand::Pending => unreachable!("checked inline record field"),
+                            }
+                        }
+                        Ok(InlineOperand::Value(finish_record_entries(fields)))
+                    }
+                    ExprView::IfExpr { branches, else_value, span: if_span } => {
+                        for branch in branches {
+                            let (condition, value) = branch.map_err(|error| indexed_error(error, if_span))?;
+                            let condition = match self.eval_inline_child(index, condition.raw(), if_span)? {
+                                InlineOperand::Value(value) => value,
+                                InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                                InlineOperand::Pending => unreachable!("checked inline condition"),
+                            };
+                            if lowered_condition_bool(condition, if_span)? {
+                                if self.evaluator.coverage.is_some() {
+                                    self.evaluator.cover_expression_selection(&execution, instruction, value.raw(), if_span)?;
+                                }
+                                return self.eval_inline_child(index, value.raw(), if_span);
+                            }
+                        }
+                        if self.evaluator.coverage.is_some() {
+                            self.evaluator.cover_expression_selection(&execution, instruction, else_value.raw(), if_span)?;
+                        }
+                        self.eval_inline_child(index, else_value.raw(), if_span)
+                    }
+                    ExprView::ValueBlock { body, span: block_span } => {
+                        if self.evaluator.coverage.is_some()
+                            && let Some(Ok(statement)) = body.clone().next()
+                            && let Some(statement_span) = execution.statement_span(statement.raw())
+                        {
+                            self.evaluator.coverage_hit(execution.sources(), statement_span, None);
+                        }
+                        let value = single_value_block_tail(&execution, body, block_span)?
+                            .expect("checked inline value block");
+                        self.eval_inline_child(index, value, block_span)
+                    }
+                    _ => unreachable!("checked composite expression tag"),
+                }
+            }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
                     ExprView::decode(&execution, tag, payload)
@@ -4586,7 +4615,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("method tag has a typed method view")
                 };
-                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span, depth - 1)? {
+                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline receiver"),
@@ -4594,7 +4623,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
                     let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                    match self.eval_inline_child(index, arg.raw(), value_span, depth - 1)? {
+                    match self.eval_inline_child(index, arg.raw(), value_span)? {
                         InlineOperand::Value(v) => values.push(v),
                         InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                         InlineOperand::Pending => unreachable!("checked inline method argument"),
@@ -4619,13 +4648,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
             FullTag::ExprDirectPureCall => {
-                if self.scalar_fast_path_ready()
-                    && let Some(plan) = execution.scalar_call(instruction)
-                    && let Some(value) = self.try_eval_scalar_call_direct(index, &execution, plan)?
-                {
-                    return Ok(InlineOperand::Value(value));
-                }
-                Ok(InlineOperand::Pending)
+                let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
+                let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
+                    .expect("verified inline scalar arguments");
+                Ok(InlineOperand::Value(value))
             }
             FullTag::ExprStrByteLen => {
                 let ExprView::StrByteLen { receiver, span: value_span } =
@@ -4634,10 +4660,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("str-byte-len tag has a str-byte-len view")
                 };
-                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span, depth - 1)? {
+                let receiver_val = match self.eval_inline_child(index, receiver.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
-                    InlineOperand::Pending => return Ok(InlineOperand::Pending),
+                    InlineOperand::Pending => unreachable!("checked inline string receiver"),
                 };
                 let len = crate::runtime::eval::lowered_ops::lowered_str_byte_len_value(&receiver_val, value_span)?;
                 Ok(InlineOperand::Value(LoweredValue::Int(len)))
@@ -4649,12 +4675,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("binary tag has a typed binary view")
                 };
-                let left_val = match self.eval_inline_child(index, left.raw(), value_span, depth - 1)? {
+                let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline binary left"),
                 };
-                let right_val = match self.eval_inline_child(index, right.raw(), value_span, depth - 1)? {
+                let right_val = match self.eval_inline_child(index, right.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline binary right"),
@@ -4683,12 +4709,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 {
                     return Ok(InlineOperand::Value(value));
                 }
-                let base_val = match self.eval_inline_child(index, base.raw(), value_span, depth - 1)? {
+                let base_val = match self.eval_inline_child(index, base.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline index base"),
                 };
-                let key_val = match self.eval_inline_child(index, key.raw(), value_span, depth - 1)? {
+                let key_val = match self.eval_inline_child(index, key.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline index key"),
@@ -4706,7 +4732,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .wrapper_mode(instruction, &self.calls[index].applications)
                     .map_err(|error| indexed_error(error, span))?
                     .unwrap_or(crate::sema::wrapper_operation::WrapperMode::Result);
-                let left_val = match self.eval_inline_child(index, left.raw(), span, depth - 1)? {
+                let left_val = match self.eval_inline_child(index, left.raw(), span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline fallback left"),
@@ -4723,7 +4749,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         if mode == crate::sema::wrapper_operation::WrapperMode::Result {
                             self.evaluator.pending_traceback = None;
                         }
-                        match self.eval_inline_child(index, right.raw(), span, depth - 1)? {
+                        match self.eval_inline_child(index, right.raw(), span)? {
                             InlineOperand::Value(v) => Ok(InlineOperand::Value(v)),
                             InlineOperand::Escaped => Ok(InlineOperand::Escaped),
                             InlineOperand::Pending => unreachable!("checked inline fallback right"),
@@ -4731,7 +4757,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
             }
-            _ => Ok(InlineOperand::Pending),
+            _ => unreachable!("verified inline expression"),
         }
     }
 
@@ -5311,7 +5337,53 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         });
     }
 
+    fn damaged_root(&self, index: usize) -> Option<&crate::runtime::eval::IndexedRootSlots> {
+        self.evaluator.indexed_root_slots.as_ref().filter(|root| !root.faults.is_empty()
+            && root.address == self.calls[index].slots.as_ptr() as usize)
+    }
+
+    fn check_defer_bindings(&self, index: usize, expression: u32) -> Result<(), RuntimeError> {
+        let Some(root) = self.damaged_root(index) else { return Ok(()) };
+        let call = &self.calls[index];
+        for &(slot, fault) in &root.faults {
+            if !call.execution.can_run_defer_without_slot(expression, slot) {
+                let binding = root.bindings[slot].as_ref().expect("only tracked bindings have refresh faults");
+                return Err(fault.error(binding, call.call_span));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_damaged_frame(&self, index: usize) -> Result<(), RuntimeError> {
+        let Some(root) = self.damaged_root(index) else { return Ok(()) };
+        let call = &self.calls[index];
+        if matches!(call.work.last(), Some(FrameWork::Discard(_) | FrameWork::CleanupGroup(_) | FrameWork::FinishError)) {
+            return Ok(());
+        }
+        if let Some(boundary) = self.cleanup_action_boundary(index)
+            && let Some(FrameWork::CleanupGroup(group)) = boundary.checked_sub(1).and_then(|i| call.work.get(i))
+        {
+            return self.check_defer_bindings(index, group.defers[group.next_defer].value());
+        }
+        Err(root.fault(call.call_span).expect("damaged root carries a refresh fault"))
+    }
+
+    #[inline]
+    fn refresh_root_slots(&mut self, index: usize) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending {
+            let call = &mut self.calls[index];
+            self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            self.check_damaged_frame(index)?;
+        }
+        Ok(())
+    }
+
     fn step(&mut self, index: usize) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending {
+            let call = &mut self.calls[index];
+            self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            self.check_damaged_frame(index)?;
+        }
         if let Some(FrameWork::Statements { .. }) = self.calls[index].work.last() {
             return self.step_statements(index);
         }
@@ -5446,6 +5518,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 body,
                 span,
             } => self.step_for_items(index, target, items, item_index, body, span),
+            FrameWork::ForRange { slot, next, remaining, descending, body, span } => {
+                self.calls[index].work.push(FrameWork::ForRange { slot, next, remaining, descending, body, span });
+                self.step_for_range(index, slot, body, span)
+            }
             FrameWork::ForPipeline {
                 slot,
                 pipeline,
@@ -5537,52 +5613,53 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.cli_entry = None;
             }
         }
-        self.check_statement_interruptions(self.calls[index].call_span)?;
         let statement = {
             let call = &mut self.calls[index];
             let Some(FrameWork::Statements { cursor, .. }) = call.work.last_mut() else {
                 unreachable!("step_statements runs a statement list");
             };
+            if let StatementCursor::Rows(row) = *cursor {
+                return self.step_statement_rows(index, row);
+            }
+            if self.pending_error.is_none() {
+                self.evaluator.rearm_swallowed_interruptions();
+            }
+            self.evaluator.service_pending_signal(call.call_span)?;
+            self.evaluator.shutdown_abort(call.call_span)?;
             cursor.next(&call.execution, call.call_span)?
         };
         let Some(statement) = statement else {
-            let Some(FrameWork::Statements {
-                complete_call,
-                scope_id,
-                ..
-            }) = self.calls[index].work.pop()
-            else {
-                unreachable!("step_statements runs a statement list");
-            };
-            return if complete_call {
-                self.complete_call(index, StmtFlow::None)
-            } else {
-                if let Some(scope_id) = scope_id {
-                    self.exit_block_scope(
-                        index,
-                        scope_id,
-                        false,
-                        true,
-                        CleanupFailureResources::Retain,
-                    )?;
-                }
-                Ok(())
-            };
+            return self.finish_block_record(index);
         };
-        // A block frame running top-level statements publishes script
-        // bindings between them, as the statements' own reads expect.
-        if let FrameOwner::Block { .. } = self.calls[index].owner {
-            let call = &mut self.calls[index];
-            let (tag, _) = indexed_value(call.execution.instruction_id(statement), call.call_span)?;
-            if !(statement_reads_only_slots(tag)
-                || self.evaluator.indexed_root_statement_reads_only_slots(&call.execution, statement, &call.slots, call.call_span)?)
-                || self.evaluator.indexed_root_publication_pending()
-            {
-                self.evaluator
-                    .sync_indexed_root_slots(&mut call.slots, call.call_span)?;
-            }
-        }
         self.eval_statement(index, statement)
+    }
+
+    /// Takes an exhausted statement list off the work stack, closing its
+    /// scope or completing its call.
+    #[inline(always)]
+    fn finish_block_record(&mut self, index: usize) -> Result<(), RuntimeError> {
+        let Some(FrameWork::Statements {
+            complete_call,
+            scope_id,
+            ..
+        }) = self.calls[index].work.pop()
+        else {
+            unreachable!("step_statements runs a statement list");
+        };
+        if complete_call {
+            self.complete_call(index, StmtFlow::None)
+        } else {
+            if let Some(scope_id) = scope_id {
+                self.exit_block_scope(
+                    index,
+                    scope_id,
+                    false,
+                    true,
+                    CleanupFailureResources::Retain,
+                )?;
+            }
+            Ok(())
+        }
     }
 
     fn check_statement_interruptions(&mut self, span: Span) -> Result<(), RuntimeError> {
@@ -5590,13 +5667,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.evaluator.rearm_swallowed_interruptions();
         }
         self.evaluator.service_pending_signal(span)?;
-        if self.evaluator.shutting_down() {
-            return Err(RuntimeError::abort(
-                self.evaluator.signal_state.shutdown_status.unwrap_or(3),
-                self.evaluator.signal_state.shutdown_force,
-            ).with_span(span));
-        }
-        Ok(())
+        self.evaluator.shutdown_abort(span)
     }
 
     fn step_scan_lines(
@@ -5678,6 +5749,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     Self::check_par_map_assignment(self.evaluator, &call.execution, check.counter_slot, span)?;
                     if let LoweredValue::Int(ref mut value) = call.slots[check.counter_slot] {
                         *value += 1;
+                        self.evaluator.publish_indexed_root_assignment(&mut call.slots, check.counter_slot, span)?;
                     }
                     break;
                 }
@@ -5772,7 +5844,495 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         call.slots[config.in_string_slot] = LoweredValue::Bool(in_string);
         call.slots[config.string_delim_slot] = LoweredValue::Int(string_delim);
         call.slots[config.escaped_slot] = LoweredValue::Bool(escaped);
+        for slot in [config.block_depth_slot, config.code_seen_slot, config.comment_seen_slot,
+            config.in_string_slot, config.string_delim_slot, config.escaped_slot] {
+            self.evaluator.publish_indexed_root_assignment(&mut call.slots, slot, config.span)?;
+        }
         Ok(())
+    }
+
+    /// Evaluates an operand of an admitted statement. The verifier proved it
+    /// in place and free of the wrappers that would hand it to frames.
+    #[inline(always)]
+    fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
+        let call = &mut self.calls[index];
+        if operand.mode != OperandMode::InPlace {
+            if operand.mode == OperandMode::Lazy {
+                return self.eval_immediate_lazy(index, operand.instruction);
+            }
+            let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
+            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            if tag == FullTag::ExprParam {
+                return super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, operand.instruction, value, span).map(Some);
+            }
+            return Ok(Some(value));
+        }
+        match self.evaluator.eval_indexed_expr(&call.execution, operand.instruction, &mut call.slots, span)? {
+            ControlFlow::Continue(value) => Ok(Some(value)),
+            ControlFlow::Break(value) => {
+                self.complete_expression_escape(index, value)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Evaluates a lazy `and` or `or` as the frame route does: each operand at
+    /// the operator's span, converted to `Bool`, the right one only when the
+    /// left does not decide, with the frame route's coverage outcomes.
+    #[inline(never)]
+    fn eval_immediate_lazy(&mut self, index: usize, lazy: u32) -> Result<Option<LoweredValue>, RuntimeError> {
+        let lazy = self.calls[index].execution.immediate_lazy(lazy);
+        let spans = if let Some(coverage) = &self.evaluator.coverage {
+            let execution = &self.calls[index].execution;
+            let spans = (execution.statement_span(lazy.sites.0), execution.statement_span(lazy.sites.1));
+            for source_span in [spans.0, spans.1].into_iter().flatten() {
+                for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
+                    coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                }
+            }
+            Some(spans)
+        } else {
+            None
+        };
+        let Some(left) = self.eval_immediate_operand(index, lazy.left, lazy.span)? else {
+            return Ok(None);
+        };
+        let left = lowered_condition_bool(left, lazy.span)?;
+        if let Some((Some(source_span), _)) = spans {
+            self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "bool", left);
+        }
+        if left != lazy.and {
+            return Ok(Some(LoweredValue::Bool(left)));
+        }
+        let Some(right) = self.eval_immediate_operand(index, lazy.right, lazy.span)? else {
+            return Ok(None);
+        };
+        let right = lowered_condition_bool(right, lazy.span)?;
+        if let Some((_, Some(source_span))) = spans {
+            self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "bool", right);
+        }
+        Ok(Some(LoweredValue::Bool(right)))
+    }
+
+    /// The frame route's in-place slot assignment; `Pending` hands the
+    /// statement to frames before anything is evaluated.
+    #[inline(always)]
+    fn assign_slot_in_place(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'p>,
+        slot: usize,
+        op: AssignOp,
+        value_raw: u32,
+        value_span: Span,
+    ) -> Result<SlotStore, RuntimeError> {
+        let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+        if vtag == FullTag::ExprDirectPureCall
+            && !execution.program().has_scheme_callable_values()
+            && let Some(plan) = execution.scalar_call(value_raw)
+            && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, execution, plan)
+        {
+            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+            return Ok(SlotStore::Stored);
+        }
+        if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
+            && !execution.program().has_scheme_callable_values()
+            && let Some(site) = execution.fast_callable_site(value_raw)
+            && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, execution, site)
+        {
+            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+            return Ok(SlotStore::Stored);
+        }
+        if op == AssignOp::Set
+            && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, execution, value_raw, slot, value_span)?
+        {
+            let left = self.calls[index].slots[slot].clone();
+            match self.try_eval_fast_expr(index, right, sum_span, 6)? {
+                InlineOperand::Value(addend) => {
+                    self.assign_list_sum(index, slot, left, addend, sum_span, value_span)?;
+                    return Ok(SlotStore::Stored);
+                }
+                InlineOperand::Escaped => return Ok(SlotStore::Escaped),
+                InlineOperand::Pending => {}
+            }
+        }
+        if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
+            let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
+                (value_raw, false)
+            } else {
+                indexed_assignment_operand(execution, value_raw, op, value_span)?
+            };
+            match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
+                InlineOperand::Value(evaluated) => {
+                    self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
+                    return Ok(SlotStore::Stored);
+                }
+                InlineOperand::Escaped => return Ok(SlotStore::Escaped),
+                InlineOperand::Pending => {}
+            }
+        }
+        Ok(SlotStore::Pending)
+    }
+
+    /// Stores `left + addend` into `slot`, which held the list `left` and was
+    /// frozen for the sum, extending its storage when no one else holds it.
+    fn assign_list_sum(
+        &mut self, index: usize, slot: usize, left: LoweredValue, addend: LoweredValue, sum_span: Span, value_span: Span,
+    ) -> Result<(), RuntimeError> {
+        let mut prefix = None;
+        let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
+        let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
+        self.check_context_assignment(index, slot, &sum, value_span)?;
+        let assignment = match prefix {
+            Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
+            Some(_) => unreachable!("a list sum retains a list prefix"),
+            None => SlotAssignment::Pending(sum),
+        };
+        self.store_assignment(index, slot, assignment, value_span)
+    }
+
+    fn run_immediate_block(&mut self, index: usize, body: u32, span: Span) -> Result<bool, RuntimeError> {
+        if !self.scalar_fast_path_ready() || index == 0 && self.cli_entry.is_some() {
+            self.push_statement_block(index, body, span)?;
+            return Ok(false);
+        }
+        let rows = self.calls[index].execution.immediate_block_rows(body).expect("the driver runs only admitted blocks");
+        let run = if self.evaluator.coverage.is_some() {
+            self.run_immediate_rows::<true>(index, rows, HandOffEntry::Block)?
+        } else {
+            self.run_immediate_rows::<false>(index, rows, HandOffEntry::Block)?
+        };
+        Ok(match run {
+            BlockRun::Completed | BlockRun::Continued => true,
+            BlockRun::Left => false,
+            BlockRun::HandOff => unreachable!("the outermost block hands its statement off itself"),
+        })
+    }
+
+    /// Opens a block record for each block the driver left at a `Frames`
+    /// row, outermost first, each resuming at its next row, and starts the
+    /// statement on frames above them. The first `kept` blocks already have
+    /// their records. A block opens its scope here, after the rows it ran,
+    /// which bind only plain data and register no cleanup.
+    #[cold]
+    #[inline(never)]
+    fn hand_off_statement(&mut self, index: usize, kept: usize) -> Result<(), RuntimeError> {
+        let rows = std::mem::take(&mut self.hand_off);
+        let (&statement, resume) = rows.split_first().expect("a hand-off names its statement");
+        for &row in resume.iter().rev().skip(kept) {
+            self.push_block_record(index, StatementCursor::Rows(row));
+        }
+        self.hand_off = rows;
+        self.hand_off.clear();
+        match self.pending_call.take() {
+            Some(call) => self.push_call_operand(index, call),
+            None => self.eval_statement(index, statement),
+        }
+    }
+
+    /// Starts a pending `Call` row's operand on frames with the continuation
+    /// the frame route's statement pushes after the same in-place attempt.
+    fn push_call_operand(&mut self, index: usize, call: PendingCall) -> Result<(), RuntimeError> {
+        match call.store {
+            CallStore::Let => {
+                self.push_expr(index, call.value, self.calls[index].call_span, FrameContinuation::Store(call.slot));
+                Ok(())
+            }
+            CallStore::Assign => {
+                let execution = self.calls[index].execution.thread_local();
+                self.push_assign_operand(index, &execution, call.slot, call.op, call.value, None, call.span, false)
+            }
+            CallStore::AssignInt => {
+                self.push_assign_int_operand(index, call.slot, call.op, call.value, call.span, false);
+                Ok(())
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn push_assign_operand(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'_>,
+        slot: usize,
+        op: AssignOp,
+        value: u32,
+        check: Option<LoweredTypeCheck>,
+        value_span: Span,
+        transfers_resource: bool,
+    ) -> Result<(), RuntimeError> {
+        let (value, singleton) = indexed_assignment_operand(execution, value, op, value_span)?;
+        self.push_expr(
+            index,
+            value,
+            value_span,
+            FrameContinuation::Assign(AssignState {
+                root_prefix: None,
+                slot,
+                op,
+                singleton,
+                check,
+                span: value_span,
+                transfers_resource,
+            }),
+        );
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn push_assign_int_operand(&mut self, index: usize, slot: usize, op: AssignOp, value: u32, value_span: Span, transfers_resource: bool) {
+        self.push_expr(
+            index,
+            value,
+            value_span,
+            FrameContinuation::Assign(AssignState {
+                root_prefix: None,
+                slot,
+                op,
+                singleton: false,
+                check: None,
+                span: value_span,
+                transfers_resource,
+            }),
+        );
+    }
+
+    /// Resumes an admitted block at `row` from its record on top of the work
+    /// stack; the record comes off once the block ends.
+    #[inline(never)]
+    fn step_statement_rows(&mut self, index: usize, row: u32) -> Result<(), RuntimeError> {
+        if !self.scalar_fast_path_ready() {
+            self.check_statement_interruptions(self.calls[index].call_span)?;
+            if self.calls[index].execution.immediate_row(row) == ImmediateRow::End {
+                return self.finish_block_record(index);
+            }
+            self.set_resume_row(index, row + 1);
+            return self.eval_statement(index, self.calls[index].execution.immediate_statement(row));
+        }
+        let run = if self.evaluator.coverage.is_some() {
+            self.run_immediate_rows::<true>(index, row, HandOffEntry::Record)?
+        } else {
+            self.run_immediate_rows::<false>(index, row, HandOffEntry::Record)?
+        };
+        match run {
+            BlockRun::Completed => self.finish_block_record(index),
+            BlockRun::Continued => self.continue_loop(index),
+            BlockRun::Left => Ok(()),
+            BlockRun::HandOff => unreachable!("the outermost block hands its statement off itself"),
+        }
+    }
+
+    /// Ends a hand-off at the block where the run entered: a nested block
+    /// returns it to its parent, and the outermost block gives each open
+    /// block its record and starts the statement on frames.
+    fn finish_hand_off(&mut self, index: usize, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        match entry {
+            HandOffEntry::Nested => return Ok(BlockRun::HandOff),
+            HandOffEntry::Block => self.hand_off_statement(index, 0)?,
+            HandOffEntry::Record => {
+                let outer = *self.hand_off.last().expect("a hand-off resumes its own block");
+                self.set_resume_row(index, outer);
+                self.hand_off_statement(index, 1)?;
+            }
+        }
+        Ok(BlockRun::Left)
+    }
+
+    fn set_resume_row(&mut self, index: usize, row: u32) {
+        let Some(FrameWork::Statements { cursor, .. }) = self.calls[index].work.last_mut() else {
+            unreachable!("a resumed block keeps its record on top")
+        };
+        *cursor = StatementCursor::Rows(row);
+    }
+
+    /// The driver's `Frames` row: the run stops before the statement, which
+    /// the caller starts on frames once each open block has its record.
+    #[cold]
+    #[inline(never)]
+    fn stop_at_frames_row(&mut self, index: usize, row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        self.hand_off.clear();
+        self.hand_off.push(self.calls[index].execution.immediate_statement(row));
+        self.hand_off.push(row + 1);
+        self.finish_hand_off(index, entry)
+    }
+
+    /// Runs a block's rows; `COVERED` emits the coverage events the frame
+    /// route emits for the same statements.
+    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        let call_span = self.calls[index].call_span;
+        loop {
+            self.refresh_root_slots(index)?;
+            self.check_statement_interruptions(call_span)?;
+            let statement = self.calls[index].execution.immediate_row(row);
+            if COVERED && matches!(statement, ImmediateRow::Frames) {
+                return self.stop_at_frames_row(index, row, entry);
+            }
+            let covered = COVERED.then(|| self.calls[index].execution.immediate_statement(row));
+            row += 1;
+            if matches!(statement, ImmediateRow::End) {
+                return Ok(BlockRun::Completed);
+            }
+            if let Some(instruction) = covered && let Some(span) = self.calls[index].execution.statement_span(instruction) {
+                self.evaluator.coverage_hit(self.calls[index].execution.sources(), span, None);
+            }
+            if self.evaluator.pending_traceback.is_some() {
+                self.evaluator.pending_traceback = None;
+            }
+            match statement {
+                ImmediateRow::Let { slot, value } => {
+                    let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    self.calls[index].slots[slot as usize] = evaluated;
+                    self.declare_slot(index, slot as usize);
+                }
+                ImmediateRow::Assign { slot, op, value, singleton, span } => {
+                    let span = span.unwrap_or(call_span);
+                    let Some(evaluated) = self.eval_immediate_operand(index, value, span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    self.apply_fast_slot_assignment(index, slot as usize, op, evaluated, singleton, span)?;
+                }
+                ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
+                    let slot = slot as usize;
+                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_))
+                        && !self.slot_take_blocked(index, slot, span)
+                    {
+                        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
+                        let left = self.calls[index].slots[slot].clone();
+                        let Some(addend) = self.eval_immediate_operand(index, right, sum_span)? else {
+                            return Ok(BlockRun::Left);
+                        };
+                        self.assign_list_sum(index, slot, left, addend, sum_span, span)?;
+                    } else {
+                        let Some(evaluated) = self.eval_immediate_operand(index, value, span)? else {
+                            return Ok(BlockRun::Left);
+                        };
+                        self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
+                    }
+                }
+                ImmediateRow::If { branches, count, else_body } => {
+                    let mut selected = else_body;
+                    let mut arm = None;
+                    for branch in branches..branches + count {
+                        let branch_row = self.calls[index].execution.immediate_branch(branch);
+                        let Some(condition) = self.eval_immediate_operand(index, branch_row.condition, call_span)? else {
+                            return Ok(BlockRun::Left);
+                        };
+                        if lowered_condition_bool(condition, call_span)? {
+                            selected = branch_row.body;
+                            arm = Some((branch - branches) as usize);
+                            break;
+                        }
+                    }
+                    if let Some(instruction) = covered {
+                        self.cover_immediate_if(index, instruction, arm, call_span)?;
+                    }
+                    if selected != NO_ELSE {
+                        match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
+                            BlockRun::Completed => {}
+                            BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
+                            run => return Ok(run),
+                        }
+                    }
+                }
+                ImmediateRow::Select { tag, value, arms, count, fallback, span } => {
+                    let Some(value) = self.eval_immediate_operand(index, value, span)? else {
+                        return Ok(BlockRun::Left);
+                    };
+                    let key = if tag { lowered_tag_key(&value) } else { lowered_str_key(&value) };
+                    let selected = key.and_then(|key| self.calls[index].execution.immediate_arm(arms, count, key)).unwrap_or(fallback);
+                    if selected == NO_ELSE {
+                        return Err(lowered_match_no_arm(span));
+                    }
+                    if let Some(instruction) = covered {
+                        self.cover_immediate_select(index, instruction, key, span)?;
+                    }
+                    match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
+                        BlockRun::Completed => {}
+                        BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
+                        run => return Ok(run),
+                    }
+                }
+                ImmediateRow::Return { value } => {
+                    self.run_return_row(index, row - 1, value, call_span)?;
+                    return Ok(BlockRun::Left);
+                }
+                ImmediateRow::Break => {
+                    self.break_loop(index, None, false)?;
+                    return Ok(BlockRun::Left);
+                }
+                ImmediateRow::Continue => return Ok(BlockRun::Continued),
+                ImmediateRow::Frames => return self.stop_at_frames_row(index, row - 1, entry),
+                ImmediateRow::Call { store, slot, op, value, span } => {
+                    let call = PendingCall { store, slot: slot as usize, op, value, span: span.unwrap_or(call_span) };
+                    match self.run_call_row(index, call)? {
+                        SlotStore::Stored => {}
+                        SlotStore::Escaped => return Ok(BlockRun::Left),
+                        SlotStore::Pending => return self.stop_at_frames_row(index, row - 1, entry),
+                    }
+                }
+                ImmediateRow::End => unreachable!("a block's end row returns above"),
+            }
+        }
+    }
+
+    /// The driver's `Return` row: leaves the block and the function the way
+    /// the frame route's return continuation does.
+    #[cold]
+    #[inline(never)]
+    fn run_return_row(&mut self, index: usize, row: u32, value: ImmediateOperand, call_span: Span) -> Result<(), RuntimeError> {
+        let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
+            return Ok(());
+        };
+        let instruction = self.calls[index].execution.immediate_statement(row);
+        let application = self.calls[index].execution.program().application_return(instruction, &self.calls[index].applications)
+            .map_err(|error| indexed_error(error, call_span))?;
+        self.complete_return(index, value, false, application)
+    }
+
+    /// A nested block handed a statement off: the enclosing block resumes
+    /// at `row`.
+    #[cold]
+    #[inline(never)]
+    fn resume_after_hand_off(&mut self, index: usize, row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+        self.hand_off.push(row);
+        self.finish_hand_off(index, entry)
+    }
+
+    /// Runs a `Call` row with the frame route's in-place evaluation of the
+    /// same statement; when that is pending, keeps the row as the pending
+    /// call whose operand frames evaluate.
+    #[inline(never)]
+    fn run_call_row(&mut self, index: usize, call: PendingCall) -> Result<SlotStore, RuntimeError> {
+        let PendingCall { store, slot, op, value, span } = call;
+        let stored = match store {
+            CallStore::Assign => {
+                let execution = self.calls[index].execution.thread_local();
+                self.assign_slot_in_place(index, &execution, slot, op, value, span)?
+            }
+            CallStore::AssignInt => match self.try_eval_fast_expr(index, value, span, 6)? {
+                InlineOperand::Value(evaluated) => {
+                    self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?;
+                    SlotStore::Stored
+                }
+                InlineOperand::Escaped => SlotStore::Escaped,
+                InlineOperand::Pending => SlotStore::Pending,
+            },
+            CallStore::Let => match self.try_eval_fast_value(index, value, span)? {
+                InlineOperand::Value(evaluated) => {
+                    self.calls[index].slots[slot] = evaluated;
+                    self.declare_slot(index, slot);
+                    SlotStore::Stored
+                }
+                InlineOperand::Escaped => SlotStore::Escaped,
+                InlineOperand::Pending => SlotStore::Pending,
+            },
+        };
+        if stored == SlotStore::Pending {
+            self.pending_call = Some(call);
+        }
+        Ok(stored)
     }
 
     fn eval_statement(&mut self, index: usize, instruction: u32) -> Result<(), RuntimeError> {
@@ -5960,12 +6520,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             StmtView::LetBool { slot, value } => {
-                if self.scalar_fast_path_ready()
-                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
-                {
-                    self.calls[index].slots[slot] = evaluated;
-                    self.declare_slot(index, slot);
-                    return Ok(());
+                if self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, value.raw(), span, 6)? {
+                        InlineOperand::Value(evaluated) => {
+                            self.calls[index].slots[slot] = evaluated;
+                            self.declare_slot(index, slot);
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.push_expr(index, value.raw(), span, FrameContinuation::Store(slot));
                 Ok(())
@@ -5980,47 +6544,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if !transfers_resource
                     && check.is_none()
                     && self.scalar_fast_path_ready()
+                    && self.assign_slot_in_place(index, &execution, slot, op, value.raw(), value_span)? != SlotStore::Pending
                 {
-                    let value_raw = value.raw();
-                    let (vtag, _) = indexed_value(execution.instruction_id(value_raw), value_span)?;
-                    if vtag == FullTag::ExprDirectPureCall
-                        && !execution.program().has_scheme_callable_values()
-                        && let Some(plan) = execution.scalar_call(value_raw)
-                        && let Some(evaluated) = self.try_eval_scalar_call_direct(index, &execution, plan)?
-                    {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                        return Ok(());
-                    }
-                    if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
-                        && !execution.program().has_scheme_callable_values()
-                        && let Some(site) = execution.fast_callable_site(value_raw)
-                        && let Some(evaluated) = self.try_eval_fast_callable_site(index, &execution, site)
-                    {
-                        self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                        return Ok(());
-                    }
-                    if op == AssignOp::Set
-                        && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, &execution, value_raw, slot, value_span)?
-                    {
-                        let left = self.calls[index].slots[slot].clone();
-                        if let Some(addend) = self.try_eval_fast_expr(index, right, sum_span, 6)? {
-                            let left = take_consumed_list_operand(&mut self.calls[index].slots, Some(slot), left, &addend);
-                            let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
-                            self.apply_fast_slot_assignment(index, slot, AssignOp::Set, sum, false, value_span)?;
-                            return Ok(());
-                        }
-                    }
-                    if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
-                        let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
-                            (value_raw, false)
-                        } else {
-                            indexed_assignment_operand(&execution, value_raw, op, value_span)?
-                        };
-                        if let Some(evaluated) = self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
-                            self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
-                            return Ok(());
-                        }
-                    }
+                    return Ok(());
                 }
                 let check = check
                     .map(|check| {
@@ -6032,27 +6558,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     })
                     .transpose()
                     .map_err(|error| indexed_error(error, span))?;
-                let value = value.raw();
-                let (value, singleton) = indexed_assignment_operand(
-                    &execution,
-                    value,
-                    op,
-                    value_span,
-                )?;
-                self.push_expr(
-                    index,
-                    value,
-                    value_span,
-                    FrameContinuation::Assign(AssignState {
-                        slot,
-                        op,
-                        singleton,
-                        check,
-                        span: value_span,
-                        transfers_resource,
-                    }),
-                );
-                Ok(())
+                self.push_assign_operand(index, &execution, slot, op, value.raw(), check, value_span, transfers_resource)
             }
             StmtView::AssignField {
                 slot,
@@ -6072,7 +6578,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     Box::new(AssignPathState {
                         slot,
                         pending: smallvec::SmallVec::new(),
-                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(field)],
                         op,
                         value,
                         singleton,
@@ -6101,7 +6607,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     Box::new(AssignPathState {
                         slot,
                         pending: smallvec::SmallVec::new(),
-                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(field)],
                         op,
                         value,
                         singleton,
@@ -6118,41 +6624,36 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
-                if !transfers_resource
-                    && self.scalar_fast_path_ready()
-                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), value_span, 6)?
-                {
-                    self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
-                    return Ok(());
+                if !transfers_resource && self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
+                        InlineOperand::Value(evaluated) => {
+                            self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
-                self.push_expr(
-                    index,
-                    value.raw(),
-                    value_span,
-                    FrameContinuation::Assign(AssignState {
-                        slot,
-                        op,
-                        singleton: false,
-                        check: None,
-                        span: value_span,
-                        transfers_resource,
-                    }),
-                );
+                self.push_assign_int_operand(index, slot, op, value.raw(), value_span, transfers_resource);
                 Ok(())
             }
             StmtView::AssignBool { slot, value } => {
-                if !transfers_resource
-                    && self.scalar_fast_path_ready()
-                    && let Some(evaluated) = self.try_eval_fast_expr(index, value.raw(), span, 6)?
-                {
-                    self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
-                    return Ok(());
+                if !transfers_resource && self.scalar_fast_path_ready() {
+                    match self.try_eval_fast_expr(index, value.raw(), span, 6)? {
+                        InlineOperand::Value(evaluated) => {
+                            self.apply_fast_slot_assignment(index, slot, AssignOp::Set, evaluated, false, span)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.push_expr(
                     index,
                     value.raw(),
                     span,
                     FrameContinuation::Assign(AssignState {
+                        root_prefix: None,
                         slot,
                         op: AssignOp::Set,
                         singleton: false,
@@ -6205,10 +6706,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if !transfers_resource
                     && let [PendingAssignSelector::Index(key)] = pending.as_slice()
                     && self.scalar_fast_path_ready()
-                    && self.can_eval_inline_expr(index, *key, value_span, 6)?
-                    && self.can_eval_inline_expr(index, value, value_span, 6)?
+                    && self.can_eval_inline_expr(index, *key, 6)
+                    && self.can_eval_inline_expr(index, value, 6)
                 {
-                    let key = match self.eval_inline_child(index, *key, value_span, 6)? {
+                    let key = match self.eval_inline_child(index, *key, value_span)? {
                         InlineOperand::Value(key) => key,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline assignment key"),
@@ -6216,7 +6717,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if !matches!(key, LoweredValue::Int(_)) {
                         crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, value_span)?;
                     }
-                    let rhs = match self.eval_inline_child(index, value, value_span, 6)? {
+                    let rhs = match self.eval_inline_child(index, value, value_span)? {
                         InlineOperand::Value(rhs) => rhs,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline assignment value"),
@@ -6355,31 +6856,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 });
                 Ok(())
             }
-            StmtView::ScanLines { text_slot, line_slot, checks, span: scan_span } => {
+            scan @ (StmtView::ScanLines { .. } | StmtView::ScanBytes { .. }) => {
                 if self.evaluator.coverage.is_some() && let Some(span) = execution.statement_span(instruction) {
                     self.evaluator.coverage_hit(execution.sources(), span, Some(CoverageOutcome::FusedSpan));
                 }
-                self.step_scan_lines(index, text_slot, line_slot, checks, scan_span)
-            }
-            StmtView::ScanBytes { config } => {
-                if self.evaluator.coverage.is_some() && let Some(span) = execution.statement_span(instruction) {
-                    self.evaluator.coverage_hit(execution.sources(), span, Some(CoverageOutcome::FusedSpan));
-                }
-                self.step_scan_bytes(index, config)
+                let result = match scan {
+                    StmtView::ScanLines { text_slot, line_slot, checks, span } => {
+                        self.step_scan_lines(index, text_slot, line_slot, checks, span)
+                    }
+                    StmtView::ScanBytes { config } => self.step_scan_bytes(index, config),
+                    _ => unreachable!(),
+                };
+                let publication = self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span);
+                result.and(publication)
             }
             StmtView::For {
                 slot,
                 iter,
                 body,
                 span: value_span,
-            } => self.step_for_statement(
-                &execution,
-                index,
-                LoweredCompTarget::Slot(slot),
-                iter.raw(),
-                body.block_id(),
-                value_span,
-            ),
+            } => {
+                if let Some(range) = execution.immediate_range(body.block_id(), iter.raw()) && self.scalar_fast_path_ready() {
+                    return self.start_range_loop(index, slot, range, body.block_id(), value_span);
+                }
+                self.step_for_statement(
+                    &execution,
+                    index,
+                    LoweredCompTarget::Slot(slot),
+                    iter.raw(),
+                    body.block_id(),
+                    value_span,
+                )
+            }
             StmtView::ForRecord {
                 target,
                 iter,
@@ -6574,25 +7082,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 return Ok(());
             };
-            if fast
-                && let Some(cond_val) = self.try_eval_fast_expr(index, condition, span, 6)?
-            {
-                let taken = match cond_val {
-                    LoweredValue::Bool(flag) => flag,
-                    other => {
-                        return Err(RuntimeError::new(
-                            "type-mismatch",
-                            format!("if condition expected Bool, got {}", other.type_name()),
-                        )
-                        .with_span(span));
+            if fast {
+                match self.try_eval_fast_expr(index, condition, span, 6)? {
+                    InlineOperand::Value(cond_val) => {
+                        if lowered_condition_bool(cond_val, span)? {
+                            if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, Some(body), span)?; }
+                            self.push_statement_block(index, body, span)?;
+                            return Ok(());
+                        }
+                        position = next_position;
+                        continue;
                     }
-                };
-                if taken {
-                    self.push_statement_block(index, body, span)?;
-                    return Ok(());
+                    InlineOperand::Escaped => return Ok(()),
+                    InlineOperand::Pending => {}
                 }
-                position = next_position;
-                continue;
             }
             self.push_expr(
                 index,
@@ -6640,6 +7143,37 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             _ => unreachable!("if branch coverage requires an if statement"),
         }
         Ok(())
+    }
+
+    /// Covers an immediate `if` row that selected arm `arm`, or its else.
+    fn cover_immediate_if(&mut self, index: usize, instruction: u32, arm: Option<usize>, span: Span) -> Result<(), RuntimeError> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let missing = || RuntimeError::new("indexed-ir", "an immediate if row selected an arm its statement lacks").with_span(span);
+        let selected = match StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            StmtView::If { mut branches, else_body } => match arm {
+                Some(arm) => Some(branches.nth(arm).ok_or_else(missing)?.map_err(|error| indexed_error(error, span))?.1.block_id()),
+                None => else_body.map(|body| body.block_id()),
+            },
+            StmtView::IfBool { mut branches, else_body } => match arm {
+                Some(arm) => Some(branches.nth(arm).ok_or_else(missing)?.map_err(|error| indexed_error(error, span))?.1.block_id()),
+                None => else_body.map(|body| body.block_id()),
+            },
+            _ => return Err(missing()),
+        };
+        self.cover_statement_if(index, instruction, selected, span)
+    }
+
+    /// Covers an immediate string or tag `match` row on the arm `key` selects.
+    fn cover_immediate_select(&self, index: usize, instruction: u32, key: Option<&str>, span: Span) -> Result<(), RuntimeError> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let view = StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?;
+        if !matches!(view, StmtView::StrMatch { .. } | StmtView::TagMatch { .. }) {
+            return Err(RuntimeError::new("indexed-ir", "an immediate match row runs a string or tag match").with_span(span));
+        }
+        let selected = indexed_str_tag_statement_match_arm(view, key, span)?;
+        self.cover_statement_match(index, instruction, selected, span)
     }
 
     fn coverage_bool_left(&self, index: usize, op: BinaryOp, left: u32, right: u32, span: Span, next: FrameContinuation) -> FrameContinuation {
@@ -6824,6 +7358,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             execution.instruction_id(instruction),
             span,
         )?;
+        let appends_to_receiver = in_place && tag == FullTag::ExprBinary && matches!(&next,
+            FrameContinuation::Assign(state) if state.op == AssignOp::Set && state.check.is_none()
+                && self.list_sum_overwrites_left(index, &execution, instruction, state.slot, span)?.is_some());
+        let in_place = in_place && !appends_to_receiver;
+        if in_place && self.inline_tree_evaluates_in_place(index, tag) {
+            match self.eval_inline_tree(index, instruction, span)? {
+                InlineOperand::Value(value) => self.push_value(index, FrameValue::Value(value), next),
+                InlineOperand::Escaped => {}
+                InlineOperand::Pending => unreachable!("in-place operands complete inline"),
+            }
+            return Ok(());
+        }
         if in_place {
             let flow = {
                 let call = &mut self.calls[index];
@@ -6970,6 +7516,75 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(Some((right.raw(), sum_span)))
     }
 
+    fn finish_list_append(
+        &mut self, index: usize, slot: usize, prefix: Arc<Vec<LoweredValue>>, value: LoweredValue,
+    ) -> SlotAssignment {
+        let suffix = value.into_list_items().expect("a successful list append returns a list");
+        let allow_take = !self.root_slot_take_unsafe(index);
+        self.evaluator.append_root_list(&mut self.calls[index].slots, slot, prefix, suffix, allow_take)
+    }
+
+    fn finish_root_insert(
+        &mut self, index: usize, slot: usize, prefix: RootPrefix, entries: LoweredValue,
+    ) -> Result<SlotAssignment, RuntimeError> {
+        let mut prefix = match prefix {
+            RootPrefix::List(_) => unreachable!("a list append finishes through the list store"),
+            RootPrefix::Map(entries) => LoweredValue::Map(entries),
+            RootPrefix::Set(elements) => LoweredValue::Set(elements),
+        };
+        if !self.root_slot_take_unsafe(index) && super::lowered_shares_backing(&prefix, &self.calls[index].slots[slot]) {
+            drop(prefix);
+            return match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, entries, insert_root_entries)? {
+                RootUpdate::Committed => Ok(SlotAssignment::Published),
+                RootUpdate::Declined(entries) => {
+                    let mut prefix = self.calls[index].slots[slot].clone();
+                    insert_root_entries(&mut prefix, entries)?;
+                    Ok(SlotAssignment::Pending(prefix))
+                }
+            };
+        }
+        insert_root_entries(&mut prefix, entries)?;
+        Ok(SlotAssignment::Pending(prefix))
+    }
+
+    /// Assign through a path into a root binding's container in place; the
+    /// value comes back when the binding cannot be updated in place.
+    fn update_root_path(
+        &mut self,
+        index: usize,
+        slot: usize,
+        path: &[ResolvedAssignStep],
+        op: AssignOp,
+        value: LoweredValue,
+        singleton: bool,
+        check: Option<&LoweredTypeCheck>,
+        span: Span,
+    ) -> Result<Option<LoweredValue>, RuntimeError> {
+        if self.root_slot_take_unsafe(index) {
+            return Ok(Some(value));
+        }
+        let update = |root: &mut LoweredValue, value| apply_indexed_path_assignment(root, path, op, value, singleton, check, span);
+        Ok(match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, value, update)? {
+            RootUpdate::Committed => None,
+            RootUpdate::Declined(value) => Some(value),
+        })
+    }
+
+    fn apply_slot_assignment(
+        &mut self, index: usize, slot: usize, op: AssignOp, value: LoweredValue, singleton: bool, span: Span,
+    ) -> Result<SlotAssignment, RuntimeError> {
+        let slots = &self.calls[index].slots;
+        if indexed_assignment_takes_target(&slots[slot], op, &value, singleton)
+            && self.evaluator.indexed_root_binds(slots, slot)
+            && let LoweredValue::SharedList(prefix) = &slots[slot]
+        {
+            let prefix = Arc::clone(prefix);
+            let value = if singleton { LoweredValue::List(vec![value]) } else { value };
+            return Ok(self.finish_list_append(index, slot, prefix, value));
+        }
+        apply_indexed_assignment(&mut self.calls[index].slots[slot], op, value, singleton, span).map(SlotAssignment::Pending)
+    }
+
     fn apply_fast_slot_assignment(
         &mut self,
         index: usize,
@@ -6983,48 +7598,53 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         match (op, &mut self.calls[index].slots[slot], value) {
             (AssignOp::Set, target, value) => {
                 *target = value;
-                Ok(())
             }
-            (AssignOp::Add, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) => {
+            (AssignOp::Add, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) if !singleton => {
                 *lhs = crate::runtime::eval::lowered_ops::checked_int_binary(BinaryOp::Add, *lhs, rhs, span)?;
-                Ok(())
             }
             (AssignOp::Sub, LoweredValue::Int(lhs), LoweredValue::Int(rhs)) => {
                 *lhs = crate::runtime::eval::lowered_ops::checked_int_binary(BinaryOp::Sub, *lhs, rhs, span)?;
-                Ok(())
             }
-            (op, target, value) => {
-                let updated = apply_indexed_assignment(target, op, value, singleton, span)?;
-                *target = updated;
-                Ok(())
+            (op, _, value) => {
+                let updated = self.apply_slot_assignment(index, slot, op, value, singleton, span)?;
+                return self.store_assignment(index, slot, updated, span);
             }
         }
+        self.publish_slot_assignment(index, slot, span)
+    }
+
+    fn store_assignment(&mut self, index: usize, slot: usize, assignment: SlotAssignment, span: Span) -> Result<(), RuntimeError> {
+        if let SlotAssignment::Pending(value) = assignment {
+            self.calls[index].slots[slot] = value;
+            self.publish_slot_assignment(index, slot, span)?;
+        }
+        Ok(())
+    }
+
+    fn publish_slot_assignment(&mut self, index: usize, slot: usize, span: Span) -> Result<(), RuntimeError> {
+        let call = &mut self.calls[index];
+        self.evaluator.publish_indexed_root_assignment(&mut call.slots, slot, span)
     }
 
     fn try_eval_scalar_call_direct(
-        &mut self,
-        index: usize,
-        caller: &FullExecution<'p>,
+        evaluator: &mut Evaluator,
+        slots: &[LoweredValue],
+        caller: &FullExecution<'_>,
         plan: &ScalarCall,
-    ) -> Result<Option<LoweredValue>, RuntimeError> {
+    ) -> Option<LoweredValue> {
         let span = plan.call_span;
         if !plan.header.captures.is_empty()
-            && self.evaluator.validate_unused_scalar_captures(&plan.header, span).is_err()
+            && evaluator.validate_unused_scalar_captures(&plan.header, span).is_err()
         {
-            return Ok(None);
+            return None;
         }
-        let slots = &self.calls[index].slots;
-        let evaluated = match &mut self.evaluator.profile {
-            Some(profile) => {
-                let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
-                profile.observe_scalar_call(caller.sources(), call, |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
-            }
-            None => plan.evaluate_direct(caller.program(), slots),
+        let evaluated = if evaluator.observes_scalar_calls() {
+            let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
+            evaluator.observe_scalar_plan(caller.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
+        } else {
+            plan.evaluate_direct(caller.program(), slots)
         };
-        match evaluated {
-            Ok(Some(value)) => Ok(Some(value)),
-            Ok(None) | Err(_) => Ok(None),
-        }
+        evaluated.ok().flatten()
     }
 
     fn try_eval_callable_scalar_direct(
@@ -7046,14 +7666,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(None);
         }
-        let evaluated = match &mut self.evaluator.profile {
-            Some(profile) => {
-                let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
-                    .expect("callable identity is interned");
-                let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
-                profile.observe_scalar_call(self.calls[index].execution.sources(), call, |calls| plan.evaluate_from_values_observed(program, args, calls))
-            }
-            None => plan.evaluate_from_values(program, args),
+        let header = &plan.header;
+        if args.len() != header.param_kinds.len()
+            || !args.iter().zip(&header.param_kinds).enumerate()
+                .all(|(position, (value, &kind))| crate::runtime::eval::lowered_run::lowered_value_matches_param(header, position, kind, value))
+        {
+            return Ok(None);
+        }
+        let evaluated = if self.evaluator.observes_scalar_calls() {
+            let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
+                .expect("callable identity is interned");
+            let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
+            self.evaluator.observe_scalar_plan(self.calls[index].execution.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_from_values_observed(program, args, calls))
+        } else {
+            plan.evaluate_from_values(program, args)
         };
         match evaluated {
             Ok(Some(value)) => Ok(Some(value)),
@@ -7063,26 +7689,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     #[inline(always)]
     fn try_eval_fast_callable_site(
-        &mut self,
-        index: usize,
+        evaluator: &mut Evaluator,
+        slots: &[LoweredValue],
         execution: &FullExecution<'_>,
         site: &FastCallableSite,
     ) -> Option<LoweredValue> {
-        let slots = &self.calls[index].slots;
         let mut int_args = [0i64; 8];
         let (plan, argc) = site.resolve_target_and_args(execution.program(), slots, &mut int_args)?;
         if !plan.header.captures.is_empty()
-            && self.evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_err()
+            && evaluator.validate_unused_scalar_captures(&plan.header, plan.definition_span).is_err()
         {
             return None;
         }
         let args = &int_args[..argc];
-        let evaluated = match &mut self.evaluator.profile {
-            Some(profile) => {
-                let call = site.observed_call(slots, plan).expect("callable identity is interned");
-                profile.observe_scalar_call(execution.sources(), call, |calls| plan.evaluate_int_args_observed(args, calls))
-            }
-            None => plan.evaluate_int_args(args),
+        let evaluated = if evaluator.observes_scalar_calls() {
+            let call = site.observed_call(slots, plan).expect("callable identity is interned");
+            evaluator.observe_scalar_plan(execution.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_int_args_observed(args, calls))
+        } else {
+            plan.evaluate_int_args(args)
         };
         evaluated.ok().flatten()
     }
@@ -7097,10 +7721,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if tag == FullTag::ExprTry {
             return self.try_eval_inline_try(index, instruction, span, 6);
         }
-        Ok(match self.try_eval_fast_expr(index, instruction, span, 6)? {
-            Some(value) => InlineOperand::Value(value),
-            None => InlineOperand::Pending,
-        })
+        self.try_eval_fast_expr(index, instruction, span, 6)
     }
 
     fn try_eval_inline_try(
@@ -7120,15 +7741,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         else {
             unreachable!("try tag has a try view")
         };
-        if !self.can_eval_inline_expr(index, value.raw(), span, depth - 1)? {
+        if !self.can_eval_inline_expr(index, value.raw(), depth - 1) {
             return Ok(InlineOperand::Pending);
         }
         self.evaluator.pending_traceback = None;
-        let operand = match self.eval_inline_child(index, value.raw(), span, depth - 1)? {
+        let operand = match self.eval_inline_child(index, value.raw(), span)? {
             InlineOperand::Value(value) => value,
             InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
             InlineOperand::Pending => unreachable!("checked inline try operand"),
         };
+        if self.evaluator.coverage.is_some() {
+            self.evaluator.coverage_try(self.calls[index].execution.sources(), propagation, &operand);
+        }
         match self.evaluator.indexed_question_value(operand, propagation)? {
             Ok(value) => Ok(InlineOperand::Value(value)),
             Err(value) => {
@@ -7144,54 +7768,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
-    #[inline(never)]
-    fn profile_speculation<T>(&mut self, attempt: impl FnOnce(&mut Self) -> T, kept: impl FnOnce(&T) -> bool) -> T {
-        if let Some(profile) = self.evaluator.profile.as_deref_mut() {
-            profile.speculate();
-        }
-        let result = attempt(self);
-        if let Some(profile) = self.evaluator.profile.as_deref_mut() {
-            profile.settle(kept(&result));
-        }
-        result
-    }
-
     fn try_eval_fast_expr(
         &mut self,
         index: usize,
         instruction: u32,
         span: Span,
         depth: u8,
-    ) -> Result<Option<LoweredValue>, RuntimeError> {
-        if self.evaluator.profile.as_deref().is_some_and(|profile| !profile.speculating()) {
-            return self.profile_speculation(
-                |frames| frames.try_eval_fast_expr(index, instruction, span, depth),
-                |result| !matches!(result, Ok(None)),
-            );
-        }
-        if depth == 0 {
-            return Ok(None);
-        }
-        let execution = self.calls[index].execution.thread_local();
-        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+    ) -> Result<InlineOperand, RuntimeError> {
+        let call = &self.calls[index];
+        let execution = &call.execution;
+        let (tag, _) = indexed_value(execution.instruction_id(instruction), span)?;
         if tag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
             && let Some(plan) = execution.scalar_call(instruction)
         {
-            return self.try_eval_scalar_call_direct(index, &execution, plan);
+            return Ok(match Self::try_eval_scalar_call_direct(self.evaluator, &call.slots, execution, plan) {
+                Some(value) => InlineOperand::Value(value),
+                None => InlineOperand::Pending,
+            });
         }
         if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
             && let Some(site) = execution.fast_callable_site(instruction)
-            && let Some(value) = self.try_eval_fast_callable_site(index, &execution, site)
+            && let Some(value) = Self::try_eval_fast_callable_site(self.evaluator, &call.slots, execution, site)
         {
-            return Ok(Some(value));
-        }
-        if !self.expr_wrappers(index, instruction, span)?.is_empty() {
-            return Ok(None);
+            return Ok(InlineOperand::Value(value));
         }
         if tag.is_eager_atom() {
+            if !self.expr_wrappers(index, instruction, span)?.is_empty() {
+                return Ok(InlineOperand::Pending);
+            }
             let call = &mut self.calls[index];
+            let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
             let value = super::indexed_eager_atom_value(
                 &call.execution,
                 tag,
@@ -7200,149 +7808,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 span,
             )?;
             let value = if tag == FullTag::ExprParam {
-                super::materialize_indexed_callable(self.evaluator, &execution, &self.calls[index].applications, instruction, value, span)?
+                super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, instruction, value, span)?
             } else {
                 value
             };
-            return Ok(Some(value));
+            return Ok(InlineOperand::Value(value));
         }
         if self.expr_in_place(index, instruction) {
-            let flow = {
-                let call = &mut self.calls[index];
-                self.evaluator.eval_indexed_expr(
-                    &call.execution,
-                    instruction,
-                    &mut call.slots,
-                    span,
-                )?
-            };
-            return match flow {
-                ControlFlow::Continue(value) => Ok(Some(value)),
-                ControlFlow::Break(value) => {
-                    self.complete_expression_escape(index, value)?;
-                    Ok(None)
-                }
-            };
+            if !self.expr_wrappers(index, instruction, span)?.is_empty() {
+                return Ok(InlineOperand::Pending);
+            }
+            return self.eval_inline_in_place(index, instruction, span);
         }
-        match tag {
-            FullTag::ExprDirectPureCall => {
-                if let Some(plan) = execution.scalar_call(instruction) {
-                    return self.try_eval_scalar_call_direct(index, &execution, plan);
-                }
-                Ok(None)
-            }
-            FullTag::ExprTypedCall | FullTag::ExprDynamicCall => {
-                if execution.program().has_invocation(instruction) || execution.program().has_application_call(instruction) {
-                    return Ok(None);
-                }
-                let view = ExprView::decode(&execution, tag, payload)
-                    .map_err(|error| indexed_error(error, span))?;
-                let (callee_expr, typed_kind, args, value_span) = match view {
-                    ExprView::DynamicCall { callee, args, span } => (callee.raw(), None, args, span),
-                    ExprView::TypedCall { callee, kind, args, span, .. } => (callee.raw(), Some(kind), args, span),
-                    _ => return Ok(None),
-                };
-                if typed_kind.is_some_and(|kind| kind != CallableKind::Pure) || args.len() > 8 {
-                    return Ok(None);
-                }
-                let Some(callee_val) = self.try_eval_fast_expr(index, callee_expr, value_span, depth - 1)? else {
-                    return Ok(None);
-                };
-                let LoweredValue::Callable(callable) = callee_val else {
-                    return Ok(None);
-                };
-                let mut arg_values = smallvec::SmallVec::<[LoweredValue; 4]>::with_capacity(args.len());
-                for arg in args {
-                    let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                    let CallArgView::Single(arg_expr) = arg else { return Ok(None); };
-                    let Some(val) = self.try_eval_fast_expr(index, arg_expr.raw(), value_span, depth - 1)? else {
-                        return Ok(None);
-                    };
-                    arg_values.push(val);
-                }
-                self.try_eval_callable_scalar_direct(index, &callable, &arg_values, value_span)
-            }
-            FullTag::ExprValueBlock => {
-                let ExprView::ValueBlock { mut body, span: block_span } =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(None);
-                };
-                if body.len() != 1 {
-                    return Ok(None);
-                }
-                let stmt = body
-                    .next()
-                    .transpose()
-                    .map_err(|error| indexed_error(error, block_span))?
-                    .map(|id| id.raw());
-                let Some(stmt) = stmt else { return Ok(None); };
-                if execution.transfers_resource(stmt) {
-                    return Ok(None);
-                }
-                let (stag, spayload) = indexed_value(execution.instruction_id(stmt), block_span)?;
-                let StmtView::Value { value } = StmtView::decode(&execution, stag, spayload)
-                    .map_err(|error| indexed_error(error, block_span))?
-                else {
-                    return Ok(None);
-                };
-                self.try_eval_fast_expr(index, value.raw(), block_span, depth - 1)
-            }
-            FullTag::ExprIf => {
-                let ExprView::IfExpr { branches, else_value, span: if_span } =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(None);
-                };
-                for branch in branches {
-                    let (cond, then_val) = branch.map_err(|error| indexed_error(error, if_span))?;
-                    let Some(cond_val) = self.try_eval_fast_expr(index, cond.raw(), if_span, depth - 1)? else {
-                        return Ok(None);
-                    };
-                    let taken = match cond_val {
-                        LoweredValue::Bool(flag) => flag,
-                        _ => return Ok(None),
-                    };
-                    if taken {
-                        return self.try_eval_fast_expr(index, then_val.raw(), if_span, depth - 1);
-                    }
-                }
-                self.try_eval_fast_expr(index, else_value.raw(), if_span, depth - 1)
-            }
-            FullTag::ExprRecord => {
-                let ExprView::Record(entries) =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    return Ok(None);
-                };
-                let mut fields = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    let entry = entry.map_err(|error| indexed_error(error, span))?;
-                    let super::RecordEntryView::Field(name, value_expr) = entry else {
-                        return Ok(None);
-                    };
-                    let Some(val) = self.try_eval_fast_expr(index, value_expr.raw(), span, depth - 1)? else {
-                        return Ok(None);
-                    };
-                    fields.push((name, val));
-                }
-                Ok(Some(finish_record_entries(fields)))
-            }
-            FullTag::ExprBinary
-            | FullTag::ExprMethod
-            | FullTag::ExprStrByteLen
-            | FullTag::ExprIndex
-            | FullTag::ExprResultFallback => {
-                match self.eval_inline_expr(index, instruction, span, depth)? {
-                    InlineOperand::Value(v) => Ok(Some(v)),
-                    InlineOperand::Pending | InlineOperand::Escaped => Ok(None),
-                }
-            }
-            _ => Ok(None),
+        if !execution.inline_expr(instruction).fits(depth, &self.evaluator.script_arguments) {
+            return Ok(InlineOperand::Pending);
         }
+        self.eval_inline_child(index, instruction, span)
     }
 
     fn try_scalar_call(
@@ -7354,14 +7835,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<Option<FrameContinuation>, RuntimeError> {
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
-            && let Some(value) = self.try_eval_scalar_call_direct(index, caller, plan)?
+            && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
         {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(None);
         }
-        if plan.needs_frame_for_observation
-            && (self.evaluator.trace_enabled || self.evaluator.coverage.is_some())
-        {
+        if self.evaluator.coverage.is_some() {
             return Ok(Some(next));
         }
         if plan.reads_slots() && self.evaluator.indexed_root_publication_pending() {
@@ -7377,28 +7856,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
         let result = self.check_statement_interruptions(span).and_then(|()| {
-            if self.evaluator.coverage.is_some() {
-                for &stmt_span in plan.statement_spans.iter() {
-                    self.evaluator.coverage_hit(caller.sources(), stmt_span, None);
-                }
-            }
             self.evaluator.pending_traceback = None;
-            match &mut self.evaluator.profile {
-                Some(profile) => profile.observe_scalar_body(caller.sources(), |calls| {
+            if self.evaluator.observes_scalar_calls() {
+                self.evaluator.observe_scalar_body(caller.sources(), |calls| {
                     plan.evaluate_input_observed(caller.program(), input, calls)
-                }),
-                None => plan.evaluate_input(caller.program(), input),
+                })
+            } else {
+                plan.evaluate_input(caller.program(), input)
             }
         });
         let value = match result {
-            Ok(Some(value)) => value,
-            Ok(None) => {
-                let _ = self.evaluator.exit_owned_host_scope(scope_id);
-                self.observe_call_return(plan.function, CallableKind::Pure, span);
-                drop(namespace);
-                self.evaluator.prune_binding_values();
-                return Ok(Some(next));
-            }
+            Ok(value) => value,
             Err(error) => {
                 // Hand the active logical call to the normal unwinder without
                 // repeating argument evaluation or the callee checkpoint.
@@ -7459,7 +7927,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         execution: &'e FullExecution<'_>,
         payload: FullPayload<'e>,
         span: Span,
-        next: FrameContinuation,
+        mut next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         match view_kind {
             ExprViewKind::RunCapture | ExprViewKind::SpawnRun | ExprViewKind::RunPipeline => {
@@ -7531,6 +7999,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     && let Ok((stag, spayload)) = execution.instruction_id(stmt_id.raw())
                     && let Ok(StmtView::Value { value }) = StmtView::decode(execution, stag, spayload)
                 {
+                    if self.evaluator.coverage.is_some() && let Some(statement_span) = execution.statement_span(stmt_id.raw()) {
+                        self.evaluator.coverage_hit(execution.sources(), statement_span, None);
+                    }
                     self.push_expr(index, value.raw(), span, next);
                     return Ok(());
                 }
@@ -7679,20 +8150,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 if !matches!(op, BinaryOp::And | BinaryOp::Or)
                     && self.evaluator.pending_value_block_flow.is_none()
-                    && self.can_eval_inline_expr(index, left.raw(), value_span, 6)?
-                    && self.can_eval_inline_expr(index, right.raw(), value_span, 6)?
+                    && self.can_eval_inline_expr(index, left.raw(), 6)
+                    && self.can_eval_inline_expr(index, right.raw(), 6)
                 {
-                    let left_val = match self.eval_inline_required(index, left.raw(), value_span, 6)? {
+                    let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
                         InlineOperand::Value(v) => v,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary left"),
                     };
-                    let right_val = match self.eval_inline_required(index, right.raw(), value_span, 6)? {
+                    let right_val = match self.eval_inline_child(index, right.raw(), value_span)? {
                         InlineOperand::Value(v) => v,
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
                     };
-                    let left_val = take_consumed_list_operand(&mut self.calls[index].slots, consume, left_val, &right_val);
+                    let left_val = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, left_val, &right_val);
                     let value = lowered_binary_value(op, left_val, right_val, value_span)?;
                     self.push_value(index, FrameValue::Value(value), next);
                     return Ok(());
@@ -7719,11 +8190,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("if-expression tag has an if-expression view")
                 };
-                if self.scalar_fast_path_ready()
-                    && let Some(value) = self.try_eval_fast_expr(index, instruction, value_span, 6)?
+                if !self.evaluator.force_frames
+                    && execution.inline_expr(instruction).fits(6, &self.evaluator.script_arguments)
+                    && self.scalar_fast_path_ready()
                 {
-                    self.push_value(index, FrameValue::Value(value), next);
-                    return Ok(());
+                    match self.eval_inline_child(index, instruction, value_span)? {
+                        InlineOperand::Value(value) => {
+                            self.push_value(index, FrameValue::Value(value), next);
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 self.start_if_expr(
                     index,
@@ -7891,11 +8369,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
             ExprViewKind::Record => {
-                if self.scalar_fast_path_ready()
-                    && let Some(value) = self.try_eval_fast_expr(index, instruction, span, 6)?
+                if !self.evaluator.force_frames
+                    && execution.inline_expr(instruction).fits(6, &self.evaluator.script_arguments)
+                    && self.scalar_fast_path_ready()
                 {
-                    self.push_value(index, FrameValue::Value(value), next);
-                    return Ok(());
+                    match self.eval_inline_child(index, instruction, span)? {
+                        InlineOperand::Value(value) => {
+                            self.push_value(index, FrameValue::Value(value), next);
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
                 }
                 let mut entries = indexed_record_literal_view(
                     execution,
@@ -8162,11 +8647,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             value_span,
                         )? == Some(state.slot)
                         && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
-                            matches!(name, "push" | "extend")
-                                && matches!(
-                                    self.calls[index].slots.get(state.slot),
-                                    Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
-                                )
+                            matches!(
+                                (name, self.calls[index].slots.get(state.slot)),
+                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_)))
+                                    | ("set", Some(LoweredValue::Map(_)))
+                                    | ("add", Some(LoweredValue::Set(_)))
+                            )
                                 && !self.root_slot_take_unsafe(index)
                         } else {
                             !self.slot_store_may_fail(index, state.slot, value_span)
@@ -8177,18 +8663,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     _ => None,
                 };
                 if self.evaluator.pending_value_block_flow.is_none()
-                    && self.can_eval_inline_expr(index, receiver, value_span, 4)?
+                    && self.can_eval_inline_expr(index, receiver, 4)
                 {
                     let mut all_args_inline = true;
                     for arg in args.clone() {
                         let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                        if !self.can_eval_inline_expr(index, arg.raw(), value_span, 4)? {
+                        if !self.can_eval_inline_expr(index, arg.raw(), 4) {
                             all_args_inline = false;
                             break;
                         }
                     }
                     if all_args_inline {
-                        let receiver_val = match self.eval_inline_required(index, receiver, value_span, 4)? {
+                        let receiver_val = match self.eval_inline_child(index, receiver, value_span)? {
                             InlineOperand::Value(v) => v,
                             InlineOperand::Escaped => return Ok(()),
                             InlineOperand::Pending => unreachable!("checked inline receiver"),
@@ -8196,14 +8682,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         let mut values = Vec::with_capacity(args.len());
                         for arg in args {
                             let arg = arg.map_err(|error| indexed_error(error, value_span))?;
-                            match self.eval_inline_required(index, arg.raw(), value_span, 4)? {
+                            match self.eval_inline_child(index, arg.raw(), value_span)? {
                                 InlineOperand::Value(v) => values.push(v),
                                 InlineOperand::Escaped => return Ok(()),
                                 InlineOperand::Pending => unreachable!("checked inline method arg"),
                             }
                         }
                         let receiver_val =
-                            take_consumed_receiver(&mut self.calls[index].slots, consume, receiver_val);
+                            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, receiver_val, &values);
                         if let Some(plan) = execution.registered_call_plan(instruction) {
                             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver_val, values, value_span)?;
                             let value = match result {
@@ -8312,7 +8798,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     unreachable!("field tag has a field view")
                 };
                 let base = base.raw();
-                let name = name.to_string();
                 let mode = self.calls[index].execution.wrapper_mode(instruction, &self.calls[index].applications).map_err(|error| indexed_error(error, span))?;
                 if mode.is_none() && !self.evaluator.force_frames
                     && let Some(base) = Evaluator::indexed_field_chain_ref(
@@ -8321,7 +8806,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         &self.calls[index].slots,
                         value_span,
                     )?
-                    && let Some(value) = super::lowered_record_field_value(base, &name)
+                    && let Some(value) = super::values::indexed_record_field_value(execution, base, name)
                 {
                     let value = if matches!(value, LoweredValue::Callable(_)) && execution.program().has_invocation(instruction) {
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?
@@ -8882,7 +9367,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         },
                         _ => base,
                     };
-                    let value = self.evaluator.indexed_field_value(base, &name, span)?;
+                    let execution = &self.calls[index].execution;
+                    let value = self.evaluator.indexed_field_value(execution, base, name, span)?;
                     let value = if matches!(value, LoweredValue::Callable(_)) && self.calls[index].execution.program().has_invocation(instruction) {
                         let execution = &self.calls[index].execution;
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?
@@ -9072,6 +9558,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             },
             FrameContinuation::Assign(state) => { let AssignState {
+                root_prefix,
                 slot,
                 op,
                 singleton,
@@ -9082,41 +9569,36 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Value(value) => {
                     self.check_context_assignment(index, slot, &value, span)?;
                     let owner_scope = self.calls[index].slot_scope(slot);
-                    let source_scope = self.evaluator.current_scope_id();
-                    // The target's existing contents already belong to its
-                    // scope; only the right side can bring resources in, so a
-                    // compound assignment transfers that rather than the whole
-                    // accumulated value.
-                    let incoming = (transfers_resource
-                        && op != AssignOp::Set
-                        && owner_scope != source_scope)
+                    let incoming = (transfers_resource && (op != AssignOp::Set || root_prefix.is_some()))
                         .then(|| value.clone());
-                    let value = if let Some(check) = check.as_ref() {
-                        checked_indexed_assignment(
+                    let assignment = if let Some(check) = check.as_ref() {
+                        debug_assert!(root_prefix.is_none());
+                        SlotAssignment::Pending(checked_indexed_assignment(
                             &self.calls[index].slots[slot],
                             op,
                             value,
                             singleton,
                             check,
                             span,
-                        )?
+                        )?)
+                    } else if let Some(RootPrefix::List(prefix)) = root_prefix {
+                        self.finish_list_append(index, slot, prefix, value)
+                    } else if let Some(prefix) = root_prefix {
+                        self.finish_root_insert(index, slot, prefix, value)?
                     } else {
-                        apply_indexed_assignment(
-                            &mut self.calls[index].slots[slot],
-                            op,
-                            value,
-                            singleton,
-                            span,
-                        )?
+                        self.apply_slot_assignment(index, slot, op, value, singleton, span)?
                     };
                     if transfers_resource {
                         self.evaluator
                             .transfer_owned_host_resources_in_lowered_value(
-                                incoming.as_ref().unwrap_or(&value),
+                                incoming.as_ref().unwrap_or(match &assignment {
+                                    SlotAssignment::Pending(value) => value,
+                                    SlotAssignment::Published => &self.calls[index].slots[slot],
+                                }),
                                 owner_scope,
                             );
                     }
-                    self.calls[index].slots[slot] = value;
+                    self.store_assignment(index, slot, assignment, span)?;
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
@@ -9142,15 +9624,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     );
                     let incoming = (state.transfers_resource && owner_scope != source_scope)
                         .then(|| value.clone());
-                    apply_indexed_path_assignment(
-                        &mut self.calls[index].slots[state.slot],
-                        &state.selectors,
-                        state.op,
-                        value,
-                        state.singleton,
-                        state.check.as_ref(),
-                        state.span,
-                    )?;
+                    if let Some(value) = self.update_root_path(
+                        index, state.slot, &state.selectors, state.op, value, state.singleton, state.check.as_ref(), state.span,
+                    )? {
+                        apply_indexed_path_assignment(
+                            &mut self.calls[index].slots[state.slot],
+                            &state.selectors,
+                            state.op,
+                            value,
+                            state.singleton,
+                            state.check.as_ref(),
+                            state.span,
+                        )?;
+                        self.publish_slot_assignment(index, state.slot, state.span)?;
+                    }
                     if let Some(incoming) = incoming {
                         self.evaluator
                             .transfer_owned_host_resources_in_lowered_value(
@@ -9164,45 +9651,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             },
             FrameContinuation::Return { transfers_resource, application } => {
-                let flow = match value {
-                    FrameValue::Value(value) => {
-                        let value = match application {
-                            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Wrap) => LoweredValue::ResultOk(Box::new(value)),
-                            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Preserve) | None => value,
-                        };
-                        // `fail` lowers to a synthetic `return Err(...)`, which
-                        // has no source return-transfer fact. Keep resource
-                        // payloads alive across that checked-error boundary.
-                        let error_payload = matches!(&value, LoweredValue::ResultErr(_));
-                        if transfers_resource || error_payload {
-                            self.check_context_scope_value_escape(index, &value)?;
-                            let call_scope = self.calls[index].scope_id;
-                            // A frame that owns its scope closes it on exit, so
-                            // the payload moves to the caller's scope. A block
-                            // frame that borrows its scope leaves it open, and
-                            // that scope can be a worker's root with no
-                            // parent; the payload only has to outlive the
-                            // nested block scopes this return unwinds.
-                            let target_scope = if self.calls[index].owns_scope() {
-                                self.evaluator
-                                    .owned_scope_parents
-                                    .get(&call_scope)
-                                    .copied()
-                                    .expect("checked function scope has an ownership parent")
-                            } else {
-                                call_scope
-                            };
-                            self.evaluator
-                                .transfer_owned_host_resources_in_lowered_value(
-                                    &value,
-                                    target_scope,
-                                );
-                        }
-                        StmtFlow::Return(value)
-                    }
-                    FrameValue::Break(value) => StmtFlow::Propagate(value),
+                return match value {
+                    FrameValue::Value(value) => self.complete_return(index, value, transfers_resource, application),
+                    FrameValue::Break(value) => self.complete_call(index, StmtFlow::Propagate(value)),
                 };
-                return self.complete_call(index, flow);
             }
             FrameContinuation::BlockValue { transfers_resource } => {
                 return match value {
@@ -9330,10 +9782,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 left,
                 consume,
                 span,
-                next,
+                mut next,
             } = state; match value {
                 FrameValue::Value(right) => {
-                    let left = take_consumed_list_operand(&mut self.calls[index].slots, consume, left, &right);
+                    let left = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, left, &right);
                     let value = lowered_binary_value(op, left, right, span)?;
                     let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
                     self.push_value(index, FrameValue::Value(value), next);
@@ -9914,12 +10366,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         LoweredValue::Stream(stream)
                             if stream.source.is_some() || stream.script().is_some() =>
                         {
+                            let immediate = self.calls[index].execution.is_immediate_block(body);
                             self.calls[index].work.push(FrameWork::ForStream(WorkForStreamState {
                                 target,
                                 stream: *stream,
                                 body,
                                 span,
                                 fast_pattern_eligible: true,
+                                immediate,
                             }));
                             return Ok(());
                         }
@@ -10926,6 +11380,51 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
+    /// Completes `return value` the way its frame continuation does,
+    /// applying the return's wrapping and moving resources it carries out.
+    #[inline(always)]
+    fn complete_return(
+        &mut self,
+        index: usize,
+        value: LoweredValue,
+        transfers_resource: bool,
+        application: Option<crate::runtime::eval::indexed::full::PreparedProcReturn>,
+    ) -> Result<(), RuntimeError> {
+        let value = match application {
+            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Wrap) => LoweredValue::ResultOk(Box::new(value)),
+            Some(crate::runtime::eval::indexed::full::PreparedProcReturn::Preserve) | None => value,
+        };
+        // `fail` lowers to a synthetic `return Err(...)`, which
+        // has no source return-transfer fact. Keep resource
+        // payloads alive across that checked-error boundary.
+        let error_payload = matches!(&value, LoweredValue::ResultErr(_));
+        if transfers_resource || error_payload {
+            self.check_context_scope_value_escape(index, &value)?;
+            let call_scope = self.calls[index].scope_id;
+            // A frame that owns its scope closes it on exit, so
+            // the payload moves to the caller's scope. A block
+            // frame that borrows its scope leaves it open, and
+            // that scope can be a worker's root with no
+            // parent; the payload only has to outlive the
+            // nested block scopes this return unwinds.
+            let target_scope = if self.calls[index].owns_scope() {
+                self.evaluator
+                    .owned_scope_parents
+                    .get(&call_scope)
+                    .copied()
+                    .expect("checked function scope has an ownership parent")
+            } else {
+                call_scope
+            };
+            self.evaluator
+                .transfer_owned_host_resources_in_lowered_value(
+                    &value,
+                    target_scope,
+                );
+        }
+        self.complete_call(index, StmtFlow::Return(value))
+    }
+
     fn complete_expression_escape(
         &mut self,
         index: usize,
@@ -11563,7 +12062,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<Option<(LoweredValue, FrameContinuation)>, RuntimeError> {
         let (callee, mut call_values, encoded) = super::super::module_utils::utils_cache_arguments(values, span)?;
         let resolved = self.resolve_callable_value(index, &callee, span)?;
-        if matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none())
+        if matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none_or(|instance| matches!(instance.state, crate::runtime::eval::PreparedCallableState::SchemeValue(_))))
             && resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
         { return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span)); }
         self.retain_cross_program_arguments(index, &resolved, &mut call_values, span)?;
@@ -11999,6 +12498,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let Some(next) = next_due_defer(|i| group.defers[i].kind(), group.next_defer, group.leaves_with_error) {
             group.next_defer = next;
             let deferred = group.defers[next];
+            if self.evaluator.root_refresh_pending
+                && let Err(error) = self.check_defer_bindings(index, deferred.value())
+            {
+                self.record_cleanup_action_failure(group, error, None);
+                return Ok(());
+            }
             let guard = CleanupActionGuard {
                 shield: self.evaluator.enter_cleanup_action(),
                 previous_cleanup_contexts: std::mem::replace(
@@ -12353,10 +12858,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let value = value.and_then(|mut value| {
             self.evaluator.validate_scheme_callable_return(program, view.index(), &call.applications, &value, call.call_span)?;
-            if super::super::module_utils::has_unowned_callable(&value) {
-                let target = self.calls.last().map(|parent| parent.execution.program())
-                    .or(self.evaluator.indexed_program.as_deref());
-                if target.is_none_or(|target| !std::ptr::eq(target, program)) {
+            let target = self.calls.last().map(|parent| parent.execution.program())
+                .or(self.evaluator.indexed_program.as_deref());
+            if target.is_none_or(|target| !std::ptr::eq(target, program)) {
+                super::super::module_utils::own_cross_program_record_keys(&mut value);
+                if super::super::module_utils::has_unowned_callable(&value) {
                     let owner = call.execution.program_owner().dispatch_arc(self.evaluator.indexed_program.as_ref())
                         .ok_or_else(|| RuntimeError::new("indexed-ir", "returned callback lost its executable program owner").with_span(call.call_span))?;
                     self.evaluator.retain_forwarded_callable_owners(&owner, &mut value, call.call_span)?;
@@ -12550,6 +13056,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         body: u32,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        if self.calls[index].execution.is_immediate_block(body) && self.scalar_fast_path_ready() {
+            self.calls[index].work.push(FrameWork::ForItems { target, items, index: item_index, body, span });
+            return self.drive_for_items(index, body, span);
+        }
         self.evaluator.service_pending_signal(span)?;
         if self.evaluator.shutting_down() {
             return Ok(());
@@ -12570,6 +13080,92 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             span,
         });
         self.push_statement_block(index, body, span)
+    }
+
+    /// Evaluates the bounds of a counted range loop, as the range expression
+    /// would, and runs it with its `ForRange` work on top.
+    fn start_range_loop(&mut self, index: usize, slot: usize, range: ImmediateRange, body: u32, span: Span) -> Result<(), RuntimeError> {
+        self.declare_slot(index, slot);
+        let Some(start) = self.eval_immediate_operand(index, range.start, range.span)? else {
+            return Ok(());
+        };
+        super::indexed_range_bound(&start, "start", range.span)?;
+        let Some(end) = self.eval_immediate_operand(index, range.end, range.span)? else {
+            return Ok(());
+        };
+        let (start, end) = super::indexed_range_bounds(&start, &end, range.span)?;
+        self.calls[index].work.push(FrameWork::ForRange { slot, next: start, remaining: start.abs_diff(end), descending: start > end, body, span });
+        self.step_for_range(index, slot, body, span)
+    }
+
+    /// Advances the counted range on top of the work stack and runs its
+    /// admitted body on the driver, or on frames while the driver is not
+    /// ready.
+    fn step_for_range(&mut self, index: usize, slot: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        loop {
+            if let Err(error) = self.evaluator.service_pending_signal(span) {
+                self.calls[index].work.pop();
+                return Err(error);
+            }
+            if self.evaluator.shutting_down() {
+                self.calls[index].work.pop();
+                return Ok(());
+            }
+            let call = &mut self.calls[index];
+            let Some(FrameWork::ForRange { next, remaining, descending, .. }) = call.work.last_mut() else {
+                unreachable!("range loop work is on top")
+            };
+            let item = (*remaining != 0).then(|| {
+                let item = *next;
+                *remaining -= 1;
+                *next = if *descending { item.wrapping_sub(1) } else { item.wrapping_add(1) };
+                item
+            });
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(call.execution.sources(), span, "loop", item.is_some()); }
+            let Some(item) = item else {
+                call.work.pop();
+                return Ok(());
+            };
+            call.slots[slot] = LoweredValue::Int(item);
+            if !self.run_immediate_block(index, body, span)? {
+                return Ok(());
+            }
+            self.refresh_root_slots(index)?;
+        }
+    }
+
+    /// Runs a list loop whose admitted body the driver executes; its
+    /// `ForItems` work stays on top, below the body, like the frame route's.
+    fn drive_for_items(&mut self, index: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        loop {
+            if let Err(error) = self.evaluator.service_pending_signal(span) {
+                self.calls[index].work.pop();
+                return Err(error);
+            }
+            if self.evaluator.shutting_down() {
+                self.calls[index].work.pop();
+                return Ok(());
+            }
+            let call = &mut self.calls[index];
+            let Some(FrameWork::ForItems { target, items, index: item_index, .. }) = call.work.last_mut() else {
+                unreachable!("list loop work is on top")
+            };
+            let item = items.get(*item_index).cloned();
+            *item_index += 1;
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(call.execution.sources(), span, "loop", item.is_some()); }
+            let Some(item) = item else {
+                call.work.pop();
+                return Ok(());
+            };
+            if let Err(error) = bind_lowered_comp_target(target, item, &mut call.slots, span) {
+                call.work.pop();
+                return Err(error);
+            }
+            if !self.run_immediate_block(index, body, span)? {
+                return Ok(());
+            }
+            self.refresh_root_slots(index)?;
+        }
     }
 
     fn step_for_str_lines(
@@ -12661,21 +13257,47 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         body: u32,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        self.evaluator.service_pending_signal(span)?;
-        if self.evaluator.shutting_down() {
+        loop {
+            self.evaluator.service_pending_signal(span)?;
+            if self.evaluator.shutting_down() {
+                return Ok(());
+            }
+            if self.calls[index].execution.is_immediate_block(body) && self.scalar_fast_path_ready() {
+                match self.try_eval_fast_expr(index, condition, span, 6)? {
+                    InlineOperand::Value(value) => {
+                        let passed = lowered_condition_bool(value, span)?;
+                        if self.evaluator.coverage.is_some()
+                            && let Some(source_span) = self.calls[index].execution.statement_span(condition)
+                        {
+                            self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "loop", passed);
+                        }
+                        if !passed {
+                            return Ok(());
+                        }
+                        self.calls[index].work.push(FrameWork::While { condition, body, span });
+                        if !self.run_immediate_block(index, body, span)? {
+                            return Ok(());
+                        }
+                        self.calls[index].work.pop();
+                        self.refresh_root_slots(index)?;
+                        continue;
+                    }
+                    InlineOperand::Escaped => return Ok(()),
+                    InlineOperand::Pending => {}
+                }
+            }
+            self.push_expr(
+                index,
+                condition,
+                span,
+                FrameContinuation::While {
+                    condition,
+                    body,
+                    span,
+                },
+            );
             return Ok(());
         }
-        self.push_expr(
-            index,
-            condition,
-            span,
-            FrameContinuation::While {
-                condition,
-                body,
-                span,
-            },
-        );
-        Ok(())
     }
 
     fn eval_retry_delay(
@@ -12894,6 +13516,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             matches!(
                 work,
                 FrameWork::ForScalars { .. }
+                    | FrameWork::ForRange { .. }
                     | FrameWork::ForMap { .. }
                     | FrameWork::ForItems { .. }
                     | FrameWork::ForStream(_)
@@ -12994,99 +13617,107 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn step_for_stream(&mut self, index: usize) -> Result<(), RuntimeError> {
-        let span = match self.calls[index].work.last() {
-            Some(FrameWork::ForStream(state)) => state.span,
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if let Err(error) = self.evaluator.service_pending_signal(span) {
-            self.pop_for_stream(index);
-            return Err(error);
-        }
-        if self.evaluator.shutting_down() {
-            let mut state = self.pop_for_stream(index);
-            self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
-            return Ok(());
-        }
-        let publish = match self.calls[index].work.last() {
-            Some(FrameWork::ForStream(state)) => {
-                self.evaluator.stream_pull_observes_bindings(&state.stream)
-            }
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if publish && let Err(error) = self.publish_caller_bindings(index, span) {
-            self.pop_for_stream(index);
-            return Err(error);
-        }
-        let fast_pattern_eligible = match self.calls[index].work.last() {
-            Some(FrameWork::ForStream(state)) => state.fast_pattern_eligible,
-            _ => false,
-        };
-        if fast_pattern_eligible
-            && !publish
-            && !self.evaluator.force_frames
-            && self.evaluator.route_witness_sink.is_none()
-            && self.evaluator.coverage.is_none()
-            && !self.evaluator.trace_enabled
-            && self.evaluator.pending_value_block_flow.is_none()
-        {
-            if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {
-                return Ok(done);
-            }
-            if let Some(FrameWork::ForStream(state)) = self.calls[index].work.last_mut() {
-                state.fast_pattern_eligible = false;
-            }
-        }
-        let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
-        let next = match self.calls[index].work.last_mut() {
-            Some(FrameWork::ForStream(state)) => StreamConsumerGuard::new(self.evaluator, program).stream_next(&mut state.stream, span),
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
-            self.pop_for_stream(index);
-            return Err(error);
-        }
-        let next = match next {
-            Ok(next) => next,
-            Err(error) => {
+        loop {
+            let span = match self.calls[index].work.last() {
+                Some(FrameWork::ForStream(state)) => state.span,
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if let Err(error) = self.evaluator.service_pending_signal(span) {
                 self.pop_for_stream(index);
                 return Err(error);
             }
-        };
-        if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", next.is_some()); }
-        let Some(value) = next else {
-            self.pop_for_stream(index);
-            return Ok(());
-        };
-        let item = match value {
-            Value::Str(text) => LoweredValue::Str(text),
-            other => {
-                let Some(item) = lowered_value_from_runtime_any(&other) else {
-                    self.pop_for_stream(index);
-                    return Err(RuntimeError::new(
-                        "type-error",
-                        format!("stream produced unsupported {}", other.type_name()),
-                    )
-                    .with_span(span));
-                };
-                item
+            if self.evaluator.shutting_down() {
+                let mut state = self.pop_for_stream(index);
+                self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
+                return Ok(());
             }
-        };
-        let call = &mut self.calls[index];
-        let (bound, body) = match call.work.last() {
-            Some(FrameWork::ForStream(state)) => (
-                bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
-                state.body,
-            ),
-            _ => unreachable!("stream loop work is on top"),
-        };
-        if let Err(error) = bound {
-            let mut state = self.pop_for_stream(index);
-            self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
-            return Err(error);
+            let publish = match self.calls[index].work.last() {
+                Some(FrameWork::ForStream(state)) => {
+                    self.evaluator.stream_pull_observes_bindings(&state.stream)
+                }
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if publish && let Err(error) = self.publish_caller_bindings(index, span) {
+                self.pop_for_stream(index);
+                return Err(error);
+            }
+            let fast_pattern_eligible = match self.calls[index].work.last() {
+                Some(FrameWork::ForStream(state)) => state.fast_pattern_eligible,
+                _ => false,
+            };
+            if fast_pattern_eligible
+                && !publish
+                && !self.evaluator.force_frames
+                && self.evaluator.route_witness_sink.is_none()
+                && self.evaluator.coverage.is_none()
+                && self.evaluator.pending_value_block_flow.is_none()
+            {
+                if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {
+                    return Ok(done);
+                }
+                if let Some(FrameWork::ForStream(state)) = self.calls[index].work.last_mut() {
+                    state.fast_pattern_eligible = false;
+                }
+            }
+            let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
+            let next = match self.calls[index].work.last_mut() {
+                Some(FrameWork::ForStream(state)) => StreamConsumerGuard::new(self.evaluator, program).stream_next(&mut state.stream, span),
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
+                self.pop_for_stream(index);
+                return Err(error);
+            }
+            let next = match next {
+                Ok(next) => next,
+                Err(error) => {
+                    self.pop_for_stream(index);
+                    return Err(error);
+                }
+            };
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", next.is_some()); }
+            let Some(value) = next else {
+                self.pop_for_stream(index);
+                return Ok(());
+            };
+            let item = match value {
+                Value::Str(text) => LoweredValue::Str(text),
+                other => {
+                    let Some(item) = lowered_value_from_runtime_any(&other) else {
+                        self.pop_for_stream(index);
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            format!("stream produced unsupported {}", other.type_name()),
+                        )
+                        .with_span(span));
+                    };
+                    item
+                }
+            };
+            let call = &mut self.calls[index];
+            let (bound, body, immediate) = match call.work.last() {
+                Some(FrameWork::ForStream(state)) => (
+                    bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
+                    state.body,
+                    state.immediate,
+                ),
+                _ => unreachable!("stream loop work is on top"),
+            };
+            if let Err(error) = bound {
+                let mut state = self.pop_for_stream(index);
+                self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
+                return Err(error);
+            }
+            // The loop work stays below the body, so a `continue` reaches the
+            // next item and a `break` discards this item and stops the producer.
+            if !immediate {
+                return self.push_statement_block(index, body, span);
+            }
+            if !self.run_immediate_block(index, body, span)? {
+                return Ok(());
+            }
+            self.refresh_root_slots(index)?;
         }
-        // The loop work stays below the body, so a `continue` reaches the
-        // next item and a `break` discards this item and stops the producer.
-        self.push_statement_block(index, body, span)
     }
 
     fn start_work_list(
@@ -13304,7 +13935,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        if let Err(error) = self.evaluator.service_pending_signal(span) {
+        let polled = self
+            .evaluator
+            .service_pending_signal(span)
+            .and_then(|()| self.evaluator.shutdown_abort(span));
+        if let Err(error) = polled {
             if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
                 pipeline.finish(evaluator, Some(&error))
             }) {
@@ -13315,11 +13950,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
             }
             return Err(error);
-        }
-        if self.evaluator.shutting_down() {
-            return self.with_caller_bindings(index, span, |evaluator| {
-                pipeline.finish(evaluator, None)
-            });
         }
         self.publish_caller_bindings(index, span)?;
         let pulled = {
@@ -13502,6 +14132,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if op == AssignOp::Set
             && !singleton
             && check.is_none()
+            && !self.evaluator.indexed_root_binds(&self.calls[index].slots, slot)
             && let LoweredValue::Map(map) = &mut self.calls[index].slots[slot]
         {
             let key = crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, span)?;
@@ -13513,9 +14144,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     map.insert(key.to_owned(), value);
                 }
             }
-            return Ok(());
+            return self.publish_slot_assignment(index, slot, span);
         }
         let step = resolve_assign_index(key, span)?;
+        let Some(value) = self.update_root_path(index, slot, std::slice::from_ref(&step), op, value, singleton, check, span)? else {
+            return Ok(());
+        };
         apply_indexed_path_assignment(
             &mut self.calls[index].slots[slot],
             &[step],
@@ -13524,7 +14158,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             singleton,
             check,
             span,
-        )
+        )?;
+        self.publish_slot_assignment(index, slot, span)
     }
 
     fn advance_assign_path(
@@ -13980,7 +14615,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if p1_tag != crate::runtime::eval::indexed::full::FullPatternTag::Wildcard {
             return Ok(None);
         }
-        if !self.can_eval_inline_expr(index, subject, match_span, 4)? {
+        if !self.can_eval_inline_expr(index, subject, 4) {
             return Ok(None);
         }
         let subject_is_pure_method = {
@@ -14034,7 +14669,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !subject_is_pure_method {
             return Ok(None);
         }
-        let matched_value = match self.eval_inline_expr(index, subject, match_span, 4)? {
+        let matched_value = match self.eval_inline_child(index, subject, match_span)? {
             InlineOperand::Value(v) => v,
             InlineOperand::Escaped => return Ok(Some(true)),
             InlineOperand::Pending => return Ok(None),
@@ -14099,6 +14734,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
+    #[inline(never)]
     fn push_statement_block(
         &mut self,
         index: usize,
@@ -14106,6 +14742,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         let cursor = StatementCursor::block(&self.calls[index].execution, body, span)?;
+        self.push_block_record(index, cursor);
+        Ok(())
+    }
+
+    /// Opens a block scope with its defer boundary and pushes the block's
+    /// statement record.
+    #[inline(always)]
+    fn push_block_record(&mut self, index: usize, cursor: StatementCursor) {
         let scope_id = self.evaluator.enter_owned_host_scope();
         let defer_offset = self.calls[index].defers.len();
         if self.calls[index].block_scopes.capacity() == 0 {
@@ -14120,7 +14764,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             complete_call: false,
             scope_id: Some(scope_id),
         });
-        Ok(())
     }
 
     /// Closes a block scope and runs the deferred actions it registered.
@@ -14903,6 +15546,129 @@ mod tests {
     }
 
     #[test]
+    fn failed_root_refresh_runs_defer_and_returns_error_once() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("proc consume(n: Int, m: Int) { defer { print \"cleanup\" }; defer { print $m }; defer { print $n }; print $n }\n");
+            program.symbol_owner().with_current(|| {
+                for missing in [false, true] {
+                    let mut evaluator = Evaluator::new(Vec::new());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let span = Span::at(source_id, 0);
+                    let identity = RuntimeBindingIdentity {
+                        namespace: program.binding_namespace(), name: "n".into(), source: "probe".into(),
+                        start: 0, len: 1, owner: None,
+                    };
+                    let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                    frames.push_call(LoweredFunctionKey::Name(Name::intern("consume")), CallableKind::Proc,
+                        vec![LoweredValue::Int(2), LoweredValue::Int(7)], span, None).unwrap();
+                    for _ in 0..32 {
+                        if frames.calls[0].defers.len() == 3 { break; }
+                        frames.step(0).unwrap();
+                    }
+                    assert_eq!(frames.calls[0].defers.len(), 3, "cleanup registered before suspension");
+                    let eval = &mut frames.evaluator;
+                    let store = Arc::make_mut(&mut eval.binding_values);
+                    store.insert(identity.clone(), Binding { value: LoweredValue::Int(2), revision: 0, mutable: true });
+                    let index = store.get_index_of(&identity).unwrap();
+                    eval.indexed_root_slots = Some(IndexedRootSlots {
+                        faults: Vec::new(),
+                        address: frames.calls[0].slots.as_ptr() as usize, scope_revision: eval.scope_write_revision,
+                        bindings: vec![Some(RootBinding { identity: identity.clone(), kind: LoweredType::Int,
+                            index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
+                    });
+                    let store = Arc::make_mut(&mut eval.binding_values);
+                    if missing {
+                        store.swap_remove(&identity);
+                        eval.binding_keys_revision += 1;
+                    } else {
+                        let binding = store.get_mut(&identity).unwrap();
+                        binding.value = LoweredValue::Bool(false);
+                        binding.revision += 1;
+                    }
+                    eval.scope_write_revision += 1;
+                    eval.update_root_refresh_pending();
+                    let mut errors = 0;
+                    for _ in 0..64 {
+                        if frames.result.is_some() { break; }
+                        if let Err(error) = frames.step(frames.calls.len() - 1) {
+                            errors += 1;
+                            assert_eq!(errors, 1, "refresh preempted its own unwind");
+                            if missing {
+                                let mut earlier = RuntimeError::new("earlier-checked", "already unwinding");
+                                earlier.propagated = true;
+                                frames.pending_error = Some(earlier);
+                            }
+                            frames.begin_error_unwind(error);
+                            frames.evaluator.scope_write_revision += 1;
+                            frames.evaluator.update_root_refresh_pending();
+                        }
+                    }
+                    let error = frames.result.take().expect("cleanup must finish").unwrap_err();
+                    assert_eq!(error.kind, if missing { "unknown-name" } else { "type-error" });
+                    assert_eq!(frames.evaluator.stdout, b"7\ncleanup\n");
+                    if missing {
+                        assert_eq!(error.cause.as_ref().and_then(|cause| cause.as_value().error_kind()), Some("earlier-checked"));
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn root_refresh_reports_each_changed_failure_and_rearms_on_assignment() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("proc consume(n: Int, m: Int) { print $n $m }\n");
+            program.symbol_owner().with_current(|| {
+                let mut evaluator = Evaluator::new(Vec::new());
+                let span = Span::at(source_id, 0);
+                let mut slots = [LoweredValue::Int(1), LoweredValue::Int(2)];
+                let mut bindings = Vec::new();
+                let mut identities = Vec::new();
+                for name in ["n", "m"] {
+                    let identity = RuntimeBindingIdentity {
+                        namespace: program.binding_namespace(), name: name.into(), source: "probe".into(),
+                        start: 0, len: 1, owner: None,
+                    };
+                    let (index, _) = Arc::make_mut(&mut evaluator.binding_values).insert_full(identity.clone(),
+                        Binding { value: LoweredValue::Bool(false), revision: 1, mutable: true });
+                    bindings.push(Some(RootBinding { identity: identity.clone(),
+                        kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0 }));
+                    identities.push(identity);
+                }
+                evaluator.indexed_root_slots = Some(IndexedRootSlots {
+                    faults: Vec::new(),
+                    address: slots.as_ptr() as usize, scope_revision: evaluator.scope_write_revision, bindings,
+                });
+                let refresh = |eval: &mut Evaluator, slots: &mut [LoweredValue]| {
+                    eval.scope_write_revision += 1;
+                    eval.update_root_refresh_pending();
+                    eval.sync_indexed_root_slots(slots, span)
+                };
+                let first = refresh(&mut evaluator, &mut slots).unwrap_err();
+                assert!(first.message.contains("`n`"));
+                let second_reported = String::from_utf8_lossy(&evaluator.stderr).contains("`m`");
+                let stderr_len = evaluator.stderr.len();
+                let unchanged_is_quiet = refresh(&mut evaluator, &mut slots).is_ok() && evaluator.stderr.len() == stderr_len;
+                let entry = Arc::make_mut(&mut evaluator.binding_values).get_mut(&identities[1]).unwrap();
+                entry.revision += 1;
+                entry.value = LoweredValue::Str("wrong again".into());
+                let new_type_reported = refresh(&mut evaluator, &mut slots).err()
+                    .is_some_and(|error| error.kind == "type-error" && error.message.contains("`m`"));
+                slots[1] = LoweredValue::Int(3);
+                evaluator.publish_indexed_root_assignment(&mut slots, 1, span).unwrap();
+                let write_cleared = !evaluator.indexed_root_slots.as_ref().unwrap().faults.iter().any(|&(slot, _)| slot == 1);
+                Arc::make_mut(&mut evaluator.binding_values).swap_remove(&identities[0]);
+                evaluator.binding_keys_revision += 1;
+                let missing_reported = refresh(&mut evaluator, &mut slots).err().is_some_and(|error| error.kind == "unknown-name");
+                assert_eq!([second_reported, unchanged_is_quiet, new_type_reported, write_cleared, missing_reported], [true; 5],
+                    "second slot, repeat suppression, new revision, root write, missing binding");
+            });
+        });
+    }
+
+    #[test]
     fn scalar_call_argument_refreshes_mutated_root_binding() {
         let source = "var value = 3\nproc advance() -> Int { value += 2; return value }\npure id(n: Int) -> Int { n }\nvar total = 0\nfor i in range(3) {\n  total += id(value)\n  value = advance()\n}\nprint f\"{total} {value}\"\n";
         let mut sources = SourceMap::new();
@@ -15187,7 +15953,53 @@ proc parent() {
                     Err(error) if error.abort.is_some_and(|signal| signal.force)
                 ));
                 assert!(frames.calls.is_empty());
-                assert_eq!(frames.evaluator.lookup(checks).unwrap().value, Value::Int(1));
+                assert_eq!(frames.evaluator.lookup(checks).unwrap().value.clone().into_value(), Value::Int(1));
+            });
+        });
+    }
+
+    #[test]
+    fn stage_value_poll_during_shutdown_unwinds_with_the_shutdown_abort() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "proc counted() -> Int { range(3) |> map { |i| i * 2 + 1 } |> count() }\n";
+            let (program, source_id) = full_program(source);
+            program.symbol_owner().with_current(|| {
+                let counted = Name::intern("counted");
+                let span = Span::new(source_id, 0, 0);
+                let mut evaluator = Evaluator::new(Vec::new());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = true;
+                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                frames
+                    .push_call(LoweredFunctionKey::Name(counted), CallableKind::Proc, Vec::new(), span, None)
+                    .expect("counted frame starts");
+                let mut callbacks = 0;
+                loop {
+                    let index = frames.calls.len() - 1;
+                    if matches!(frames.calls[index].work.last(), Some(FrameWork::StageValue(_))) {
+                        if callbacks == 1 {
+                            break;
+                        }
+                        callbacks += 1;
+                    }
+                    frames.step(index).expect("the pipeline steps before shutdown");
+                }
+                frames.evaluator.signal_state.shutdown_status = Some(138);
+                frames.evaluator.signal_state.shutdown_complete = true;
+
+                let index = frames.calls.len() - 1;
+                let error = frames.step(index).expect_err("a stage poll during shutdown fails");
+                assert_eq!(error.abort.map(|signal| (signal.status, signal.force)), Some((138, false)));
+                frames.begin_error_unwind(error);
+                while frames.result.is_none() {
+                    let index = frames.calls.len() - 1;
+                    if let Err(error) = frames.step(index) {
+                        frames.begin_error_unwind(error);
+                    }
+                }
+                let result = frames.result.take().expect("the abort completes the machine");
+                assert!(matches!(result, Err(error) if error.abort.is_some_and(|signal| signal.status == 138)));
+                assert!(frames.calls.is_empty());
             });
         });
     }

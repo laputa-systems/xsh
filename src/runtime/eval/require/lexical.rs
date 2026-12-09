@@ -1,5 +1,6 @@
 use super::{PreparedSchema, Evaluator, LoweredValue, RuntimeError, Span, Type};
 use crate::modules::codec::{self, Format};
+use crate::symbol::Name;
 use crate::syntax::arena::UnknownFields;
 use deser::{Atom, Error, ErrorKind, State};
 use deser::de::{DeserializeDriver, Sink, SinkHandle};
@@ -53,7 +54,11 @@ impl PreparedSchema {
     fn child(&self, key: Option<&str>) -> Option<Arc<Self>> {
         match self {
             Self::Optional(schema) | Self::Validated(_, schema) => schema.child(key),
-            Self::Record(fields) => key.and_then(|key| fields.iter().find(|(name, _)| name.as_str().as_str() == key).map(|(_, schema)| schema.clone())),
+            Self::Record(fields) => {
+                let key = key?;
+                let field = Name::with_lookup(key, |key| fields.iter().find(|(name, _)| *name == key)).flatten()?;
+                Some(Arc::clone(&field.1))
+            }
             Self::Map(_, schema) | Self::List(schema) => Some(schema.clone()),
             _ => None,
         }

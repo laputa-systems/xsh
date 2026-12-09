@@ -2403,7 +2403,7 @@ assert apply_trailing(plugin) == 7
         let error = FullVerifier::verify(&without_effect(&program, owner, Effect::Env)).unwrap_err();
         assert!(error.message.contains("requires effect env"), "{error:?}");
         let observe = program.store.function_instruction_range(owner).unwrap().find(|&instruction| {
-            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "observe", .. }))
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "observe")
         }).unwrap();
         let pure_owner = function(&program, "apply_pure");
         let pure_decoder = function_view_decoder(&program.store, pure_owner);
@@ -2455,11 +2455,13 @@ proc apply(plugin: Calculator, value: Int, wrong: Str) [] -> Int { let _ = wrong
         let error = FullVerifier::verify(&nonmodule).unwrap_err();
         assert!(error.message.contains("unknown effect contract"), "{error:?}");
         let words = program.store.data[callee].range().bounds(program.store.extra.len()).unwrap();
-        let name = program.store.strings.iter().position(|range| program.store.string_bytes[range.bounds(program.store.string_bytes.len()).unwrap()] == *b"wrong").unwrap();
+        assert!(matches!(decoder.expression_view(callee).unwrap(), schema::ExprView::Field { name, .. } if name == "add"));
         let mut wrong_result = program.clone();
-        wrong_result.store.extra[words.start + 1] = IrStringId::new(name).unwrap().raw();
+        wrong_result.store.extra[words.start + 1] = owned_field_symbol(&program, "wrong");
+        assert!(matches!(function_view_decoder(&wrong_result.store, owner).expression_view(callee).unwrap(),
+            schema::ExprView::Field { name, .. } if name == "wrong"));
         let error = FullVerifier::verify(&wrong_result).unwrap_err();
-        assert!(error.message.contains("ground producer value disagrees"), "{error:?}");
+        assert_eq!(error.message, "ground producer value disagrees with its checked contract");
     });
 }
 
@@ -2536,6 +2538,34 @@ fn driver_projection_slot(program: &FullProgram, decoder: &FullDecoder<'_>, name
 }
 
 #[test]
+fn driver_definition_type_forgeries_are_refused_outside_record_writers() {
+    on_large_stack(|| {
+        let cases = [
+            ("plain", "var state = {kind: \"stable\"}\nlet flag = true\nlet kind = state.kind\nassert flag\nassert kind == \"stable\"\n"),
+            ("guard", "let flag = true\nlet maybe: Str? = \"stable\"\nguard let kind = maybe else { exit 3 }\nassert flag\nassert kind == \"stable\"\n"),
+            ("guard-record", "let flag = true\nguard let {kind} = Ok({kind: \"stable\"}) else { exit 3 }\nassert flag\nassert kind == \"stable\"\n"),
+            ("any-record", "type K = {kind: Str}\nlet flag = true\nlet raw: Any = {kind: \"stable\"}\nlet {kind} = raw.require(K)?\nassert flag\nassert kind == \"stable\"\n"),
+        ];
+        for (label, source) in cases {
+            let program = fixture(source);
+            FullVerifier::verify(&program).unwrap();
+            let rows = |name: &str| program.store.driver_slots.iter().enumerate()
+                .filter(|(_, slot)| program.store.string(slot.name).unwrap() == name)
+                .map(|(index, slot)| (index, slot.flags & DRIVER_SLOT_DEFINITION != 0)).collect::<Vec<_>>();
+            let flag = rows("flag").first().unwrap_or_else(|| panic!("{label}: flag row")).0;
+            let kinds = rows("kind");
+            assert!(!kinds.is_empty(), "{label}: kind rows");
+            for (kind, definition) in kinds {
+                let mut forged = program.clone();
+                forged.store.driver_slots[kind].type_id = program.store.driver_slots[flag].type_id;
+                let error = FullVerifier::verify(&forged).expect_err(label);
+                eprintln!("{label} row {kind} definition {definition}: {}", error.message);
+            }
+        }
+    });
+}
+
+#[test]
 fn driver_projections_authenticate_common_value_roots_and_all_writers() {
     on_large_stack(|| {
         let source = r#"
@@ -2566,7 +2596,7 @@ assert kind == state.kind
         let mut wrong_unused = program.clone();
         wrong_unused.store.driver_slots[definition("unused")].type_id = program.store.driver_slots[definition("enabled")].type_id;
         let error = FullVerifier::verify(&wrong_unused).unwrap_err();
-        assert_eq!(error.message, "storage declaration disagrees with its read contract", "{error:?}");
+        assert_eq!(error.message, "driver definition type differs from its source field", "{error:?}");
         let alias_identity = program.store.binding_identities.iter().position(|identity| program.store.string(identity.name).unwrap() == "alias").unwrap() as u32;
         let alias_step = program.store.driver_steps.iter().find(|step| {
             let range = step.writers.bounds(program.store.driver_writers.len()).unwrap();
@@ -3432,10 +3462,10 @@ assert read({selected: "kept", wrong: true}, [1]) == "kept"
     let (gate, input, checked) = range.clone().find_map(|instruction| {
         let Ok(schema::ExprView::CheckedValue { check: ValueCheckView::Ground(check), value, .. }) = decoder.expression_view(instruction) else { return None };
         if check.schema.is_none() && program.store.semantic.to_type(check.ty.id).unwrap() == Type::Str
-            && matches!(decoder.expression_view(value.raw() as usize), Ok(schema::ExprView::Field { name: "selected", .. }))
+            && matches!(decoder.expression_view(value.raw() as usize), Ok(schema::ExprView::Field { name, .. }) if name == "selected")
         { Some((instruction, value.raw() as usize, check.ty.id)) } else { None }
     }).unwrap();
-    let wrong = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name: "wrong", .. }))).unwrap();
+    let wrong = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Field { name, .. }) if name == "wrong")).unwrap();
     let discard = range.clone().find(|&instruction| matches!(decoder.statement_view(instruction), Ok(schema::StmtView::LetRecord { source, target: super::super::decode::CompTargetView::Discard, .. }) if source.raw() as usize == wrong)).unwrap();
     let mut wrong_payload = program.clone();
     let gate_value = program.store.data[gate].range().start as usize;
@@ -3456,7 +3486,7 @@ assert read({selected: "kept", wrong: true}, [1]) == "kept"
     let error = FullVerifier::verify(&weakened).unwrap_err();
     assert!(error.message.contains("contract"), "{error:?}");
     let condition = range.clone().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Binary { op: BinaryOp::Ne, left, right, .. })
-        if matches!(decoder.expression_view(left.raw() as usize), Ok(schema::ExprView::Field { name: "selected", .. }))
+        if matches!(decoder.expression_view(left.raw() as usize), Ok(schema::ExprView::Field { name, .. }) if name == "selected")
             && matches!(decoder.expression_view(right.raw() as usize), Ok(schema::ExprView::Null)))).unwrap();
     let mut null_input = program.clone();
     let operation = program.store.extra[program.store.data[condition].range().start as usize] as usize;
@@ -4375,10 +4405,12 @@ proc wait_ready(plugin: Service, value: Int, plain: Str) [env, error] -> Result[
             let mut wrong_receiver = program.clone();
             wrong_receiver.store.extra[program.store.data[base.raw() as usize].range().start as usize] = 2;
             assert!(FullVerifier::verify(&wrong_receiver).is_err());
-            let wrong_name = program.store.strings.iter().position(|range| program.store.string_bytes[range.bounds(program.store.string_bytes.len()).unwrap()] == *b"wrong").unwrap();
+            assert!(matches!(decoder.expression_view(callee).unwrap(), schema::ExprView::Field { name, .. } if name == "ready"));
             let mut wrong_target = program.clone();
-            wrong_target.store.extra[program.store.data[callee].range().start as usize + 1] = IrStringId::new(wrong_name).unwrap().raw();
-            assert!(FullVerifier::verify(&wrong_target).is_err());
+            wrong_target.store.extra[program.store.data[callee].range().start as usize + 1] = owned_field_symbol(&program, "wrong");
+            assert!(matches!(function_view_decoder(&wrong_target.store, owner).expression_view(callee).unwrap(),
+                schema::ExprView::Field { name, .. } if name == "wrong"));
+            assert_eq!(FullVerifier::verify(&wrong_target).unwrap_err().message, "condition producer disagrees with its control role");
             let error = FullVerifier::verify(&without_effect(&program, owner, Effect::Env)).unwrap_err();
             assert!(error.message.contains("requires effect env"), "{error:?}");
         }

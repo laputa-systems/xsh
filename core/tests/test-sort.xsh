@@ -98,6 +98,66 @@ test test_sort_dictionary_and_nonprinting_conflict_with_numeric { |ctx|
   assert inherited.exit_code()? == 0, stderr.read_text()?
 }
 
+test test_sort_unique_check_compares_primary_keys { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-unique-check-keys")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  for args in [["-t,", "-k2,2n"], ["-t,", "-k2,2g"], ["-t,", "-k2,2V"]] {
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "--check", "-u", @args], root, {LC_ALL: "C"}, b"a,1\nb,1\n", stdout, stderr))?
+    assert result.exit_code()? == 1
+    assert stdout.read_bytes()?.is_empty()
+    assert stderr.read_bytes()? == b"sort: -:2: disorder: b,1\n"
+  }
+}
+
+test test_sort_multiple_key_fields_and_check { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-multiple-key-fields")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = b"b 2 9\na 2 3\nc 1 5\nd 2\n"
+  let expected = b"c 1 5\nb 2 9\na 2 3\nd 2\n"
+  for args in [["-k2,2n", "-k3,3nr"], ["-k2,2g", "-k3,3gr"]] {
+    let sorted = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @args], root, {LC_ALL: "C"}, input, stdout, stderr))?
+    assert sorted.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == expected
+    let checked = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "--check", @args], root, {LC_ALL: "C"}, expected, stdout, stderr))?
+    assert checked.exit_code()? == 0, stderr.read_text()?
+    assert stderr.read_bytes()?.is_empty()
+  }
+  let separated = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-t,", "-k2,2", "-k1,1"], root, {LC_ALL: "C"},
+    b"x,,z\n,,\na,1\na,1,\n,0,\n,,2\n", stdout, stderr))?
+  assert separated.exit_code()? == 0, stderr.read_text()?
+  assert stdout.read_bytes()? == b",,\n,,2\nx,,z\n,0,\na,1\na,1,\n"
+  assert stderr.read_bytes()?.is_empty()
+}
+
+test test_sort_numeric_keys_with_utf8_neighbors { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-numeric-utf8-neighbors")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = b"é,7,x\nz,7é,1\nb,2,é\nc,10,z\n"
+  let cases = [
+    {args: ["-t,", "-k2,2n", "-r"], input: b",7é,1\n", expected: b",7é,1\n"},
+    {args: ["-t,", "-k2,2n", "-r"], input: input, expected: b"c,10,z\né,7,x\nz,7é,1\nb,2,é\n"},
+    {args: ["-t,", "-k2.1,2.1n"], input: input, expected: b"c,10,z\nb,2,é\nz,7é,1\né,7,x\n"},
+    {args: ["-t,", "-k2.2,2n"], input: input, expected: b"b,2,é\nc,10,z\nz,7é,1\né,7,x\n"},
+  ]
+  for case in cases {
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args], root, {LC_ALL: "C"}, case.input, stdout, stderr))?
+    assert result.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == case.expected
+    assert stderr.read_bytes()?.is_empty()
+  }
+}
+
 test test_sort_numeric_rejects_leading_plus_and_uses_line_tie_break { |ctx|
   let root = test.temp_dir(ctx, name: "sort-numeric-plus")?
   let script = fp"{ctx.core_dir}/sort.xsh"
@@ -2350,4 +2410,21 @@ test test_sort_large_check_and_merge_edges_keep_the_ordinary_results { |ctx|
     [ctx.xsh_bin, "--", script, "-c", "input-0"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
   assert invalid.exit_code()? == 1
   assert stderr.read_text()? == "sort: input-0:2002: disorder: a\n"
+}
+
+test test_sort_separated_key_fields_keep_undecodable_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-undecodable-fields")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = b"k\xff,2,x\n,e\xfe,,\n\xfe,1\nb,,z,\n"
+  for case in [
+    {args: ["-t,", "-k2,2", "-k1,1"], expected: b"b,,z,\n\xfe,1\nk\xff,2,x\n,e\xfe,,\n"},
+    {args: ["-t,", "-k3,3", "-k2.1,2"], expected: b"\xfe,1\n,e\xfe,,\nk\xff,2,x\nb,,z,\n"},
+  ] {
+    let sorted = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args], root, {LC_ALL: "C"}, input, stdout, stderr))?
+    assert sorted.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == case.expected
+  }
 }

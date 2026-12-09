@@ -4,8 +4,8 @@ use super::{
 };
 use crate::runtime::eval::LoweredFmtPart;
 use crate::runtime::eval::indexed::full::decode::ListView;
-use crate::runtime::eval::indexed::full::schema::ExprView;
-use crate::runtime::eval::{BuildExprId, BuildPatternId};
+use crate::runtime::eval::indexed::full::schema::{ExprView, StmtView};
+use crate::runtime::eval::{BuildExprId, BuildPatternId, BuildStmtId};
 use crate::runtime::eval::indexed::full::decode::ListPosition;
 
 pub(super) type MatchExprPosition =
@@ -26,6 +26,28 @@ pub(super) fn indexed_value(
     span: Span,
 ) -> Result<(FullTag, FullPayload<'_>), RuntimeError> {
     value.map_err(|error| indexed_error(error, span))
+}
+
+pub(super) fn single_value_block_tail(
+    execution: &FullExecution<'_>,
+    mut body: ListView<'_, BuildStmtId>,
+    span: Span,
+) -> Result<Option<u32>, RuntimeError> {
+    if body.len() != 1 {
+        return Ok(None);
+    }
+    let Some(stmt) = body.next().transpose().map_err(|error| indexed_error(error, span))? else {
+        return Ok(None);
+    };
+    if execution.transfers_resource(stmt.raw()) {
+        return Ok(None);
+    }
+    let (tag, payload) = indexed_value(execution.instruction_id(stmt.raw()), span)?;
+    let view = StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?;
+    Ok(match view {
+        StmtView::Value { value } => Some(value.raw()),
+        _ => None,
+    })
 }
 
 pub(super) fn decode_record_updates<'e>(

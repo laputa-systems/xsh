@@ -6,7 +6,7 @@
 //! of every category it contains.
 
 use super::{Evaluator, LoweredValue, ModuleExportSignature, Name, RuntimeError, Span, ValueView};
-use crate::sema::types::{CallableEffects, CallableType, ModuleExportType, ModuleType, Type};
+use crate::sema::types::{CallableType, ModuleExportType, ModuleType, Type};
 use smallvec::smallvec;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -117,14 +117,18 @@ fn export_mismatch(
     span: Span,
 ) -> Result<Option<String>, RuntimeError> {
     Ok(match (expected, value) {
+        (ModuleExportType::Value { .. }, value) if evaluator.holds_foreign_stream(value) => {
+            Some("it holds a stream, and a stream cannot leave the evaluator that runs the module".to_string())
+        }
         (ModuleExportType::Value { ty, .. }, value) => {
             let component = crate::sema::constants::SchemaComponent::Field(name);
             let has_schema_contract = contracts.keys().any(|path| path.first() == Some(&component));
             match (ty, value) {
-                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut smallvec![component], span)? => None,
-                (Type::Callable(expected), LoweredValue::Callable(_)) if !has_schema_contract => {
-                    callable_export_mismatch(evaluator, value, expected.kind, &expected.sig, span)?
+                (Type::Callable(expected), LoweredValue::Callable(_)) => {
+                    let requirement = evaluator.value_callable_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?;
+                    callable_entry_mismatch(evaluator, value, expected.kind, &expected.sig, requirement, name, contracts, span)?
                 }
+                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut smallvec![component], span)? => None,
                 _ if !has_schema_contract && evaluator.module_value_matches(ValueView::Lowered(value), ty, span)? => None,
                 _ if matches!(value, LoweredValue::Callable(_)) => {
                     Some("the contract declares a value, the module exports a callable".to_string())
@@ -133,7 +137,9 @@ fn export_mismatch(
             }
         }
         (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(_)) => {
-            callable_export_mismatch(evaluator, value, *kind, sig, span)?
+            let component = crate::sema::constants::SchemaComponent::Field(name);
+            let requirement = evaluator.value_callable_schema_requirement(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), contracts.get([component].as_slice()), span)?;
+            callable_entry_mismatch(evaluator, value, *kind, sig, requirement, name, contracts, span)?
         }
         (ModuleExportType::Callable { .. }, _) => {
             Some("the contract declares a callable, the module exports a value".to_string())
@@ -148,6 +154,29 @@ fn export_mismatch(
     })
 }
 
+/// A callable entry, exported as a function or as a value, is held to the
+/// contract's schema declarations when the caller found a schema requirement
+/// the export must keep, and otherwise to [`callable_export_mismatch`].
+#[allow(clippy::too_many_arguments)]
+fn callable_entry_mismatch(
+    evaluator: &Evaluator,
+    value: &LoweredValue,
+    kind: crate::sema::types::CallableKind,
+    sig: &CallableType,
+    requirement: Option<&crate::sema::check::CheckedCallableContract>,
+    name: Name,
+    contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+    span: Span,
+) -> Result<Option<String>, RuntimeError> {
+    let component = crate::sema::constants::SchemaComponent::Field(name);
+    if requirement.is_none() {
+        return callable_export_mismatch(evaluator, value, kind, sig, span);
+    }
+    let ty = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind, sig: sig.clone() }));
+    Ok((!evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), &ty, contracts, &mut smallvec![component], span)?)
+        .then(|| "the export does not satisfy the contract's schema declarations".to_string()))
+}
+
 fn callable_export_mismatch(
     evaluator: &Evaluator,
     value: &LoweredValue,
@@ -160,11 +189,7 @@ fn callable_export_mismatch(
     };
     let found = function.kind();
     if kind != found {
-        return Ok(Some(match (kind, found) {
-            (crate::sema::types::CallableKind::Proc, crate::sema::types::CallableKind::Pure) => "the contract declares a proc, the module exports a pure function".to_string(),
-            (crate::sema::types::CallableKind::Pure, crate::sema::types::CallableKind::Proc) => "the contract declares a pure function, the module exports a proc".to_string(),
-            _ => format!("the contract declares {}, the module exports {}", kind.value_type_name(), found.value_type_name()),
-        }));
+        return Ok(Some(crate::sema::types::callable_kind_mismatch(kind, found)));
     }
     if function.instance().is_none()
         && let Some(captured) = evaluator.lookup_module_export_signature(function.identity())
@@ -172,108 +197,14 @@ fn callable_export_mismatch(
         if captured.kind != kind {
             return Err(RuntimeError::new("indexed-ir", "captured callable kind disagrees with its value").with_span(span));
         }
-        return Ok(callable_signature_mismatch(&captured.sig, sig, kind));
+        return Ok(crate::sema::types::module_signature_mismatch(&captured.sig, sig, kind));
+    }
+    if evaluator.retained_callable_lacks_instance(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)? {
+        return Ok(Some("the export is generalized and has no instance for the contract's signature".to_string()));
     }
     let actual = evaluator.retained_callable_type(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)?
         .ok_or_else(|| RuntimeError::new("indexed-ir", "callable export has no retained signature").with_span(span))?;
-    Ok(callable_signature_mismatch(&actual.sig, sig, kind))
-}
-
-fn callable_signature_mismatch(
-    found: &CallableType,
-    expected: &CallableType,
-    kind: crate::sema::types::CallableKind,
-) -> Option<String> {
-    if kind == crate::sema::types::CallableKind::Pure
-        && !matches!(found.effects.concrete(), Ok(Some(_)))
-    {
-        let mut normalized = found.clone();
-        normalized.effects = CallableEffects::finite([]);
-        return signature_mismatch(&normalized, expected);
-    }
-    signature_mismatch(found, expected)
-}
-
-pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) -> Option<String> {
-    if found.params.len() != expected.params.len() {
-        return Some(format!(
-            "the contract declares {}, the export takes {}",
-            parameter_count(expected.params.len()),
-            parameter_count(found.params.len()),
-        ));
-    }
-    for (index, (found, expected)) in found.params.iter().zip(&expected.params).enumerate() {
-        let position = index + 1;
-        if found.rest != expected.rest {
-            return Some(format!(
-                "parameter {position} is a rest parameter on one side only"
-            ));
-        }
-        if found.name != expected.name {
-            return Some(format!(
-                "parameter {position} is named `{}`, expected `{}`",
-                found.name, expected.name
-            ));
-        }
-        if !found.ty.matches_expected(&expected.ty) {
-            return Some(format!(
-                "parameter {position} has type {}, the contract declares {}",
-                found.ty, expected.ty
-            ));
-        }
-        match (found.defaulted, expected.defaulted) {
-            (false, true) => {
-                return Some(format!(
-                    "parameter {position} has a default in the contract, the export has none"
-                ));
-            }
-            (true, false) => {
-                return Some(format!(
-                    "parameter {position} has a default in the export, the contract declares none"
-                ));
-            }
-            _ => {}
-        }
-    }
-    if !crate::sema::types::callable_effects_match(&found.effects, &expected.effects) {
-        return Some(format!(
-            "the effects are {}, the contract declares {}",
-            render_effects(found).unwrap_or_else(|| "undeclared".to_string()),
-            render_effects(expected).unwrap_or_else(|| "none".to_string()),
-        ));
-    }
-    if !found.return_ty.matches_expected(&expected.return_ty) {
-        return Some(format!(
-            "the return type is {}, the contract declares {}",
-            found.return_ty, expected.return_ty
-        ));
-    }
-    None
-}
-
-fn parameter_count(count: usize) -> String {
-    if count == 1 {
-        "1 parameter".to_string()
-    } else {
-        format!("{count} parameters")
-    }
-}
-
-fn render_effects(sig: &CallableType) -> Option<String> {
-    let effects = match sig.effects.concrete() {
-        Ok(effects) => effects,
-        Err(_) => return Some("[<effects need inference>]".to_string()),
-    };
-    effects.as_ref().map(|effects| {
-        format!(
-            "[{}]",
-            effects
-                .iter()
-                .map(|effect| effect.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })
+    Ok(crate::sema::types::module_signature_mismatch(&actual.sig, sig, kind))
 }
 
 fn render_callable(keyword: &str, name: Name, sig: &CallableType) -> String {
@@ -291,7 +222,7 @@ fn render_callable(keyword: &str, name: Name, sig: &CallableType) -> String {
         }
     }
     text.push(')');
-    if let Some(effects) = render_effects(sig) {
+    if let Some(effects) = crate::sema::types::render_effects(sig) {
         let _ = write!(text, " {effects}");
     }
     let _ = write!(text, " -> {}", sig.return_ty);

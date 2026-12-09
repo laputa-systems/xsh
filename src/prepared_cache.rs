@@ -1,21 +1,27 @@
-use crate::loader::EntryScope;
-use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests};
+use crate::loader::{EntryOperand, EntryProbes, EntryScope};
+use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
+use crate::source::{SourceId, SourceMap};
 use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
 use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+
+pub(crate) mod receipt;
 
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
 
 const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
-const KEY_DOMAIN: &[u8] = b"xsh prepared entry v2\0";
+const KEY_DOMAIN: &[u8] = b"xsh prepared entry v3\0";
+const MODULE_KEY_DOMAIN: &[u8] = b"xsh prepared module closure v2\0";
 const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
 const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
 const DIRECTORY_LIMIT_BYTES: u64 = 512 << 20;
+const MODULE_TAG: &str = "module";
 const ENTRY_SUFFIX: &str = ".xshprep";
 const EXECUTABLE_SUFFIX: &str = ".xshexe";
 const TEMPORARY_SUFFIX: &str = ".tmp";
@@ -25,6 +31,8 @@ const CHECKSUM_BYTES: usize = 32;
 enum EntryKind {
     Image(PreparedImageSelection),
     CliIndex,
+    Manifest,
+    Module,
 }
 
 impl EntryKind {
@@ -33,9 +41,17 @@ impl EntryKind {
             Self::Image(PreparedImageSelection::WholeEntry) => "whole".to_owned(),
             Self::Image(PreparedImageSelection::Command(None)) => "command-none".to_owned(),
             Self::Image(PreparedImageSelection::Command(Some(index))) => format!("command-{index}"),
+            Self::Manifest => "manifest".to_owned(),
             Self::CliIndex => "cli".to_owned(),
+            Self::Module => MODULE_TAG.to_owned(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Unread {
+    Absent,
+    Refused,
 }
 
 pub(crate) struct PreparedCache {
@@ -58,34 +74,32 @@ impl PreparedCache {
         Some(Self { directory, identity })
     }
 
-    pub(crate) fn entry(&self, digests: SourceDigests, program: &ArenaProgram, scope: EntryScope) -> PreparedCacheEntry<'_> {
+    #[cfg(test)]
+    pub(crate) fn in_directory(directory: PathBuf) -> Self {
+        Self { directory: CacheDirectory { path: directory, home: None }, identity: b"test".to_vec() }
+    }
+
+    pub(crate) fn manifest(&self, operand: &EntryOperand<'_>, roots: &[PathBuf], requested: EntryScope, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
+        self.locator(b"xsh entry manifest v1\0", operand, roots, requested, None, sources)
+    }
+
+    pub(crate) fn module_manifest(&self, operand: &EntryOperand<'_>, roots: &[PathBuf], byte_script_arguments: bool, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
+        self.locator(MODULE_KEY_DOMAIN, operand, roots, EntryScope::Complete, Some(byte_script_arguments), sources)
+    }
+
+    fn locator(
+        &self, domain: &[u8], operand: &EntryOperand<'_>, roots: &[PathBuf], requested: EntryScope,
+        byte_script_arguments: Option<bool>, sources: &SourceMap,
+    ) -> Option<PreparedCacheEntry<'_>> {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(KEY_DOMAIN);
+        let canonical = operand.cache_path()?;
+        hasher.update(domain);
         hash_bytes(&mut hasher, &self.identity);
-        hasher.update(&(digests.len() as u64).to_le_bytes());
-        for (name, digest) in &digests {
-            hash_bytes(&mut hasher, name.as_bytes());
-            hasher.update(digest);
-        }
-        hasher.update(&(program.modules.len() as u64).to_le_bytes());
-        for module in &program.modules {
-            hash_bytes(&mut hasher, module.key.as_bytes());
-            hasher.update(&(module.source_id.raw() as u64).to_le_bytes());
-            hasher.update(&[u8::from(module.internal)]);
-        }
-        hasher.update(&(program.arena.use_stmts.len() as u64).to_le_bytes());
-        for use_stmt in &program.arena.use_stmts {
-            match &use_stmt.resolved {
-                Some(key) => {
-                    hasher.update(&[1]);
-                    hash_bytes(&mut hasher, key.as_bytes());
-                }
-                None => {
-                    hasher.update(&[0]);
-                }
-            }
-        }
-        let projection = match scope {
+        hash_bytes(&mut hasher, operand.path.as_os_str().as_bytes());
+        hash_bytes(&mut hasher, canonical.as_os_str().as_bytes());
+        hash_bytes(&mut hasher, operand.importer.as_os_str().as_bytes());
+        hash_module_roots(&mut hasher, operand, roots)?;
+        let projection = match requested {
             EntryScope::Complete => [0, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::DeclaredHelp) => [1, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::Interface) => [2, 0, 0, 0],
@@ -96,7 +110,12 @@ impl PreparedCache {
         for word in projection {
             hasher.update(&word.to_le_bytes());
         }
-        PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests }
+        if let Some(byte_script_arguments) = byte_script_arguments {
+            hasher.update(&[u8::from(byte_script_arguments)]);
+        }
+        let digests = source_digests(sources);
+        hash_sources(&mut hasher, &digests);
+        Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })
     }
 
     fn open_directory(&self) -> Option<OwnedFd> {
@@ -109,9 +128,13 @@ impl PreparedCache {
 }
 
 fn open_private_directory(path: &Path) -> Option<OwnedFd> {
-    let directory = rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let leaf = path.components().collect::<PathBuf>();
+    if !matches!(leaf.components().next_back(), Some(Component::Normal(_))) {
+        return None;
+    }
+    let directory = rustix::fs::open(&leaf, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?;
     let stat = rustix::fs::fstat(&directory).ok()?;
-    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0).then_some(directory)
+    (stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o077 == 0).then_some(directory)
 }
 
 fn create_private_directory(directory: &CacheDirectory) -> Option<OwnedFd> {
@@ -122,24 +145,26 @@ fn create_private_directory(directory: &CacheDirectory) -> Option<OwnedFd> {
     open_private_directory(&directory.path)
 }
 
-fn read_private_file(directory: &OwnedFd, name: &str) -> Option<Vec<u8>> {
+fn read_private_file(directory: &OwnedFd, name: &str) -> Result<Vec<u8>, Unread> {
     let file = rustix::fs::openat(
         directory,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    ).ok()?;
-    let stat = rustix::fs::fstat(&file).ok()?;
-    let size = u64::try_from(stat.st_size).ok()?;
+    ).map_err(|error| if error == rustix::io::Errno::NOENT { Unread::Absent } else { Unread::Refused })?;
+    let stat = rustix::fs::fstat(&file).map_err(|_| Unread::Refused)?;
+    let size = u64::try_from(stat.st_size).map_err(|_| Unread::Refused)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != rustix::process::geteuid().as_raw()
+        || stat.st_mode & 0o022 != 0
+        || stat.st_nlink != 1
         || size > ENTRY_LIMIT_BYTES
     {
-        return None;
+        return Err(Unread::Refused);
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
-    File::from(file).take(ENTRY_LIMIT_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(|_| Unread::Refused)?);
+    File::from(file).take(ENTRY_LIMIT_BYTES + 1).read_to_end(&mut bytes).map_err(|_| Unread::Refused)?;
+    Ok(bytes)
 }
 
 fn unseal(bytes: &[u8]) -> Option<&[u8]> {
@@ -153,8 +178,7 @@ fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bo
     }
     let checksum = blake3::hash(&body);
     body.extend_from_slice(checksum.as_bytes());
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
-    let temporary = format!(".{name}.{}.{nonce}{TEMPORARY_SUFFIX}", std::process::id());
+    let temporary = temporary_name(name);
     let Ok(file) = rustix::fs::openat(
         directory,
         &temporary,
@@ -169,6 +193,11 @@ fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bo
         let _ = rustix::fs::unlinkat(directory, &temporary, AtFlags::empty());
     }
     stored
+}
+
+fn temporary_name(name: &str) -> String {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
+    format!(".{name}.{}.{nonce}{TEMPORARY_SUFFIX}", std::process::id())
 }
 
 fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<CacheDirectory> {
@@ -187,9 +216,198 @@ fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str)
     Some(CacheDirectory { path: base.join(CACHE_SUBDIRECTORY), home: Some(home) })
 }
 
+fn hash_module_roots(hasher: &mut blake3::Hasher, operand: &EntryOperand<'_>, roots: &[PathBuf]) -> Option<()> {
+    let search = std::env::var_os("XSH_MODULE_PATH");
+    let relative = !operand.path.is_absolute()
+        || !operand.importer.is_absolute()
+        || search.as_deref().is_some_and(|value| std::env::split_paths(value).any(|base| !base.is_absolute()))
+        || roots.iter().any(|root| !root.is_absolute());
+    if relative {
+        hasher.update(&[1]);
+        hash_bytes(hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
+    } else {
+        hasher.update(&[0]);
+    }
+    match search {
+        Some(value) => { hasher.update(&[1]); hash_bytes(hasher, value.as_bytes()); }
+        None => { hasher.update(&[0]); }
+    }
+    hasher.update(&(roots.len() as u64).to_le_bytes());
+    for root in roots {
+        hash_bytes(hasher, root.as_os_str().as_bytes());
+    }
+    Some(())
+}
+
+fn hash_sources(hasher: &mut blake3::Hasher, digests: &SourceDigests) {
+    hasher.update(&(digests.len() as u64).to_le_bytes());
+    for (name, digest) in digests {
+        hash_bytes(hasher, name.as_bytes());
+        hasher.update(digest);
+    }
+}
+
+fn hash_module_layout(hasher: &mut blake3::Hasher, sources: &SourceMap, program: &ArenaProgram) -> Option<()> {
+    hasher.update(&(program.modules.len() as u64).to_le_bytes());
+    for module in &program.modules {
+        hash_bytes(hasher, module.key.as_bytes());
+        hasher.update(&source_ordinal(sources, module.source_id)?.to_le_bytes());
+        hasher.update(&[u8::from(module.internal)]);
+    }
+    hasher.update(&(program.arena.use_stmts.len() as u64).to_le_bytes());
+    for use_stmt in &program.arena.use_stmts {
+        match &use_stmt.resolved {
+            Some(key) => {
+                hasher.update(&[1]);
+                hash_bytes(hasher, key.as_bytes());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+    }
+    Some(())
+}
+
+fn source_ordinal(sources: &SourceMap, id: SourceId) -> Option<u64> {
+    sources.files().binary_search_by_key(&id, crate::source::SourceFile::id).ok().map(|ordinal| ordinal as u64)
+}
+
 fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(&(bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
+}
+
+pub(crate) fn entry_manifest(
+    sources: &SourceMap, program: &ArenaProgram, probes: &EntryProbes, scope: EntryScope,
+) -> Option<Vec<u8>> {
+    let mut layout = blake3::Hasher::new();
+    hash_module_layout(&mut layout, sources, program)?;
+    let order = sources.files().iter().skip(1).map(|source| source.id());
+    manifest_bytes(layout.finalize(), sources, program, order, probes, scope)
+}
+
+fn manifest_bytes(
+    layout: blake3::Hash, sources: &SourceMap, program: &ArenaProgram, order: impl Iterator<Item = SourceId>,
+    probes: &EntryProbes, scope: EntryScope,
+) -> Option<Vec<u8>> {
+    if probes.uncacheable { return None; }
+    let mut bytes = layout.as_bytes().to_vec();
+    bytes.push(u8::from(matches!(scope, EntryScope::Cli(_))));
+    for path in &probes.missing {
+        bytes.push(b'-');
+        put_path(&mut bytes, path);
+    }
+    let mut files = std::collections::BTreeMap::new();
+    let mut repeated = Vec::new();
+    for observation in &probes.found {
+        if probes.missing.contains(&observation.path) {
+            return None;
+        }
+        let name = crate::loader::workspace_source_name(&observation.path);
+        if let Some(previous) = files.insert(name, observation) {
+            if previous != observation {
+                return None;
+            }
+            repeated.push(observation);
+        }
+    }
+    let modules = program.modules.iter().map(|module| (module.source_id, module)).collect::<rustc_hash::FxHashMap<_, _>>();
+    for id in order {
+        let source = sources.get(id)?;
+        let module = modules.get(&id)?;
+        if module.internal {
+            crate::stdlib::find_by_namespace(source.name())?;
+            bytes.push(b's');
+            put_path(&mut bytes, Path::new(source.name()));
+        } else {
+            let winner = files.remove(source.name())?;
+            if winner.canonical.to_string_lossy() != module.key {
+                return None;
+            }
+            bytes.push(b'f');
+            put_path(&mut bytes, &winner.path);
+            put_path(&mut bytes, &winner.canonical);
+        }
+    }
+    for winner in files.into_values().chain(repeated) {
+        bytes.push(b'a');
+        put_path(&mut bytes, &winner.path);
+        put_path(&mut bytes, &winner.canonical);
+    }
+    Some(bytes)
+}
+
+fn put_path(bytes: &mut Vec<u8>, path: &Path) {
+    bytes.extend_from_slice(path.as_os_str().as_bytes());
+    bytes.push(0);
+}
+
+fn take_path<'a>(bytes: &mut &'a [u8]) -> Option<&'a Path> {
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    let (path, tail) = bytes.split_at(end);
+    *bytes = &tail[1..];
+    Some(Path::new(std::ffi::OsStr::from_bytes(path)))
+}
+
+pub(crate) fn replay_manifest(sources: SourceMap, bytes: &[u8], requested: EntryScope) -> Option<(SourceMap, EntryScope)> {
+    replay_sources(sources, bytes, requested, None)
+}
+
+pub(crate) fn replay_module_manifest(sources: SourceMap, manifest: &[u8], reads: &crate::loader::ModuleSourceReads) -> Option<SourceMap> {
+    replay_sources(sources, manifest, EntryScope::Complete, Some(reads)).map(|(sources, _)| sources)
+}
+
+fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, reads: Option<&crate::loader::ModuleSourceReads>) -> Option<(SourceMap, EntryScope)> {
+    let (&projected, mut rows) = bytes.get(32..)?.split_first()?;
+    let scope = match projected {
+        0 => EntryScope::Complete,
+        1 if matches!(requested, EntryScope::Cli(_)) => requested,
+        _ => return None,
+    };
+    let mut module_files = rustc_hash::FxHashMap::default();
+    while let Some((&kind, tail)) = rows.split_first() {
+        rows = tail;
+        let path = take_path(&mut rows)?;
+        match kind {
+            b'-' => match std::fs::metadata(path) {
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+                _ => return None,
+            },
+            b'f' | b'a' => {
+                let canonical = take_path(&mut rows)?;
+                let expected = std::fs::metadata(canonical).ok()?;
+                if !expected.is_file() || path.canonicalize().ok()? != canonical {
+                    return None;
+                }
+                let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()).ok()?;
+                let mut file = File::from(fd);
+                let actual = file.metadata().ok()?;
+                if !actual.is_file() || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+                    return None;
+                }
+                if let Some(reads) = reads {
+                    let content = reads.read_opened_regular(path, file, &actual)?;
+                    if kind == b'f' {
+                        let id = sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
+                        if module_files.insert(canonical, id).is_some() { return None; }
+                    } else if sources.get(*module_files.get(canonical)?)?.text().as_bytes() != content {
+                        return None;
+                    }
+                } else if kind == b'f' {
+                    let mut content = Vec::new();
+                    file.read_to_end(&mut content).ok()?;
+                    sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
+                }
+            }
+            b's' => {
+                let module = crate::stdlib::find_by_namespace(path.to_str()?)?;
+                sources.add_file(module.label, module.source);
+            }
+            _ => return None,
+        }
+    }
+    Some((sources, scope))
 }
 
 pub(crate) struct PreparedCacheEntry<'cache> {
@@ -198,29 +416,78 @@ pub(crate) struct PreparedCacheEntry<'cache> {
     digests: SourceDigests,
 }
 
-impl PreparedCacheEntry<'_> {
+impl<'cache> PreparedCacheEntry<'cache> {
+    pub(crate) fn read_manifest(&self) -> Result<Vec<u8>, Unread> {
+        self.read(EntryKind::Manifest)
+    }
+
+    pub(crate) fn prepare_store(self, sources: &SourceMap, program: &ArenaProgram, probes: &EntryProbes,
+        scope: EntryScope, previous: Option<&[u8]>) -> Option<PreparedEntryStore<'cache>> {
+        let bytes = entry_manifest(sources, program, probes, scope)?;
+        let image = self.closure_entry(sources, &bytes);
+        let manifest = (previous != Some(&bytes)).then_some((self, bytes));
+        Some(PreparedEntryStore { image, manifest })
+    }
+
+    pub(crate) fn prepare_module_store(
+        self, sources: &SourceMap, program: &ArenaProgram, order: &[SourceId], probes: &EntryProbes,
+        imports: &[crate::loader::ImportResolutionSnapshot], previous: Option<&[u8]>,
+    ) -> Option<PreparedEntryStore<'cache>> {
+        if !probes.consistent_winner_contents() { return None; }
+        let mut layout = blake3::Hasher::new();
+        for import in imports {
+            hash_bytes(&mut layout, import.importer.as_os_str().as_bytes());
+            layout.update(&(import.path.len() as u64).to_le_bytes());
+            for name in &import.path { hash_bytes(&mut layout, name.as_str().as_bytes()); }
+            hash_bytes(&mut layout, import.candidate.as_os_str().as_bytes());
+            hash_bytes(&mut layout, import.key.as_bytes());
+        }
+        let bytes = manifest_bytes(layout.finalize(), sources, program, order.iter().skip(1).copied(), probes, EntryScope::Complete)?;
+        let mut digests = self.digests.clone();
+        for &id in order.iter().skip(1) {
+            let file = sources.get(id)?;
+            digests.push((file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes()));
+        }
+        let image = self.with_closure_digests(digests, &bytes);
+        let manifest = (previous != Some(&bytes)).then_some((self, bytes));
+        Some(PreparedEntryStore { image, manifest })
+    }
+
+    pub(crate) fn closure_entry(&self, sources: &SourceMap, manifest: &[u8]) -> PreparedCacheEntry<'cache> {
+        let mut digests = self.digests.clone();
+        digests.extend(sources.files().iter().skip(digests.len()).map(|file| {
+            (file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes())
+        }));
+        self.with_closure_digests(digests, manifest)
+    }
+
+    fn with_closure_digests(&self, digests: SourceDigests, manifest: &[u8]) -> PreparedCacheEntry<'cache> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(KEY_DOMAIN);
+        hasher.update(&self.key);
+        hash_bytes(&mut hasher, manifest);
+        hash_sources(&mut hasher, &digests);
+        PreparedCacheEntry { cache: self.cache, key: *hasher.finalize().as_bytes(), digests }
+    }
+
     pub(crate) fn digests(&self) -> &SourceDigests {
         &self.digests
     }
 
-    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Option<Vec<u8>> {
+    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Result<Vec<u8>, Unread> {
         self.read(EntryKind::Image(selection))
     }
 
-    pub(crate) fn read_cli_index(&self) -> Option<Vec<u8>> {
+    pub(crate) fn read_cli_index(&self) -> Result<Vec<u8>, Unread> {
         self.read(EntryKind::CliIndex)
     }
 
-    pub(crate) fn store(&self, prepared: PreparedImageBytes) {
-        let Some(directory) = self.cache.create_directory() else { return };
-        if let Some(index) = &prepared.cli_index
-            && !self.write(&directory, EntryKind::CliIndex, index)
-        {
-            return;
-        }
-        if self.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) {
-            evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
-        }
+    pub(crate) fn read_module_image(&self) -> Result<Vec<u8>, Unread> {
+        self.read(EntryKind::Module)
+    }
+
+    pub(crate) fn same_image(&self, other: &Self) -> bool {
+        self.key == other.key
     }
 
     fn file_name(&self, kind: EntryKind) -> String {
@@ -240,13 +507,13 @@ impl PreparedCacheEntry<'_> {
         header
     }
 
-    fn read(&self, kind: EntryKind) -> Option<Vec<u8>> {
-        let directory = self.cache.open_directory()?;
+    fn read(&self, kind: EntryKind) -> Result<Vec<u8>, Unread> {
+        let directory = self.cache.open_directory().ok_or(Unread::Absent)?;
         let bytes = read_private_file(&directory, &self.file_name(kind))?;
-        let body = unseal(&bytes)?;
-        let payload_len = body.len().checked_sub(self.header(kind, 0).len())?;
-        let payload = body.strip_prefix(self.header(kind, payload_len as u64).as_slice())?;
-        Some(payload.to_vec())
+        let body = unseal(&bytes).ok_or(Unread::Refused)?;
+        let payload_len = body.len().checked_sub(self.header(kind, 0).len()).ok_or(Unread::Refused)?;
+        let payload = body.strip_prefix(self.header(kind, payload_len as u64).as_slice()).ok_or(Unread::Refused)?;
+        Ok(payload.to_vec())
     }
 
     fn write(&self, directory: &OwnedFd, kind: EntryKind, payload: &[u8]) -> bool {
@@ -256,14 +523,50 @@ impl PreparedCacheEntry<'_> {
     }
 }
 
+pub(crate) struct PreparedEntryStore<'cache> {
+    pub(crate) image: PreparedCacheEntry<'cache>,
+    manifest: Option<(PreparedCacheEntry<'cache>, Vec<u8>)>,
+}
+
+impl PreparedEntryStore<'_> {
+    pub(crate) fn restore_manifest(&self) {
+        if let Some((locator, bytes)) = &self.manifest
+            && let Some(directory) = self.image.cache.open_directory()
+            && locator.write(&directory, EntryKind::Manifest, bytes)
+        {
+            evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
+        }
+    }
+
+    pub(crate) fn store_module(self, image: &[u8]) -> bool {
+        let Some(directory) = self.image.cache.create_directory() else { return false };
+        self.image.write(&directory, EntryKind::Module, image) && self.publish_manifest(&directory)
+    }
+
+    fn publish_manifest(self, directory: &OwnedFd) -> bool {
+        let published = self.manifest.is_none_or(|(locator, bytes)| locator.write(directory, EntryKind::Manifest, &bytes));
+        evict_oldest(directory, DIRECTORY_LIMIT_BYTES);
+        published
+    }
+
+    pub(crate) fn store(self, prepared: PreparedImageBytes) -> bool {
+        let Some(directory) = self.image.cache.create_directory() else { return false };
+        if let Some(index) = &prepared.cli_index
+            && !self.image.write(&directory, EntryKind::CliIndex, index)
+        {
+            return false;
+        }
+        self.image.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) && self.publish_manifest(&directory)
+    }
+}
+
 fn evict_oldest(directory: &OwnedFd, limit: u64) {
     let Ok(entries) = rustix::fs::Dir::read_from(directory) else { return };
     let mut files = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else { return };
         let name = entry.file_name();
-        let bytes = name.to_bytes();
-        if ![ENTRY_SUFFIX, EXECUTABLE_SUFFIX, TEMPORARY_SUFFIX].iter().any(|suffix| bytes.ends_with(suffix.as_bytes())) {
+        if !is_generated_name(name.to_bytes()) {
             continue;
         }
         let Ok(stat) = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
@@ -284,6 +587,36 @@ fn evict_oldest(directory: &OwnedFd, limit: u64) {
             total -= size;
         }
     }
+}
+
+fn is_generated_name(name: &[u8]) -> bool {
+    let Some(temporary) = name.strip_prefix(b".").and_then(|name| name.strip_suffix(TEMPORARY_SUFFIX.as_bytes())) else {
+        return is_published_name(name);
+    };
+    let mut parts = temporary.rsplitn(3, |byte| *byte == b'.');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(nonce), Some(process), Some(published)) if is_decimal(nonce) && is_decimal(process) && is_published_name(published)
+    )
+}
+
+fn is_published_name(name: &[u8]) -> bool {
+    let Some((key, rest)) = name.split_at_checked(64) else { return false };
+    if !key.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return false;
+    }
+    if rest == EXECUTABLE_SUFFIX.as_bytes() {
+        return true;
+    }
+    rest.strip_prefix(b".").and_then(|rest| rest.strip_suffix(ENTRY_SUFFIX.as_bytes())).is_some_and(|tag| {
+        matches!(tag, b"whole" | b"command-none" | b"cli" | b"manifest")
+            || tag == MODULE_TAG.as_bytes()
+            || tag.strip_prefix(b"command-").is_some_and(is_decimal)
+    })
+}
+
+fn is_decimal(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -319,7 +652,7 @@ fn memoized_executable_digest(mut file: File, directory: &CacheDirectory) -> Opt
     }
     let name = format!("{}{EXECUTABLE_SUFFIX}", hex(stamp.finalize().as_bytes()));
     if let Some(directory) = open_private_directory(&directory.path)
-        && let Some(bytes) = read_private_file(&directory, &name)
+        && let Ok(bytes) = read_private_file(&directory, &name)
         && let Some(digest) = unseal(&bytes).and_then(|body| <[u8; 32]>::try_from(body).ok())
     {
         return Some(digest);
@@ -443,9 +776,46 @@ fn mach_o_uuid(image: &[u8]) -> Option<[u8; 16]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE_SUBDIRECTORY, CacheDirectory, MACH_HEADER_64_BYTES, cache_directory, mach_o_uuid};
+    use super::{
+        CACHE_SUBDIRECTORY, CacheDirectory, EXECUTABLE_SUFFIX, EntryKind, MACH_HEADER_64_BYTES, cache_directory, hex, is_generated_name,
+        mach_o_uuid, temporary_name,
+    };
+    use crate::runtime::eval::PreparedImageSelection;
     use std::ffi::{OsStr, OsString};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn manifest_locator_and_loader_share_the_entry_operand() {
+        use crate::loader::{EntryProbes, EntryScope, entry_source_from_bytes, load_entry_for_run};
+        let root = tempfile::tempdir().unwrap();
+        let operand = root.path().join("entry.xsh");
+        let entry = "use helper\nprint (helper.value())\n";
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        for (dir, value) in [(&a, 1), (&b, 2)] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("main.xsh"), entry).unwrap();
+            std::fs::write(dir.join("helper.xsh"), format!("export pure value() -> Int {{ {value} }}\n")).unwrap();
+        }
+        std::os::unix::fs::symlink(a.join("main.xsh"), &operand).unwrap();
+        let file = operand.to_str().unwrap();
+        let mut opened = std::fs::File::open(&operand).unwrap();
+        let observed = super::EntryOperand::from_file(&operand, &opened);
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut opened, &mut bytes).unwrap();
+        let source = entry_source_from_bytes(file, bytes);
+        let cache = super::PreparedCache::in_directory(root.path().join("cache"));
+        let locator = cache.manifest(&observed, &[], EntryScope::Complete, &source.sources).unwrap();
+        std::fs::remove_file(&operand).unwrap();
+        std::os::unix::fs::symlink(b.join("main.xsh"), &operand).unwrap();
+        let mut probes = EntryProbes::default();
+        let (sources, parsed, scope) = load_entry_for_run(&observed, source, Vec::new(), EntryScope::Complete, Some(&mut probes));
+        assert!(parsed.diagnostics.is_empty());
+        let first_helper = a.join("helper.xsh");
+        assert!(locator.prepare_store(&sources, &parsed.arena, &probes, scope, None).is_none()
+            || sources.files().iter().any(|source| source.name() == first_helper.to_str().unwrap()),
+            "the locator for A accepted a closure resolved beside B");
+    }
 
     fn mach_o(commands: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let body = commands.iter().map(|(command, payload)| {
@@ -503,6 +873,95 @@ mod tests {
         let current = memos().into_iter().find(|path| *path != memo).expect("a memo for the rewritten executable");
         std::fs::write(&current, b"damaged").expect("damage memo");
         assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"second build!").as_bytes()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_same_size_replacement_does_not_reuse_the_memoized_digest() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().expect("create fixture directory");
+        let executable = root.path().join("program");
+        let cache = root.path().join("cache");
+        let directory = CacheDirectory { path: cache.clone(), home: None };
+        let open = || std::fs::File::open(&executable).expect("open executable");
+        let forged = *blake3::hash(b"forged").as_bytes();
+        let forge_memos = || {
+            for entry in std::fs::read_dir(&cache).expect("list cache") {
+                let path = entry.expect("cache entry").path();
+                std::fs::write(&path, [forged.as_slice(), blake3::hash(&forged).as_bytes()].concat()).expect("forge memo");
+            }
+        };
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let install = |path: &Path, contents: &[u8]| {
+            std::fs::write(path, contents).expect("write executable");
+            let file = std::fs::File::options().write(true).open(path).expect("open executable for dating");
+            file.set_times(std::fs::FileTimes::new().set_accessed(modified).set_modified(modified)).expect("date executable");
+        };
+        let identity = || {
+            let metadata = std::fs::metadata(&executable).expect("stat executable");
+            (metadata.dev(), metadata.ino(), metadata.size(), metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec())
+        };
+        install(&executable, b"first build");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"first build").as_bytes()));
+        forge_memos();
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(forged), "the memo was not consulted");
+
+        let first = identity();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        install(&executable, b"other build");
+        let rewritten = identity();
+        assert_eq!((rewritten.0, rewritten.1, rewritten.2, rewritten.3, rewritten.4), (first.0, first.1, first.2, first.3, first.4));
+        assert_ne!((rewritten.5, rewritten.6), (first.5, first.6), "the rewrite landed in the same ctime tick");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"other build").as_bytes()), "an in-place rewrite reused the memo");
+
+        forge_memos();
+        let staged = root.path().join("program.new");
+        install(&staged, b"third build");
+        std::fs::rename(&staged, &executable).expect("replace executable");
+        let replaced = identity();
+        assert_eq!((replaced.0, replaced.2, replaced.3, replaced.4), (first.0, first.2, first.3, first.4));
+        assert_ne!(replaced.1, rewritten.1, "the replacement kept its inode");
+        assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"third build").as_bytes()), "a renamed replacement reused the memo");
+    }
+
+    #[test]
+    fn only_names_this_cache_generates_are_eviction_candidates() {
+        let key = hex(&[0xa5; 32]);
+        let kinds = [
+            EntryKind::Image(PreparedImageSelection::WholeEntry),
+            EntryKind::Image(PreparedImageSelection::Command(None)),
+            EntryKind::Image(PreparedImageSelection::Command(Some(12))),
+            EntryKind::CliIndex,
+            EntryKind::Manifest,
+            EntryKind::Module,
+        ];
+        let published = kinds.iter().map(|kind| format!("{key}.{}.xshprep", kind.file_tag()))
+            .chain([format!("{key}{EXECUTABLE_SUFFIX}")]).collect::<Vec<_>>();
+        for name in &published {
+            assert!(is_generated_name(name.as_bytes()), "{name}");
+            assert!(is_generated_name(temporary_name(name).as_bytes()), "temporary for {name}");
+        }
+        let short = &key[1..];
+        for foreign in [
+            "x.tmp".to_owned(),
+            "y.xshprep".to_owned(),
+            "z.xshexe".to_owned(),
+            format!("{short}.whole.xshprep"),
+            format!("{}.whole.xshprep", key.to_uppercase()),
+            format!("{key}.other.xshprep"),
+            format!("{key}.backup.module.xshprep"),
+            format!("{short}.module.xshprep"),
+            format!("{}.module.xshprep", key.to_uppercase()),
+            format!(".{key}.backup.module.xshprep.42.7.tmp"),
+            format!("{key}.command-.xshprep"),
+            format!("{key}.whole.xshprep.tmp"),
+            format!(".{key}.whole.xshprep.1.tmp"),
+            format!(".{key}.whole.xshprep.x.2.tmp"),
+            ".notes.1.2.tmp".to_owned(),
+            format!("{key}.whole.xshprep.1.2.tmp"),
+        ] {
+            assert!(!is_generated_name(foreign.as_bytes()), "{foreign}");
+        }
     }
 
     #[test]

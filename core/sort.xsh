@@ -157,7 +157,9 @@ type GeneralNumericEntry = {key: Str, prefix: Str}
 type SortRecord = {bytes: Bytes, text: Str?}
 type SortRecordOrder = {record: SortRecord, key: Str}
 type SortRecordMode = {month: Bool, human_numeric: Bool, general_numeric: Bool, version: Bool, numeric: Bool}
-type SortKeyMode = {spec: Str, mode: SortRecordMode}
+type SortKeyBounds = {start: Int, end: Int?}
+type SortKeyRange = {start: Int, end: Int?, offset: Int, count: Int, start_blank: Bool, end_blank: Bool}
+type SortKeyMode = {spec: Str, mode: SortRecordMode, reverse: Bool, range: SortKeyRange, blank: Bool, dictionary: Bool, ignore_nonprinting: Bool, fold_case: Bool}
 type SortKeyPatterns = {number: Regex, digits: Regex, plain_numeric: Bool, grouping: Str}
 type SortRecordPlan = {has_key: Bool, mode: SortRecordMode, key_modes: List[SortKeyMode], plain_whole_line: Bool, last_resort: Bool}
 type GeneralNumericInput = {text: Str, source_ends: List[Int]}
@@ -449,16 +451,16 @@ proc general_numeric_input(value: Bytes, opts: SortOptions) [error] -> GeneralNu
 ## current records; a failed host conversion propagates before comparisons start.
 proc prepare_general_numeric_keys(lines: List[SortRecord], opts: SortOptions) [env, error] -> SortOptions {
   let specs = collect {
-    for spec in opts.key {
-      yield spec when is_general_numeric_sort(key_effective_options(spec, opts))
-    }
+    for spec in opts.key { yield key_range_plan(spec) when is_general_numeric_sort(key_effective_options(spec, opts)) }
   }
   if (opts.key.is_empty() and ! is_general_numeric_sort(opts)) or
     (! opts.key.is_empty() and specs.is_empty()) { return opts }
   var keys: Map[GeneralNumericEntry] = {}
+  let delimiter = bytes.from_text(sort_delimiter(opts))
   for line in lines {
     let selected: List[Bytes] = if opts.key.is_empty() { [line.bytes] } else {
-      [sort_record_key_bytes(line, spec, opts) for spec in specs]
+      let fields = key_fields_raw(line.bytes, delimiter)
+      [key_field_value_raw(line.bytes, delimiter, key, opts.blank, opts.debug_byte_columns, true, fields) for key in specs]
     }
     for value in selected {
       let key = sort_direction_bytes(value, false)
@@ -497,8 +499,8 @@ pure leading_integer(text: Str, decimal_point: Str, thousands_separator: Bytes) 
   return null when found.is_empty()
   let end = found[0].end
   if end < text.byte_len() {
-    return null when rx"^[0-9]".matches(text.byte_slice(end, length: 1))
-    return null when text.byte_slice(end, length: decimal_point.byte_len()) == decimal_point
+    return null when is_ascii_digit(text.byte_at(end) ?? 0)
+    return null when bytes.from_text(text)[end..].starts_with(bytes.from_text(decimal_point))
     return null when thousands_separator.len() == 1 and text.byte_at(end) == thousands_separator.byte_at(0)
   }
   if let Ok(number) = found[0].text.parse_int_decimal() { number } else { null }
@@ -598,6 +600,12 @@ pure key_end_character_count(spec: Str) -> Int {
   if position > 0 { position } else { 0 }
 }
 
+pure key_range_plan(spec: Str) -> SortKeyRange {
+  {start: key_index(spec), end: key_end_field_index(spec), offset: key_character_offset(spec),
+    count: key_end_character_count(spec), start_blank: "b" in key_flags(spec.split(",").get(0) ?? ""),
+    end_blank: "b" in key_flags(spec.split(",").get(1) ?? "")}
+}
+
 pure key_reversed(spec: Str) -> Bool {
   "r" in key_flags(spec)
 }
@@ -617,13 +625,9 @@ pure key_flags(spec: Str) -> Str {
   flags
 }
 
-pure key_options_are_explicit(spec: Str) -> Bool {
-  key_flags(spec) != ""
-}
-
 pure key_effective_options(spec: Str, opts: SortOptions) -> SortOptions {
-  return opts unless key_options_are_explicit(spec)
   let flags = key_flags(spec)
+  return opts when flags == ""
   {
     ...opts,
     numeric: "n" in flags,
@@ -686,74 +690,8 @@ pure key_text_boundary(line: Str, offset: Int) -> Bool {
   byte < 128 or byte > 191
 }
 
-pure key_byte_field_count(line: Bytes, delimiter: Bytes) -> Int {
-  guard delimiter.is_empty() else {
-    var count = 1
-    var at = 0
-    while at + delimiter.len() <= line.len() {
-      if line[at..at + delimiter.len()] == delimiter {
-        count += 1
-        at += delimiter.len()
-      } else {
-        at += 1
-      }
-    }
-    return count
-  }
-  var count = 0
-  var at = 0
-  while at < line.len() {
-    while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-    if at < line.len() {
-      count += 1
-      while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-    }
-  }
-  count
-}
-
-pure key_byte_field_start(line: Bytes, delimiter: Bytes, field: Int) -> Int {
-  guard delimiter.is_empty() else {
-    var at = 0
-    var current = 0
-    while at + delimiter.len() <= line.len() {
-      return at when current == field
-      if line[at..at + delimiter.len()] == delimiter {
-        at += delimiter.len()
-        current += 1
-      } else {
-        at += 1
-      }
-    }
-    return line.len()
-  }
-  var at = 0
-  var current = 0
-  while at < line.len() and current < field {
-    while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-    while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-    current += 1
-  }
-  at
-}
-
-pure key_byte_field_end(line: Bytes, delimiter: Bytes, field: Int) -> Int? {
-  return null when field >= key_byte_field_count(line, delimiter)
-  var at = key_byte_field_start(line, delimiter, field)
-  if ! delimiter.is_empty() {
-    while at + delimiter.len() <= line.len() {
-      return at when line[at..at + delimiter.len()] == delimiter
-      at += 1
-    }
-    return line.len()
-  }
-  while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-  while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-  at
-}
-
-pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool {
-  return true when opts.debug_byte_columns or offset <= 0 or offset >= line.len()
+pure key_text_byte_boundary(line: Bytes, offset: Int, debug: Bool) -> Bool {
+  return true when debug or offset <= 0 or offset >= line.len()
   var at = 0
   while at < offset {
     let unit = text.character(line, at)
@@ -763,55 +701,62 @@ pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool
   at == offset
 }
 
-pure key_start_byte_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Int {
-  return line.len() when key_index(spec) >= key_byte_field_count(line, delimiter)
-  var at = key_index(spec) |> key_byte_field_start(line, delimiter, _)
-  let start_spec = spec.split(",").get(0) ?? ""
-  if delimiter.is_empty() and (opts.blank or "b" in key_flags(start_spec) or is_numeric_sort(opts) or
-    is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)) {
-    while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-  }
-  let offset = key_character_offset(spec)
-  if offset > line.len() - at { line.len() } else { at + offset }
-}
-
-pure key_range_end_byte_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Int? {
-  let start_field = key_index(spec)
-  if let end_field = key_end_field_index(spec) {
-    return null when end_field < start_field
-    if let field_end = key_byte_field_end(line, delimiter, end_field) {
-      let end_count = key_end_character_count(spec)
-      if end_count > 0 {
-        var end_start = key_byte_field_start(line, delimiter, end_field)
-        let end_spec = spec.split(",").get(1) ?? ""
-        if delimiter.is_empty() and (opts.blank or "b" in key_flags(end_spec)) {
-          while end_start < line.len() and (line.byte_at(end_start) ?? 0) in [32, 9] { end_start += 1 }
-        }
-        let remaining = field_end - end_start
-        return if end_count < remaining { end_start + end_count } else { field_end }
+pure key_fields_raw(line: Bytes, delimiter: Bytes) -> List[Int] {
+  collect {
+    var at = 0
+    loop {
+      let start = at
+      if delimiter.is_empty() {
+        while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
+        break when at == line.len()
+        while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
+      } else {
+        at = line.find(delimiter, start: at) ?? line.len()
       }
-      return field_end
+      yield start
+      yield at
+      break when at == line.len()
+      if ! delimiter.is_empty() { at += delimiter.len() }
     }
-    return null
   }
-  line.len()
 }
 
-pure key_range_bytes_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
-  let start = key_start_byte_raw(line, delimiter, spec, opts)
-  if let end = key_range_end_byte_raw(line, delimiter, spec, opts) {
-    if end > start { line[start..end] } else { b"" }
+pure key_bounds_fields(line: Bytes, delimiter: Bytes, fields: List[Int], key: SortKeyRange, end_blank: Bool, blank: Bool) -> SortKeyBounds {
+  var start = if key.start < fields.len() / 2 { fields[key.start * 2] } else { line.len() }
+  if delimiter.is_empty() and (blank or key.start_blank) {
+    while start < line.len() and (line.byte_at(start) ?? 0) in [32, 9] { start += 1 }
+  }
+  start = if key.offset > line.len() - start { line.len() } else { start + key.offset }
+  var end: Int? = if key.end == null { line.len() } else { null }
+  if let last = key.end {
+    if last >= key.start and last < fields.len() / 2 {
+      var end_start = fields[last * 2]
+      let field_end = fields[last * 2 + 1]
+      if delimiter.is_empty() and (end_blank or key.end_blank) {
+        while end_start < line.len() and (line.byte_at(end_start) ?? 0) in [32, 9] { end_start += 1 }
+      }
+      end = if key.count > 0 and key.count < field_end - end_start { end_start + key.count } else { field_end }
+    }
+  }
+  {start: start, end: end}
+}
+
+pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, end_blank: Bool, blank: Bool, fields: List[Int]) -> Bytes {
+  let bounds = key_bounds_fields(line, delimiter, fields, key, end_blank, blank)
+  if let end = bounds.end {
+    if end > bounds.start { line[bounds.start..end] } else { b"" }
   } else {
     b""
   }
 }
 
-pure key_field_value_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
-  let start = key_start_byte_raw(line, delimiter, spec, opts)
-  return b"" unless key_text_byte_boundary(line, start, opts)
-  if let end = key_range_end_byte_raw(line, delimiter, spec, opts) {
+pure key_field_value_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, end_blank: Bool, debug: Bool, blank: Bool, fields: List[Int]) -> Bytes {
+  let bounds = key_bounds_fields(line, delimiter, fields, key, end_blank, blank)
+  let start = bounds.start
+  return b"" unless key_text_byte_boundary(line, start, debug)
+  if let end = bounds.end {
     var aligned_end = end
-    while aligned_end > start and ! key_text_byte_boundary(line, aligned_end, opts) { aligned_end -= 1 }
+    while aligned_end > start and ! key_text_byte_boundary(line, aligned_end, debug) { aligned_end -= 1 }
     if aligned_end > start { line[start..aligned_end] } else { b"" }
   } else {
     b""
@@ -1117,34 +1062,39 @@ pure trim_leading_blanks(line: Str) -> Str {
 }
 
 pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> Bytes {
-  key_field_value_raw(record.bytes, bytes.from_text(sort_delimiter(opts)), spec, key_effective_options(spec, opts))
+  let delimiter = bytes.from_text(sort_delimiter(opts))
+  let key_opts = key_effective_options(spec, opts)
+  let mode = sort_record_mode(key_opts)
+  let blank = key_opts.blank or mode.numeric or mode.human_numeric or mode.general_numeric or mode.month
+  key_field_value_raw(record.bytes, delimiter, key_range_plan(spec), key_opts.blank, key_opts.debug_byte_columns, blank, key_fields_raw(record.bytes, delimiter))
 }
 
-pure sort_record_key_value(record: SortRecord, spec: Str, opts: SortOptions, mode: SortRecordMode) -> Str {
-  let key_opts = key_effective_options(spec, opts)
-  let reverse = opts.reverse != key_reversed(spec)
-  let selected = key_range_bytes_raw(record.bytes, bytes.from_text(sort_delimiter(opts)), spec, key_opts)
+pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions, delimiter: Bytes, fields: List[Int]) -> Str {
+  let {reverse, mode, ..} = key
+  let selected = key_range_bytes_planned(record.bytes, delimiter, key.range, opts.blank, key.blank, fields)
   if ! mode.month and ! mode.human_numeric and ! mode.general_numeric and ! mode.version and ! mode.numeric {
-    return character_order_sort_key(selected, key_opts.dictionary, key_opts.ignore_nonprinting, key_opts.fold_case, reverse)
+    return character_order_sort_key(selected, key.dictionary, key.ignore_nonprinting, key.fold_case, reverse)
   }
   let key = if mode.month {
     padded_decimal(if let Ok(value) = selected.utf8() { month_order(value, opts) } else { 0 }, 2)
   } else if mode.human_numeric {
-    human_numeric_order_key_raw(selected, key_opts)
+    human_numeric_order_key_raw(selected, opts)
   } else if mode.general_numeric {
     opts.general_numeric_keys[sort_direction_bytes(selected, false)].key
   } else if mode.version {
     version_key_bytes(selected)
   } else {
-    numeric_order_key_raw(selected, key_opts)
+    numeric_order_key_raw(selected, opts)
   }
   if reverse { sort_direction_key(key, true) } else { key }
 }
 
 pure sort_record_primary_keys(record: SortRecord, opts: SortOptions, plan: SortRecordPlan) -> List[Str] {
   if plan.has_key {
+    let delimiter = bytes.from_text(sort_delimiter(opts))
+    let fields = key_fields_raw(record.bytes, delimiter)
     let keys = collect {
-      for key in plan.key_modes { yield sort_record_key_value(record, key.spec, opts, key.mode) }
+      for key in plan.key_modes { yield sort_record_key_value(record, key, opts, delimiter, fields) }
     }
     return keys
   }
@@ -1192,7 +1142,10 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
   let key_modes: List[SortKeyMode] = collect {
     if has_key {
       for spec in opts.key {
-        yield {spec: spec, mode: sort_record_mode(key_effective_options(spec, opts))}
+        let key_opts = key_effective_options(spec, opts)
+        let key_mode = sort_record_mode(key_opts)
+        yield {spec: spec, mode: key_mode, reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec),
+          blank: key_opts.blank or key_mode.numeric or key_mode.human_numeric or key_mode.general_numeric or key_mode.month, dictionary: key_opts.dictionary, ignore_nonprinting: key_opts.ignore_nonprinting, fold_case: key_opts.fold_case}
       }
     }
   }
@@ -1265,6 +1218,7 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     }
   }
   let delimiter = sort_delimiter(opts)
+  let delimiter_bytes = bytes.from_text(delimiter)
   let grouping = if opts.thousands_separator.len() == 1 { opts.thousands_separator.utf8() ?? "\0" } else { "" }
   let point = if opts.decimal_point == "." { "\\." } else { "," }
   let number = regex.compile(f"^[ \\t]*(-?)([0-9{grouping}]*)(?:{point}([0-9]*))?") ?? { |_| return null }
@@ -1274,28 +1228,45 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     plain_numeric: opts.decimal_point in [".", ","] and grouping in ["", ",", ".", " ", "'"] and grouping != opts.decimal_point,
     grouping: grouping,
   }
-  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode}] }
+  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, reverse: opts.reverse, range: key_range_plan(""), blank: opts.blank or plan.mode.numeric or plan.mode.human_numeric or plan.mode.general_numeric or plan.mode.month,
+    dictionary: opts.dictionary, ignore_nonprinting: opts.ignore_nonprinting, fold_case: opts.fold_case}] }
+  var split_fields = ! delimiter.is_empty() and plan.key_modes.len() > 1
+  for column in plan.key_modes {
+    if column.range.end != column.range.start or column.range.offset != 0 or column.range.count != 0 { split_fields = false }
+  }
+  let parts: List[List[Str]] = if split_fields { [line.split(delimiter) for line in lines] } else { [] }
+  let field_rows: List[List[Int]] = if plan.key_modes.len() > 1 and ! split_fields {
+    [key_fields_raw(record.bytes, delimiter_bytes) for record in records]
+  } else { [] }
   var keys = []
   for column in columns {
     let {spec, mode} = column
-    let key_opts = if plan.has_key { key_effective_options(spec, opts) } else { opts }
-    let start = key_index(spec)
-    let end = key_end_field_index(spec)
+    let {range: {start, end, ..}, ..} = column
     let skip_blanks = if plan.has_key {
-      delimiter.is_empty() and (key_opts.blank or "b" in key_flags(spec.split(",").get(0) ?? "") or is_numeric_sort(key_opts) or
-        is_human_numeric_sort(key_opts) or is_general_numeric_sort(key_opts) or is_month_sort(key_opts))
+      delimiter.is_empty() and (column.blank or column.range.start_blank)
     } else {
       opts.blank and ! (mode.month or mode.human_numeric or mode.general_numeric or mode.version or mode.numeric)
     }
     let simple = ! ("." in spec) and start >= 0 and (end ?? 0) >= 0 and delimiter.byte_len() <= 1
-    var valid = true
     let selected: List[Str] = if ! plan.has_key and skip_blanks {
       [line.byte_slice(leading_blank_count(line)) for line in lines]
     } else if ! plan.has_key {
       lines
-    } else if simple and (end ?? start) < start {
+    } else if split_fields {
+      [row.get(start) ?? "" for row in parts]
+    } else if ! simple or ! field_rows.is_empty() {
+      collect {
+        for index in range(records.len()) {
+          let record = records[index]
+          let fields = if field_rows.is_empty() { key_fields_raw(record.bytes, delimiter_bytes) } else { field_rows[index] }
+          if let Ok(text) = key_range_bytes_planned(record.bytes, delimiter_bytes, column.range, opts.blank, column.blank, fields).utf8() {
+            yield text
+          } else { return null }
+        }
+      }
+    } else if (end ?? start) < start {
       ["" for _ in lines]
-    } else if simple {
+    } else {
       let span = (end ?? 0) - start
       let pattern = if delimiter.is_empty() {
         let field = "[^ \\t]+"
@@ -1318,32 +1289,20 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
       }
       let compiled = regex.compile(pattern) ?? { |_| return null }
       [compiled.captures(line)[1] for line in lines]
-    } else {
-      collect {
-        for record in records {
-          if let Ok(text) = key_range_bytes_raw(record.bytes, bytes.from_text(delimiter), spec, key_opts).utf8() {
-            yield text
-          } else {
-            valid = false
-            break
-          }
-        }
-      }
     }
-    return null unless valid
     let texts: List[Str] = if mode.month {
       [padded_decimal(month_order(text, opts), 2) for text in selected]
     } else if mode.human_numeric {
-      [human_numeric_order_key_raw(bytes.from_text(text), key_opts) for text in selected]
+      [human_numeric_order_key_raw(bytes.from_text(text), opts) for text in selected]
     } else if mode.general_numeric {
       [opts.general_numeric_keys[sort_direction_bytes(bytes.from_text(text), false)].key for text in selected]
     } else if mode.version {
       [version_key_bytes(bytes.from_text(text)) for text in selected]
     } else if mode.numeric {
-      [numeric_order_key_text(text, key_opts, patterns) for text in selected]
-    } else if key_opts.dictionary or key_opts.ignore_nonprinting {
-      [character_order_key(text, key_opts.dictionary, key_opts.ignore_nonprinting, key_opts.fold_case) for text in selected]
-    } else if key_opts.fold_case {
+      [numeric_order_key_text(text, opts, patterns) for text in selected]
+    } else if column.dictionary or column.ignore_nonprinting {
+      [character_order_key(text, column.dictionary, column.ignore_nonprinting, column.fold_case) for text in selected]
+    } else if column.fold_case {
       [text.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ") for text in selected]
     } else {
       selected
@@ -1436,10 +1395,6 @@ pure unique_sorted_records(records: List[SortRecord], opts: SortOptions, plan: S
     }
   }
   unique
-}
-
-pure sort_record_precedes(left: SortRecord, right: SortRecord, opts: SortOptions, plan: SortRecordPlan) -> Bool {
-  sort_record_order(left, opts, plan) < sort_record_order(right, opts, plan)
 }
 
 pure sort_merge_reader_order(reader: SortMergeReader, opts: SortOptions, plan: SortRecordPlan) -> SortMergeReader {
@@ -1539,10 +1494,6 @@ pure debug_key_text(line: Str, opts: SortOptions, spec: Str) -> Str {
   }
 }
 
-pure debug_visible_line(line: Str) -> Str {
-  line.replace("\t", with: ">")
-}
-
 pure leading_blank_count(line: Str) -> Int {
   let input = bytes.from_text(line)
   var at = 0
@@ -1568,7 +1519,7 @@ pure debug_sort_text(lines: List[Str], opts: SortOptions, has_key: Bool) -> Str 
   let has_last_resort = has_key or is_month_sort(opts) or is_numeric_sort(opts) or is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_version_sort(opts) or opts.blank or opts.fold_case or opts.dictionary or opts.ignore_nonprinting
   var output = ""
   for line in lines {
-    output += debug_visible_line(line) + "\n"
+    output += line.replace("\t", with: ">") + "\n"
     if has_key {
       for spec in opts.key {
         let key_opts = key_effective_options(spec, opts)
@@ -1677,7 +1628,10 @@ pure debug_sort_records(records: List[SortRecord], opts: SortOptions, has_key: B
         if has_key {
           for spec in opts.key {
             let key_opts = key_effective_options(spec, opts)
-            let start = key_start_byte_raw(record.bytes, bytes.from_text(sort_delimiter(opts)), spec, key_opts)
+            let delimiter = bytes.from_text(sort_delimiter(opts))
+            let mode = sort_record_mode(key_opts)
+            let blank = key_opts.blank or mode.numeric or mode.human_numeric or mode.general_numeric or mode.month
+            let start = key_bounds_fields(record.bytes, delimiter, key_fields_raw(record.bytes, delimiter), key_range_plan(spec), key_opts.blank, blank).start
             let selected = sort_record_key_bytes(record, spec, opts)
             let numeric_blanks = if is_month_sort(key_opts) or is_human_numeric_sort(key_opts) or is_numeric_sort(
               key_opts,
@@ -1733,10 +1687,15 @@ pure has_random_key(opts: SortOptions) -> Bool {
 
 ## Random order compares an MD5 digest of the salt and the key, so equal keys get
 ## equal digests and stay adjacent for -u. Only the first key is hashed.
-pure random_sort_records(records: List[SortRecord], opts: SortOptions, has_key: Bool, salt: Bytes) -> List[SortRecord] {
+pure random_sort_records(records: List[SortRecord], opts: SortOptions, key_modes: List[SortKeyMode], salt: Bytes) -> List[SortRecord] {
+  let has_key = ! key_modes.is_empty()
+  let delimiter = bytes.from_text(sort_delimiter(opts))
   records |> sort-by(desc: opts.reverse) { |record| {
     digest: {
-      let selected = if has_key { primary_key_spec(opts) |> sort_record_key_bytes(record, _, opts) } else { record.bytes }
+      let selected = if has_key {
+        let key = key_modes[0]
+        key_field_value_raw(record.bytes, delimiter, key.range, opts.blank, opts.debug_byte_columns, key.blank, key_fields_raw(record.bytes, delimiter))
+      } else { record.bytes }
       let key = if let Ok(value) = selected.utf8() {
         bytes.from_text(character_order_key(value, opts.dictionary, opts.ignore_nonprinting, opts.fold_case))
       } else {
@@ -1989,7 +1948,7 @@ pure merge_sort_records(sources: List[List[SortRecord]], opts: SortOptions, has_
           if let current_index = selected {
             let candidate = sources[index][position]
             let current = sources[current_index][positions[current_index]]
-            if sort_record_precedes(candidate, current, opts, plan) {
+            if sort_record_order(candidate, opts, plan) < sort_record_order(current, opts, plan) {
               selected = index
             }
           } else {
@@ -2057,6 +2016,7 @@ proc can_stream_sort_merge(inputs: List[SortInput], opts: SortOptions, check_ena
 ## Merge sorted file streams directly to stdout so a failed writer stops further reads.
 proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool) [fs, io, env, process, error] {
   let plan = sort_record_plan(opts, has_key)
+  let general_numeric = has_general_numeric_keys(opts)
   var readers: List[SortMergeReader] = []
   for input in inputs {
     match unix.open_fd(input.path) {
@@ -2070,7 +2030,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
 
   for index in range(readers.len()) {
     match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-      Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, opts, plan) }
+      Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, opts, plan) }
       Err(failure) => {
         gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
         exit 2
@@ -2082,9 +2042,10 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
   var output = []
   var output_bytes = 0
   var previous: SortRecord? = null
+  var previous_order = null
   var prepared = opts
   loop {
-    if has_general_numeric_keys(opts) {
+    if general_numeric {
       let active: List[SortRecord] = collect {
         for reader in readers { if let line = reader.current { yield line } }
         if let line = previous { yield line }
@@ -2108,7 +2069,7 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
     if let index = selected {
       let line = readers[index].current ?? sort_record(b"")
       let duplicate = if opts.unique {
-        if let prior = previous { same_sort_record_key(prior, line, prepared, plan) } else { false }
+        if let prior = previous_order { prior == (readers[index].current_order ?? "") } else { false }
       } else { false }
       if ! duplicate {
         output += [line.bytes, line_ending]
@@ -2120,8 +2081,9 @@ proc stream_sort_merge(inputs: List[SortInput], opts: SortOptions, has_key: Bool
         }
       }
       previous = line
+      if opts.unique { previous_order = readers[index].current_order }
       match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-        Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, prepared, plan) }
+        Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, prepared, plan) }
         Err(failure) => {
           gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
           exit 2
@@ -2408,6 +2370,7 @@ proc sort_merge_batch_limit(opts: SortOptions) [process, error] -> Int {
 
 proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool, output_fd: Int?, deduplicate: Bool) [fs, io, env, process, error] {
   let plan = sort_record_plan(opts, has_key)
+  let general_numeric = has_general_numeric_keys(opts)
   var readers: List[SortMergeReader] = []
   defer {
     for reader in readers {
@@ -2432,7 +2395,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
 
   for index in range(readers.len()) {
     match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-      Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, opts, plan) }
+      Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, opts, plan) }
       Err(failure) => {
         gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
         exit 2
@@ -2444,9 +2407,10 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
   var output = []
   var output_bytes = 0
   var previous: SortRecord? = null
+  var previous_order = null
   var prepared = opts
   loop {
-    if has_general_numeric_keys(opts) {
+    if general_numeric {
       let active: List[SortRecord] = collect {
         for reader in readers { if let line = reader.current { yield line } }
         if let line = previous { yield line }
@@ -2470,7 +2434,7 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
     if let index = selected {
       let line = readers[index].current ?? sort_record(b"")
       let duplicate = if deduplicate {
-        if let prior = previous { same_sort_record_key(prior, line, prepared, plan) } else { false }
+        if let prior = previous_order { prior == (readers[index].current_order ?? "") } else { false }
       } else { false }
       if ! duplicate {
         output += [line.bytes, line_ending]
@@ -2483,8 +2447,9 @@ proc merge_sort_stream(inputs: List[SortInput], opts: SortOptions, has_key: Bool
         }
       }
       previous = line
+      if deduplicate { previous_order = readers[index].current_order }
       match advance_sort_merge_reader(readers[index], opts.zero_terminated) {
-        Ok(reader) => readers[index] = if has_general_numeric_keys(opts) { reader } else { sort_merge_reader_order(reader, prepared, plan) }
+        Ok(reader) => readers[index] = if general_numeric { reader } else { sort_merge_reader_order(reader, prepared, plan) }
         Err(failure) => {
           gnu.error(f"cannot read: {gnu.quote_bytes(readers[index].name, always: false)}: {gnu.strerror(failure)}")
           exit 2
@@ -2861,7 +2826,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   # A key's own ordering letters are checked here; global -d and -i are not, because
   # a key that names its own ordering does not inherit them.
   for spec in opts.key {
-    if key_options_are_explicit(spec) {
+    if key_flags(spec) != "" {
       let key_opts = key_effective_options(spec, opts)
       let key_mode = if key_opts.numeric { "n" } else if key_opts.human_numeric { "h" } else if key_opts.general_numeric { "g" } else if key_opts.month { "M" } else { "" }
       if key_mode != "" and (key_opts.dictionary or key_opts.ignore_nonprinting) {
@@ -3102,11 +3067,12 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
   if check_enabled {
     if input_lines.len() > 1 {
+      var previous_order = sort_record_order(input_lines[0], opts, plan)
       for index in range(1, input_lines.len()) {
-        let previous = input_lines[index - 1]
         let current = input_lines[index]
-        let unordered = sort_record_order(previous, opts, plan) > sort_record_order(current, opts, plan)
-        let duplicate = opts.unique and same_sort_record_key(previous, current, opts, plan)
+        let current_order = sort_record_order(current, opts, plan)
+        let unordered = previous_order > current_order
+        let duplicate = opts.unique and previous_order == current_order
 
         if unordered or duplicate {
           if ! silent_check {
@@ -3120,13 +3086,14 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
           }
           exit 1
         }
+        previous_order = current_order
       }
     }
     return
   }
 
   let sorted = if random_requested {
-    random_sort_records(input_lines, opts, has_key, random_salt(opts.random_source))
+    random_sort_records(input_lines, opts, plan.key_modes, random_salt(opts.random_source))
   } else {
     sort_records(input_lines, opts, plan)
   }

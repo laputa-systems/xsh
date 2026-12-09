@@ -1,0 +1,262 @@
+const TOKENS = "##! Tokens.\n## Token.\nexport nominal type Token = {id: Int}\n"
+
+const CONTRACTS = """##! Contracts.
+## Increments.
+export type Inc = module { export pure inc(x: Int) -> Int }
+"""
+
+const PLUGIN = """##! Plugin.
+use tokens
+use contracts
+## Keeps a token.
+export pure keep(t: tokens.Token) -> tokens.Token { t }
+## Runs a callback.
+export pure run_cb(f: pure(x: Int) -> Int) -> Int { f(1) }
+## Uses a module.
+export pure use_mod(m: contracts.Inc) -> Int { m.inc(1) }
+## Pair.
+export type Pair = {a: Int, b: Int}
+## Reads a field.
+export pure pick(r: Pair) -> Int { r.b }
+"""
+
+const INC = "##! Increment.\n## Increments.\nexport pure inc(x: Int) -> Int { x + 1 }\n"
+
+const SCALARS = """##! Scalars.
+## Pair.
+export type Pair = {a: Int, b: Int}
+## Reads the field the narrow record has.
+export pure first(r: Pair) -> Int { r.a }
+## Ignores its record.
+export pure seven(r: Pair) -> Int { 7 }
+## Ignores its text.
+export pure eight(s: Str) -> Int { 8 }
+## Ignores its number.
+export pure nine(n: Int) -> Str { "nine" }
+"""
+
+const NARROW_SCALARS = """use scalars
+type One = {a: Int}
+type Narrow = module {
+  export pure first(r: One) -> Int
+  export pure seven(r: Any) -> Int
+  export pure eight(s: Any) -> Int
+  export pure nine(n: Any) -> Str
+}
+let m = scalars.require(Narrow)?
+print "accepted"
+"""
+
+const WIDE_CONTRACTS = """use kinds
+type P = module { export pure num(n: kinds.Port) -> Int }
+type T = module { export pure show(s: kinds.Token) -> Str }
+type C = module { export pure show(s: kinds.Cnt) -> Str }
+type S = module { export pure show(s: kinds.Settings) -> Str }
+"""
+
+proc plugin_root(ctx: TestContext, name: Str) [fs, error] -> Result[Path] {
+  let root = test.temp_dir(ctx, name:)?
+  fp"{root}/tokens.xsh".write(TOKENS)
+  fp"{root}/contracts.xsh".write(CONTRACTS)
+  fp"{root}/inc_mod.xsh".write(INC)
+  fp"{root}/plugin.xsh".write(PLUGIN)
+  Ok(root)
+}
+
+test test_contract_parameters_as_declared_are_accepted { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-exact")?
+  let output = test.expect(ctx, """use tokens
+use contracts
+use inc_mod
+type Pair = {a: Int, b: Int}
+type Exact = module {
+  export pure keep(t: tokens.Token) -> tokens.Token
+  export pure run_cb(f: pure(x: Int) -> Int) -> Int
+  export pure use_mod(m: contracts.Inc) -> Int
+  export pure pick(r: Pair) -> Int
+}
+let m = module.load(Path(args[0]))?.require(Exact)?
+pure inc(x: Int) -> Int { x + 1 }
+print f"{m.keep(tokens.Token(id: 4)).id} {m.run_cb(inc)} {m.use_mod(inc_mod)} {m.pick({a: 1, b: 2})}"
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "4 2 2 2\n", output.stdout
+}
+
+test test_contract_cannot_widen_a_nominal_parameter { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-nominal")?
+  let output = test.expect(ctx, """use tokens
+type Id = {id: Int}
+type Forged = module { export pure keep(t: Id) -> tokens.Token }
+match module.load(Path(args[0]))?.require(Forged) {
+  Ok(m) => {
+    let fake: tokens.Token = m.keep({id: 42})
+    print f"forged {fake.id}"
+  }
+  Err(error) => {
+    assert error is MismatchedExport
+    print $error.message
+  }
+}
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert "mismatched export `keep`" in output.stdout, output.stdout
+}
+
+test test_contract_cannot_widen_a_callable_parameter { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-callable")?
+  let output = test.expect(ctx, """type Kind = module { export pure run_cb(f: Pure) -> Int }
+type Anything = module { export pure run_cb(f: Any) -> Int }
+pure shout(x: Str) -> Str { x }
+let raw = module.load(Path(args[0]))?
+match raw.require(Kind) {
+  Ok(m) => print f"kind {m.run_cb(shout)}"
+  Err(error) => { assert error is MismatchedExport; print "kind refused" }
+}
+match raw.require(Anything) {
+  Ok(m) => print f"any {m.run_cb(shout)}"
+  Err(error) => { assert error is MismatchedExport; print "any refused" }
+}
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "kind refused\nany refused\n", output.stdout
+}
+
+test test_contract_cannot_widen_a_module_parameter { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-module")?
+  let output = test.expect(ctx, """type Wider = module { export pure inc(x: Int) -> Any }
+type Open = module { export pure use_mod(m: Wider) -> Int }
+type Anything = module { export pure use_mod(m: Any) -> Int }
+let raw = module.load(Path(args[0]))?
+match raw.require(Open) {
+  Ok(_) => print "open accepted"
+  Err(error) => { assert error is MismatchedExport; print "open refused" }
+}
+match raw.require(Anything) {
+  Ok(_) => print "any accepted"
+  Err(error) => { assert error is MismatchedExport; print "any refused" }
+}
+""", status: 0, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "open refused\nany refused\n", output.stdout
+}
+
+# A record parameter is checked field by field when the call runs, so a
+# contract may still declare fewer fields than the export reads; the call
+# with too few fields fails there.
+test test_contract_may_widen_a_record_parameter_checked_at_the_call { |ctx|
+  let root = plugin_root(ctx, "contract-parameters-record")?
+  let output = test.expect(ctx, """type One = {a: Int}
+type Narrow = module { export pure pick(r: One) -> Int }
+let m = module.load(Path(args[0]))?.require(Narrow)?
+print "accepted"
+let r: One = {a: 1}
+print m.pick(r)
+""", status: 3, args: [f"{root}/plugin.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "accepted\n", output.stdout
+  assert "type-error" in output.stderr, output.stderr
+}
+
+# A module of the same program takes the same call check as a loaded one:
+# a body that reads only some of its parameter, or none of it, still refuses
+# an argument its declared parameter does not admit.
+test test_widened_parameters_of_a_used_module_are_checked_at_the_call { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-scalars")?
+  fp"{root}/scalars.xsh".write(SCALARS)
+  let calls = [
+    "let r: One = {a: 1}\nprint m.first(r)",
+    "print m.seven(\"text\")",
+    "print m.eight(1)",
+    "print m.nine(\"text\")",
+  ]
+  for call in calls {
+    let output = test.expect(ctx, NARROW_SCALARS + call + "\n", status: 3, env: {XSH_MODULE_PATH: root})?
+    assert output.stdout == "accepted\n", f"{call}: {output.stdout}"
+    assert "type-error" in output.stderr, f"{call}: {output.stderr}"
+  }
+}
+
+const VALUE_PICK = """##! A callable exported as a value.
+## A record.
+export type A = {a: Int}
+pure pick_a(r: A) -> Int { r.a }
+## Reads a field.
+export pure pick(r: A) -> Int { r.a }
+## Reads a field, exported as a value.
+export let f = pick_a
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+pure tune_settings(s: Settings) -> Settings { s }
+## Tunes settings.
+export pure tune(s: Settings) -> Settings { s }
+## Tunes settings, exported as a value.
+export let tuned = tune_settings
+"""
+
+# A value export of a callable takes the parameter rule of a callable
+# export: a contract may name a narrower record or `Any` for either, and
+# neither takes a contract whose schema differs in content.
+test test_value_callable_export_takes_the_rule_of_a_callable_export { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-value-callable")?
+  fp"{root}/value_pick.xsh".write(VALUE_PICK)
+  let output = test.expect(ctx, """use value_pick
+type One = {a: Int, b: Int}
+type Other = {name: Str, level: Int}
+type WrongValue = module { export let tuned: pure(s: Other) -> Other }
+type Tunes = module {
+  export pure tune(s: value_pick.Settings) -> value_pick.Settings
+  export let tuned: pure(s: value_pick.Settings) -> value_pick.Settings
+}
+type Contracts = module {
+  export pure pick(r: One) -> Int
+  export let f: pure(r: One) -> Int
+}
+type Dynamic = module {
+  export pure pick(r: Any) -> Int
+  export let f: pure(r: Any) -> Int
+}
+let raw = module.load(Path(args[0]))?
+let m = raw.require(Contracts)?
+let r: One = {a: 1, b: 2}
+print f"{m.pick(r)} {m.f(r)}"
+match raw.require(Dynamic) { Ok(_) => print "dynamic accepted"; Err(error) => print f"dynamic {error.message}" }
+let tunes = raw.require(Tunes)?
+print f"{tunes.tune(value_pick.Settings(name: "a")).level} {tunes.tuned(value_pick.Settings(name: "b")).level}"
+match raw.require(WrongValue) { Ok(_) => print "value accepted"; Err(error) => assert error is MismatchedExport }
+""", status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "1 1\ndynamic accepted\n1 1\n", output.stdout
+}
+
+const RETAINED_KINDS = """##! Retained kinds.
+## A port.
+export type Port = Int range 1..=65535
+## A token.
+export nominal type Token = {id: Int}
+## A count.
+export type Cnt = {n: UInt}
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+"""
+
+const WIDE_EXPORTS = """##! Wide exports.
+## Takes any number.
+export pure num(n: Int) -> Int { n }
+## Shows anything.
+export pure show(s: Any) -> Str { "shown" }
+"""
+
+# A contract may name a retained schema where the export's parameter admits
+# every argument the schema admits: the export keeps no schema there to
+# disagree with, so the parameter takes the ground rule alone.
+test test_contract_may_name_a_retained_schema_an_export_parameter_admits { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-parameters-retained-wide")?
+  fp"{root}/kinds.xsh".write(RETAINED_KINDS)
+  fp"{root}/wide.xsh".write(WIDE_EXPORTS)
+  let loaded = test.expect(ctx, WIDE_CONTRACTS + """let raw = module.load(Path(args[0]))?
+let p = raw.require(P)?
+let t = raw.require(T)?
+let c = raw.require(C)?
+let s = raw.require(S)?
+let cnt: kinds.Cnt = {n: 2}
+print f"{p.num(80)} {t.show(kinds.Token(id: 1))} {c.show(cnt)} {s.show(kinds.Settings(name: "a"))}"
+""", status: 0, args: [f"{root}/wide.xsh"], env: {XSH_MODULE_PATH: root})?
+  assert loaded.stdout == "80 shown shown shown\n", loaded.stdout
+  let output = test.expect(ctx, f"use wide\n{WIDE_CONTRACTS}let m: P = wide\nprint \"static\"\n", status: 0, env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "static\n", output.stdout
+}

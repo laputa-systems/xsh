@@ -492,7 +492,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses one construct that counts as a level of nesting: an
-    /// expression, a statement, a block, a pattern, or a type.
+    /// expression, a statement, a block, a pattern, a type, or a
+    /// destructuring target.
     ///
     /// A construct that would be nested past the limit is reported and not
     /// parsed, so the parser itself never recurses deeper than the limit;

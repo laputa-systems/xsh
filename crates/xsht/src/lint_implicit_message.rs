@@ -194,6 +194,25 @@ mod tests {
     }
 
     #[test]
+    fn redundant_parentheses_do_not_hide_a_payload_declaration() {
+        let source = "error Producer = Stopped(message: Str)\n\nproc fail() -> Result[Int] {\n  return Err(Producer.Stopped(\"gone\"))\n}\nlet total = (1 + 2) == (3)\nprint \"${total}\"\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = Checker::check_arena(&parsed.arena, source);
+        assert!(!checked.diagnostics.is_empty());
+        assert!(checked.diagnostics.iter().all(|diagnostic| {
+            diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
+        }), "{:?}", checked.diagnostics);
+        let found = Linter::lint(&parsed.arena, source, LintOptions {
+            checked_output: Some(std::sync::Arc::new(checked)),
+            only: Some(vec![DiagnosticCode::LintPreferImplicitMessage]),
+            ..LintOptions::default()
+        }).diagnostics;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].fix_hints.len(), 1);
+    }
+
+    #[test]
     fn a_deleted_unused_family_needs_no_payload_fix() {
         let source = "error E = Failed(message: Str)\n\nprint \"done\"\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);

@@ -2623,7 +2623,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             scratch: self.scratch.clone(),
         };
         let automatic_main = self.current_namespace.is_none()
-            && statements.iter().copied().any(|stmt| super::compact_root_proc_main_exists(self.program, stmt));
+            && statements.iter().copied().any(|stmt| super::compact_root_proc_main_exists(self.program, stmt)
+                || matches!(self.program.arena.stmt_kind(stmt), ArenaStmtKind::CliMain(_)));
         for (index, stmt) in statements.iter().enumerate() {
             self.output.top_level_statements += 1;
             let blockers_before = self.output.blocker_events;
@@ -4723,7 +4724,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         }
                     };
                     let ty = Self::scheme_record_field(lowered_types.get(&base)?, field)?;
-                    let value = push_build_row!(self, expr, BuildExprRow::Field { base, name: field.as_str(), span: argument.span });
+                    let value = push_build_row!(self, expr, BuildExprRow::Field { base, name: field, span: argument.span });
                     self.publish_scheme_expression(value, ty, slots, lowered_types, body)
                 }
                 ArgumentValueSource::CheckedType => { let _ = self.block_scheme_lowering_expr(expression); return None; },
@@ -5399,7 +5400,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         ty = projected;
                     }
                 }
-                push_build_row!(self, expr, BuildExprRow::Field { base, name: name.as_str(), span })
+                push_build_row!(self, expr, BuildExprRow::Field { base, name, span })
             }
             ArenaExprKind::Index { base, index, .. } => {
                 let source_base = base;
@@ -7007,11 +7008,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 initializer,
                 ..
             } => {
+                let optional = self.bodies.optional_binding_guards.contains(&id);
                 let checked = match initializer {
-                    ArenaExprOrRun::Expr(value) => self.concrete_checked_type(value),
+                    ArenaExprOrRun::Expr(value) => self.concrete_checked_type(value).or_else(|| {
+                        self.bodies.expr_types.get(&value)
+                            .filter(|ty| matches!(guard_bound_type(ty, optional), Some(Type::Module(_)))
+                                && !ty.contains_inference() && !ty.contains_recovery())
+                            .cloned()
+                    }),
                     ArenaExprOrRun::Run(_) => None,
                 };
-                let optional = self.bodies.optional_binding_guards.contains(&id);
                 for (name, checked) in record_binding_types(
                     self.program,
                     target,
@@ -7207,7 +7213,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             kind: checked
                 .and_then(lowered_checked_type)
                 .unwrap_or(LoweredType::Any),
-            checked: checked.filter(|ty| concrete_checked_fact(ty)).cloned(),
+            checked: checked.filter(|ty| concrete_checked_fact(ty) || matches!(ty, Type::Module(_)) && !ty.contains_inference()).cloned(),
             binding_identity,
             mutable,
             slot: true,
@@ -7632,7 +7638,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 stmt,
                                 BuildStmtRow::AssignFieldInt {
                                     slot,
-                                    field: Arc::<str>::from(name.as_str().as_str()),
+                                    field: name,
                                     op,
                                     value,
                                     span: self.program.arena.stmt_span(id),
@@ -7644,7 +7650,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 stmt,
                                 BuildStmtRow::AssignField {
                                     slot,
-                                    field: Arc::<str>::from(name.as_str().as_str()),
+                                    field: name,
                                     op,
                                     value,
                                     span: self.program.arena.stmt_span(id),
@@ -8483,7 +8489,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let storage_selects_contract = match self.scratch.borrow().expressions.get(lowered.index()) {
             None | Some(BuildExprRow::CheckedValue { .. }) => true,
             Some(BuildExprRow::Param(slot)) => self.source_slot(id, slots) == Some(*slot),
-            Some(BuildExprRow::Field { name, .. }) => matches!(self.program.arena.expr_kind(id), ArenaExprKind::Field { name: source, .. } if source.as_str() == *name),
+            Some(BuildExprRow::Field { name, .. }) => matches!(self.program.arena.expr_kind(id), ArenaExprKind::Field { name: source, .. } if source == *name),
             Some(_) => false,
         };
         if storage_selects_contract && let Some(contract) = self.storage_read_contract(id, slots, checked) {
@@ -9491,7 +9497,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let check = self.narrowed_optional_payload_check(id, slots);
                 let lowered_base = self.lower_producer_input_expr(base, slots, current_function, item_slot)?;
-                let value = push_build_row!(self, expr, BuildExprRow::Field { base: lowered_base, name: name.as_str(), span });
+                let value = push_build_row!(self, expr, BuildExprRow::Field { base: lowered_base, name, span });
                 if check.is_none()
                     && matches!(self.checked_expr_type(id), Some(Type::Int))
                     && matches!(self.checked_expr_type(base), Some(ref record @ Type::Record(ref fields)) if fields.get(&name) == Some(&Type::Int) && !record.contains_any())
@@ -9520,7 +9526,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     expr,
                     BuildExprRow::Field {
                         base,
-                        name: name.as_str(),
+                        name,
                         span
                     }
                 ))
@@ -10171,7 +10177,7 @@ fn script_arguments_type(
     scope: &CompactRootScope<'_>,
     declarations: &CompactDeclOutput,
 ) -> Type {
-    let item = if crate::sema::check::byte_argument_main_for_root(
+    let item = if declarations.loaded_with_byte_arguments || crate::sema::check::byte_argument_main_for_root(
         program,
         scope.root_statements(),
         &declarations.parameter_types,
@@ -10233,12 +10239,12 @@ pub(super) fn lowered_str_key(value: &LoweredValue) -> Option<&str> {
     }
 }
 
-pub(super) fn lowered_record_field<'a>(
-    value: &'a LoweredValue,
-    field: &str,
-) -> Option<&'a LoweredValue> {
+pub(super) fn lowered_record_field(
+    value: &LoweredValue,
+    field: Name,
+) -> Option<&LoweredValue> {
     match value {
-        LoweredValue::Record(entries) | LoweredValue::Module(entries) => entries.get(field),
+        LoweredValue::Record(entries) | LoweredValue::Module(entries) => entries.get(field.as_str().as_str()),
         LoweredValue::RecordVec(entries) => lowered_record_vec_get(entries, field),
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => None,
         _ => None,
@@ -10275,7 +10281,7 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue, span
         (LoweredValue::RecordVec(acc_map), LoweredValue::RecordVec(val_map)) => {
             let acc_map = Arc::make_mut(acc_map);
             for (key, value) in take_shared(val_map) {
-                match lowered_record_vec_get_mut(acc_map, &key.as_str()) {
+                match lowered_record_vec_get_mut(acc_map, key) {
                     Some(acc_value) => {
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
@@ -10310,7 +10316,10 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue, span
         (LoweredValue::RecordVec(acc_map), LoweredValue::Record(val_map)) => {
             let acc_map = Arc::make_mut(acc_map);
             for (key, value) in take_shared(val_map) {
-                match lowered_record_vec_get_mut(acc_map, key.as_ref()) {
+                let index = Name::with_lookup(&key, |name| {
+                    super::lowered_record_vec_field_index(acc_map, name)
+                }).flatten();
+                match index.map(|index| &mut acc_map[index].1) {
                     Some(acc_value) => {
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),

@@ -1,8 +1,53 @@
 use super::{
     Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, PathValue, RuntimeError, RuntimeOp,
     Span, Value, bytes_module, hash_module, lowered_bool_arg_or, lowered_int_arg,
-    lowered_int_arg_or, lowered_path_arg, lowered_runtime_result,
+    lowered_int_arg_or, lowered_path_arg, lowered_result_err_value, lowered_runtime_result,
+    lowered_str_arg_owned,
 };
+use crate::runtime::value::StreamValue;
+use std::io::Read;
+
+struct StreamChunkReader<'a> {
+    evaluator: &'a mut Evaluator,
+    stream: &'a mut StreamValue,
+    span: Span,
+    chunk: Vec<u8>,
+    position: usize,
+    exhausted: bool,
+    failure: Option<RuntimeError>,
+}
+
+impl Read for StreamChunkReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        while self.position >= self.chunk.len() {
+            if self.exhausted || self.failure.is_some() {
+                return Ok(0);
+            }
+            match self.evaluator.stream_next(self.stream, self.span) {
+                Ok(Some(Value::Bytes(chunk))) => {
+                    self.chunk = chunk;
+                    self.position = 0;
+                }
+                Ok(Some(other)) => {
+                    self.failure = Some(RuntimeError::new(
+                        "type-error",
+                        format!("hash.digest_stream chunks must be Bytes, found {}", other.type_name()),
+                    ).with_span(self.span));
+                    return Err(std::io::Error::other("hash.digest_stream chunk is not Bytes"));
+                }
+                Ok(None) => self.exhausted = true,
+                Err(error) => {
+                    self.failure = Some(error);
+                    return Err(std::io::Error::other("hash.digest_stream pull failed"));
+                }
+            }
+        }
+        let count = buffer.len().min(self.chunk.len() - self.position);
+        buffer[..count].copy_from_slice(&self.chunk[self.position..self.position + count]);
+        self.position += count;
+        Ok(count)
+    }
+}
 
 impl Evaluator {
     pub(super) fn eval_lowered_hash_md5_values(
@@ -125,6 +170,51 @@ impl Evaluator {
                 ),
                 span,
             )?
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
+    pub(super) fn eval_lowered_hash_digest_stream_values(
+        &mut self, mut values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let length = lowered_int_arg_or(values.get(2).cloned(), 0, "hash.digest_stream", span)?;
+        let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_stream", span)?;
+        let mut stream = match values.remove(0) {
+            LoweredValue::Stream(stream) => *stream,
+            other => {
+                return Err(RuntimeError::new(
+                    "type-error",
+                    format!("hash.digest_stream expected Stream[Bytes], found {}", other.type_name()),
+                )
+                .with_span(span));
+            }
+        };
+        let mut reader = StreamChunkReader {
+            evaluator: self,
+            stream: &mut stream,
+            span,
+            chunk: Vec::new(),
+            position: 0,
+            exhausted: false,
+            failure: None,
+        };
+        let digest = hash_module::named_digest_reader(&algorithm, length, &mut reader, span);
+        let (exhausted, failure) = (reader.exhausted, reader.failure.take());
+        let closed = if exhausted { Ok(()) } else { self.stream_cancel(&mut stream, span) };
+        let outcome = match (failure, digest, closed) {
+            (Some(error), _, _) if error.abort.is_some() => return Err(error),
+            (Some(error), _, _) | (None, Err(error), _) => Err(error),
+            (None, Ok(_), Err(error)) => Err(error),
+            (None, Ok(_), Ok(())) if !exhausted => Err(RuntimeError::new(
+                "hash-incomplete",
+                "hash.digest_stream finished before its stream ended",
+            )
+            .with_span(span)),
+            (None, Ok(digest), Ok(())) => Ok(digest),
+        };
+        let value = match outcome {
+            Ok(digest) => lowered_runtime_result(Ok(Value::digest(digest)), span)?,
+            Err(error) => lowered_result_err_value(error),
         };
         Ok(ControlFlow::Continue(value))
     }

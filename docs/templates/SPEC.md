@@ -71,8 +71,8 @@ Diagnostic messages, absolute line/column locations, machine spans, and fix
 spans retain their full values. Plain and colored output use the same window.
 
 A source file may nest constructs at most 128 levels deep, counting every
-expression, statement, block, pattern, and type that encloses a piece of
-source, each operand of a prefix or binary operator, and each `.name`, call,
+expression, statement, block, pattern, type, and destructuring target that
+encloses a piece of source, each operand of a prefix or binary operator, and each `.name`, call,
 or index applied to a value; interpolations count on from the string they are
 written in, and the stages of one pipeline share a level. The construct that
 would be level 129 is reported as `parse.nesting-depth` and nothing after it
@@ -372,18 +372,49 @@ of every source file, each `use` resolution, and the selected entry are all
 unchanged. A reused program is verified again before it runs and behaves
 exactly like a freshly prepared one, with the same output, diagnostics,
 tracebacks, and exit status. A program with errors is never cached. An entry
-that is damaged, unreadable, or owned by another user is ignored and the
-script is prepared again. Modules loaded at run time with `module.load` are
-prepared on each load.
+that is damaged, unreadable, owned by another user, writable by group or
+others, or linked under more than one name is ignored and the script is
+prepared again.
+
+A module loaded at run time with `module.load` is
+still read and parsed on each load. The lowered program of a module that loads
+is reused from the same cache under the same conditions, and a reused module may
+skip checking. A module that fails to read, parse or check is never stored. A
+stored module whose initialization fails reports the same error at the same
+load site on every load.
 
 The cache directory is `XSH_PREPARED_CACHE` when it holds an absolute path,
 otherwise `xsh/prepared` under `XDG_CACHE_HOME` (when absolute) or under
 `~/.cache`, and `~/Library/Caches/xsh/prepared` on macOS. Any other value of
 `XSH_PREPARED_CACHE`, such as `off`, turns the cache off. `xsh` creates the
-directory private to the user and never reads or writes a cache directory
-that is owned by another user or writable by group or others. A default
-location under a `HOME` that does not exist turns the cache off; `xsh` never
-creates the home directory.
+directory with mode `0700` and never reads or writes a cache directory that
+is a symbolic link, is owned by another user, or grants group or others any
+access. Its parent directories are not checked. Removing files from the cache
+directory touches only names `xsh` generates there. A default location under
+`HOME` requires an existing home directory. If it is missing, `xsh` skips
+the cache and leaves the home path absent.
+
+When `XSH_PREPARED_CACHE_RECEIPT` holds an absolute path, `xsh` appends one
+JSON line to that file as the run finishes, saying what the cache actually did:
+`{"receipt":"xsh-prepared-cache","version":1,"pid":…,"policy":…,"entry":{"lookup":…,"store":…},"modules":{…}}`.
+`policy` is `default` (setting unset), `directory` (an absolute setting) or
+`off`. The entry `lookup` is `disabled` (no cache was used), `hit` (a stored
+program ran), `miss` (no stored program matched, including a stored source
+list whose files have since changed), `rejected` (a stored entry was damaged
+or failed validation and the program was prepared again) or
+`unreached` (the run ended before preparation). The entry `store` is `none`
+(nothing to store), `stored`, `store_failed` (the directory or file could not
+be written) or `store_declined` (the program is not cacheable, for example
+because it has errors). `modules` counts the `module.load` preparations of the
+run under the same names, where `hit` reused the image with its checked
+interface and `hit_checked` reused the image but checked the module again.
+Loads that fail are not counted. The file is created with mode `0600`; an
+existing file must be a regular file of the same user that grants group and
+others no access. A relative path, a path inside the cache directory, or a
+file that cannot be written yields no receipt and no diagnostic: requesting a
+receipt never changes the run, its output, its exit status, or what the cache
+reads and writes. Child `xsh` processes that inherit the variable append their
+own lines; a process that replaces itself with `exec` writes none.
 
 ### 3.2 Script arguments, `main`, and `cli main`
 
@@ -839,7 +870,9 @@ convert computed integers by clamping negatives to zero and saturating; write
 `Str` is valid UTF-8. `Bytes` is arbitrary data; `.utf8()` decodes it with a
 `Result`. Text methods count Unicode scalar values (`.count_chars()`) unless
 their name says bytes (`.byte_len()`, `.byte_at()`, `.byte_slice()`, `.find()`
-returns a byte offset). There is no `Str.len()`.
+returns a byte offset). There is no `Str.len()`. `Bytes.find(needle, start:)`
+and `Bytes.split(separator)` search bytewise with the results of `Str.find` and
+`Str.split` and accept any bytes; an empty separator yields each byte.
 
 `Path` stores native Unix path bytes and may hold names that are not valid
 UTF-8. It never contains NUL. `fp"..."` and compound process words append
@@ -979,7 +1012,7 @@ one behaves as a copy, so mutating a `var` never changes another binding
 `List.get(index)` and `Map.get(key)` return `Result[T]`. A present `null`
 value is `Ok(null)`; `??` handles only the missing case. A list that is known
 to hold an element has the type `NonEmpty[T]` (4.13), whose `first()` and
-`last()` cannot fail. `Str.find`,
+`last()` cannot fail. `Str.find`, `Bytes.find`,
 `Str.byte_at`, and `Bytes.byte_at` return `Int?` and use `null` for absence.
 
 ### 4.6 Optional values
@@ -1168,11 +1201,57 @@ catch-all. Two built-in enums may share a variant name.
 
 A module contract describes a runtime module's exports. Each entry's kind and
 full signature, including which parameters have defaults, must match exactly;
-`optional` entries may be absent, and extra exports are allowed. An entry's effect clause matches the export's declared or
+`optional` entries may be absent, and extra exports are allowed. A value whose
+type marks an entry `optional` does not satisfy a contract that requires the
+entry, because the value may lack it. An entry's effect clause matches the export's declared or
 inferred effects as a set; an entry without a clause is unrestricted and
-accepts any effects. Statically imported modules satisfy contracts directly;
-`module.load` values are checked when `.require(Contract)` runs. Streams are
-not contract members. Loading the same file again returns the same exports
+accepts any effects. Parameter names and rest markers match too. A contract
+parameter may be wider than the
+export's only where the call checks each argument against the export's own
+parameter: `Any`, a record with fewer fields than the export's, or the base
+of a type the export narrows with a range or `NonEmpty`. Where the export's parameter is or contains a
+nominal type, a callable, a module or a stream, the export must accept every
+argument the contract's parameter admits. An export's return type may be
+narrower than the contract's: a record with more fields, a validated type
+where its base is written, or a narrower error. It never returns `Int` where
+the contract returns `UInt`, at any depth.
+Where an entry and an export both name a schema at a position, they agree
+on it when the two schemas have the same content: the same checked type,
+which carries each refinement such as a range or `NonEmpty`, and the same
+field defaults. Their names do
+not matter, so an alias or a second declaration with that content satisfies
+the entry, and a schema with other content, such as one with a default
+against one without, does not; a callable export and a value export of a
+callable take this rule alike. Where only the contract names a schema and the
+export's type there holds no type parameter, the position takes the rules
+above alone: an export parameter of type `Int` admits a contract's `Port`,
+and at `.require` one of type `Any` admits a nominal `Token`. A nominal type,
+a generic schema, and a schema with a default that is not a constant are
+their declarations, and only the same declaration satisfies them. A generalized export that names no schema
+for a parameter or its return satisfies a contract that names one there when
+every value the schema checks has a type parameter's type in the export, as
+`x` in `wrap(x) { x }` or each item of `xs` in `first(xs) { xs[0] }`: the
+export's body cannot build a value of that type, so each such value is one
+the caller passed and checked.
+A statically imported module bound to a contract type is checked by these
+rules when the program is checked; a `module.load` value is checked by
+the same rules when `.require(Contract)` runs. A module-typed parameter or
+return inside a contract entry is compared by them as well. A test
+`value is Contract` confirms only the kind of each callable export, so a type
+pattern `name is Contract` cannot bind a contract with a callable export or a
+value export of a callable type (`check.callable-type`); bind the result of
+`.require(Contract)` instead. Streams are not contract members. A value
+entry that holds a stream, such as `export let s: Stream[T]`, is satisfied at
+`.require` only by a stream whose producer's item type fits `T` by the rule
+for stream types (5.2), or whose items have all been produced and fit `T`. A
+host stream such as the one `fs.files` returns carries no item type, so it
+satisfies no such entry. A stream cannot leave the evaluator that runs it, and
+`module.load` runs the module in its own evaluator: `.require` on a loaded
+module refuses every value entry that holds a stream in a field, an item, a
+map value, a tag payload, either arm of a `Result`, or an error payload, and
+says so for that entry. A stream a callable reaches through a capture or a
+module binding does not appear in the callable's type, so `.require` does not
+find it; a call that pulls the stream outside the module fails. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of
@@ -1190,7 +1269,12 @@ of a nested generalized callable. Its concrete callable signature carries
 the complete scalar type. A generalized pure or procedure callback may also
 use retained schemas in its parameters or return when its checked instance
 matches the contract's schema declarations and type arguments. Ordinary
-structural schemas remain assignable by their fields.
+structural schemas remain assignable by their fields. A retained schema inside
+a union is compared member by member when the export's type there is a union
+too: the contract's union lists the same members in the same order, and each
+member names the schema the export's member names. An export that returns one
+member of the contract's union, or the value side of its optional, keeps the
+schema of the member it matches.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
@@ -1715,6 +1799,15 @@ Field and index access, guarded navigation, slicing, iteration,
 comprehensions, pipeline sources, method calls, spread operands, `?`,
 `attempt`, and `wait` require validation first. A `List[Any]` or `Map[Any]`
 is a concrete container whose elements remain opaque.
+
+An expected type reaches only a constructor written in the position that has
+it; a binding infers its own type from its initializer. In
+`proc f() -> Result[List[Any]]`, the tail `Ok([7])` is accepted, but
+`let r = Ok([7]); r`, `let v = { Ok([7]) }; v` and `Ok([7]).context("x")`
+are `check.type-mismatch`: each infers `Result[List[Int]]` first, and a list
+type is exact. Annotating the binding gives the constructor the expected type:
+`let r: Result[List[Any]] = Ok([7])` is accepted, as is `Ok(items)` for
+`items: List[Any]`.
 
 Matching an `Any` value against `Err(error)` leaves its payload as `Any`.
 Validate that payload before propagating it into a concrete error boundary;
@@ -6025,6 +6118,23 @@ Contracts worth knowing without consulting the reference:
   the kernel will not open, such as a socket. Unlike `read_result`,
   `read_regular` never reports a bounded prefix: an oversized file is a
   failure, not a truncated success.
+  `FsRoot.read_chunks(path)` returns a `Stream[Bytes]` over one regular file.
+  The path resolves beneath the root as for `read_bytes`, and is opened
+  without waiting for a peer; an opened entry that is not a regular file fails
+  with kind `not-regular-file` before any chunk exists. Each pull reads at most
+  64 KiB from that same descriptor, so memory does not follow file length. A
+  read failure fails the pull with kind `fs-root-read` and the kernel's errno.
+- `hash.digest_stream(chunks, algorithm, length:)` hashes every `Bytes` item
+  of a stream in order, with the algorithms and lengths of `hash.digest_file`.
+  It returns a `Digest` only after the stream reports its end. A failed pull,
+  including a producer's own failure, is returned as the `Err` with its kind
+  and errno, so no digest exists for incomplete input; an invalid algorithm
+  or length is returned before any pull. On every error the stream is closed
+  undrained, which runs its producer's defers. Hashing a confined file
+  without materializing it is
+  `hash.digest_stream(root.read_chunks(rel)?, "sha256")`, and a `stream`
+  producer that yields headers and delegates `yield @root.read_chunks(rel)?`
+  hashes headers and file bodies as one input without a scratch copy.
   `FsRoot.rename(from:, to:, replace:)` renames beneath one root and refuses an
   existing destination unless `replace: true`; `FsRoot.fsync(path)` flushes a
   regular file or directory and refuses a symlink or special file;
@@ -6032,7 +6142,19 @@ Contracts worth knowing without consulting the reference:
   ENOTSUP elsewhere). Both fail
   when any parent component is a symlink. Publication by `rename`,
   `write_atomic` or `fs.root_install_file` is atomic for readers and never
-  durable on its own: fsync the file and its parent directory. `fs.root_install_file`
+  durable on its own: fsync the file and its parent directory.
+  `fs.fsync`, `FsRoot.fsync` and both `write_atomic` forms take
+  `durability: fs.Durability`, which defaults to `.Full`: the data is on
+  stable storage, with the drive's cache flushed, when the call returns
+  (`F_FULLFSYNC` on macOS). `.Barrier` only orders the data before every
+  write issued after the call, so a crash or power loss never keeps a later
+  write without it, and the drive may still hold it in its cache
+  (`F_BARRIERFSYNC` on macOS); that is enough for a journal that needs write
+  order. Linux issues `fsync` for both, which is as strong as `.Full`. A
+  filesystem that refuses the request fails with its errno; neither falls back
+  to a weaker call. `write_atomic` synchronizes the new file before its rename
+  and `FsRoot.write_atomic` the directory after it, both at the chosen
+  durability; `Path.write_atomic` leaves the directory to `fs.fsync`. `fs.root_install_file`
   stages the destination and publishes it by rename, so a failed copy leaves
   the prior destination intact. `fs.root_install_file_sha256` takes the same
   arguments and returns the `Digest` of the bytes it copied, so the installed
@@ -6040,8 +6162,10 @@ Contracts worth knowing without consulting the reference:
   `FsRoot.mkdir(path, mode:, parents:)` creates directories the way
   `Path.mkdir` does. Without `mode` each new directory is created as `0o777`
   narrowed by the process umask (`fs.umask()`), so under umask `022` it is
-  `0o755`, and no `chmod` follows. With `mode` each directory the call
-  creates is set to exactly that mode, as `chmod` would, whatever the umask;
+  `0o755`, and no `chmod` follows, so on Linux a directory below a
+  set-group-ID directory keeps the set-group-ID bit it inherits. With `mode`
+  each directory the call creates is set to exactly that mode, as `chmod`
+  would, whatever the umask, which clears an inherited set-group-ID bit;
   this differs from `Path.mkdir`, which has no `mode` here and leaves
   intermediate directories to the umask. Directories that already exist keep
   their bits. The directories `parents: true` creates for `FsRoot.symlink` and

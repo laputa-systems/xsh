@@ -135,3 +135,26 @@ test test_cut_delimiters_follow_utf8_and_gb18030_encoding { |ctx|
   assert gb_status.exited_with(0)
   assert gb_output.read_bytes()? == b"blue\n"
 }
+
+test test_cut_delimited_fields_keep_undecodable_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "cut-undecodable-fields")?
+  let input = test.temp_file(ctx, name: "raw", contents: b",a\xff,,b\xfe,\n\xff\nx,,,y\n,\n\n")?
+  let cut = fp"{ctx.core_dir}/cut.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  for locale in ["C", "C.UTF-8"] {
+    for case in [
+      {args: ["-d,", "-f2"], expected: b"a\xff\n\xff\n\n\n\n"},
+      {args: ["-d,", "-f1,3-"], expected: b",,b\xfe,\n\xff\nx,,y\n\n\n"},
+      {args: ["-s", "-d,", "-f2"], expected: b"a\xff\n\n\n"},
+      {args: ["-d,", "-F2,3"], expected: b"a\xff b\xfe\n\xff\ny\n\n\n"},
+      {args: ["-d,", "-F1"], expected: b"\n\xff\nx\n\n\n"},
+      {args: ["-z", "-d,", "-f2"], expected: b"a\xff\0"},
+    ] {
+      let result = process.run(process.command_argv(ctx.xsh_bin,
+        [ctx.xsh_bin, "--", cut, @case.args, input], root, {LC_ALL: locale}, b"", stdout, stderr))?
+      assert result.exit_code()? == 0, stderr.read_text()?
+      assert stdout.read_bytes()? == case.expected, f"{locale} {case.args.join(" ")}"
+    }
+  }
+}

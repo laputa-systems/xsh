@@ -28,7 +28,7 @@ use super::{
     lowered_path_method_value, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list, lowered_process_run_error,
     lowered_record_field_value, lowered_record_vec_append_or_replace_unsorted,
-    lowered_record_vec_get, lowered_record_vec_or_stats, lowered_reduce_fields_owned,
+    lowered_record_vec_or_stats, lowered_reduce_fields_owned,
     lowered_reduce_group_insert, lowered_reduce_key_value_owned, lowered_result_err_value,
     lowered_result_ok, lowered_slice_value, lowered_sort_key_orderable, lowered_splice_arg_items,
     lowered_stats_field_value, lowered_status_segment_record, lowered_stmt_flow_to_flow,
@@ -38,7 +38,7 @@ use super::{
     lowered_str_predicate_text, lowered_str_predicate_value, lowered_str_value,
     lowered_str_view_value, lowered_table_print_value, lowered_tag_key,
     lowered_trim_is_empty_value, lowered_trim_str_predicate_value,
-    lowered_type_name, lowered_value_argv_len, lowered_value_from_runtime,
+    lowered_type_name, lowered_value_argv_len,
     lowered_value_from_runtime_any,
     path_bytes, push_lowered_display, push_lowered_fmt_value, push_lowered_native_fmt_value,
     run_pipeline_inherit_with_policy,
@@ -86,7 +86,7 @@ mod work_list;
 pub(super) use assignments::lowered_shares_backing;
 use assignments::{
     apply_indexed_assignment, checked_indexed_assignment, indexed_assignment_operand,
-    resolve_assign_index, apply_indexed_path_assignment,
+    indexed_assignment_takes_target, resolve_assign_index, apply_indexed_path_assignment,
 };
 pub(super) use calls::indexed_callable_identity;
 pub(super) use work_list::is_queue_method;
@@ -998,8 +998,14 @@ pub(super) fn indexed_range_value(
     end: LoweredValue,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    let start = indexed_range_bound(&start, "start", span)?;
-    let end = indexed_range_bound(&end, "end", span)?;
+    let (start, end) = indexed_range_bounds(&start, &end, span)?;
+    Ok(LoweredValue::Stream(Box::new(StreamValue::from_int_range_live(start, end))))
+}
+
+/// The checked bounds of `range(start, end)`.
+pub(super) fn indexed_range_bounds(start: &LoweredValue, end: &LoweredValue, span: Span) -> Result<(i64, i64), RuntimeError> {
+    let start = indexed_range_bound(start, "start", span)?;
+    let end = indexed_range_bound(end, "end", span)?;
     let fits_in_list = usize::try_from(start.abs_diff(end))
         .ok()
         .and_then(|count| count.checked_mul(std::mem::size_of::<Value>()))
@@ -1007,7 +1013,7 @@ pub(super) fn indexed_range_value(
     if !fits_in_list {
         return Err(indexed_allocation_error("range", span));
     }
-    Ok(LoweredValue::Stream(Box::new(StreamValue::from_int_range_live(start, end))))
+    Ok((start, end))
 }
 
 pub(super) fn indexed_tag_value(
@@ -1544,6 +1550,52 @@ impl Evaluator {
         Ok(result)
     }
 
+    fn eval_indexed_value_operation(
+        &mut self,
+        execution: &FullExecution<'_>,
+        view: ExprView<'_>,
+        slots: &mut [LoweredValue],
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        macro_rules! operand {
+            ($id:expr, $span:expr) => {
+                match self.eval_indexed_expr(execution, $id.raw(), slots, $span)? {
+                    ControlFlow::Continue(value) => value,
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                }
+            };
+        }
+        let value = match view {
+            ExprView::Slice { base, start, end, span } => {
+                let base = operand!(base, span);
+                let start = match start { Some(id) => Some(operand!(id, span)), None => None };
+                let end = match end { Some(id) => Some(operand!(id, span)), None => None };
+                lowered_slice_value(base, start, end, span)?
+            }
+            ExprView::StrByteLen { receiver, span } => {
+                LoweredValue::Int(lowered_str_byte_len_value(&operand!(receiver, span), span)?)
+            }
+            ExprView::StrByteAt { receiver, index, span } => {
+                indexed_str_byte_at_value(operand!(receiver, span), operand!(index, span), span)?
+            }
+            ExprView::StrPredicate { receiver, needle, predicate, span } => {
+                let receiver = operand!(receiver, span);
+                let needle = operand!(needle, span);
+                LoweredValue::Bool(lowered_str_predicate_value(&receiver, predicate, &needle, span)?)
+            }
+            ExprView::Method { receiver, name, args, span } => {
+                let receiver = operand!(receiver, span);
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let arg = arg.map_err(|error| indexed_error(error, span))?;
+                    values.push(operand!(arg, span));
+                }
+                return self.eval_indexed_method_dispatch(receiver, name, values, span);
+            }
+            _ => unreachable!("verified value operation has a matching borrowed view"),
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
     fn eval_indexed_expr_inner(
         &mut self,
         execution: &FullExecution<'_>,
@@ -1559,11 +1611,8 @@ impl Evaluator {
             .with_span(call_span));
         }
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
-        let in_place = execution.is_in_place(instruction);
-        if !indexed_frame_apply_tag(tag)
-            && (in_place || !matches!(tag, FullTag::ExprIf | FullTag::ExprMatch))
-            && let Some(sink) = &self.route_witness_sink
-            && let Some(route) = recursive_route(tag, in_place)
+        if let Some(sink) = &self.route_witness_sink
+            && let Some(route) = recursive_route(tag, true)
         {
             sink.record(tag, route, RouteWitnessMode::Normal);
         }
@@ -1849,7 +1898,7 @@ impl Evaluator {
                 };
                 let base = base.raw();
                 if let Some(base) = Self::indexed_field_chain_ref(execution, base, slots, span)?
-                    && let Some(value) = lowered_record_field_value(base, name)
+                    && let Some(value) = values::indexed_record_field_value(execution, base, name)
                 {
                     return Ok(ControlFlow::Continue(value));
                 }
@@ -1857,7 +1906,7 @@ impl Evaluator {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                 };
-                ControlFlow::Continue(self.indexed_field_value(base, name, span)?)
+                ControlFlow::Continue(self.indexed_field_value(execution, base, name, span)?)
             }
             ExprViewKind::Index => {
                 let ExprView::Index { base, index, span, .. } =
@@ -1883,6 +1932,12 @@ impl Evaluator {
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                 };
                 ControlFlow::Continue(lowered_index_value(base, index, span)?)
+            }
+            ExprViewKind::Slice | ExprViewKind::StrByteLen
+            | ExprViewKind::StrByteAt | ExprViewKind::StrPredicate | ExprViewKind::Method => {
+                let view = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, call_span))?;
+                return self.eval_indexed_value_operation(execution, view, slots);
             }
             ExprViewKind::IndexFromEnd => {
                 let ExprView::IndexFromEnd {
@@ -2076,19 +2131,14 @@ impl Evaluator {
             ExprViewKind::MatchExpr |
             ExprViewKind::StrMatchExpr |
             ExprViewKind::TagMatchExpr |
+            ExprViewKind::Range |
             ExprViewKind::Glob |
             ExprViewKind::EmptyMap |
-            ExprViewKind::Range |
             ExprViewKind::Tag |
             ExprViewKind::TargetVariant |
             ExprViewKind::ListComp |
             ExprViewKind::MapComp |
             ExprViewKind::ListPipeline |
-            ExprViewKind::Slice |
-            ExprViewKind::Method |
-            ExprViewKind::StrByteLen |
-            ExprViewKind::StrByteAt |
-            ExprViewKind::StrPredicate |
             ExprViewKind::RunCapture |
             ExprViewKind::RunPipeline |
             ExprViewKind::SpawnRun |

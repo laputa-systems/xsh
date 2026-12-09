@@ -219,3 +219,35 @@ print \$label
   let stable = run.capture --text "xsht" fmt --check $candidate
   assert stable.status.exited_with(0), stable.stderr
 }
+
+# A guarded arm with an empty body still binds its capture for the guard, at
+# top level and in a proc, on both routes.
+test test_guarded_arm_with_an_empty_body_binds_its_capture { |ctx|
+  for case in [
+    [r"""let k = 1
+match k { n if n > 0 => {} }
+print "top"
+""", "top\n"],
+    [r"""pure f(x: Int) -> Int { x }
+let g0 = f
+match g0 { g if g(1) > 0 => {} }
+print "callable"
+""", "callable\n"],
+    [r"""proc go(k: Int) -> Int {
+  var seen = 0
+  match k { n if n > 0 => {}, n => seen = n }
+  seen
+}
+print f"{go(1)} {go(-2)}"
+""", "0 -2\n"],
+  ] {
+    let script = test.temp_file(ctx, name: "empty-guarded-arm.xsh", contents: bytes.from_text(case[0]))?
+    let xsh = ctx.xsh_bin
+    let direct = run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+    let frames = run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+    for output in [direct, frames] {
+      assert output.status.ok, output.stderr
+      assert output.stdout == case[1], output.stdout + output.stderr
+    }
+  }
+}

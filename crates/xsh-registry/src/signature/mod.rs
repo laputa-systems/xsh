@@ -56,6 +56,7 @@ pub struct ApiSpec {
 struct NamedMethod {
     name: &'static str,
     members: Vec<RegisteredMethodId>,
+    in_place: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -273,7 +274,15 @@ impl ApiSpec {
                     .extend(registered_method_ids[receiver.receiver as usize][method.name].iter().copied());
             }
         }
-        let named_methods = by_name.into_iter().map(|(name, members)| NamedMethod { name, members }).collect();
+        let named_methods = by_name.into_iter().map(|(name, members)| {
+            let in_place = members.iter().all(|id| {
+                let location = registered_methods[id.raw() as usize];
+                let receiver = &methods[location.receiver];
+                let method = &receiver.methods[location.method].overloads[location.overload];
+                method.can_evaluate_in_place()
+            });
+            NamedMethod { name, members, in_place }
+        }).collect();
         let mut registered_functions = Vec::new();
         let mut overloaded_functions = Vec::new();
         for (module_index, module) in modules.iter().enumerate() {
@@ -353,6 +362,10 @@ impl ApiSpec {
     pub fn named_method_id(&self, name: &str) -> Option<NamedMethodId> {
         let index = self.named_methods.binary_search_by(|method| method.name.cmp(name)).ok()?;
         Some(NamedMethodId(u16::try_from(index).expect("named method count fits its identifier")))
+    }
+
+    pub fn named_method_can_evaluate_in_place(&self, name: &str) -> bool {
+        self.named_method_id(name).is_some_and(|id| self.named_methods[usize::from(id.raw())].in_place)
     }
 
     pub fn named_method_name(&self, id: NamedMethodId) -> Option<&'static str> {
@@ -545,8 +558,24 @@ impl ModuleFnSig {
 
 #[derive(Clone, Debug)]
 pub struct MethodSig {
+    execution: MethodExecution,
     pub sig: ModuleFnSig,
     pub receiver_ty: Option<Type>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MethodExecution {
+    Value,
+    ReceiverUpdate,
+    Evaluator,
+    Effectful,
+}
+
+impl MethodSig {
+    fn can_evaluate_in_place(&self) -> bool {
+        self.execution == MethodExecution::Value && self.sig.binding == ImplBinding::Native
+            && !self.sig.params.iter().any(|param| param.ty.contains_callable())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -865,6 +894,33 @@ mod tests {
             .iter()
             .find(|method| method.name == name)
             .map(|method| method.overloads.as_slice())
+    }
+
+    #[test]
+    fn in_place_dispatch_requires_every_receiver_to_be_a_value_operation() {
+        let registry = api_spec();
+        for name in ["get", "find", "split", "byte_slice", "len"] {
+            assert!(registry.named_method_can_evaluate_in_place(name), "{name}");
+        }
+        for name in ["collect", "push", "extend", "to_queue", "read_bytes", "wait", "call"] {
+            assert!(!registry.named_method_can_evaluate_in_place(name), "{name}");
+        }
+        let mut method = method_overloads(registry, super::MethodReceiver::List, "len").unwrap()[0].clone();
+        for ty in [
+            Type::Pure, Type::Proc, Type::Command,
+            Type::Optional(Box::new(Type::Pure)), Type::List(Box::new(Type::Proc)),
+            Type::Map(Box::new(Type::Command), Box::new(Type::Int)),
+            Type::Map(Box::new(Type::Int), Box::new(Type::Proc)),
+            Type::Result(Box::new(Type::Int), Box::new(Type::Command)),
+            Type::Result(Box::new(Type::Proc), Box::new(Type::Int)),
+            Type::Stream(Box::new(Type::Pure)), Type::NonEmpty(Box::new(Type::Command)),
+            Type::Set(Box::new(Type::Pure)), Type::Union(vec![Type::Int, Type::Proc]),
+            Type::Record([("callback".into(), Type::Optional(Box::new(Type::Proc)))].into()),
+            Type::Module([("callback".into(), Type::Pure)].into()),
+        ] {
+            method.sig.params = vec![super::param("callback", ty.clone())];
+            assert!(!method.can_evaluate_in_place(), "{ty:?}");
+        }
     }
 
     #[test]

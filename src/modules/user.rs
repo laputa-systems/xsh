@@ -134,8 +134,8 @@ pub(crate) fn add(
         if !shadow.ends_with('\n') { shadow.push('\n'); }
         shadow.push_str(&format!("{}:!:0:0:99999:7:::\n", name.0));
     }
-    super::fs::write_atomic(passwd_path, text.as_bytes(), span).map_err(|error| account_write_error(error, "user-add"))?;
-    if shadow != shadow_text { super::fs::write_atomic(shadow_path, shadow.as_bytes(), span).map_err(|error| account_write_error(error, "user-add"))?; }
+    super::fs::write_atomic(passwd_path, text.as_bytes(), super::fs::Durability::Full, span).map_err(|error| account_write_error(error, "user-add"))?;
+    if shadow != shadow_text { super::fs::write_atomic(shadow_path, shadow.as_bytes(), super::fs::Durability::Full, span).map_err(|error| account_write_error(error, "user-add"))?; }
     Ok(Value::Record(crate::runtime::value::RecordMap::from([
         (Arc::from("name"), Value::Str(name.0.into())),
         (Arc::from("uid"), Value::Int(uid)),
@@ -160,8 +160,8 @@ pub(crate) fn remove(name: &str, remove_home: bool, span: Span) -> Result<Value,
     let shadow_text = read_optional(&shadow_path, span, "user-remove")?;
     let filtered = users_text.split_inclusive('\n').filter(|line| line.split(':').next() != Some(name)).collect::<String>();
     let shadow = shadow_text.split_inclusive('\n').filter(|line| line.split(':').next() != Some(name)).collect::<String>();
-    super::fs::write_atomic(passwd_path, filtered.as_bytes(), span).map_err(|error| account_write_error(error, "user-remove"))?;
-    if !shadow_text.is_empty() { super::fs::write_atomic(shadow_path, shadow.as_bytes(), span).map_err(|error| account_write_error(error, "user-remove"))?; }
+    super::fs::write_atomic(passwd_path, filtered.as_bytes(), super::fs::Durability::Full, span).map_err(|error| account_write_error(error, "user-remove"))?;
+    if !shadow_text.is_empty() { super::fs::write_atomic(shadow_path, shadow.as_bytes(), super::fs::Durability::Full, span).map_err(|error| account_write_error(error, "user-remove"))?; }
     if remove_home {
         let _ = fs::remove_dir_all(entry.home);
     }

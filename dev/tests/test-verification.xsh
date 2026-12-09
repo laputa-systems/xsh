@@ -73,6 +73,31 @@ print "0"
   verify.verify_shipped_seams(verify_ctx)
 }
 
+test test_shipped_seams_write_past_a_probe_directory_another_owner_left { |ctx|
+  let root = test.temp_dir(ctx, name: "verify-seams-stale")?
+  let verify_ctx = verification_context(root)?
+  let product = fp"{root}/target/x86_64-unknown-linux-musl/dist/xsh"
+  product.parent().mkdir()
+  write_fake_tool(
+    product,
+    ctx.xsh_bin,
+    """let script = Path(args[0]).read_text()?
+if "native test host" in script {
+  eprint "err[check.unresolved-name]: unresolved name `test`"
+  exit 2
+}
+print "0"
+""",
+  )
+  let stale = fp"{root}/.work/tmp/dist-seams"
+  stale.mkdir()
+  stale.chmod(0o500)
+
+  verify.verify_shipped_seams(verify_ctx)
+  let left = [entry.name for entry in fs.children(fp"{root}/.work/tmp")?]
+  assert left == ["dist-seams"], f"the seam probes left {left.join(", ")}"
+}
+
 test test_shipped_seams_reject_an_unrelated_diagnostic_mentioning_test { |ctx|
   let root = test.temp_dir(ctx, name: "verify-seams-unrelated")?
   let verify_ctx = verification_context(root)?
@@ -180,4 +205,54 @@ main()?
     args: [],
     env: {PATH: tools, XSH_MODULE_PATH: module_path},
   )?
+}
+
+test test_linux_verification_requires_an_elf_build_id { |ctx|
+  let root = test.temp_dir(ctx, name: "verify-build-id")?
+  let product = fp"{root}/target/x86_64-unknown-linux-musl/dist/xsh"
+  product.parent().mkdir()
+  let padding = (["x"]
+    |> repeat(1020)
+    |> collect()).join("")
+  product.write("\u{7f}ELF" + padding, mode: 0o755)
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let repository = fs.cwd()?
+  let module_path = fp"{repository}/dev".display()
+  let script = f"""
+use context
+use stage as stages
+use targets as target_policy
+use verify
+
+proc main() [fs, process, error, io] -> Result[Unit] {{
+  let ctx: context.Context = {verification_context_source(root)}
+  match verify.binary(ctx, "xsh", false) {{
+    Ok(_) => print "verified"
+    Err(stages.StageError.Failed {{stage, ..}}) => print $stage
+    Err(error) => print ${{error.message}}
+  }}
+}}
+
+main()?
+"""
+  let cases = [
+    {notes: "", expected: "verify-build-id"},
+    {notes: "  GNU  0x00000014  NT_GNU_ABI_TAG (ABI version tag)", expected: "verify-build-id"},
+    {notes: "  GNU  0x00000014  NT_GNU_BUILD_ID (unique build ID bitstring)", expected: "verified"},
+  ]
+  for case in cases {
+    write_fake_tool(
+      fp"{tools}/readelf",
+      ctx.xsh_bin,
+      f"""if "-h" in args {{
+  print "Machine: Advanced Micro Devices X86-64"
+}} else if "-n" in args {{
+  print "{case.notes}"
+}} else {{
+  print ""
+}}""",
+    )
+    test.expect(ctx, script, status: 0, stdout: [case.expected], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
+  }
 }

@@ -379,7 +379,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "The lock file is opened without following a symlink and created when missing; a symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
@@ -460,6 +460,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("hash", "digest_file" | "digest_stdin") => Some((
             "Calculates a digest using bounded file or remaining stdin reads.",
             "Algorithms are md5, sha1, sha224, sha256, sha384, sha512, blake2b, sha3, shake128, shake256, sm3, and blake3. length is in bits: BLAKE2b defaults to 512 and accepts multiples of 8 from 8 through 512; SHA3 accepts 224, 256, 384, or 512; SHAKE defaults to 256/512 for SHAKE128/SHAKE256 and accepts positive lengths; SM3 is fixed at 256; BLAKE3 defaults to 256 and accepts positive multiples of 8. A zero length selects an algorithm default where one exists. Reads use at most 64 KiB of input buffering. Invalid algorithms, lengths and I/O errors return explicit errors.",
+            &["hash", "digest", "streaming"],
+        )),
+        ("hash", "digest_stream") => Some((
+            "Calculates a digest over every chunk of a byte stream.",
+            "Algorithms and length are those of digest_file. Chunks are hashed in order as they are pulled, one at a time, so memory does not grow with the input. A Digest is returned only after the stream reports its end: if pulling a chunk fails, that failure is returned as the Err with its kind and errno and no digest exists. Invalid algorithms and lengths are explicit errors. On any error the stream is closed without being drained, which runs its producer's defers.",
             &["hash", "digest", "streaming"],
         )),
         ("hash", "sha256" | "sha512" | "sha1" | "md5") => Some((
@@ -821,7 +826,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_write_atomic") => Some((
             "Atomically replaces a file below a rooted filesystem capability.",
-            "The relative path cannot escape the root. The data reaches the disk before a rename publishes it and the parent directory is synchronized after, so a crash leaves the old or the new content and at worst a stray temporary. mode sets the exact permission bits of the result and defaults to a plain write's. replace is \"any\" (default), which replaces whatever is at the destination including a symlink itself, or \"regular_or_absent\", which fails with the errno of what it found (ELOOP for a symlink, EISDIR for a directory, EEXIST for a special file) and creates an absent destination without replacing a file that appears meanwhile. The destination check and the rename are separate steps: serialize writers with fs.lock when a concurrent writer to the directory could swap the destination in between. Renaming onto a bind-mounted file fails with EBUSY.",
+            "The relative path cannot escape the root. The data reaches the disk before a rename publishes it and the parent directory is synchronized after, so a crash leaves the old or the new content and at worst a stray temporary. mode sets the exact permission bits of the result and defaults to a plain write's. replace is \"any\" (default), which replaces whatever is at the destination including a symlink itself, or \"regular_or_absent\", which fails with the errno of what it found (ELOOP for a symlink, EISDIR for a directory, EEXIST for a special file) and creates an absent destination without replacing a file that appears meanwhile. The destination check and the rename are separate steps: serialize writers with fs.lock when a concurrent writer to the directory could swap the destination in between. Renaming onto a bind-mounted file fails with EBUSY. durability applies to both synchronizations: durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["filesystem", "rooted", "write", "atomic"],
         )),
         ("fs", "root_metadata" | "root_exists") => Some((
@@ -846,12 +851,17 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_symlink") => Some((
             "Creates a symlink below a rooted filesystem capability.",
-            "Both `target:` and `path:` labels are required: the former gives link text, and the latter names the link below the root.",
+            "Both `target:` and `path:` labels are required: the former gives link text, and the latter names the link below the root. parents creates each missing parent as mkdir without mode does.",
             &["filesystem", "rooted", "symlink", "mutation"],
+        )),
+        ("fs", "root_mkdir") => Some((
+            "Creates a directory below a rooted filesystem capability.",
+            "Without mode the directory is created as mkdir(2) creates it for 0777: the process umask narrows it, and on Linux it inherits a set-group-ID bit from its parent. With mode it gets exactly that mode, which also clears an inherited set-group-ID bit. parents creates each missing directory above it the same way and accepts one that already exists. The path is validated against the root and cannot address an outside destination.",
+            &["filesystem", "rooted", "mutation"],
         )),
         (
             "fs",
-            "root_mkdir" | "root_remove" | "root_chmod" | "root_install_file" | "root_rename",
+            "root_remove" | "root_chmod" | "root_install_file" | "root_rename",
         ) => Some((
             "Mutates a path below a rooted filesystem capability.",
             "Relative paths are validated against the root before the mutation and cannot address an outside destination.",
@@ -874,7 +884,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_fsync") => Some((
             "Flushes a file or directory below a rooted filesystem capability to stable storage.",
-            "Rename and write publication are atomic in visibility only; fsync the published file and its parent directory to make them durable. A symlink or special file fails.",
+            "Rename and write publication are atomic in visibility only; fsync the published file and its parent directory to make them durable. A symlink or special file fails. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["filesystem", "rooted", "durability"],
         )),
         ("fs", "root_path") => Some((
@@ -1006,7 +1016,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null.",
             &["filesystem", "copy", "sparse"],
         )),
-        ("fs", "fsync" | "sync") => Some((
+        ("fs", "fsync") => Some((
+            "Flushes a file or directory to stable storage.",
+            "The operation is a durability boundary; success reports the host call, not a cross-device durability guarantee. A symlink at path is followed. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
+            &["filesystem", "durability"],
+        )),
+        ("fs", "sync") => Some((
             "Flushes file or filesystem state to the host.",
             "The operation is a durability boundary; success reports the host call, not a cross-device durability guarantee.",
             &["filesystem", "durability"],
@@ -2011,6 +2026,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             tags: &["archive", "extraction", "rooted"],
         });
     }
+    if receiver == "FsRoot" && method == "read_chunks" {
+        return Some(DocRow {
+            summary: "Streams one regular file below a rooted filesystem capability in bounded byte chunks.",
+            contract: "The path resolves beneath the root as read_bytes does, so absolute paths and escapes through `..` or symbolic links are refused, and it is opened without waiting for a peer. An opened entry that is not a regular file fails with kind not-regular-file before any chunk is produced. Each pull reads at most 64 KiB from that one descriptor and the stream ends at end of file; a host read failure ends the stream with kind fs-root-read and the kernel's errno. Pass the stream to hash.digest_stream to hash a confined file without materializing it.",
+            tags: &["filesystem", "rooted", "read", "stream", "bounded"],
+        });
+    }
     if receiver == "FsRoot" && method == "command" {
         return Some(DocRow {
             summary: "Builds a command plan that runs an executable resolved beneath a retained filesystem root.",
@@ -2098,7 +2120,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "write_atomic") => Some((
             "Atomically replaces a path with text or bytes.",
-            "Use when readers must not observe a partial update.",
+            "Use when readers must not observe a partial update. An existing file keeps its mode, and a new one gets 0666 under the umask. A symlink at the path is replaced rather than followed: the link becomes a regular file with its target's mode, and the target is untouched; a directory there fails. The data is synchronized before the rename publishes it; the parent directory is not, so fs.fsync it when the rename itself must survive a crash. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
             &["path", "filesystem", "atomic"],
         )),
         ("Path", "relative_to") => Some((
@@ -2632,6 +2654,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Reads one byte at an explicit offset.",
             "The result is Int?; negative and out-of-range offsets return null. There is no configurable fallback argument and no UTF-8 decoding.",
             &["bytes", "lookup", "bounds"],
+        )),
+        ("Bytes", "find") => Some((
+            "Finds a byte substring position.",
+            "The result is Int? with successful byte offsets, including zero, and null on a miss or invalid start. An empty needle matches at the start, including the end; negative starts do not count from the end. Matching is bytewise and does not require valid UTF-8.",
+            &["bytes", "lookup", "offset"],
+        )),
+        ("Bytes", "split") => Some((
+            "Splits bytes at an explicit separator.",
+            "Separator handling is literal and bytewise and does not require valid UTF-8. Every separator ends a piece, so separators at either end yield empty pieces; an empty separator yields each byte, and empty bytes split by an empty separator yield no pieces.",
+            &["bytes", "split", "collection"],
         )),
         ("Bytes", "count_lines") => Some((
             "Counts line separators in bytes.",

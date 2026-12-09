@@ -1,7 +1,7 @@
 use super::{
     Arc, BTreeMap, ControlFlow, DEFAULT_PAR_MAP_WORKERS, Evaluator, FullExecution,
     FullStageTag, FullTag,
-    LoweredValue, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
+    LoweredValue, Name, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
     TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
     indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
@@ -192,7 +192,7 @@ pub(super) struct IndexedLiveSerialStage {
     instruction: u32,
     tag: FullStageTag,
     state: IndexedSerialState,
-    map_projection: Option<(Arc<str>, Span)>,
+    map_projection: Option<(Name, Span)>,
     where_predicate: Option<Arc<IndexedItemPredicate>>,
     scalar: Option<Arc<IndexedScalarExpr>>,
     callback: Option<(usize, u32)>,
@@ -624,7 +624,7 @@ struct IndexedMaterializedStage {
     awaiting_argument: bool,
     callback_result: Option<ControlFlow<LoweredValue, LoweredValue>>,
     keyed: Option<IndexedKeyedStage>,
-    key_projection: Option<(String, Span)>,
+    key_projection: Option<(Name, Span)>,
     fold: Option<IndexedFoldStage>,
     reduce: Option<IndexedReduceByStage>,
     par_map: Option<IndexedParMapStage>,
@@ -707,8 +707,7 @@ impl IndexedMaterializedStage {
                     key.raw(),
                     slot,
                     span,
-                )?
-                .map(|(field, field_span)| (field.to_owned(), field_span));
+                )?;
                 keyed = Some(IndexedKeyedStage::Sort {
                     slot,
                     key: key.raw(),
@@ -722,8 +721,7 @@ impl IndexedMaterializedStage {
                     key.raw(),
                     slot,
                     span,
-                )?
-                .map(|(field, field_span)| (field.to_owned(), field_span));
+                )?;
                 keyed = Some(IndexedKeyedStage::Group {
                     slot,
                     key: key.raw(),
@@ -753,12 +751,13 @@ impl IndexedMaterializedStage {
                     .and_then(|mut statements| statements.next(execution))
                     .map_err(|error| indexed_error(error, span))?
                     .is_none();
-                let scalar = if body_is_empty && evaluator.coverage.is_none() {
+                let scalar = if body_is_empty {
                     Evaluator::indexed_scalar_expr(
                         execution,
                         value.raw(),
                         &[acc_slot, item_slot],
                         span,
+                        evaluator.coverage.is_some(),
                     )?
                 } else {
                     None
@@ -1110,7 +1109,7 @@ impl IndexedMaterializedStage {
                 .slot_and_key();
             if let Some((field, field_span)) = self.key_projection.as_ref()
                 && let Some(key_value) =
-                    evaluator.indexed_borrowed_field_value(&item, field, *field_span)?
+                    evaluator.indexed_borrowed_field_value(&item, *field, *field_span)?
             {
                 self.keyed
                     .as_mut()
@@ -1194,11 +1193,11 @@ impl IndexedMaterializedStage {
                     fold.scalar_burst = SCALAR_BURST;
                 }
                 if fold.scalar_burst > 0
-                    && let Some(accumulator) = fold.accumulator.as_ref()
-                    && let Some(result) = scalar.eval(&[accumulator, &item])
+                    && let Some(LoweredValue::Int(accumulator)) = fold.accumulator.as_ref()
+                    && let LoweredValue::Int(item) = &item
                 {
                     fold.scalar_burst -= 1;
-                    fold.accumulator = Some(result.into_value());
+                    fold.accumulator = Some(scalar.eval(&[*accumulator, *item])?.into_value());
                     continue;
                 }
             }
@@ -1732,6 +1731,7 @@ impl IndexedMaterializedStage {
                             .into_iter()
                             .map(|value| match value {
                                 LoweredValue::Str(text) => Ok(text.to_string()),
+                                LoweredValue::StrView(text) => Ok(text.as_str().to_string()),
                                 _ => Err(RuntimeError::new(
                                     "type-error",
                                     "table columns must be Str",
@@ -2292,22 +2292,33 @@ impl IndexedSerialPipeline {
                 if self.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
                     self.scalar_burst = SCALAR_BURST;
                 }
-                if self.scalar_burst > 0 {
-                    match (stage.tag, scalar.eval(&[&value])) {
-                        (FullStageTag::Map, Some(result)) => {
-                            self.scalar_burst -= 1;
-                            self.pending.push((stage_index + 1, result.into_value()));
-                            continue;
+                if self.scalar_burst > 0 && let LoweredValue::Int(item) = &value {
+                    let result = match scalar.eval(&[*item]) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            if stage.tag == FullStageTag::Map {
+                                let (slot, _) = stage.callback.expect("scalar map has a callback");
+                                self.awaiting = Some(SerialAwait {
+                                    stage_index,
+                                    slot,
+                                    item: value,
+                                    phase: SerialAwaitPhase::Expr(SerialExprKind::Map { flat: false }),
+                                });
+                            }
+                            return Err(error);
                         }
-                        (FullStageTag::Where, Some(IndexedScalarResult::Bool(keep))) => {
-                            self.scalar_burst -= 1;
+                    };
+                    self.scalar_burst -= 1;
+                    match (stage.tag, result) {
+                        (FullStageTag::Map, result) => self.pending.push((stage_index + 1, result.into_value())),
+                        (FullStageTag::Where, IndexedScalarResult::Bool(keep)) => {
                             if keep {
                                 self.pending.push((stage_index + 1, value));
                             }
-                            continue;
                         }
-                        _ => {}
+                        _ => unreachable!("prepared scalar stage"),
                     }
+                    continue;
                 }
             }
             match &mut stage.state {
@@ -2434,7 +2445,7 @@ impl IndexedSerialPipeline {
                     let input = item.take().expect("map stage receives an item");
                     let projected = if !flat {
                         if let Some((field, field_span)) = stage.map_projection.as_ref() {
-                            match evaluator.indexed_borrowed_field_value(&input, field, *field_span) {
+                            match evaluator.indexed_borrowed_field_value(&input, *field, *field_span) {
                                 Ok(projected) => projected,
                                 Err(error) => {
                                     self.awaiting = Some(SerialAwait {
@@ -2843,8 +2854,9 @@ fn decode_serial_stages(
                     coverage,
                 )?
                 .map(Arc::new);
-                if where_predicate.is_none() && !coverage {
-                    scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span)?
+                if where_predicate.is_none() {
+                    scalar = Evaluator::indexed_scalar_expr(execution, predicate.raw(), &[slot], span, coverage)?
+                        .filter(IndexedScalarExpr::returns_bool)
                         .map(Arc::new);
                 }
                 if where_predicate.is_none() {
@@ -2858,13 +2870,10 @@ fn decode_serial_stages(
                     value.raw(),
                     slot,
                     span,
-                )?
-                .map(|(field, field_span)| (Arc::from(field), field_span));
+                )?;
                 if map_projection.is_none() {
-                    if !coverage {
-                        scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span)?
-                            .map(Arc::new);
-                    }
+                    scalar = Evaluator::indexed_scalar_expr(execution, value.raw(), &[slot], span, coverage)?
+                        .map(Arc::new);
                     callback = Some((slot, value.raw()));
                 }
                 IndexedSerialState::Stateless

@@ -286,6 +286,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "the prepared-program cache owns its per-user cache directory and checks owner and mode before use",
     ),
     (
+        "src/prepared_cache/receipt.rs",
+        "the cache receipt appends to the file the user names after checking its type, owner and mode",
+    ),
+    (
         "src/runner.rs",
         "runner writes trace output requested by the user",
     ),

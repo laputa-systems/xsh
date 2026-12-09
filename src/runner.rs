@@ -3,11 +3,12 @@ use crate::diagnostic::{DiagnosticRenderer, Severity};
 use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
     EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
-    EntryScope, load_entry_for_run,
+    EntryOperand, EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::{PreparedCache, PreparedCacheEntry};
-use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection, source_digests};
+use crate::prepared_cache::receipt::{self, Lookup, Store};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, Unread, replay_manifest};
+use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -240,9 +241,14 @@ pub fn run_script_with_shared_stdio(options: RunOptions) -> ScriptOutput {
             prepared.run()
         }
         Ok(Err(attempt)) => attempt,
-        Err(err) => return read_error_output(&options, err),
+        Err(err) => {
+            receipt::write_if_requested();
+            return read_error_output(&options, err);
+        }
     };
-    finish_run_attempt(&options, attempt)
+    let output = finish_run_attempt(&options, attempt);
+    receipt::write_if_requested();
+    output
 }
 
 /// Run one script like [`run_script_with_shared_stdio`] with the `linux` and
@@ -559,7 +565,7 @@ fn try_prepare_program_observed(
             Ok(context) => context,
             Err(message) => return Ok(Err(route_witness_error_attempt(message))),
         };
-    let Some(bytes) = read_script_source(Path::new(&options.script))? else {
+    let Some((file, bytes)) = read_script_source(Path::new(&options.script))? else {
         return Ok(Err(RunAttempt::Output(ScriptOutput {
             status: 3,
             stdout: Vec::new(),
@@ -576,7 +582,7 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
+    Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());
         }
@@ -588,7 +594,7 @@ fn try_prepare_program_observed(
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
 /// A FIFO source can block in `open` or `read` until its writer acts, and the
 /// standard library retries an interrupted call, which would lose the signal.
-fn read_script_source(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+fn read_script_source(path: &Path) -> std::io::Result<Option<(fs::File, Vec<u8>)>> {
     use rustix::fs::{Mode, OFlags};
     use rustix::io::Errno;
     let file = loop {
@@ -599,11 +605,12 @@ fn read_script_source(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
             Err(error) => return Err(error.into()),
         }
     };
+    let file = fs::File::from(file);
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     loop {
         match rustix::io::read(&file, &mut chunk) {
-            Ok(0) => return Ok(Some(bytes)),
+            Ok(0) => return Ok(Some((file, bytes))),
             Ok(count) => bytes.extend_from_slice(&chunk[..count]),
             Err(Errno::INTR) if cancellation_requested_signal().is_some() => return Ok(None),
             Err(Errno::INTR) => continue,
@@ -637,6 +644,7 @@ fn diagnostic_attempt(
 
 fn prepare_entry_source(
     options: &RunOptions,
+    file: &fs::File,
     entry_source: EntrySource,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
@@ -674,41 +682,69 @@ fn prepare_entry_source(
     } else {
         EntryScope::Complete
     };
-    let (sources, parsed, scope) = observe_phase_time(
-        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-        || load_entry_for_run(&options.script, entry_source, module_roots.clone(), requested),
-    );
-    let (sources, parsed, scope) = match scope {
-        EntryScope::Complete | EntryScope::Cli(CliEntryProjection::Command(_)) => (sources, parsed, scope),
-        EntryScope::Cli(CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface) => {
-            let mut selected = None;
-            if let Ok(prepared) = prepare_parsed_entry(
-                options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering, scope,
-            ) {
-                if prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
-                    parsed_entry();
-                    return Ok(prepared);
-                }
-                if selected_cli {
-                    selected = prepared.plan.selected_cli_statement();
-                }
-            }
-            let requested = selected.map_or(EntryScope::Complete, |statement| {
-                EntryScope::Cli(CliEntryProjection::Command(statement))
-            });
-            observe_phase_time(
-                phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-                || load_entry_for_run(&options.script, EntrySource {
-                    sources, source_id, diagnostics: Vec::new(),
-                }, module_roots.clone(), requested),
-            )
-        }
+    let coverage_trace_dir = options.coverage_trace_dir.clone()
+        .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
+    let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
+        .then(PreparedCache::from_env).flatten().map(Arc::new);
+    let script = Path::new(&options.script);
+    let operand = match cache {
+        Some(_) => EntryOperand::from_file(script, file),
+        None => EntryOperand::uncached(script),
     };
-    if !parsed.diagnostics.is_empty() {
-        return Err(diagnostic_attempt(sources, source_id, module_roots));
+    let operand = &operand;
+    let mut prepare = |requested| {
+        let locator = cache.as_ref().and_then(|cache| {
+            cache.manifest(operand, &module_roots, requested, &entry_source.sources)
+        });
+        let mut lookup = if cache.is_some() { Lookup::Miss } else { Lookup::Disabled };
+        let stored = match locator.as_ref().map(PreparedCacheEntry::read_manifest) {
+            Some(Ok(manifest)) => Some(manifest),
+            Some(Err(Unread::Refused)) => {
+                lookup = Lookup::Rejected;
+                None
+            }
+            Some(Err(Unread::Absent)) | None => None,
+        };
+        if let (Some(locator), Some(manifest), Some(cache)) = (&locator, &stored, &cache)
+            && let Some((sources, scope)) = replay_manifest(entry_source.sources.clone(), manifest, requested)
+        {
+            let entry = locator.closure_entry(&sources, manifest);
+            match prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
+                Ok(prepared) => {
+                    receipt::entry(Lookup::Hit, Store::Unattempted);
+                    return (scope, true, Ok(prepared));
+                }
+                Err(missed) => lookup = missed,
+            }
+        }
+        receipt::entry(lookup, if cache.is_some() { Store::Declined } else { Store::Unattempted });
+        let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
+        let (sources, parsed, scope) = observe_phase_time(
+            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+            || load_entry_for_run(operand, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
+        );
+        if !parsed.diagnostics.is_empty() {
+            return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
+        }
+        let store = locator.zip(probes).and_then(|(locator, probes)| {
+            locator.prepare_store(&sources, &parsed.arena, &probes, scope, stored.as_deref())
+        });
+        let result = prepare_parsed_entry(options, sources, source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(),
+            cli_lowering, cache.clone(), coverage_trace_dir.clone(), store);
+        (scope, true, result)
+    };
+    let (scope, mut parsed, mut result) = prepare(requested);
+    if matches!(scope, EntryScope::Cli(CliEntryProjection::Interface | CliEntryProjection::DeclaredHelp))
+        && !result.as_ref().is_ok_and(|prepared| prepared.plan.has_explicit_help_request(&script_command_name(&options.script)))
+    {
+        let selected = result.ok().and_then(|prepared| selected_cli.then(|| prepared.plan.selected_cli_statement()).flatten());
+        let requested = selected.map_or(EntryScope::Complete, |span| EntryScope::Cli(CliEntryProjection::Command(span)));
+        (_, parsed, result) = prepare(requested);
     }
-    parsed_entry();
-    prepare_parsed_entry(options, sources, source_id, parsed, module_roots, phase_times, cli_lowering, scope)
+    if parsed {
+        parsed_entry();
+    }
+    result
 }
 
 fn prepare_parsed_entry(
@@ -719,7 +755,9 @@ fn prepare_parsed_entry(
     module_roots: Vec<PathBuf>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
-    scope: EntryScope,
+    cache: Option<Arc<PreparedCache>>,
+    coverage_trace_dir: Option<PathBuf>,
+    store: Option<PreparedEntryStore<'_>>,
 ) -> Result<PreparedRun, RunAttempt> {
     let crate::syntax::parser::ArenaParseOutput {
         arena,
@@ -728,21 +766,7 @@ fn prepare_parsed_entry(
     } = parsed;
     drop(cst);
     let arena = Arc::new(arena);
-    let coverage_trace_dir = options
-        .coverage_trace_dir
-        .clone()
-        .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
     let sources = Arc::new(sources);
-    let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
-        .then(PreparedCache::from_env)
-        .flatten();
-    let cache_entry = cache.as_ref().map(|cache| cache.entry(source_digests(&sources), &arena, scope));
-    if let Some(entry) = &cache_entry
-        && let Some(prepared) = prepared_from_cache(options, &sources, &arena, entry, &module_roots, source_id)
-    {
-        return Ok(prepared);
-    }
-
     let check = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.check_solve_fact_build_exclusive)),
         || Checker::check_arena_with_sources_options_and_type_program(
@@ -772,7 +796,8 @@ fn prepare_parsed_entry(
     .map_err(RunAttempt::Output)?
     .with_script_operand(&options.script)
     .with_module_roots(module_roots.clone())
-    .without_harness_control_env();
+    .without_harness_control_env()
+    .with_module_cache(cache.clone());
     if let Some(dir) = &coverage_trace_dir {
         evaluator = evaluator.with_tracing();
         evaluator = evaluator.with_coverage();
@@ -807,10 +832,10 @@ fn prepare_parsed_entry(
         }
         Err(_) => return Err(diagnostic_attempt(evaluator.into_sources(), source_id, module_roots)),
     };
-    if let Some(entry) = &cache_entry
+    if let Some(store) = store
         && let Some(prepared) = evaluator.prepared_image(&plan, byte_arguments)
     {
-        entry.store(prepared);
+        receipt::entry_store(if store.store(prepared) { Store::Stored } else { Store::Failed });
     }
     drop(arena);
     Ok(PreparedRun {
@@ -826,31 +851,40 @@ fn prepare_parsed_entry(
 fn prepared_from_cache(
     options: &RunOptions,
     sources: &Arc<SourceMap>,
-    arena: &crate::syntax::arena::ArenaProgram,
     entry: &PreparedCacheEntry<'_>,
     module_roots: &[PathBuf],
     source_id: crate::source::SourceId,
-) -> Option<PreparedRun> {
+    cache: &Arc<PreparedCache>,
+) -> Result<PreparedRun, Lookup> {
     let cached_evaluator = |byte_arguments| {
         evaluator_with_script_arguments(&options.args, byte_arguments, Arc::clone(sources), script_command_name(&options.script))
             .ok()
-            .map(|evaluator| evaluator.with_script_operand(&options.script).with_module_roots(module_roots.to_vec()).without_harness_control_env())
+            .map(|evaluator| {
+                evaluator.with_script_operand(&options.script).with_module_roots(module_roots.to_vec()).without_harness_control_env()
+                    .with_module_cache(Some(Arc::clone(cache)))
+            })
+    };
+    let unread = |unread| match unread {
+        Unread::Absent => Lookup::Miss,
+        Unread::Refused => Lookup::Rejected,
     };
     let (image, mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
-        Some(bytes) => {
-            let image = PreparedImage::decode(&bytes, sources, entry.digests())?;
-            let evaluator = cached_evaluator(image.byte_arguments())?;
+        Ok(bytes) => {
+            let image = PreparedImage::decode(&bytes, sources, entry.digests()).ok_or(Lookup::Rejected)?;
+            let evaluator = cached_evaluator(image.byte_arguments()).ok_or(Lookup::Rejected)?;
             (image, evaluator)
         }
-        None => {
-            let index = PreparedCliIndex::decode(&entry.read_cli_index()?)?;
-            let evaluator = cached_evaluator(index.byte_arguments())?;
-            let image = PreparedImage::decode(&entry.read_image(index.selection(&evaluator)?)?, sources, entry.digests())?;
-            (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator))?
+        Err(whole) => {
+            let index = entry.read_cli_index().map_err(|index| unread(if whole == Unread::Refused { whole } else { index }))?;
+            let index = PreparedCliIndex::decode(&index).ok_or(Lookup::Rejected)?;
+            let evaluator = cached_evaluator(index.byte_arguments()).ok_or(Lookup::Rejected)?;
+            let selection = index.selection(&evaluator).ok_or(Lookup::Rejected)?;
+            let image = PreparedImage::decode(&entry.read_image(selection).map_err(unread)?, sources, entry.digests()).ok_or(Lookup::Rejected)?;
+            (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator)).ok_or(Lookup::Rejected)?
         }
     };
-    let plan = arena.symbol_owner().with_current(|| evaluator.install_prepared_image(arena, image))?;
-    Some(PreparedRun {
+    let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
+    Ok(PreparedRun {
         evaluator,
         plan,
         source_id,
@@ -1103,6 +1137,18 @@ mod tests {
         let path = dir.join(format!("{name}.xsh"));
         fs::write(&path, source).expect("write temp script");
         path
+    }
+
+    #[test]
+    fn a_cached_generic_callable_value_is_refused_like_a_direct_one() {
+        for (name, callee) in [("cache-direct", "render"), ("cache-value", "f")] {
+            let source = format!("use utils\npure render(value) -> Str {{ if value == null {{ \"\" }} else {{ f\"{{value}}\" }} }}\nlet f = render\nprint ${{utils.cache({callee}, [null]).require(Str)?}}\n");
+            let path = temp_script(name, &source);
+            let output = run_script(RunOptions { script: path.to_string_lossy().into_owned(), args: Vec::new(), coverage_trace_dir: None });
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_ne!(output.status, 0, "{callee}");
+            assert!(stderr.contains("generic callable has no checked invocation instance"), "{callee}: {stderr}");
+        }
     }
 
     #[test]
@@ -2009,6 +2055,13 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
                 open("[1] |> map { "),
                 open(" }")
             ),
+            "destructure" => {
+                let mut source = "let r0 = 1\n".to_string();
+                for level in 1..=levels {
+                    source.push_str(&format!("let r{level} = {{a: r{}}}\n", level - 1));
+                }
+                format!("{source}let {}x{} = r{levels}\nprint \"ok\"\n", open("{a: "), open("}"))
+            }
             "interpolation" => {
                 let mut value = "1".to_string();
                 for _ in 0..levels {
@@ -2061,6 +2114,7 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
             ("if", 63),
             ("if value", 62),
             ("stage block", 42),
+            ("destructure", 127),
         ] {
             let name = family.replace(' ', "-");
             let output = run_on_fixed_stack(&name, &nested_source(family, at_limit));
@@ -2084,9 +2138,107 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
         }
     }
 
+    const MODULE_CACHE_WORKER: &str = "XSH_RUNNER_MODULE_CACHE_WORKER";
+
+    fn module_images(cache: &Path) -> Vec<(OsString, u64, i64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut images = fs::read_dir(cache)
+            .expect("read the prepared cache")
+            .map(|entry| entry.expect("read a cache entry"))
+            .filter(|entry| entry.file_name().as_bytes().ends_with(b".module.xshprep"))
+            .map(|entry| {
+                let metadata = entry.metadata().expect("stat a module image");
+                (entry.file_name(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
+            })
+            .collect::<Vec<_>>();
+        images.sort();
+        images
+    }
+
+    fn run_module_cache_worker(root: &Path) {
+        let cache = root.join("cache");
+        let plugin = root.join("plugin.xsh");
+        let loader = root.join("loader.xsh");
+        let write_plugin = |value: u32| {
+            fs::write(&plugin, format!("##! Plugin.\n\n## Value.\nexport let value = {value}\n")).expect("write the plugin");
+        };
+        let script = loader.to_string_lossy().into_owned();
+        fs::write(
+            &loader,
+            format!(
+                "type Plugin = module {{ export let value: Int }}\nlet plugin = module.load(p\"{}\")?.require(Plugin)?\nprint ${{plugin.value}}\n",
+                plugin.display()
+            ),
+        )
+        .expect("write the loader");
+        let options = RunOptions { script: script.clone(), args: Vec::new(), coverage_trace_dir: None };
+
+        write_plugin(1);
+        let cached = run_script(options.clone());
+        assert_eq!((cached.status, cached.stdout.as_slice()), (0, b"1\n".as_slice()), "{}", String::from_utf8_lossy(&cached.stderr));
+        let stored = module_images(&cache);
+        assert_eq!(stored.len(), 1, "the run with the cache stores its module program");
+
+        write_plugin(2);
+        let entry = crate::loader::entry_source_from_bytes(&script, fs::read(&loader).expect("read the loader"));
+        let entry_id = entry.source_id;
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(&script, entry, Vec::new());
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let direct = Evaluator::new_with_sources(Vec::new(), sources).with_script_operand(&script).eval(&parsed.arena, entry_id);
+        assert_eq!((direct.status, direct.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&direct.stderr));
+        assert_eq!(module_images(&cache), stored, "a direct evaluation used the cache of an earlier run");
+
+        write_plugin(3);
+        let (timed, _) = run_script_with_allocation_stats(options);
+        assert_eq!((timed.status, timed.stdout.as_slice()), (0, b"3\n".as_slice()), "{}", String::from_utf8_lossy(&timed.stderr));
+        assert_eq!(module_images(&cache), stored, "a phase-timed run used the cache of an earlier run");
+    }
+
+    #[test]
+    fn module_cache_stays_with_the_run_that_enabled_it() {
+        if let Some(root) = std::env::var_os(MODULE_CACHE_WORKER) {
+            let root = PathBuf::from(root);
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || run_module_cache_worker(&root))
+                .expect("spawn the module cache worker")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            return;
+        }
+        let root = tempfile::TempDir::new().expect("create the module cache fixture");
+        let test_name = std::thread::current().name().expect("named test thread").to_string();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .arg("--exact")
+            .arg(&test_name)
+            .arg("--nocapture")
+            .env(MODULE_CACHE_WORKER, root.path())
+            .env(crate::prepared_cache::PREPARED_CACHE_ENV, root.path().join("cache"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the module cache worker");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "worker failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     // The parser stops at the limit instead of recursing through the whole
     // input, in a string's interpolations as in the file itself, so input far
     // past the limit costs no more stack than input just past it.
+    #[test]
+    fn a_destructuring_target_far_past_the_limit_is_the_nesting_diagnostic() {
+        let levels = 200_000;
+        let source = format!("let r = {{a: 1}}\nlet {}x{} = r\n", "{a: ".repeat(levels), "}".repeat(levels));
+        let output = run_on_fixed_stack("far-destructure", &source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status, 2, "{}", &stderr[..stderr.len().min(300)]);
+        assert!(stderr.starts_with("err[parse.nesting-depth]"), "{}", &stderr[..stderr.len().min(300)]);
+        assert_eq!(stderr.matches("err[").count(), 1);
+    }
+
     #[test]
     fn nesting_far_past_the_limit_is_the_same_diagnostic() {
         for family in ["list", "call", "if", "sum", "method", "interpolation"] {

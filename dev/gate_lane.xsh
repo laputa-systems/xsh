@@ -28,6 +28,7 @@ export const root_tests = [
   "core/tests/test-traceroute.xsh::test_traceroute_tcp_syn_reaches_open_and_closed_ports",
   "core/tests/test-uu-install-2.xsh::test_uu_install_install_root_combined",
   "core/tests/test-uu-install-2.xsh::test_uu_install_install_set_owner_nonexistent_uid_and_gid",
+  "dev/tests/test-native-workflows.xsh::test_gate_native_scratch_is_private_under_a_setgid_parent",
   "dev/tests/test-native-workflows.xsh::test_linux_root_caller_uses_a_private_unprivileged_test_home",
   "dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_fail_when_setpriv_is_unavailable_or_identity_is_missing",
   "dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_use_the_host_identity_and_home",
@@ -283,6 +284,7 @@ export const lane_exclusions: List[Exclusion] = [
   ]),
   Exclusion(missing: other_platform, tests: [
     "core/tests/test-mdev.xsh::test_mdev_reports_linux_platform_requirement",
+    "tests/xsh/stdlib/fs_durability.xsh::test_fs_durability_reaches_the_requested_macos_fcntl",
     "tests/xsh/stdlib/linux_storage.xsh::test_storage_primitives_report_unsupported_off_linux",
     "tests/xsh/tooling-trace.xsh::test_trace_rejects_syscalls_outside_linux",
   ]),

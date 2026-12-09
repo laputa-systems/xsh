@@ -1,5 +1,5 @@
 use super::LoweredFunctionKey;
-use super::indexed::full::scalar_calls::{ScalarCallObserver, ScalarCallSite};
+use super::indexed::full::scalar_calls::{ScalarCallObserver, ScalarCallSite, ScalarSite};
 use crate::source::{SourceMap, Span};
 use rustc_hash::FxHashMap;
 use std::time::Instant;
@@ -121,26 +121,8 @@ fn declared_function_name(sources: &SourceMap, function: LoweredFunctionKey, def
 }
 
 #[derive(Clone, Debug)]
-enum PendingSite { Known(u32), New(SiteKey) }
-
-#[derive(Clone, Debug)]
-struct PendingEvent {
-    enter: Option<(PendingSite, CallRoute)>,
-    at: Instant,
-    alloc_count: usize,
-    alloc_bytes: usize,
-}
-
-impl PendingEvent {
-    fn now(enter: Option<(PendingSite, CallRoute)>) -> Self {
-        let alloc = crate::mem_track::snapshot();
-        Self { enter, at: Instant::now(), alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes }
-    }
-}
-
-#[derive(Clone, Debug)]
 struct ScalarCallEvent {
-    site: Option<ScalarCallSite>,
+    site: Option<ScalarSite>,
     at: Instant,
     alloc_count: usize,
     alloc_bytes: usize,
@@ -153,7 +135,7 @@ pub(in crate::runtime::eval) struct ScalarCallRecorder {
 }
 
 impl ScalarCallRecorder {
-    fn record(&mut self, site: Option<ScalarCallSite>) {
+    fn record(&mut self, site: Option<ScalarSite>) {
         let alloc = crate::mem_track::snapshot();
         self.events.push(ScalarCallEvent { site, at: Instant::now(), alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes });
     }
@@ -163,12 +145,40 @@ impl ScalarCallRecorder {
             self.exit();
         }
     }
+
+    pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
+        self.events.reserve(16);
+        self.enter(ScalarSite::Call(site));
+        let result = evaluate(self);
+        if matches!(result, Ok(Some(_))) {
+            self.exit();
+        } else {
+            self.events.clear();
+        }
+        result
+    }
+
+    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        self.events.reserve(16);
+        let result = evaluate(self);
+        self.close_open();
+        result
+    }
+
+    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarSite>, Instant)> + '_ {
+        self.events.iter().map(|event| (event.site, event.at))
+    }
+
+    pub(in crate::runtime::eval) fn reset(&mut self) {
+        self.events.clear();
+        self.open = 0;
+    }
 }
 
 impl ScalarCallObserver for ScalarCallRecorder {
     const OBSERVING: bool = true;
 
-    fn enter(&mut self, site: ScalarCallSite) {
+    fn enter(&mut self, site: ScalarSite) {
         self.open += 1;
         self.record(Some(site));
     }
@@ -188,6 +198,19 @@ impl PathParent {
     }
 }
 
+pub struct SiteStart {
+    at: Instant,
+    alloc_count: usize,
+    alloc_bytes: usize,
+}
+
+impl SiteStart {
+    pub fn now() -> Self {
+        let alloc = crate::mem_track::snapshot();
+        Self { at: Instant::now(), alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ProfileState {
     pub dropped: u64,
@@ -202,10 +225,6 @@ pub struct ProfileState {
     path_index: FxHashMap<(Option<u32>, u32, bool), u32>,
     stack: Vec<Frame>,
     call_sites: FxHashMap<CallSiteKey, u32>,
-    scalar_calls: ScalarCallRecorder,
-    pending: Vec<PendingEvent>,
-    pending_open: usize,
-    speculations: Vec<(usize, usize)>,
 }
 
 impl ProfileState {
@@ -241,8 +260,6 @@ impl ProfileState {
     }
 
     pub fn finish(&mut self) {
-        self.speculations.clear();
-        self.flush_pending();
         self.dropped = self.dropped.saturating_add(self.stack.len() as u64);
         for site in &mut self.sites { site.children.clear(); }
         for path in &self.paths {
@@ -255,7 +272,6 @@ impl ProfileState {
     }
 
     pub fn merge_worker(&mut self, worker: ProfileState, span: Span, wall_ns: u64) {
-        self.flush_open_pending();
         self.dropped = self.dropped.saturating_add(worker.dropped).saturating_add(worker.stack.len() as u64);
         self.omitted_path_calls = self.omitted_path_calls.saturating_add(worker.omitted_path_calls);
         let mut ids = Vec::with_capacity(worker.sites.len());
@@ -297,7 +313,6 @@ impl ProfileState {
     }
 
     pub fn stage(&mut self, mut stage: StageTiming) {
-        self.flush_open_pending();
         stage.path = self.stack.last().and_then(|frame| frame.path);
         self.merge_stage(stage);
     }
@@ -334,15 +349,13 @@ impl ProfileState {
     }
 
     pub fn enter(&mut self, key: SiteKey) {
-        if self.speculations.is_empty() {
-            self.enter_with_clock(key, Instant::now);
-            return;
-        }
-        let site = match self.site_index.get(&key) {
-            Some(&id) => PendingSite::Known(id),
-            None => PendingSite::New(key),
-        };
-        self.defer(PendingEvent::now(Some((site, CallRoute::Frame))));
+        self.enter_with_clock(key, Instant::now);
+    }
+
+    pub fn record_completed(&mut self, key: SiteKey, started: SiteStart) {
+        let site = self.site_id(key);
+        self.push_frame(site, CallRoute::Frame, || (started.at, started.alloc_count, started.alloc_bytes));
+        self.exit();
     }
 
     fn call_site_id(&mut self, kind: SiteKind, function: LoweredFunctionKey, definition: Span, call: Span, sources: &SourceMap) -> u32 {
@@ -358,97 +371,12 @@ impl ProfileState {
         SiteKey { kind: key.kind, definition: Some(key.definition), call_site: Some(key.call), module: None, function_name }
     }
 
-    fn pending_call_site(&self, kind: SiteKind, function: LoweredFunctionKey, definition: Span, call: Span, sources: &SourceMap) -> PendingSite {
-        let key = CallSiteKey { kind, function, definition, call };
-        match self.call_sites.get(&key) {
-            Some(&site) => PendingSite::Known(site),
-            None => PendingSite::New(Self::call_site_key(key, sources)),
-        }
-    }
-
     pub(crate) fn enter_call(&mut self, kind: SiteKind, function: LoweredFunctionKey, definition: Span, call: Span, sources: &SourceMap, entry: CallRoute) {
-        if self.speculations.is_empty() {
-            let site = self.call_site_id(kind, function, definition, call, sources);
-            self.push_frame(site, entry, || {
-                let alloc = crate::mem_track::snapshot();
-                (Instant::now(), alloc.alloc_count, alloc.alloc_bytes)
-            });
-            return;
-        }
-        let site = self.pending_call_site(kind, function, definition, call, sources);
-        self.defer(PendingEvent::now(Some((site, entry))));
-    }
-
-    #[inline]
-    pub(in crate::runtime::eval) fn speculating(&self) -> bool {
-        !self.speculations.is_empty()
-    }
-
-    #[inline]
-    pub(in crate::runtime::eval) fn speculate(&mut self) {
-        self.speculations.push((self.pending.len(), self.pending_open));
-    }
-
-    #[inline]
-    pub(in crate::runtime::eval) fn settle(&mut self, kept: bool) {
-        let Some((len, open)) = self.speculations.pop() else { return };
-        if !kept {
-            self.pending.truncate(len);
-            self.pending_open = open;
-        }
-        if self.speculations.is_empty() {
-            self.flush_pending();
-        }
-    }
-
-    fn defer(&mut self, event: PendingEvent) {
-        if self.speculations.is_empty() || (event.enter.is_none() && self.pending_open == 0) {
-            self.flush_pending();
-            self.apply(event);
-            return;
-        }
-        match event.enter {
-            Some(_) => self.pending_open += 1,
-            None => self.pending_open -= 1,
-        }
-        self.pending.push(event);
-    }
-
-    #[inline]
-    fn flush_open_pending(&mut self) {
-        if self.pending_open > 0 {
-            self.drain_pending();
-        }
-    }
-
-    #[inline]
-    fn flush_pending(&mut self) {
-        if !self.pending.is_empty() {
-            self.drain_pending();
-        }
-    }
-
-    fn drain_pending(&mut self) {
-        let mut pending = std::mem::take(&mut self.pending);
-        for event in pending.drain(..) {
-            self.apply(event);
-        }
-        self.pending = pending;
-        self.pending_open = 0;
-        for mark in &mut self.speculations { *mark = (0, 0); }
-    }
-
-    fn apply(&mut self, event: PendingEvent) {
-        match event.enter {
-            Some((site, route)) => {
-                let site = match site {
-                    PendingSite::Known(id) => id,
-                    PendingSite::New(key) => self.site_id(key),
-                };
-                self.push_frame(site, route, || (event.at, event.alloc_count, event.alloc_bytes));
-            }
-            None => self.pop_frame(event.at, event.alloc_count, event.alloc_bytes),
-        }
+        let site = self.call_site_id(kind, function, definition, call, sources);
+        self.push_frame(site, entry, || {
+            let alloc = crate::mem_track::snapshot();
+            (Instant::now(), alloc.alloc_count, alloc.alloc_bytes)
+        });
     }
 
     fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) -> u32 {
@@ -470,12 +398,7 @@ impl ProfileState {
     }
 
     pub fn exit(&mut self) {
-        if self.speculations.is_empty() || self.pending_open == 0 {
-            self.flush_pending();
-            self.exit_with_clock(Instant::now);
-            return;
-        }
-        self.defer(PendingEvent::now(None));
+        self.exit_with_clock(Instant::now);
     }
 
     fn exit_with_clock(&mut self, clock: impl FnOnce() -> Instant) {
@@ -506,58 +429,16 @@ impl ProfileState {
         }
     }
 
-    #[inline(never)]
-    pub(in crate::runtime::eval) fn observe_scalar_call<T, E>(&mut self, sources: &SourceMap, site: ScalarCallSite, evaluate: impl FnOnce(&mut ScalarCallRecorder) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
-        let mut recorder = self.take_scalar_calls();
-        recorder.enter(site);
-        let result = evaluate(&mut recorder);
-        if matches!(result, Ok(Some(_))) {
-            recorder.exit();
-            self.replay_scalar_calls(&recorder, sources);
-        }
-        self.restore_scalar_calls(recorder);
-        result
-    }
-
-    #[inline(never)]
-    pub(in crate::runtime::eval) fn observe_scalar_body<T, E>(&mut self, sources: &SourceMap, evaluate: impl FnOnce(&mut ScalarCallRecorder) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
-        let mut recorder = self.take_scalar_calls();
-        let result = evaluate(&mut recorder);
-        if !matches!(result, Ok(None)) {
-            recorder.close_open();
-            self.replay_scalar_calls(&recorder, sources);
-        }
-        self.restore_scalar_calls(recorder);
-        result
-    }
-
-    fn take_scalar_calls(&mut self) -> ScalarCallRecorder {
-        let mut recorder = std::mem::take(&mut self.scalar_calls);
-        recorder.events.reserve(16);
-        recorder
-    }
-
-    fn restore_scalar_calls(&mut self, mut recorder: ScalarCallRecorder) {
-        recorder.events.clear();
-        recorder.open = 0;
-        self.scalar_calls = recorder;
-    }
-
-    fn replay_scalar_calls(&mut self, recorder: &ScalarCallRecorder, sources: &SourceMap) {
-        if !self.speculations.is_empty() {
-            for event in &recorder.events {
-                let enter = event.site.map(|site| {
-                    (self.pending_call_site(SiteKind::Pure, site.function, site.definition_span, site.call_span, sources), CallRoute::ScalarPlan)
-                });
-                self.defer(PendingEvent { enter, at: event.at, alloc_count: event.alloc_count, alloc_bytes: event.alloc_bytes });
-            }
-            return;
-        }
+    pub(in crate::runtime::eval) fn replay_scalar_calls(&mut self, recorder: &ScalarCallRecorder, sources: &SourceMap) {
         for event in &recorder.events {
             match event.site {
-                Some(site) => {
+                Some(ScalarSite::Call(site)) => {
                     let id = self.call_site_id(SiteKind::Pure, site.function, site.definition_span, site.call_span, sources);
                     self.push_frame(id, CallRoute::ScalarPlan, || (event.at, event.alloc_count, event.alloc_bytes));
+                }
+                Some(ScalarSite::Method(method)) => {
+                    let id = self.site_id(SiteKey { kind: SiteKind::named_method(method.name), definition: None, call_site: Some(method.span), module: None, function_name: None });
+                    self.push_frame(id, CallRoute::Frame, || (event.at, event.alloc_count, event.alloc_bytes));
                 }
                 None => self.pop_frame(event.at, event.alloc_count, event.alloc_bytes),
             }
@@ -565,7 +446,6 @@ impl ProfileState {
     }
 
     pub fn opaque(&mut self, kind: &'static str, span: Option<Span>, wall_ns: u64, overlapping: bool) {
-        self.flush_open_pending();
         if !overlapping && let Some(frame) = self.stack.last_mut() { frame.blocked_ns = frame.blocked_ns.saturating_add(wall_ns); }
         if let Some(region) = self.opaque.iter_mut().find(|region| region.kind == kind && region.span == span && region.overlapping == overlapping) {
             region.wall_ns = region.wall_ns.saturating_add(wall_ns);

@@ -507,7 +507,11 @@ impl Evaluator {
         checkpoint: bool,
     ) -> Result<Value, RuntimeError> {
         loop {
-            if checkpoint && let Err(error) = self.service_pending_signal(method_span) {
+            if checkpoint
+                && let Err(error) = self
+                    .service_pending_signal(method_span)
+                    .and_then(|()| self.blocking_wait_abort(method_span))
+            {
                 let _ = operation.cancel();
                 let _ = operation.try_receive(Duration::from_millis(25));
                 return Err(error);
@@ -554,6 +558,7 @@ impl Evaluator {
     ) -> Result<(usize, Result<Value, RuntimeError>), RuntimeError> {
         loop {
             self.service_pending_signal(span)?;
+            self.blocking_wait_abort(span)?;
             if let Some(completion) = net::receive_any(operations, Duration::from_millis(25), span)?
             {
                 return Ok(completion);

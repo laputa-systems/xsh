@@ -138,6 +138,27 @@ pub enum Type {
     Set(Box<Type>),
 }
 
+impl Type {
+    pub(crate) fn contains_callable(&self) -> bool {
+        match self {
+            Self::Pure | Self::Proc | Self::Command => true,
+            Self::List(item) | Self::Stream(item) | Self::Optional(item) | Self::NonEmpty(item)
+            | Self::Set(item) => item.contains_callable(),
+            Self::Map(left, right) | Self::Result(left, right) => {
+                left.contains_callable() || right.contains_callable()
+            }
+            Self::Record(fields) | Self::Module(fields) => fields.values().any(Self::contains_callable),
+            Self::Union(members) => members.iter().any(Self::contains_callable),
+            Self::BuiltinParameter(_) | Self::Any | Self::Unknown | Self::Invalid | Self::Null
+            | Self::Bool | Self::Int | Self::UInt | Self::Float | Self::Duration | Self::Str
+            | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::Status
+            | Self::EnvPathList | Self::Error | Self::ProcessError | Self::ErrorFamily(_)
+            | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock
+            | Self::SshSession | Self::SqliteDb | Self::Unit | Self::RelPath => false,
+        }
+    }
+}
+
 /// The full CLI outcome always contains this envelope, independently of the
 /// descriptor that determines the values record's fields.
 pub fn cli_full_fields<T>(values: T, sources: T, warnings: T) -> [(&'static str, T); 3] {

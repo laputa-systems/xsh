@@ -57,6 +57,7 @@ pub(super) enum FullSchemeSchemaComponentTag {
     Error,
     CallableParameter,
     CallableReturn,
+    UnionMember,
 }
 
 macro_rules! ignore_field {
@@ -355,12 +356,13 @@ macro_rules! pattern_schema {
         ];
 
         impl $tag_enum {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
-                    $(Self::$variant => pattern_payload_shape!($mode
+                    $(Self::$variant => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>;
+                        pattern_payload_shape!($mode
                         $(, { $($field: $field_ty),* })?
                         $(, ($tuple_ty))?
-                    ),)*
+                    )),)*
                 }
             }
         }
@@ -648,12 +650,12 @@ macro_rules! instruction_schema {
         ];
 
         impl FullTag {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
-                    $($(Self::$tag => vec![
+                    $($(Self::$tag => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>; vec![
                         $($(<$tuple_ty as super::wire_shape::PayloadWords>::shape(),)*)?
                         $($(<$field_ty as super::wire_shape::PayloadWords>::shape(),)*)?
-                    ],)*)*
+                    ]),)*)*
                 }
             }
         }
@@ -874,7 +876,7 @@ instruction_schema! {
         } => IntStrByteAtSlot = 5 [0; Operands; FrameApply];
         FieldSlot {
             slot: usize,
-            field: NameText,
+            field: Name,
             span: Span,
         } => IntFieldSlot = 161 [0; Operands; FrameApply];
         ListIndexSlot {
@@ -1037,9 +1039,7 @@ instruction_schema! {
         } => ExprPipeline = 55 [0; Scheduled; FrameControl];
         Field {
             base: BuildExprId,
-            // Scratch rows preserve generated static text without allocation while
-            // retaining an owned spelling for dynamic names.
-            name: NameText,
+            name: Name,
             span: Span,
         } => ExprField = 56 [0; Operands; FrameApply];
         Index {
@@ -1060,28 +1060,28 @@ instruction_schema! {
             start: Option<BuildExprId>,
             end: Option<BuildExprId>,
             span: Span,
-        } => ExprSlice = 59 [0; Scheduled; FrameApply];
+        } => ExprSlice = 59 [0; Operands; FrameApply];
         Method {
             receiver: BuildExprId,
             name: NameText,
             args: Vec<BuildExprId>,
             span: Span,
-        } => ExprMethod = 60 [0; Scheduled; FrameControl];
+        } => ExprMethod = 60 [0; Operands; FrameControl];
         StrByteLen {
             receiver: BuildExprId,
             span: Span,
-        } => ExprStrByteLen = 61 [0; Scheduled; FrameApply];
+        } => ExprStrByteLen = 61 [0; Operands; FrameApply];
         StrByteAt {
             receiver: BuildExprId,
             index: BuildExprId,
             span: Span,
-        } => ExprStrByteAt = 62 [0; Scheduled; FrameApply];
+        } => ExprStrByteAt = 62 [0; Operands; FrameApply];
         StrPredicate {
             receiver: BuildExprId,
             predicate: LoweredStrPredicate,
             needle: BuildExprId,
             span: Span,
-        } => ExprStrPredicate = 63 [0; Scheduled; FrameApply];
+        } => ExprStrPredicate = 63 [0; Operands; FrameApply];
         TargetVariant { variant: Name, families: Vec<Name> } => ExprTargetVariant = 160 [0; Scheduled; FrameApply];
         Require {
             value: BuildExprId,
@@ -1347,14 +1347,14 @@ instruction_schema! {
         } => StmtAssign = 120 [0; Scheduled; FrameControl];
         AssignField {
             slot: usize,
-            field: Arc<str>,
+            field: Name,
             op: AssignOp,
             value: BuildExprId,
             span: Span,
         } => StmtAssignField = 121 [0; Scheduled; FrameControl];
         AssignFieldInt {
             slot: usize,
-            field: Arc<str>,
+            field: Name,
             op: AssignOp,
             value: BuildIntId,
             span: Span,
@@ -1650,7 +1650,11 @@ mod tests {
             ExprPath
             ExprParam
             ExprBinary
-            ExprComparisonChain
+            ExprSlice
+            ExprStrByteLen
+            ExprStrByteAt
+            ExprStrPredicate
+            ExprMethod
             ExprIf
             ExprMatch
             ExprResultFallback
@@ -1672,29 +1676,25 @@ mod tests {
             ExprTry
         "#;
         let names: Vec<_> = operands.split_whitespace().collect();
-        assert_eq!(names.len(), 54);
+        assert_eq!(names.len(), 58);
         for tag in INSTRUCTION_TAGS {
             let expected = if names.contains(&tag.name()) { InPlaceClass::Operands } else { InPlaceClass::Scheduled };
             assert_eq!(tag.in_place_class(), expected, "{}", tag.name());
         }
 
         let scheduled_apply = [
+            "ExprRange",
             "ExprFunctionRef",
             "ExprPathFrom",
             "ExprGlob",
             "ExprEmptyMap",
-            "ExprRange",
             "ExprTag",
             "ExprTargetVariant",
-            "ExprSlice",
-            "ExprStrByteLen",
-            "ExprStrByteAt",
-            "ExprStrPredicate",
             "ExprAbort",
             "ExprFail",
             "ExprError",
         ];
-        assert_eq!(scheduled_apply.len(), 14);
+        assert_eq!(scheduled_apply.len(), 10);
         for name in scheduled_apply {
             let tag = INSTRUCTION_TAGS
                 .iter()
@@ -2075,9 +2075,10 @@ macro_rules! driver_schema {
         }
 
         impl $tag_enum {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<super::wire_shape::PayloadShape> {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
-                    $(Self::$variant => vec![$(driver_payload_shape!($read_ty $(, $policy)?)),*],)*
+                    $(Self::$variant => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>;
+                        vec![$(driver_payload_shape!($read_ty $(, $policy)?)),*]),)*
                 }
             }
         }

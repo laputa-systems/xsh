@@ -1,14 +1,15 @@
 use super::{
     Arc, BTreeMap, BinaryOp, ControlFlow, Evaluator, FullExecution,
     FullStageTag, FullTag, LoweredProjectedReduceState, LoweredReduceProjection, LoweredValue,
-    MapKey, ParMapItemOutcome, ReduceByOp, RuntimeError, Span, StmtFlow, TraceKind, Traceback,
+    MapKey, Name, ParMapItemOutcome, ReduceByOp, RuntimeError, Span, StmtFlow, TraceKind, Traceback,
     ExprView, indexed_error, indexed_value,
-    lowered_error_message, lowered_inline_stats_field_value, lowered_record_vec_get,
+    lowered_error_message, lowered_inline_stats_field_value,
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
     lowered_stats_field_value, lowered_str_value, lowered_value_from_runtime_any,
 };
-use crate::runtime::eval::Binding;
-use crate::runtime::eval::indexed::full::schema::{BoolView, IntView, StmtView};
+use super::operands::single_value_block_tail;
+use crate::runtime::eval::BindingStore;
+use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
 use crate::trace::TraceEvent;
@@ -16,7 +17,7 @@ use crate::trace::TraceEvent;
 pub(super) struct ParMapWorkerOwnership {
     indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
     module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
-    binding_values: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Binding>>,
+    binding_values: Arc<BindingStore>,
     binding_graph_edges: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Vec<u64>>>,
 }
 
@@ -73,7 +74,7 @@ pub(super) fn par_map_item_failed(
 #[derive(Debug)]
 pub(super) enum IndexedItemPredicate {
     StringCompare {
-        field: Arc<str>,
+        field: Name,
         field_span: Span,
         op: BinaryOp,
         value: Arc<str>,
@@ -85,9 +86,16 @@ pub(super) enum IndexedItemPredicate {
 
 #[derive(Debug)]
 pub(super) enum IndexedScalarExpr {
-    Slot(usize),
-    Int(i64),
-    Binary { op: BinaryOp, left: Box<Self>, right: Box<Self> },
+    Int(IndexedIntExpr),
+    Compare { op: BinaryOp, left: IndexedIntExpr, right: IndexedIntExpr },
+}
+
+#[derive(Debug)]
+pub(super) enum IndexedIntExpr {
+    First,
+    Second,
+    Const(i64),
+    Binary { op: BinaryOp, left: Box<Self>, right: Box<Self>, span: Span },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,45 +115,75 @@ impl IndexedScalarResult {
 
 const SCALAR_EXPR_DEPTH_LIMIT: usize = 16;
 
-impl IndexedScalarExpr {
-    pub(super) fn eval(&self, bindings: &[&LoweredValue]) -> Option<IndexedScalarResult> {
+impl IndexedIntExpr {
+    fn binding(slots: &[usize], slot: usize) -> Option<Self> {
+        match slots.iter().position(|bound| *bound == slot) {
+            Some(0) => Some(Self::First),
+            Some(1) => Some(Self::Second),
+            _ => None,
+        }
+    }
+
+    fn eval<const N: usize>(&self, bindings: &[i64; N]) -> Result<i64, RuntimeError> {
         match self {
-            Self::Slot(index) => match bindings.get(*index)? {
-                LoweredValue::Int(value) => Some(IndexedScalarResult::Int(*value)),
-                _ => None,
-            },
-            Self::Int(value) => Some(IndexedScalarResult::Int(*value)),
-            Self::Binary { op, left, right } => {
-                let IndexedScalarResult::Int(left) = left.eval(bindings)? else {
-                    return None;
-                };
-                let IndexedScalarResult::Int(right) = right.eval(bindings)? else {
-                    return None;
-                };
-                Some(match op {
-                    BinaryOp::Eq => IndexedScalarResult::Bool(left == right),
-                    BinaryOp::Ne => IndexedScalarResult::Bool(left != right),
-                    BinaryOp::Lt => IndexedScalarResult::Bool(left < right),
-                    BinaryOp::Le => IndexedScalarResult::Bool(left <= right),
-                    BinaryOp::Gt => IndexedScalarResult::Bool(left > right),
-                    BinaryOp::Ge => IndexedScalarResult::Bool(left >= right),
-                    _ => IndexedScalarResult::Int(
-                        crate::arith::checked_int_binary(*op, left, right)?.ok()?,
-                    ),
-                })
+            Self::First => Ok(bindings[0]),
+            Self::Second => Ok(bindings[1]),
+            Self::Const(value) => Ok(*value),
+            Self::Binary { op, left, right, span } => {
+                let left = left.eval(bindings)?;
+                let right = right.eval(bindings)?;
+                crate::arith::checked_int_binary(*op, left, right)
+                    .expect("prepared scalar arithmetic operation")
+                    .map_err(|error| scalar_arithmetic_error(error, *span))
+            }
+        }
+    }
+}
+
+#[cold]
+fn scalar_arithmetic_error(error: crate::arith::IntArithmeticError, span: Span) -> RuntimeError {
+    let (kind, message) = error.diagnostic();
+    RuntimeError::new(kind, message).with_span(span)
+}
+
+impl IndexedScalarExpr {
+    pub(super) fn returns_bool(&self) -> bool {
+        matches!(self, Self::Compare { .. })
+    }
+
+    #[inline]
+    pub(super) fn eval<const N: usize>(&self, bindings: &[i64; N]) -> Result<IndexedScalarResult, RuntimeError> {
+        match self {
+            Self::Int(expr) => expr.eval(bindings).map(IndexedScalarResult::Int),
+            Self::Compare { op, left, right } => {
+                let left = left.eval(bindings)?;
+                let right = right.eval(bindings)?;
+                Ok(IndexedScalarResult::Bool(match op {
+                    BinaryOp::Eq => left == right,
+                    BinaryOp::Ne => left != right,
+                    BinaryOp::Lt => left < right,
+                    BinaryOp::Le => left <= right,
+                    BinaryOp::Gt => left > right,
+                    BinaryOp::Ge => left >= right,
+                    _ => unreachable!("prepared scalar comparison"),
+                }))
             }
         }
     }
 }
 
 impl Evaluator {
+    /// A scalar for an integer expression. Under coverage it is built only
+    /// for an expression whose evaluation emits no coverage event, so a
+    /// value block, whose statement the frame route counts, is refused.
     pub(super) fn indexed_scalar_expr(
         execution: &FullExecution<'_>,
         instruction: u32,
         slots: &[usize],
         span: Span,
+        coverage: bool,
     ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
-        Self::indexed_scalar_node(execution, instruction, slots, span, 0)
+        Self::indexed_scalar_node(execution, instruction, slots, span, coverage, 0)
     }
 
     fn indexed_scalar_node(
@@ -153,6 +191,7 @@ impl Evaluator {
         instruction: u32,
         slots: &[usize],
         span: Span,
+        coverage: bool,
         depth: usize,
     ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
         if depth >= SCALAR_EXPR_DEPTH_LIMIT {
@@ -164,12 +203,12 @@ impl Evaluator {
                 return match IntView::decode(execution, tag, payload)
                     .map_err(|error| indexed_error(error, span))?
                 {
-                    IntView::Int(value) => Ok(Some(IndexedScalarExpr::Int(value))),
+                    IntView::Int(value) => Ok(Some(IndexedScalarExpr::Int(IndexedIntExpr::Const(value)))),
                     IntView::Slot(slot) => {
-                        Ok(slots.iter().position(|bound| *bound == slot).map(IndexedScalarExpr::Slot))
+                        Ok(IndexedIntExpr::binding(slots, slot).map(IndexedScalarExpr::Int))
                     }
-                    IntView::Binary { op, left, right, .. } => {
-                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                    IntView::Binary { op, left, right, span } => {
+                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, coverage, depth)
                     }
                     _ => Ok(None),
                 };
@@ -179,52 +218,33 @@ impl Evaluator {
                     .map_err(|error| indexed_error(error, span))?
                 {
                     BoolView::IntCompare { op, left, right } => {
-                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+                        Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, coverage, depth)
                     }
                     _ => Ok(None),
                 };
             }
-            FullTag::ExprValueBlock => {
-                let ExprView::ValueBlock { mut body, span: block_span } =
+            FullTag::ExprValueBlock if !coverage => {
+                let ExprView::ValueBlock { body, span: block_span } =
                     ExprView::decode(execution, tag, payload)
                         .map_err(|error| indexed_error(error, span))?
                 else {
                     return Ok(None);
                 };
-                if body.len() != 1 {
-                    return Ok(None);
-                }
-                let Some(statement) = body
-                    .next()
-                    .transpose()
-                    .map_err(|error| indexed_error(error, block_span))?
-                    .map(|id| id.raw())
-                else {
+                let Some(value) = single_value_block_tail(execution, body, block_span)? else {
                     return Ok(None);
                 };
-                if execution.transfers_resource(statement) {
-                    return Ok(None);
-                }
-                let (statement_tag, statement_payload) =
-                    indexed_value(execution.instruction_id(statement), block_span)?;
-                let StmtView::Value { value } =
-                    StmtView::decode(execution, statement_tag, statement_payload)
-                        .map_err(|error| indexed_error(error, block_span))?
-                else {
-                    return Ok(None);
-                };
-                return Self::indexed_scalar_node(execution, value.raw(), slots, span, depth + 1);
+                return Self::indexed_scalar_node(execution, value, slots, span, coverage, depth + 1);
             }
             FullTag::ExprInt | FullTag::ExprParam | FullTag::ExprBinary => {}
             _ => return Ok(None),
         }
         match ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
-            ExprView::Int(value) => Ok(Some(IndexedScalarExpr::Int(value))),
+            ExprView::Int(value) => Ok(Some(IndexedScalarExpr::Int(IndexedIntExpr::Const(value)))),
             ExprView::Param(slot) => {
-                Ok(slots.iter().position(|bound| *bound == slot).map(IndexedScalarExpr::Slot))
+                Ok(IndexedIntExpr::binding(slots, slot).map(IndexedScalarExpr::Int))
             }
-            ExprView::Binary { op, left, right, .. } => {
-                Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, depth)
+            ExprView::Binary { op, left, right, span } => {
+                Self::indexed_scalar_binary(execution, op, left.raw(), right.raw(), slots, span, coverage, depth)
             }
             _ => Ok(None),
         }
@@ -237,6 +257,7 @@ impl Evaluator {
         right: u32,
         slots: &[usize],
         span: Span,
+        coverage: bool,
         depth: usize,
     ) -> Result<Option<IndexedScalarExpr>, RuntimeError> {
         if !matches!(
@@ -255,13 +276,18 @@ impl Evaluator {
         ) {
             return Ok(None);
         }
-        let Some(left) = Self::indexed_scalar_node(execution, left, slots, span, depth + 1)? else {
+        let Some(IndexedScalarExpr::Int(left)) = Self::indexed_scalar_node(execution, left, slots, span, coverage, depth + 1)? else {
             return Ok(None);
         };
-        let Some(right) = Self::indexed_scalar_node(execution, right, slots, span, depth + 1)? else {
+        let Some(IndexedScalarExpr::Int(right)) = Self::indexed_scalar_node(execution, right, slots, span, coverage, depth + 1)? else {
             return Ok(None);
         };
-        Ok(Some(IndexedScalarExpr::Binary { op, left: Box::new(left), right: Box::new(right) }))
+        Ok(Some(match op {
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                IndexedScalarExpr::Compare { op, left, right }
+            }
+            _ => IndexedScalarExpr::Int(IndexedIntExpr::Binary { op, left: Box::new(left), right: Box::new(right), span }),
+        }))
     }
 
     /// Returned Result values stay in-band. A `?` failure leaves its
@@ -324,12 +350,7 @@ impl Evaluator {
         let items: Vec<_> = items.into_iter().map(|item| std::sync::Mutex::new(Some(item))).collect();
         let next_item = std::sync::atomic::AtomicUsize::new(0);
         let shared = self.lowered_shared_state();
-        let symbols = shared
-            .indexed_program
-            .as_ref()
-            .expect("verified lowered par-map execution has an indexed program")
-            .symbol_owner()
-            .clone();
+        let symbols = execution.program().symbol_owner().clone();
         let base_slots = slots.to_vec();
         let call_stack = self.call_stack.clone();
         let profiling = self.profile.is_some();
@@ -505,17 +526,10 @@ impl Evaluator {
                 if gave_up.is_some() {
                     continue;
                 }
-                let reason = match self.service_pending_signal(span) {
-                    Err(error) => Some(error),
-                    Ok(()) if self.shutting_down() => Some(
-                        RuntimeError::abort(
-                            self.signal_state.shutdown_status.unwrap_or(3),
-                            self.signal_state.shutdown_force,
-                        )
-                        .with_span(span),
-                    ),
-                    Ok(()) => None,
-                };
+                let reason = self
+                    .service_pending_signal(span)
+                    .and_then(|()| self.shutdown_abort(span))
+                    .err();
                 if let Some(reason) = reason {
                     stopped.store(true, std::sync::atomic::Ordering::Relaxed);
                     abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -625,7 +639,7 @@ impl Evaluator {
         reduce_body: u32,
         reduce_value: u32,
         op: ReduceByOp,
-        projection: &mut Option<LoweredProjectedReduceState<'_>>,
+        projection: &mut Option<LoweredProjectedReduceState>,
         slots: &mut [LoweredValue],
         groups: &mut BTreeMap<String, LoweredValue>,
         span: Span,
@@ -757,12 +771,7 @@ impl Evaluator {
         let worker_count = jobs.min(items.len()).max(1);
         let chunk_size = items.len().div_ceil(worker_count);
         let shared = self.lowered_shared_state();
-        let symbols = shared
-            .indexed_program
-            .as_ref()
-            .expect("verified fused par-map has an indexed program")
-            .symbol_owner()
-            .clone();
+        let symbols = execution.program().symbol_owner().clone();
         let base_slots = slots.to_vec();
         let call_stack = self.call_stack.clone();
         // Set once a chunk fails or leaves a control flow, so no worker starts
@@ -914,17 +923,10 @@ impl Evaluator {
                     }
                 }
                 if gave_up.is_none() {
-                    let reason = match self.service_pending_signal(span) {
-                        Err(error) => Some(error),
-                        Ok(()) if self.shutting_down() => Some(
-                            RuntimeError::abort(
-                                self.signal_state.shutdown_status.unwrap_or(3),
-                                self.signal_state.shutdown_force,
-                            )
-                            .with_span(span),
-                        ),
-                        Ok(()) => None,
-                    };
+                    let reason = self
+                        .service_pending_signal(span)
+                        .and_then(|()| self.shutdown_abort(span))
+                        .err();
                     if let Some(reason) = reason {
                         stopped.store(true, std::sync::atomic::Ordering::Relaxed);
                         abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1035,22 +1037,22 @@ impl Evaluator {
         }
     }
 
-    pub(super) fn indexed_field_projection<'execution>(
-        execution: &'execution FullExecution<'_>,
+    pub(super) fn indexed_field_projection(
+        execution: &FullExecution<'_>,
         instruction: u32,
         item_slot: usize,
         span: Span,
-    ) -> Result<Option<&'execution str>, RuntimeError> {
+    ) -> Result<Option<Name>, RuntimeError> {
         Ok(Self::indexed_field_projection_with_span(execution, instruction, item_slot, span)?
             .map(|(name, _)| name))
     }
 
-    pub(super) fn indexed_field_projection_with_span<'execution>(
-        execution: &'execution FullExecution<'_>,
+    pub(super) fn indexed_field_projection_with_span(
+        execution: &FullExecution<'_>,
         instruction: u32,
         item_slot: usize,
         span: Span,
-    ) -> Result<Option<(&'execution str, Span)>, RuntimeError> {
+    ) -> Result<Option<(Name, Span)>, RuntimeError> {
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         if tag != FullTag::ExprField {
             return Ok(None);
@@ -1116,7 +1118,7 @@ impl Evaluator {
         instruction: u32,
         item_slot: usize,
         span: Span,
-    ) -> Result<Option<(&'execution str, Span, BinaryOp, &'execution str)>, RuntimeError> {
+    ) -> Result<Option<(Name, Span, BinaryOp, &'execution str)>, RuntimeError> {
         let Some((op @ (BinaryOp::Eq | BinaryOp::Ne), left, right)) =
             Self::indexed_binary_parts(execution, instruction, span)?
         else {
@@ -1175,7 +1177,7 @@ impl Evaluator {
                     return Ok(None);
                 };
                 Ok(Some(IndexedItemPredicate::StringCompare {
-                    field: Arc::from(field),
+                    field,
                     field_span,
                     op,
                     value: Arc::from(value),
@@ -1198,9 +1200,9 @@ impl Evaluator {
                 value,
             } => {
                 let field_value = self
-                    .indexed_borrowed_field_value(item, field, *field_span)?
+                    .indexed_borrowed_field_value(item, *field, *field_span)?
                     .ok_or_else(|| {
-                        RuntimeError::new("missing-field", field.as_ref()).with_span(*field_span)
+                        RuntimeError::new("missing-field", field.to_string()).with_span(*field_span)
                     })?;
                 let equal = lowered_str_value(&field_value).is_some_and(|text| text == value.as_ref());
                 Ok(if *op == BinaryOp::Eq { equal } else { !equal })
@@ -1254,31 +1256,24 @@ impl Evaluator {
                     return Ok(None);
                 };
                 match base {
-                    LoweredValue::Record(record) | LoweredValue::Module(record) => {
-                        record.get(name).map(Some).ok_or_else(|| {
-                            RuntimeError::new("missing-field", name).with_span(field_span)
+                    LoweredValue::Record(_) | LoweredValue::Module(_) | LoweredValue::RecordVec(_) => {
+                        super::values::indexed_record_field(execution, base, name).map(Some).ok_or_else(|| {
+                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         })
-                    }
-                    LoweredValue::RecordVec(record) => {
-                        lowered_record_vec_get(record.as_slice(), name)
-                            .map(Some)
-                            .ok_or_else(|| {
-                                RuntimeError::new("missing-field", name).with_span(field_span)
-                            })
                     }
                     LoweredValue::Stats {
                         blanks,
                         code,
                         comments,
-                    } => lowered_inline_stats_field_value(*blanks, *code, *comments, name)
+                    } => lowered_inline_stats_field_value(*blanks, *code, *comments, name.as_str().as_str())
                         .map(|_| None)
                         .ok_or_else(|| {
-                            RuntimeError::new("missing-field", name).with_span(field_span)
+                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         }),
-                    LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, name)
+                    LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, name.as_str().as_str())
                         .map(|_| None)
                         .ok_or_else(|| {
-                            RuntimeError::new("missing-field", name).with_span(field_span)
+                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         }),
                     _ => Ok(None),
                 }
@@ -1304,14 +1299,14 @@ impl Evaluator {
         Ok(Some(entries))
     }
 
-    pub(super) fn indexed_reduce_projection<'execution>(
-        execution: &'execution FullExecution<'_>,
+    pub(super) fn indexed_reduce_projection(
+        execution: &FullExecution<'_>,
         item_slot: usize,
         body: u32,
         value: u32,
         op: ReduceByOp,
         span: Span,
-    ) -> Result<Option<LoweredReduceProjection<'execution>>, RuntimeError> {
+    ) -> Result<Option<LoweredReduceProjection>, RuntimeError> {
         if op != ReduceByOp::Sum {
             return Ok(None);
         }

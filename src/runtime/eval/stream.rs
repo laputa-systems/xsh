@@ -48,14 +48,12 @@ impl Evaluator {
     }
 
     /// Whether pulling `stream` can read or write script bindings: a script
-    /// producer runs XSH code, pending capture transfers walk scopes, and a
-    /// signal hook may have written bindings while the pull was serviced.
+    /// producer runs XSH code and pending capture transfers walk scopes.
     /// Otherwise a consumer may pull without publishing its slots.
     pub(super) fn stream_pull_observes_bindings(&self, stream: &StreamValue) -> bool {
         stream.script().is_some()
             || !self.pending_stream_captures.is_empty()
             || self.pending_stream_capture_error.is_some()
-            || !self.signal_hooks.is_empty()
     }
 
     /// The next item of a stream.

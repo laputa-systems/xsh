@@ -79,7 +79,7 @@ fn prepare_from_image(
     image: &[u8],
     through: ImageStage,
 ) -> ImageResult<Option<(Evaluator, CompactIndexedRunPlan)>> {
-    let LoadedEntry { sources, arena, source_id: _, module_roots } = load_entry(path);
+    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(path);
     if through == ImageStage::Load {
         return Ok(None);
     }
@@ -93,7 +93,7 @@ fn prepare_from_image(
         return Ok(None);
     }
     let mut evaluator = script_evaluator(path, args, sources, module_roots);
-    let plan = arena.symbol_owner().with_current(|| evaluator.install_prepared_image(&arena, PreparedImage { program, state }))
+    let plan = evaluator.install_prepared_image(PreparedImage { program, state }, source_id)
         .map_or_else(|| malformed("the decoded program does not install over the loaded source"), Ok)?;
     drop(arena);
     Ok(Some((evaluator, plan)))
@@ -154,11 +154,24 @@ fn awk_program_image_round_trip_matches_the_checked_run() {
         assert_eq!(actual.stderr, expected.stderr);
         assert_eq!(actual.stdout, b"1\n");
         let mut legacy = image.bytes.clone();
-        legacy[..8].copy_from_slice(b"XSHIMG01");
+        legacy[..8].copy_from_slice(b"XSHIMG04");
         assert!(matches!(installed_from_image(&legacy), Err(ImageError::Malformed(_))));
         let mut truncated = image.bytes.clone();
         truncated.pop();
         assert!(matches!(installed_from_image(&truncated), Err(ImageError::Malformed(_))));
+    });
+}
+
+#[test]
+fn program_image_round_trip_rederives_immediate_loop_bodies() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let entry = prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM]);
+        let image = encode_checked(&entry);
+        let expected = entry.evaluator.indexed_program.as_ref().unwrap().store.in_place.get().unwrap().immediate.clone();
+        assert!(expected.blocks.iter().any(|&start| start != IR_NONE));
+        let (evaluator, _) = installed_from_image(&image.bytes).unwrap();
+        let decoded = evaluator.indexed_program.as_ref().unwrap();
+        assert_eq!(decoded.store.in_place.get().unwrap().immediate, expected);
     });
 }
 
@@ -516,4 +529,447 @@ fn awk_program_image_cached_decode() {
 #[ignore = "loads, decodes and verifies the AWK image for the program image phase measurement"]
 fn awk_program_image_cached_verify() {
     cached_start(ImageStage::Verify);
+}
+
+fn forged_entry_installs(files: &[(&str, &str)], entry: Option<&str>, forge: impl FnOnce(&mut FullProgram, &mut ImageRunState)) -> bool {
+    forged_entry_run(files, entry, &[], forge, |_, _| ()).is_some()
+}
+
+fn forged_entry_run<T>(
+    files: &[(&str, &str)],
+    entry: Option<&str>,
+    args: &[&str],
+    forge: impl FnOnce(&mut FullProgram, &mut ImageRunState),
+    run: impl FnOnce(Evaluator, CompactIndexedRunPlan) -> T,
+) -> Option<T> {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        std::fs::write(directory.path().join(name), text).unwrap();
+    }
+    let path = directory.path().join(files[0].0).to_string_lossy().into_owned();
+    let image = encode_checked(&prepare_checked(&path, &[])).bytes;
+    let sources = Arc::new(load_entry(&path).sources);
+    let (mut program, mut state) = decode_image(&image, Arc::clone(&sources), &source_digests(&sources)).unwrap();
+    if let Some(entry) = entry {
+        std::fs::write(&path, entry).unwrap();
+        program.sources = Arc::new(load_entry(&path).sources);
+    }
+    forge(&mut program, &mut state);
+    FullVerifier::verify(&program).expect("the forged program is well formed");
+    let forged = encode_image(&program, &state).unwrap().bytes;
+    let installed = prepare_from_image(&path, args, &forged, ImageStage::Install).ok()?;
+    let (evaluator, plan) = installed.expect("installation returns the prepared run");
+    Some(run(evaluator, plan))
+}
+
+fn printed(evaluator: Evaluator, plan: CompactIndexedRunPlan) -> String {
+    let output = evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("the installed image failed to run"));
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+fn function_index(program: &FullProgram, name: &str) -> usize {
+    (0..program.store.functions.len())
+        .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == name)
+        .expect("the named function is lowered")
+}
+
+fn drop_parameter_validation(program: &mut FullProgram, function: &str) {
+    let params = program.store.functions[function_index(program, function)].params;
+    let mut dropped = 0;
+    for cold in &mut program.store.param_cold {
+        if (params.start..params.start + params.len).contains(&cold.param) && cold.validation != IR_NONE {
+            cold.validation = IR_NONE;
+            dropped += 1;
+        }
+    }
+    assert_ne!(dropped, 0, "{function} validates a parameter");
+}
+
+fn rename_function(program: &mut FullProgram, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let name = program.store.functions[function_index(program, from)].name;
+    let range = program.store.strings[IrStringId::from_raw(name).unwrap().index()];
+    program.store.string_bytes[range.start as usize..][..to.len()].copy_from_slice(to.as_bytes());
+}
+
+fn root_steps(program: &FullProgram) -> std::ops::Range<usize> {
+    program.driver_root_steps().unwrap()
+}
+
+#[test]
+fn an_image_whose_driver_runs_no_entry_statement_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        assert!(forged_entry_installs(&[("entry.xsh", "")], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", "")], Some("print \"x\"\n"), |_, _| {}));
+    });
+}
+
+#[test]
+fn an_image_whose_driver_step_names_another_source_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let files = [("entry.xsh", "#23456789012\nuse helper_mod_x\n"), ("helper_mod_x.xsh", "##! H.\n## Q.\nexport let q = 1\n")];
+        assert!(!forged_entry_installs(&files, None, |program, _| {
+            let step = program.store.driver_steps[root_steps(program).start];
+            let helper = program.sources.files().iter().position(|file| file.name().ends_with("helper_mod_x.xsh")).expect("the helper source");
+            program.store.location_sources[IrLocationId::from_raw(step.location).expect("a step location").index()] = SourceId::new(helper);
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_explicit_main_call_is_forged_to_skip_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let forwarding = "proc main(...a: List[Str]) [io] { print a.join(\",\") }\nmain(@args)\n";
+        let explicit = "proc main(...a: List[Str]) [io] { print a.join(\",\") }\nmain( args)\n";
+        assert!(forged_entry_installs(&[("entry.xsh", forwarding)], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", forwarding)], Some(explicit), |program, state| {
+            assert_eq!(program.store.driver_steps[root_steps(program).end - 1].tag, FullDriverTag::Skip);
+            program.script_driver.tail = ScriptTail::MainCall;
+            state.skip_final_main = false;
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_declared_main_is_not_lowered_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let script = "proc helper() [io] { print \"h\" }\nproc main(a: List[Str] = [\"x\"]) [io] { print a.join(\",\") }\nmain(args)\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", script)], None, |program, _| {
+            let _symbols = program.symbols.enter();
+            let index = |program: &FullProgram, name: &str| (0..program.store.functions.len())
+                .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == name).unwrap();
+            let (helper, main) = (index(program, "helper"), index(program, "main"));
+            program.store.functions[main].name = program.store.functions[helper].name;
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_script_argument_kind_disagrees_with_main_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let text = "print ${args.join(\",\")}\n";
+        let bytes = "proc main(...argv: List[Bytes]) [io] { print ${argv.len()} }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| assert!(state.byte_arguments)));
+        assert!(!forged_entry_installs(&[("entry.xsh", text)], None, |_, state| state.byte_arguments = true));
+        assert!(!forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| state.byte_arguments = false));
+    });
+}
+
+fn command_with_parameters(command: &crate::modules::cli::SignatureCommand, edit: impl FnOnce(&mut Vec<crate::modules::cli::SignatureParameter>)) -> crate::modules::cli::SignatureCommand {
+    let (parameters, description) = command.parser.image_inputs();
+    let mut parameters = parameters.to_vec();
+    edit(&mut parameters);
+    let metadata = crate::sema::cli_entry::CliEntryMetadata { name: command.parser.name.clone(), help: command.parser.help.clone() };
+    let parser = crate::modules::cli::PreparedSignatureCli::prepare(parameters, description.to_owned(), &metadata, command.parser.span)
+        .expect("the forged command line still prepares");
+    crate::modules::cli::SignatureCommand { path: command.path.clone(), summary: command.summary.clone(), parser }
+}
+
+fn forge_first_command(program: &FullProgram, state: &mut ImageRunState, edit: impl FnOnce(&mut Vec<crate::modules::cli::SignatureParameter>)) {
+    let _symbols = program.symbols.enter();
+    let cli = state.signature_cli.as_mut().expect("the entry declares a command line");
+    cli.commands.commands[0] = command_with_parameters(&cli.commands.commands[0], edit);
+}
+
+fn named_function(program: &FullProgram, name: &str) -> Name {
+    let _symbols = program.symbols.enter();
+    (0..program.store.functions.len()).find_map(|index| {
+        let spelling = program.store.string(program.store.functions[index].name).unwrap();
+        (spelling == name).then(|| Name::intern(spelling))
+    }).expect("the named function is lowered")
+}
+
+fn empty_command_line() -> ImageSignatureCli {
+    ImageSignatureCli {
+        commands: crate::modules::cli::PreparedSignatureCommands { commands: Vec::new(), description: String::new(), span: crate::runtime::eval::zero_span() },
+        functions: Vec::new(),
+        statements: Vec::new(),
+        preparation: ImageCliPreparation::Eager,
+    }
+}
+
+#[test]
+fn an_image_whose_command_line_is_not_declared_by_its_source_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let plain = "print \"a\"\nprint \"b\"\n";
+        assert!(forged_entry_installs(&[("entry.xsh", plain)], None, |_, state| assert!(state.signature_cli.is_none())));
+        assert!(!forged_entry_installs(&[("entry.xsh", plain)], None, |_, state| {
+            state.signature_cli = Some(empty_command_line());
+            state.auto_main_required = true;
+        }));
+        let bytes = "let tag = \"v1\"\nproc main(...argv: List[Bytes]) [io] { print ${argv.len()} }\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", bytes)], None, |_, state| {
+            state.signature_cli = Some(empty_command_line());
+            state.auto_main_required = true;
+        }));
+        let declared = "cli main(word: Str = \"w\") [io] { print $word }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", declared)], None, |_, state| assert!(state.signature_cli.is_some())));
+        assert!(!forged_entry_installs(&[("entry.xsh", declared)], None, |_, state| {
+            state.signature_cli = None;
+            state.auto_main_required = false;
+        }));
+    });
+}
+
+#[test]
+fn an_image_whose_command_parameters_disagree_with_the_entry_signature_is_not_installed() {
+    use crate::modules::cli::SignatureDefault;
+    use crate::runtime::value::Value;
+    super::super::super::tests::run_with_large_stack(|| {
+        let list = "cli main(xs: List[Int] = [1]) [io] { print ${xs[0] + 1} }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", list)], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", list)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters[0].type_name = "List[Str]".into();
+            parameters[0].default = Some(SignatureDefault::Value(Value::List(vec![Value::Str("evil".into())])));
+        })));
+        let required = "cli main(x: Int) [io] { print ${x + 1} }\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", required)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters[0].default = Some(SignatureDefault::Computed("0".into()));
+        })));
+        assert!(!forged_entry_installs(&[("entry.xsh", required)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters[0].type_name = "Str".into();
+        })));
+        assert!(!forged_entry_installs(&[("entry.xsh", required)], None, |program, state| forge_first_command(program, state, |parameters| {
+            parameters.push(crate::modules::cli::SignatureParameter { name: "y".into(), ..parameters[0].clone() });
+        })));
+    });
+}
+
+#[test]
+fn an_image_whose_command_table_names_other_functions_or_statements_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let helper = "proc helper(xs: List[Int]) [io] { print ${xs[0] + 1} }\nproc poly(x) [io] { print \"poly\" }\ncli main(xs: List[Int] = [1]) [io, error] { helper(xs)\n  poly(1) }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", helper)], None, |_, _| {}));
+        for target in ["helper", "poly"] {
+            assert!(!forged_entry_installs(&[("entry.xsh", helper)], None, |program, state| {
+                state.signature_cli.as_mut().unwrap().functions[0] = named_function(program, target);
+            }), "{target}");
+        }
+        let pair = "cli main first() [io] { print \"first\" }\ncli main second(x: Int = 2) [io] { print ${x} }\n";
+        assert!(forged_entry_installs(&[("entry.xsh", pair)], None, |_, _| {}));
+        assert!(!forged_entry_installs(&[("entry.xsh", pair)], None, |_, state| {
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.functions[1] = cli.functions[0];
+        }));
+        assert!(!forged_entry_installs(&[("entry.xsh", pair)], None, |_, state| {
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.statements[1] = cli.statements[0];
+        }));
+        assert!(!forged_entry_installs(&[("entry.xsh", pair)], None, |_, state| {
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.commands.commands.swap(0, 1);
+        }));
+    });
+}
+
+#[test]
+fn a_generic_contract_that_quantifies_nothing_is_refused() {
+    use crate::runtime::eval::indexed::full::schema::FullSchemeTypeTag;
+    super::super::super::tests::run_with_large_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, "let wide: Any = 1\npure keep(value) { value }\n").unwrap();
+        let entry = prepare_checked(&path.to_string_lossy(), &[]);
+        let mut program = FullProgram::clone(entry.evaluator.indexed_program.as_ref().unwrap());
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbols.enter();
+        let keep = (0..program.store.functions.len())
+            .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == "keep").expect("keep is lowered");
+        let FullCallableContract::Scheme(scheme) = program.store.functions[keep].contract else { panic!("keep is generic") };
+        let any = (0..program.store.semantic.type_count()).map(|index| TypeId::new(index).unwrap())
+            .find(|&id| program.store.semantic.to_type(id).is_ok_and(|ty| ty == Type::Any)).expect("the program interns Any");
+        assert_eq!(program.store.scheme_type_parameters.len(), 1);
+        program.store.scheme_type_parameters.clear();
+        program.store.schemes[scheme.index()].type_parameters = IrRange::new(0, 0);
+        for node in &mut program.store.scheme_types {
+            if node.tag == FullSchemeTypeTag::Parameter {
+                node.tag = FullSchemeTypeTag::Ground;
+                node.first = any.raw();
+            }
+        }
+        let error = FullVerifier::verify(&program).expect_err("a scheme contract without binders verifies");
+        assert!(error.message.contains("quantifies nothing"), "{}", error.message);
+    });
+}
+
+fn forge_cli_plan(program: &mut FullProgram, edit: impl FnOnce(&mut crate::modules::cli::CliDescriptorPlan)) {
+    let _symbols = program.symbols.enter();
+    let [plan] = program.store.prepared_module_call_plans.as_mut_slice() else { panic!("the entry prepares one CLI plan") };
+    let crate::runtime::eval::ModuleCallPlan::SignatureCli(plan) = Arc::make_mut(plan);
+    edit(Arc::make_mut(plan));
+}
+
+#[test]
+fn an_image_whose_cli_plan_no_fresh_build_produces_is_not_installed() {
+    use crate::runtime::value::Value;
+    super::super::super::tests::run_with_large_stack(|| {
+        let script = "const SCHEMA = {gnu: {prog: \"demo\", status: 2}, n: {kind: \"Int\", default: 1}}\nlet opts = cli.parse([], SCHEMA)?\nprint ${opts.n + 1}\n";
+        assert!(forged_entry_installs(&[("entry.xsh", script)], None, |_, _| {}));
+        let forgeries = [("n", "default", Value::Str("evil".into())), ("n", "default", Value::Null), ("gnu", "status", Value::Int(300))];
+        for (option, field, value) in forgeries {
+            let label = format!("{option}.{field} = {value:?}");
+            assert!(!forged_entry_installs(&[("entry.xsh", script)], None, |program, _| {
+                forge_cli_plan(program, |plan| plan.forge_descriptor(option, field, value));
+            }), "{label}");
+        }
+    });
+}
+
+fn repeat_first_parameter(program: &FullProgram, state: &mut ImageRunState) {
+    let _symbols = program.symbols.enter();
+    let cli = state.signature_cli.as_mut().expect("the entry declares a command line");
+    let parser = cli.commands.commands[0].parser.clone();
+    let parameter = parser.image_inputs().0[0].clone();
+    cli.commands.commands[0].parser = parser.with_unprepared_parameters(vec![parameter.clone(), parameter]);
+    cli.preparation = ImageCliPreparation::Selected(Some(0));
+}
+
+#[test]
+fn an_image_or_cli_index_whose_command_repeats_a_parameter_is_refused() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let declared = "cli main(word: Str = \"w\") [io] { print $word }\n";
+        assert!(!forged_entry_installs(&[("entry.xsh", declared)], None, |program, state| repeat_first_parameter(program, state)));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, declared).unwrap();
+        let entry = prepare_checked(&path.to_string_lossy(), &[]);
+        let mut state = entry.evaluator.image_run_state(&entry.plan, false).unwrap();
+        repeat_first_parameter(entry.evaluator.indexed_program.as_ref().unwrap(), &mut state);
+        let index = encode_run_state(&state).unwrap();
+        assert!(crate::runtime::eval::PreparedCliIndex::decode(&index).is_none(), "a CLI index with a repeated parameter decodes");
+    });
+}
+
+#[test]
+fn a_guarded_contract_without_binders_has_no_ground_signature() {
+    use crate::runtime::eval::indexed::full::schema::FullSchemeTypeTag;
+    super::super::super::tests::run_with_large_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, "let wide: Any = 1\npure render(value) -> Str { if value == null { \"\" } else { f\"{value}\" } }\n").unwrap();
+        let entry = prepare_checked(&path.to_string_lossy(), &[]);
+        let mut program = FullProgram::clone(entry.evaluator.indexed_program.as_ref().unwrap());
+        let _symbols = program.symbols.enter();
+        let render = (0..program.store.functions.len())
+            .find(|&index| program.store.string(program.store.functions[index].name).unwrap() == "render").expect("render is lowered");
+        let FullCallableContract::Scheme(scheme) = program.store.functions[render].contract else { panic!("render is generic") };
+        assert_ne!(program.store.schemes[scheme.index()].guards.len, 0, "render guards its parameter");
+        let key = LoweredFunctionKey::Name(Name::intern("render"));
+        assert!(program.verified_callable_type(key, CallableKind::Pure).is_none());
+        let any = (0..program.store.semantic.type_count()).map(|index| TypeId::new(index).unwrap())
+            .find(|&id| program.store.semantic.to_type(id).is_ok_and(|ty| ty == Type::Any)).expect("the program interns Any");
+        let root = program.store.schemes[scheme.index()].type_parameters;
+        let (start, removed) = (root.start as usize, root.len as usize);
+        assert_ne!(removed, 0, "render quantifies a type");
+        program.store.scheme_type_parameters.drain(start..start + removed);
+        for parameter in &mut program.store.scheme_type_parameters {
+            parameter.binder -= root.len;
+        }
+        program.store.schemes[scheme.index()].type_parameters = IrRange::new(root.start, 0);
+        let shift = |range: &mut IrRange| if range.start as usize > start { range.start -= root.len };
+        for other in &mut program.store.schemes {
+            shift(&mut other.type_parameters);
+        }
+        for guard in &mut program.store.scheme_guards {
+            shift(&mut guard.type_parameters);
+            guard.binding_starts[0] -= root.len;
+        }
+        for node in &mut program.store.scheme_types {
+            if node.tag == FullSchemeTypeTag::Parameter {
+                if (node.first as usize) < removed {
+                    node.tag = FullSchemeTypeTag::Ground;
+                    node.first = any.raw();
+                } else {
+                    node.first -= root.len;
+                }
+            }
+        }
+        FullVerifier::verify(&program).expect("a guarded contract without binders verifies");
+        assert!(program.verified_callable_type(key, CallableKind::Pure).is_none(), "a guarded contract reports a ground signature");
+    });
+}
+
+#[test]
+fn an_image_that_runs_a_generic_main_automatically_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let generic = "proc main(x)            [io] { print \"m\" }\n";
+        let declared = "proc main(x: Str = \"a\") [io] { print \"m\" }\n";
+        assert_eq!(generic.len(), declared.len());
+        assert!(forged_entry_installs(&[("entry.xsh", declared)], None, |_, _| {}));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.xsh");
+        std::fs::write(&path, generic).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let entry = prepare_checked(&path, &["a"]);
+        assert!(entry.evaluator.image_run_state(&entry.plan, false).is_none(), "a generic main is stored");
+        let program = entry.evaluator.indexed_program.as_ref().unwrap();
+        let main = program.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc).unwrap().expect("main is lowered");
+        assert!(program.function_requires_invocation(main.index).unwrap(), "main is generic");
+        let state = ImageRunState { tag_variants: Vec::new(), error_families: Vec::new(), signature_cli: None, byte_arguments: false, auto_main_required: true, skip_final_main: false };
+        let image = encode_image(program, &state).unwrap().bytes;
+        let sources = Arc::new(load_entry(&path).sources);
+        let (mut program, state) = decode_image(&image, Arc::clone(&sources), &source_digests(&sources)).unwrap();
+        std::fs::write(&path, declared).unwrap();
+        program.sources = Arc::new(load_entry(&path).sources);
+        let image = encode_image(&program, &state).unwrap().bytes;
+        assert!(prepare_from_image(&path, &[], &image, ImageStage::Install).is_err(), "the generic main installs as the declared one");
+    });
+}
+
+#[test]
+fn a_stored_subcommand_binds_only_what_its_parameter_types_admit() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let script = "cli main sub(xs: List[Int] = [1]) [io] { print ${xs.len()} }\n";
+        let files = [("entry.xsh", script)];
+        assert_eq!(forged_entry_run(&files, None, &["sub", "--xs", "2"], |_, _| {}, printed).as_deref(), Some("2\n"));
+        fn optional_value(program: &mut FullProgram, state: &mut ImageRunState) {
+            forge_first_command(program, state, |parameters| parameters[0].metadata.form = Some("--xs[=N]".into()));
+        }
+        let run = forged_entry_run(&files, None, &["sub", "--xs"], |program, state| {
+            drop_parameter_validation(program, "main sub");
+            optional_value(program, state);
+        }, printed);
+        assert_eq!(run, None, "a forged optional value binds the default list as an element");
+        assert_eq!(forged_entry_run(&files, None, &["sub", "--xs"], optional_value, printed), None, "a malformed stored form is read");
+        assert_eq!(forged_entry_run(&files, None, &["sub", "--xs", "2"], |program, _| drop_parameter_validation(program, "main sub"), printed), None,
+            "a subcommand runs without its parameter validation");
+    });
+}
+
+#[test]
+fn a_stored_group_entry_with_parameters_no_fresh_build_accepts_is_not_installed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let group = |rest: &str| format!("cli main sub({rest}) [io] {{ print \"sub\" }}\ncli main sux leaf() [io] {{ print \"leaf\" }}\n");
+        let forge = |rename: bool| move |program: &mut FullProgram, state: &mut ImageRunState| {
+            if rename {
+                rename_function(program, "main sux leaf", "main sub leaf");
+            }
+            let _symbols = program.symbols.enter();
+            let cli = state.signature_cli.as_mut().unwrap();
+            cli.functions[1] = Name::intern("main sub leaf");
+            cli.commands.commands[1].path = vec!["sub".into(), "leaf".into()];
+        };
+        let empty = group("");
+        let renamed = empty.replace("sux", "sub");
+        assert_eq!(forged_entry_run(&[("entry.xsh", &empty)], Some(&renamed), &["sub", "leaf"], forge(true), printed).as_deref(), Some("leaf\n"));
+        let paths = group("...xs: List[Path]");
+        let renamed = paths.replace("sux", "sub");
+        assert_eq!(forged_entry_run(&[("entry.xsh", &paths)], Some(&renamed), &["sub", "evil"], forge(true), printed), None,
+            "a group entry binds its unmatched words as a List[Path]");
+        assert_eq!(forged_entry_run(&[("entry.xsh", &paths)], Some(&renamed), &["sub", "evil"], |program, state| {
+            drop_parameter_validation(program, "main sub");
+            forge(true)(program, state);
+        }, printed), None, "a group entry binds its unmatched words without validation");
+    });
+}
+
+#[test]
+fn honest_images_with_large_regexes_install() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let aliased = "const R = rx\"a{500}{600}\"\nconst A = [R, R, R, R]\nprint ${A.len()}\n";
+        let distinct = "let xs = [rx\"a{500}{600}\", rx\"b{500}{600}\", rx\"c{500}{600}\", rx\"d{500}{600}\"]\nprint ${xs.len()}\n";
+        for script in [aliased, distinct] {
+            assert_eq!(forged_entry_run(&[("entry.xsh", script)], None, &[], |_, _| {}, printed).as_deref(), Some("4\n"), "{script}");
+        }
+    });
 }

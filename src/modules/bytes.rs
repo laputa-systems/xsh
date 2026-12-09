@@ -12,17 +12,17 @@ pub(crate) fn len(bytes: &[u8]) -> i64 {
     bytes.len() as i64
 }
 
-pub(crate) fn slice(
-    bytes: Vec<u8>,
+pub(crate) fn slice_range(
+    size: usize,
     offset: i64,
     length: Option<i64>,
     span: Span,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<std::ops::Range<usize>, RuntimeError> {
     if offset < 0 {
         return Err(RuntimeError::new("bytes-slice", "offset cannot be negative").with_span(span));
     }
     let offset = offset as usize;
-    if offset > bytes.len() {
+    if offset > size {
         return Err(
             RuntimeError::new("bytes-slice", "offset is past end of byte data").with_span(span),
         );
@@ -33,10 +33,10 @@ pub(crate) fn slice(
                 RuntimeError::new("bytes-slice", "length cannot be negative").with_span(span),
             );
         }
-        Some(length) => offset.saturating_add(length as usize).min(bytes.len()),
-        None => bytes.len(),
+        Some(length) => offset.saturating_add(length as usize).min(size),
+        None => size,
     };
-    Ok(bytes[offset..end].to_vec())
+    Ok(offset..end)
 }
 
 pub(crate) fn chunks(bytes: Vec<u8>, size: i64, span: Span) -> Result<Vec<Value>, RuntimeError> {
@@ -843,15 +843,15 @@ mod tests {
         SymbolOwner::new().with_current(|| {
             assert_eq!(len(b"abc"), 3);
             assert_eq!(
-                slice(b"abcdef".to_vec(), 2, Some(3), test_span()).expect("slice bytes"),
+                &b"abcdef"[slice_range(6, 2, Some(3), test_span()).expect("slice bytes")],
                 b"cde"
             );
             assert_eq!(
-                slice(b"abcdef".to_vec(), 4, None, test_span()).expect("slice rest"),
+                &b"abcdef"[slice_range(6, 4, None, test_span()).expect("slice rest")],
                 b"ef"
             );
             assert_eq!(
-                slice(b"abc".to_vec(), -1, None, test_span())
+                slice_range(3, -1, None, test_span())
                     .expect_err("negative offset")
                     .kind,
                 "bytes-slice"

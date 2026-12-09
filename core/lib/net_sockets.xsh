@@ -521,25 +521,47 @@ export proc cgroup_id(relative: Str) [fs, error] -> Int? {
   null
 }
 
-## Maps the decimal cgroup id of every directory under the cgroup2 mount to its
-## path relative to it.
-export proc cgroup_names() [fs, error] -> Map[Str, Str] {
+# The directories directly under `dir`, or the error that stopped the listing.
+proc child_directories(dir: Path) [fs, error] -> Result[List[Path], Error] {
+  let found = collect {
+    for entry in fs.children(dir, stat: true)? {
+      continue when entry.kind != "dir"
+      yield entry.path
+    }
+  }
+  Ok(found)
+}
+
+## Maps the decimal cgroup id of every directory under `root` that the caller
+## can reach to its path relative to `root`. A directory the caller cannot
+## list keeps its own name and hides the ones below it.
+export proc cgroup_names_under(root: Path) [fs, error] -> Map[Str, Str] {
   var found: Map[Str, Str] = {}
-  let root = fp"{CGROUP_ROOT}"
   if let Ok(top) = fs.stat(root) {
     found[f"{top.ino}"] = "/"
-    if let Ok(entries) = fs.walk(root, stat: true) {
-      for entry in entries {
-        continue when entry.kind != "dir"
-        if let Ok(info) = fs.stat(entry.path) {
-          let shown = entry.path.display()
-          let relative = shown.byte_slice(root.display().byte_len())
-          found[f"{info.ino}"] = if relative == "" { "/" } else { relative }
+    let prefix = root.display().byte_len()
+    var pending: List[Path] = [root]
+    var next = 0
+    while next < pending.len() {
+      let dir = pending[next]
+      next += 1
+      if let Ok(children) = child_directories(dir) {
+        for child in children {
+          if let Ok(info) = fs.stat(child) {
+            found[f"{info.ino}"] = child.display().byte_slice(prefix)
+            pending += [child]
+          }
         }
       }
     }
   }
   found
+}
+
+## Maps the decimal cgroup id of every reachable directory under the cgroup2
+## mount to its path relative to it.
+export proc cgroup_names() [fs, error] -> Map[Str, Str] {
+  cgroup_names_under(fp"{CGROUP_ROOT}")
 }
 
 ## Opens the sock_diag netlink channel the collectors share.

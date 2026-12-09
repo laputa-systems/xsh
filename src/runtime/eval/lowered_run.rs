@@ -23,6 +23,8 @@ use crate::runtime::process::{
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed,
 };
 use crate::runtime::run::execute_run_with_policy;
+use crate::prepared_cache::Unread;
+use crate::prepared_cache::receipt::{self, Lookup, Store};
 use crate::runtime::value::{
     CommandPlan, CommandRedirection, CommandRedirectionMode, CommandRedirectionStream,
     DurationValue, FunctionName, LiveStream, PathValue, ProcessHandleValue, RecordMap, RegexValue,
@@ -99,7 +101,7 @@ use super::lowered_ops::{
     lowered_str_byte_len_value, lowered_str_count_lines_value, lowered_str_parts,
     lowered_str_arg, lowered_str_predicate_text, lowered_str_predicate_value, lowered_str_value,
     lowered_trim_is_empty_value, lowered_trim_str_predicate_value, lowered_type_name,
-    lowered_value_from_runtime, lowered_value_from_runtime_any, lowered_value_matches,
+    lowered_binding_for_kind, lowered_value_from_runtime, lowered_value_from_runtime_any, lowered_value_matches,
     push_lowered_display,
 };
 use super::modules::{
@@ -120,7 +122,7 @@ use super::{
     Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
-    lowered_inline_stats_to_record_vec, lowered_record_vec_get, lowered_record_vec_get_mut,
+    lowered_inline_stats_to_record_vec, lowered_record_vec_field_index, lowered_record_vec_get_mut,
     lowered_record_vec_insert, lowered_record_vec_or_stats, lowered_stats_field_value,
     lowered_str_view_value, module_error, module_io_error,
     path_absolute_value, path_value_from_pathbuf, pathbuf_from_path_value,
@@ -766,15 +768,15 @@ fn lowered_pipeline_item_count(value: &LoweredValue) -> Option<usize> {
 // fields. Validation and method reads share this owned view.
 pub(super) fn lowered_record_field_value(
     value: &LoweredValue,
-    field: &str,
+    field: Name,
 ) -> Option<LoweredValue> {
     match value {
         LoweredValue::Stats {
             blanks,
             code,
             comments,
-        } => lowered_inline_stats_field_value(*blanks, *code, *comments, field),
-        LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, field),
+        } => lowered_inline_stats_field_value(*blanks, *code, *comments, field.as_str().as_str()),
+        LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, field.as_str().as_str()),
         _ => lowered_record_field(value, field).cloned(),
     }
 }
@@ -815,12 +817,12 @@ fn lowered_reduce_fields_owned(
         LoweredValue::RecordVec(entries) => {
             let mut entries = take_shared(entries);
             let key_index =
-                lowered_record_vec_field_index(&entries, key_field).ok_or_else(|| {
+                Name::with_lookup(key_field, |name| lowered_record_vec_field_index(&entries, name)).flatten().ok_or_else(|| {
                     RuntimeError::new("reduce-by-key", "reduce-by record is missing field `key`")
                         .with_span(span)
                 })?;
             let value_index =
-                lowered_record_vec_field_index(&entries, value_field).ok_or_else(|| {
+                Name::with_lookup(value_field, |name| lowered_record_vec_field_index(&entries, name)).flatten().ok_or_else(|| {
                     RuntimeError::new(
                         "reduce-by-value",
                         "reduce-by record is missing field `value`",
@@ -947,13 +949,13 @@ fn lowered_reduce_group_insert(
     Ok(())
 }
 
-struct LoweredReduceProjection<'a> {
-    key_field: &'a str,
-    value_fields: Vec<(Name, &'a str)>,
+struct LoweredReduceProjection {
+    key_field: Name,
+    value_fields: Vec<(Name, Name)>,
 }
 
-struct LoweredProjectedReduceState<'a> {
-    projection: LoweredReduceProjection<'a>,
+struct LoweredProjectedReduceState {
+    projection: LoweredReduceProjection,
     record_indices: Option<LoweredProjectedRecordIndices>,
     output_fields_unique: bool,
 }
@@ -964,8 +966,8 @@ struct LoweredProjectedRecordIndices {
     values: Vec<usize>,
 }
 
-impl<'a> LoweredProjectedReduceState<'a> {
-    fn new(projection: LoweredReduceProjection<'a>) -> Self {
+impl LoweredProjectedReduceState {
+    fn new(projection: LoweredReduceProjection) -> Self {
         let output_fields_unique = lowered_projected_output_fields_unique(&projection);
         Self {
             projection,
@@ -988,7 +990,7 @@ impl<'a> LoweredProjectedReduceState<'a> {
     }
 }
 
-fn lowered_projected_output_fields_unique(projection: &LoweredReduceProjection<'_>) -> bool {
+fn lowered_projected_output_fields_unique(projection: &LoweredReduceProjection) -> bool {
     for index in 0..projection.value_fields.len() {
         let name = projection.value_fields[index].0;
         if projection.value_fields[..index]
@@ -1001,30 +1003,26 @@ fn lowered_projected_output_fields_unique(projection: &LoweredReduceProjection<'
     true
 }
 
-fn lowered_record_vec_field_index(record: &[(Name, LoweredValue)], field: &str) -> Option<usize> {
-    record.iter().position(|(name, _)| name.as_str() == field)
-}
-
 fn lowered_projected_record_indices(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     record: &[(Name, LoweredValue)],
 ) -> Option<LoweredProjectedRecordIndices> {
     let key = lowered_record_vec_field_index(record, projection.key_field)?;
     let mut values = Vec::with_capacity(projection.value_fields.len());
     for (_, source_field) in &projection.value_fields {
-        values.push(lowered_record_vec_field_index(record, source_field)?);
+        values.push(lowered_record_vec_field_index(record, *source_field)?);
     }
     Some(LoweredProjectedRecordIndices { key, values })
 }
 
 fn lowered_projected_record_indices_match(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     record: &[(Name, LoweredValue)],
     indices: &LoweredProjectedRecordIndices,
 ) -> bool {
     record
         .get(indices.key)
-        .is_some_and(|(name, _)| name.as_str() == projection.key_field)
+        .is_some_and(|(name, _)| *name == projection.key_field)
         && indices.values.len() == projection.value_fields.len()
         && indices
             .values
@@ -1033,12 +1031,12 @@ fn lowered_projected_record_indices_match(
             .all(|(index, (_, source_field))| {
                 record
                     .get(*index)
-                    .is_some_and(|(name, _)| name.as_str() == *source_field)
+                    .is_some_and(|(name, _)| name == source_field)
             })
 }
 
 fn lowered_projected_key_value(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     item: &LoweredValue,
     indices: Option<&LoweredProjectedRecordIndices>,
     span: Span,
@@ -1047,11 +1045,11 @@ fn lowered_projected_key_value(
         return Ok(record[indices.key].1.clone());
     }
     lowered_record_field_value(item, projection.key_field)
-        .ok_or_else(|| RuntimeError::new("missing-field", projection.key_field).with_span(span))
+        .ok_or_else(|| RuntimeError::new("missing-field", projection.key_field.to_string()).with_span(span))
 }
 
 fn lowered_projected_record_value(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     item: &LoweredValue,
     indices: Option<&LoweredProjectedRecordIndices>,
     span: Span,
@@ -1062,8 +1060,8 @@ fn lowered_projected_record_value(
         {
             record[indices.values[index]].1.clone()
         } else {
-            lowered_record_field_value(item, source_field)
-                .ok_or_else(|| RuntimeError::new("missing-field", *source_field).with_span(span))?
+            lowered_record_field_value(item, *source_field)
+                .ok_or_else(|| RuntimeError::new("missing-field", source_field.to_string()).with_span(span))?
         };
         value.push((*name, field_value));
     }
@@ -1071,7 +1069,7 @@ fn lowered_projected_record_value(
 }
 
 fn lowered_projected_acc_layout_matches(
-    projection: &LoweredReduceProjection<'_>,
+    projection: &LoweredReduceProjection,
     acc: &[(Name, LoweredValue)],
 ) -> bool {
     acc.len() == projection.value_fields.len()
@@ -1425,11 +1423,29 @@ fn module_load_failure(
     .with_span(span)
 }
 
+#[derive(PartialEq, Eq)]
+struct ModuleSearchContext {
+    roots: Arc<[PathBuf]>,
+    byte_script_arguments: bool,
+    importer_directory: Option<PathBuf>,
+    working_directory: Option<PathBuf>,
+    module_path: Option<OsString>,
+}
+
+impl ModuleSearchContext {
+    fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
+        Self {
+            roots, byte_script_arguments, importer_directory: operand.resolved_path().parent().and_then(|directory| directory.canonicalize().ok()),
+            working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
+        }
+    }
+}
+
 struct PreparedDynamicModule {
-    module_roots: Arc<[PathBuf]>,
+    search: ModuleSearchContext,
     entry_source: SourceFile,
     import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
-    export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
+    implicit_pure_effects: rustc_hash::FxHashSet<LoweredFunctionKey>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
     qualified_schemes: BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
@@ -1448,8 +1464,8 @@ pub(super) struct CachedModule {
 
 struct ModuleTopLevelValues {
     exports: RecordMap,
-    visible_bindings: Vec<(Name, super::Binding)>,
-    lexical_bindings: Arc<FxHashMap<super::RuntimeBindingIdentity, super::Binding>>,
+    visible_bindings: Vec<(Name, super::RuntimeBindingIdentity)>,
+    lexical_bindings: Arc<super::BindingStore>,
     binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
@@ -1470,7 +1486,7 @@ fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, c
 
 fn lookup_prepared_dynamic_module(
     key: &str,
-    module_roots: &Arc<[PathBuf]>,
+    search: &ModuleSearchContext,
     entry_bytes: &[u8],
     reads: &crate::loader::ModuleSourceReads,
 ) -> Option<Arc<PreparedDynamicModule>> {
@@ -1479,12 +1495,12 @@ fn lookup_prepared_dynamic_module(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(key)
         .cloned()?;
-    let unchanged = prepared.module_roots == *module_roots
+    let unchanged = search.working_directory.is_some() && search.importer_directory.is_some() && &prepared.search == search
         && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .import_resolutions
             .iter()
-            .all(|resolution| resolution.unchanged(module_roots, reads));
+            .all(|resolution| resolution.unchanged(&search.roots, reads));
     unchanged.then_some(prepared)
 }
 
@@ -1502,18 +1518,32 @@ fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteK
     result
 }
 
+fn profile_accepted_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> Option<T>) -> Option<T> {
+    let started = profile.is_some().then(super::profile::SiteStart::now);
+    let result = operation()?;
+    if let (Some(profile), Some(started)) = (profile.as_mut(), started) {
+        profile.record_completed(SiteKey { kind, definition: None, call_site: Some(span), module: module.clone(), function_name: None }, started);
+    }
+    Some(result)
+}
+
 fn prepare_dynamic_module(
-    key: &str,
+    operand: &crate::loader::EntryOperand<'_>,
     display_path: &str,
     bytes: Vec<u8>,
-    module_roots: &Arc<[PathBuf]>,
+    search: ModuleSearchContext,
     span: Span,
     profile: &mut Option<Box<ProfileState>>,
     module: Option<Arc<str>>,
     reads: &crate::loader::ModuleSourceReads,
+    cache: Option<&crate::prepared_cache::PreparedCache>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
+    let key = operand.resolved_path().to_string_lossy();
+    let roots = Arc::clone(&search.roots);
+    let module_roots = &roots;
+    let byte_script_arguments = search.byte_script_arguments;
     let entry_source = entry_source_from_bytes(display_path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
@@ -1524,6 +1554,23 @@ fn prepare_dynamic_module(
             span,
         ));
     }
+    let locator = cache.and_then(|cache| cache.module_manifest(operand, module_roots, byte_script_arguments, &entry_source.sources));
+    let mut lookup = if cache.is_some() { Lookup::Miss } else { Lookup::Disabled };
+    let manifest = match locator.as_ref().map(crate::prepared_cache::PreparedCacheEntry::read_manifest) {
+        Some(Ok(manifest)) => Some(manifest),
+        Some(Err(Unread::Refused)) => {
+            lookup = Lookup::Rejected;
+            None
+        }
+        Some(Err(Unread::Absent)) | None => None,
+    };
+    let early_image = locator.as_ref().zip(manifest.as_deref()).and_then(|(locator, manifest)| {
+        let sources = crate::prepared_cache::replay_module_manifest(entry_source.sources.clone(), manifest, reads)?;
+        let image = locator.closure_entry(&sources, manifest);
+        let bytes = image.read_module_image();
+        Some((image, bytes))
+    });
+    let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
     let loaded = profile_prepare_phase(profile, SiteKind::PrepareParse, span, &module, || {
         let mut workspaces = dynamic_workspaces().lock().unwrap_or_else(|poisoned| {
             let mut workspaces = poisoned.into_inner();
@@ -1531,11 +1578,12 @@ fn prepare_dynamic_module(
             workspaces
         });
         let workspace = workspaces.entry(Arc::clone(module_roots)).or_default();
-        match workspace.load_entry(display_path, bytes.clone(), module_roots, reads) {
+        match workspace.load_entry(display_path, &operand.importer, bytes.clone(), module_roots, reads, probes.as_mut()) {
             Ok(loaded) => loaded,
             Err(_) => {
                 *workspace = Default::default();
-                workspace.load_entry(display_path, bytes, module_roots, reads).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
+                probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
+                workspace.load_entry(display_path, &operand.importer, bytes, module_roots, reads, probes.as_mut()).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
             }
         }
     });
@@ -1556,7 +1604,7 @@ fn prepare_dynamic_module(
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
         let mut parsed = parsed;
-        parsed.arena.root_nominal_namespace = Some(Name::intern(key));
+        parsed.arena.root_nominal_namespace = Some(Name::intern(key.as_ref()));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
@@ -1578,116 +1626,564 @@ fn prepare_dynamic_module(
             .with_span(span));
         }
 
-        let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
-        let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
-            let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id);
-            let contracts = checked.declarations().functions.values().filter_map(|declaration| {
-                let kind = match declaration.kind {
-                    crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
-                    crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
-                    crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
-                    crate::sema::check::CheckedFunctionKind::CliMain => return None,
-                };
-                Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
-            }).collect();
-            (checked.into_compact(), contracts)
-        });
-        if !declarations.diagnostics.is_empty() {
-            return Err(module_load_failure(
-                "failed to check",
-                display_path,
-                &declarations.diagnostics,
-                &module_sources,
-                span,
-            ));
-        }
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
-        let mut module_program =
-            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_with_scope(
-                program,
-                &declarations,
-                module_text,
-                Arc::new(module_sources.clone()),
-                module_source_id,
-                false,
-                super::lower::StdlibLowerLinkage::External,
-                &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
-            ))
-            .map_err(|error| {
-                let message = match error.detail {
-                    Some(detail) => format!(
-                        "loaded module could not encode `{}`: {detail}",
-                        error.construct
-                    ),
-                    None => format!("loaded module could not encode `{}`", error.construct),
+        let shared_sources = Arc::new(module_sources.clone());
+        let publication = locator.zip(probes).and_then(|(locator, probes)| {
+            let layout = Arc::new(super::indexed::full::program_image::ModuleImageLayout::new(program, module_source_id, &shared_sources)?);
+            let store = locator.prepare_module_store(&shared_sources, program, &layout.sources, &probes, &import_resolutions, manifest.as_deref())?;
+            Some((store, layout))
+        });
+        let image = publication.as_ref().and_then(|(store, _)| match early_image {
+            Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
+            _ => store.image.read_module_image(),
+        }.inspect_err(|unread| if *unread == Unread::Refused { lookup = Lookup::Rejected }).ok());
+        if image.is_some() {
+            lookup = Lookup::Rejected;
+        }
+        let check = |profile: &mut Option<Box<ProfileState>>| {
+            let (checked, contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+                let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
+                let contracts = checked.declarations().functions.values().filter_map(|declaration| {
+                    let kind = match declaration.kind {
+                        crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
+                        crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
+                        crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
+                        crate::sema::check::CheckedFunctionKind::CliMain => return None,
+                    };
+                    Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
+                }).collect::<FxHashMap<_, _>>();
+                (checked, contracts)
+            });
+            let errors = checked.errors();
+            if !errors.is_empty() {
+                return Err(module_load_failure(
+                    "failed to check",
+                    display_path,
+                    &errors,
+                    &module_sources,
+                    span,
+                ));
+            }
+            Ok((checked, contracts))
+        };
+        let hit = image.and_then(|bytes| profile_accepted_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+            let (store, layout) = publication.as_ref()?;
+            let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
+                &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
+            ).ok()?;
+            let tail = match tail.map(|tail| (module_tail_binding(&tail, &decoded, program, &exported_functions), tail)) {
+                Some((ModuleTailBinding::Disagrees, _)) => return None,
+                Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
+                Some((ModuleTailBinding::Unbound, _)) | None => None,
+            };
+            Some((decoded, tail))
+        }));
+        let implicit_pure_effects = implicit_pure_effects(program);
+        let mut refused_check = None;
+        let hit = match hit {
+            Some((decoded, None)) => {
+                receipt::module(Lookup::HitChecked, Store::Unattempted);
+                let (checked, contracts) = check(profile)?;
+                if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
+                    let declarations = checked.into_runtime_declarations();
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    Some((decoded, interface))
+                } else {
+                    refused_check = Some((checked, contracts));
+                    None
+                }
+            }
+            Some((decoded, Some((tail, derived)))) => {
+                receipt::module(Lookup::Hit, Store::Unattempted);
+                #[cfg(test)]
+                MODULE_TAIL_HITS.with(|hits| hits.set(hits.get() + 1));
+                let export_signatures = exported_functions.iter().map(|&(name, kind)| {
+                    let sig = verified_export_signature(&decoded, &implicit_pure_effects, LoweredFunctionKey::Name(name), kind)
+                        .expect("a bound module tail has a verified signature for every lowered function");
+                    (name, super::ModuleExportSignature { kind, sig })
+                }).collect::<Vec<_>>();
+                if module_tail_oracle() {
+                    let (checked, contracts) = check(&mut None)?;
+                    let declarations = checked.into_runtime_declarations();
+                    let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, true);
+                    assert!(checked.tail == tail, "module `{display_path}`: the image tail differs from the checked interface\nimage: {tail:#?}\nchecked: {:#?}", checked.tail);
+                    fn keyed(contracts: &[((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)])
+                        -> BTreeMap<(Option<Name>, Name, CallableKind), &crate::sema::check::CheckedCallableContract>
+                    {
+                        contracts.iter().map(|(key, contract)| (*key, contract)).collect()
+                    }
+                    let (derived_contracts, checked_contracts) = (keyed(&derived.checked_contracts), keyed(&checked.checked_contracts));
+                    let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
+                        .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
+                        .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
+                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                    assert!(checked.qualified_schemes == derived.qualified_schemes,
+                        "module `{display_path}`: the derived qualified schemes differ from the checked ones\nderived: {:#?}\nchecked: {:#?}", derived.qualified_schemes, checked.qualified_schemes);
+                    assert!(checked.local_schemes.is_empty(), "module `{display_path}`: a bound module has local schemes: {:#?}", checked.local_schemes);
+                    assert!(same_export_signatures(&export_signatures, &checked.export_signatures),
+                        "module `{display_path}`: the verified export signatures differ from the checked ones\nverified: {export_signatures:#?}\nchecked: {:#?}", checked.export_signatures);
+                }
+                let DerivedModuleInterface { checked_contracts, qualified_schemes } = derived;
+                Some((decoded, CheckedModuleInterface { tail, checked_contracts, qualified_schemes, export_signatures, local_schemes: Vec::new() }))
+            }
+            None => None,
+        };
+        if hit.is_some()
+            && let Some((store, _)) = publication.as_ref()
+        {
+            store.restore_manifest();
+        }
+        let (mut module_program, interface) = match hit {
+            Some(hit) => hit,
+            None => {
+                let (checked, contracts) = match refused_check {
+                    Some(checked) => checked,
+                    None => check(profile)?,
                 };
-                RuntimeError::new(
-                    "module-load",
-                    message,
-                )
-                .with_span(span)
-            })?;
+                let mut declarations = checked.into_compact();
+                declarations.loaded_with_byte_arguments = byte_script_arguments;
+                let canonical = publication.is_some();
+                let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
+                let (built, interface) = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+                    let built = super::indexed::full::FullBuilder::build_compact_with_scope(
+                        program,
+                        &declarations,
+                        module_text,
+                        Arc::clone(&shared_sources),
+                        module_source_id,
+                        false,
+                        super::lower::StdlibLowerLinkage::External,
+                        &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
+                    )?;
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
+                    let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
+                    let store = if let Some((store, layout)) = publication
+                        && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout, tail)
+                    {
+                        if store.store_module(&bytes) { Store::Stored } else { Store::Failed }
+                    } else if lookup == Lookup::Disabled {
+                        Store::Unattempted
+                    } else {
+                        Store::Declined
+                    };
+                    receipt::module(lookup, store);
+                    Ok((built, interface))
+                })
+                .map_err(|error: super::indexed::IrBuildError| {
+                    let message = match error.detail {
+                        Some(detail) => format!(
+                            "loaded module could not encode `{}`: {detail}",
+                            error.construct
+                        ),
+                        None => format!("loaded module could not encode `{}`", error.construct),
+                    };
+                    RuntimeError::new(
+                        "module-load",
+                        message,
+                    )
+                    .with_span(span)
+                })?;
+                (built, interface)
+            }
+        };
         module_program.set_binding_namespace(binding_namespace);
         module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);
 
+        let CheckedModuleInterface {
+            tail: ModuleImageTail { tag_variants, error_families },
+            checked_contracts, qualified_schemes, export_signatures, local_schemes,
+        } = interface;
         let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
-        child.install_compact_runtime_declarations(&declarations);
+        child.tag_variants.extend(tag_variants);
+        child.error_families.extend(error_families.into_iter().map(|name| (name, super::RuntimeErrorFamily {})));
         child.indexed_program = Some(Arc::clone(&module_program));
         child.module_roots = Arc::clone(module_roots);
         let harvest = child.lowered_shared_state();
-
-        let export_callable_aliases = exported_let_names.iter().filter_map(|&name| {
-            program.statement_ids().find_map(|statement| {
-                let crate::syntax::arena::ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else { return None; };
-                let crate::syntax::arena::ArenaStmtKind::Let { target, ty: None, initializer: crate::syntax::arena::ArenaExprOrRun::Expr(expression) } = program.arena.stmt(inner).kind else { return None; };
-                if !matches!(program.arena.binding_target(target).kind, crate::syntax::arena::ArenaBindingTargetKind::Name(binding) if binding == name) { return None; }
-                declarations.static_callable_aliases.get(&program.arena.expr(expression).span).cloned().map(|alias| (name, alias))
-            })
-        }).collect();
-        let local_schemes = program.statement_ids().filter_map(|statement| {
-            let statement = program.arena.core_stmt_id(statement);
-            let statement = match program.arena.stmt_kind(statement) {
-                crate::syntax::arena::ArenaStmtKind::Export(inner) => program.arena.core_stmt_id(inner),
-                _ => statement,
-            };
-            let (definition, kind) = match program.arena.stmt_kind(statement) {
-                crate::syntax::arena::ArenaStmtKind::PureDef(id) => (id, CallableKind::Pure),
-                crate::syntax::arena::ArenaStmtKind::ProcDef(id) => (id, CallableKind::Proc),
-                crate::syntax::arena::ArenaStmtKind::StreamDef(id) => (id, CallableKind::Stream),
-                _ => return None,
-            };
-            let definition = program.arena.function_def(definition);
-            let body = program.arena.span(program.arena.block(definition.body).span);
-            declarations.scheme_bodies.get(&body).map(|facts| ((definition.name, kind), Arc::clone(facts.scheme())))
-        }).collect();
-        let export_signatures = exported_functions.iter().filter_map(|&(name, kind)| {
-            let signature = match kind {
-                CallableKind::Pure => declarations.pures.remove(&name),
-                CallableKind::Proc => declarations.procs.remove(&name),
-                CallableKind::Stream => declarations.streams.remove(&name),
-            }?;
-            let sig = super::CallableType {
-                params: signature.params,
-                return_ty: Box::new(signature.return_ty),
-                effects: crate::sema::types::CallableEffects::from_clause(signature.effects),
-            };
-            Some((name, super::ModuleExportSignature { kind, sig }))
-        }).collect();
         Ok(PreparedDynamicModule {
-            local_schemes,
-            checked_contracts,
-            module_roots: Arc::clone(module_roots),
+            local_schemes: local_schemes.into_iter().collect(),
+            checked_contracts: checked_contracts.into_iter().collect(),
+            search,
             entry_source: module_source.clone(),
             import_resolutions,
-            export_callable_aliases,
-            qualified_schemes: declarations.function_schemes,
+            implicit_pure_effects,
+            qualified_schemes: qualified_schemes.into_iter().collect(),
             export_signatures,
             module_program,
             exported_functions,
             exported_let_names,
             harvest,
         })
+    })
+}
+
+use super::indexed::full::program_image::ModuleImageTail;
+
+#[cfg(test)]
+thread_local! {
+    static MODULE_TAIL_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn module_tail_oracle() -> bool {
+    static ORACLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ORACLE.get_or_init(|| cfg!(test) || std::env::var_os("XSH_PREPARED_CACHE_ORACLE").is_some_and(|value| value == "1"))
+}
+
+struct CheckedModuleInterface {
+    tail: ModuleImageTail,
+    checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
+    qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
+    export_signatures: Vec<(Name, super::ModuleExportSignature)>,
+    local_schemes: Vec<((Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>)>,
+}
+
+fn checked_module_interface(
+    program: &ArenaProgram,
+    declarations: &crate::sema::check::CompactDeclOutput,
+    checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
+    exported_functions: &[(Name, CallableKind)],
+    lowered: &super::indexed::full::FullProgram,
+    canonical: bool,
+) -> CheckedModuleInterface {
+    fn canonical_order<K: Ord, V>(entries: impl IntoIterator<Item = (K, V)>, canonical: bool) -> Vec<(K, V)> {
+        let mut entries = entries.into_iter().collect::<Vec<_>>();
+        if canonical {
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+        }
+        entries
+    }
+    let local_schemes = program.statement_ids().filter_map(|statement| {
+        let statement = program.arena.core_stmt_id(statement);
+        let statement = match program.arena.stmt_kind(statement) {
+            crate::syntax::arena::ArenaStmtKind::Export(inner) => program.arena.core_stmt_id(inner),
+            _ => statement,
+        };
+        let (definition, kind) = match program.arena.stmt_kind(statement) {
+            crate::syntax::arena::ArenaStmtKind::PureDef(id) => (id, CallableKind::Pure),
+            crate::syntax::arena::ArenaStmtKind::ProcDef(id) => (id, CallableKind::Proc),
+            crate::syntax::arena::ArenaStmtKind::StreamDef(id) => (id, CallableKind::Stream),
+            _ => return None,
+        };
+        let definition = program.arena.function_def(definition);
+        let body = program.arena.span(program.arena.block(definition.body).span);
+        declarations.scheme_bodies.get(&body).map(|facts| ((definition.name, kind), Arc::clone(facts.scheme())))
+    }).collect::<Vec<_>>();
+    let mut consumed = rustc_hash::FxHashSet::default();
+    let export_signatures = exported_functions.iter().filter_map(|&(name, kind)| {
+        let signatures = match kind {
+            CallableKind::Pure => &declarations.pures,
+            CallableKind::Proc => &declarations.procs,
+            CallableKind::Stream => &declarations.streams,
+        };
+        let signature = signatures.get(&name).filter(|_| consumed.insert((name, kind)))?;
+        let sig = super::CallableType {
+            params: signature.params.clone(),
+            return_ty: Box::new(signature.return_ty.clone()),
+            effects: crate::sema::types::CallableEffects::from_clause(signature.effects.clone()),
+        };
+        Some((name, super::ModuleExportSignature { kind, sig }))
+    }).collect();
+    let lowered_functions = lowered.function_identities().unwrap_or_default().into_iter().collect::<rustc_hash::FxHashSet<_>>();
+    let lowered_function = |namespace: Option<Name>, name: Name, kind: CallableKind| lowered_functions.contains(&(match namespace {
+        None => LoweredFunctionKey::Name(name),
+        Some(namespace) => LoweredFunctionKey::Qualified(QualifiedName::new(namespace, name)),
+    }, kind));
+    let checked_contracts = checked_contracts.into_iter()
+        .filter(|((namespace, name, kind), _)| lowered_function(*namespace, *name, *kind)).collect::<Vec<_>>();
+    let qualified_schemes = declarations.function_schemes.iter()
+        .filter(|(name, scheme)| lowered_function(Some(name.namespace), name.member, scheme.kind()))
+        .map(|(name, scheme)| (*name, Arc::clone(scheme))).collect();
+    let (error_families, _, _, _) = super::compact_runtime_error_families(declarations);
+    let mut error_families = error_families.into_keys().collect::<Vec<_>>();
+    if canonical {
+        error_families.sort();
+    }
+    CheckedModuleInterface {
+        tail: ModuleImageTail {
+            tag_variants: canonical_order(super::compact_runtime_tag_arities(declarations), canonical),
+            error_families,
+        },
+        checked_contracts: canonical_order(checked_contracts, canonical),
+        qualified_schemes,
+        export_signatures,
+        local_schemes,
+    }
+}
+
+fn same_export_signatures(left: &[(Name, super::ModuleExportSignature)], right: &[(Name, super::ModuleExportSignature)]) -> bool {
+    fn keyed(signatures: &[(Name, super::ModuleExportSignature)]) -> BTreeMap<(Name, CallableKind), &super::CallableType> {
+        signatures.iter().map(|(name, signature)| ((*name, signature.kind), &signature.sig)).collect()
+    }
+    left.len() == right.len() && keyed(left).len() == left.len() && keyed(left) == keyed(right)
+}
+
+fn implicit_pure_effects(source: &ArenaProgram) -> rustc_hash::FxHashSet<LoweredFunctionKey> {
+    use crate::syntax::arena::ArenaStmtKind;
+    let implicit = |statement| {
+        let statement = source.arena.core_stmt_id(statement);
+        let statement = match source.arena.stmt_kind(statement) {
+            ArenaStmtKind::Export(inner) => source.arena.core_stmt_id(inner),
+            _ => statement,
+        };
+        let ArenaStmtKind::PureDef(definition) = source.arena.stmt_kind(statement) else { return None };
+        let definition = source.arena.function_def(definition);
+        (definition.effects.is_none() && !definition.test_declaration).then_some(definition.name)
+    };
+    source.statement_ids().filter_map(implicit).map(LoweredFunctionKey::Name)
+        .chain(source.modules.iter().flat_map(|module| source.module_statements(module).filter_map(implicit)
+            .map(|name| LoweredFunctionKey::Qualified(QualifiedName::new(module.name, name)))))
+        .collect()
+}
+
+fn verified_export_signature(
+    program: &super::indexed::full::FullProgram,
+    implicit_pure_effects: &rustc_hash::FxHashSet<LoweredFunctionKey>,
+    key: LoweredFunctionKey,
+    kind: CallableKind,
+) -> Option<super::CallableType> {
+    let mut sig = program.verified_callable_type(key, kind)?;
+    if kind == CallableKind::Pure && implicit_pure_effects.contains(&key) {
+        sig.effects = crate::sema::types::CallableEffects::from_clause(None::<Vec<crate::syntax::node::Effect>>);
+    }
+    Some(sig)
+}
+
+fn exports_run_under_verified_signatures(
+    program: &super::indexed::full::FullProgram,
+    implicit_pure_effects: &rustc_hash::FxHashSet<LoweredFunctionKey>,
+    declarations: &crate::sema::check::CheckedDeclarations,
+    exported_functions: &[(Name, CallableKind)],
+) -> bool {
+    use crate::sema::check::CheckedFunctionKind;
+    declarations.functions.values().all(|declaration| {
+        let kind = match declaration.kind {
+            CheckedFunctionKind::Pure => CallableKind::Pure,
+            CheckedFunctionKind::Proc => CallableKind::Proc,
+            CheckedFunctionKind::Stream => CallableKind::Stream,
+            CheckedFunctionKind::CliMain => return true,
+        };
+        let Some(signature) = declaration.signature.as_ref()
+            .filter(|_| declaration.namespace.is_none() && exported_functions.contains(&(declaration.name, kind)))
+        else {
+            return true;
+        };
+        let checked = super::CallableType {
+            params: signature.params.iter().cloned()
+                .map(|mut parameter| { parameter.ty = canonical_error_facets(parameter.ty); parameter }).collect(),
+            return_ty: Box::new(canonical_error_facets(signature.return_ty.clone())),
+            effects: crate::sema::types::CallableEffects::from_clause(signature.effects.clone()),
+        };
+        verified_export_signature(program, implicit_pure_effects, LoweredFunctionKey::Name(declaration.name), kind)
+            .is_some_and(|verified| verified == checked)
+    })
+}
+
+/// Lowering resolves an error facet written through an imported module, such
+/// as `errors.Timeout`, to the facet itself, so the checked signature of a
+/// prepared export is compared in that form.
+fn canonical_error_facets(ty: Type) -> Type {
+    match ty {
+        Type::ErrorFacet(facet) => Type::ErrorFacet(facet.as_str().rsplit_once('.').map_or(facet, |(_, facet)| Name::intern(facet))),
+        Type::List(item) => Type::List(Box::new(canonical_error_facets(*item))),
+        Type::Stream(item) => Type::Stream(Box::new(canonical_error_facets(*item))),
+        Type::Set(item) => Type::Set(Box::new(canonical_error_facets(*item))),
+        Type::Optional(item) => Type::Optional(Box::new(canonical_error_facets(*item))),
+        Type::Map(key, value) => Type::Map(Box::new(canonical_error_facets(*key)), Box::new(canonical_error_facets(*value))),
+        Type::Result(ok, error) => Type::Result(Box::new(canonical_error_facets(*ok)), Box::new(canonical_error_facets(*error))),
+        Type::Union(members) => Type::Union(members.into_iter().map(canonical_error_facets).collect()),
+        Type::Record(fields) => Type::Record(fields.iter().map(|(name, ty)| (*name, canonical_error_facets(ty.clone()))).collect::<BTreeMap<_, _>>().into()),
+        ty => ty,
+    }
+}
+
+enum ModuleTailBinding {
+    Bound(DerivedModuleInterface),
+    Unbound,
+    Disagrees,
+}
+
+struct DerivedModuleInterface {
+    checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
+    qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
+}
+
+fn module_tail_binding(
+    tail: &ModuleImageTail,
+    program: &super::indexed::full::FullProgram,
+    source: &ArenaProgram,
+    exported_functions: &[(Name, CallableKind)],
+) -> ModuleTailBinding {
+    if !(tail.tag_variants.windows(2).all(|pair| pair[0].0 < pair[1].0)
+        && tail.error_families.windows(2).all(|pair| pair[0] < pair[1]))
+    {
+        return ModuleTailBinding::Disagrees;
+    }
+    let Ok(identities) = program.function_identities() else { return ModuleTailBinding::Disagrees };
+    if program.has_scheme_contracts()
+        || !exported_functions.iter().all(|&(name, kind)| identities.contains(&(LoweredFunctionKey::Name(name), kind)))
+    {
+        return ModuleTailBinding::Unbound;
+    }
+    let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
+    let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
+    for &(key, kind) in &identities {
+        let (namespace, name) = match key {
+            LoweredFunctionKey::Name(name) => (None, name),
+            LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
+        };
+        let Some((definition, exported)) = source_function_definition(source, namespace, name, kind)
+            .filter(|(definition, _)| !definition.test_declaration)
+        else {
+            return ModuleTailBinding::Unbound;
+        };
+        let Some(contract) = derived_ground_contract(program, &schemas, key, namespace, kind, definition) else {
+            return ModuleTailBinding::Unbound;
+        };
+        if exported && let Some(namespace) = namespace {
+            interface.qualified_schemes.push((QualifiedName::new(namespace, name), Arc::clone(contract.scheme())));
+        }
+        interface.checked_contracts.push(((namespace, name, kind), contract));
+    }
+    interface.checked_contracts.sort_by(|left, right| left.0.cmp(&right.0));
+    interface.qualified_schemes.sort_by(|left, right| left.0.cmp(&right.0));
+    if interface.checked_contracts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return ModuleTailBinding::Unbound;
+    }
+    ModuleTailBinding::Bound(interface)
+}
+
+struct SourceSchemas<'a> {
+    source: &'a ArenaProgram,
+    constructors: std::cell::OnceCell<crate::sema::constants::RecordConstructors>,
+    wire_enums: std::cell::OnceCell<Option<crate::sema::wire_enums::PreparedWireEnums>>,
+    verified: std::cell::RefCell<BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>>,
+}
+
+impl SourceSchemas<'_> {
+    fn constructors(&self) -> &crate::sema::constants::RecordConstructors {
+        self.constructors.get_or_init(|| crate::sema::constants::RecordConstructors::collect(self.source))
+    }
+
+    fn identities(
+        &self,
+        program: &super::indexed::full::FullProgram,
+        definitions: std::collections::BTreeSet<crate::syntax::arena::TypeDefId>,
+    ) -> Option<Arc<BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>>> {
+        if definitions.is_empty() { return Some(Arc::default()); }
+        let constructors = self.constructors();
+        let declared = definitions.iter().all(|&definition| {
+            definition.index() < self.source.arena.type_defs.len() && {
+                let namespace = constructors.namespace(definition);
+                constructors.definition(namespace, self.source.arena.type_def(definition).name) == Some(definition)
+                    && namespace.is_none_or(|namespace| self.source.modules.iter().any(|module| module.name == namespace))
+            }
+        });
+        if !declared { return None; }
+        let wire_enums = self.wire_enums.get_or_init(|| {
+            let literals = crate::sema::constants::PreparedConstants::default();
+            let (wire_enums, unresolved) = crate::sema::wire_enums::PreparedWireEnums::prepare(self.source, |expr| literals.analyze_expression(&self.source.arena, expr));
+            unresolved.is_empty().then_some(wire_enums)
+        }).as_ref()?;
+        let mut verified = self.verified.borrow_mut();
+        let unverified = definitions.iter().copied().filter(|definition| !verified.contains_key(definition)).collect::<Vec<_>>();
+        if !unverified.is_empty() {
+            let identities = crate::sema::check::schema_identities(self.source, constructors, wire_enums, unverified);
+            if !identities.iter().all(|(definition, identity)| program.owned_schema_identity(*definition) == Some(identity)) { return None; }
+            verified.extend(identities.iter().map(|(definition, identity)| (*definition, identity.clone())));
+        }
+        Some(Arc::new(definitions.into_iter().map(|definition| (definition, verified[&definition].clone())).collect()))
+    }
+}
+
+fn derived_ground_contract(
+    program: &super::indexed::full::FullProgram,
+    schemas: &SourceSchemas<'_>,
+    key: LoweredFunctionKey,
+    namespace: Option<Name>,
+    kind: CallableKind,
+    definition: &crate::syntax::arena::ArenaFunctionDef,
+) -> Option<crate::sema::check::CheckedCallableContract> {
+    use crate::sema::schemes::{SchemeParameter, TypeScheme};
+    let verified = program.verified_callable_type(key, kind)?;
+    let (parameters, result) = program.verified_ground_schemas(key, kind)?;
+    let (arena, constructors) = (&schemas.source.arena, schemas.constructors());
+    let declared = arena.params(definition.params);
+    if declared.len() != verified.params.len() || parameters.len() != verified.params.len() { return None; }
+    let declared_result = crate::sema::check::declared_return_schema(constructors, arena, definition, namespace);
+    let declared_parameters = declared.iter()
+        .map(|parameter| crate::sema::check::declared_parameter_schema(constructors, arena, parameter, namespace)).collect::<Vec<_>>();
+    let proven = |declared: &Option<crate::sema::constants::SchemaExpectation>, verified: &Option<crate::sema::constants::SchemaExpectation>|
+        declared.as_ref().filter(|schema| !schema.is_vacuous()) == verified.as_ref();
+    fn names_error_facet(ty: &crate::sema::types::Type) -> bool {
+        let mut facet = matches!(ty, crate::sema::types::Type::ErrorFacet(_));
+        ty.for_each_child(|child| facet |= names_error_facet(child));
+        facet
+    }
+    let annotated = |annotation: crate::syntax::arena::TypeExprId, verified: &crate::sema::types::Type|
+        constructors.resolve_type_checked(arena, annotation, namespace).ok().as_ref() == Some(verified);
+    if names_error_facet(&verified.return_ty) || verified.params.iter().any(|parameter| names_error_facet(&parameter.ty))
+        || !proven(&declared_result, &result)
+        || declared.iter().zip(&verified.params).any(|(declared, verified)|
+            declared.name != verified.name || declared.default.is_some() != verified.defaulted || declared.rest != verified.rest
+                || declared.annotation.is_some_and(|annotation| !annotated(annotation, &verified.ty)))
+        || declared_parameters.iter().zip(&parameters).any(|(declared, verified)| !proven(declared, verified))
+        || (!definition.return_ty_defaulted && !annotated(definition.return_ty, &verified.return_ty))
+        || definition.effects.is_some_and(|effects| verified.effects != crate::sema::types::CallableEffects::finite(arena.effects(effects)))
+    {
+        return None;
+    }
+    let types = verified.params.iter().map(|parameter| parameter.ty.clone()).chain(std::iter::once((*verified.return_ty).clone())).collect::<Vec<_>>();
+    let constraints = crate::sema::constraints::TypeConstraints::default();
+    let generalized = constraints.generalize_types(&types, 0).ok()?;
+    if !generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty() { return None; }
+    let generalize = |schema: Option<crate::sema::constants::SchemaExpectation>|
+        schema.map(|schema| constraints.generalize_scoped_schema(&schema, &generalized)).transpose().ok();
+    let return_schema = generalize(declared_result)?;
+    let parameter_schemas = declared_parameters.into_iter().map(generalize).collect::<Option<Vec<_>>>()?;
+    let crate::sema::constraints::GeneralizedTypes { mut types, requirements, .. } = generalized;
+    let return_type = types.pop()?;
+    let params = declared.iter().zip(types).zip(parameter_schemas).map(|((parameter, ty), schema_expectation)| SchemeParameter {
+        name: parameter.name,
+        ty,
+        schema_expectation,
+        defaulted: parameter.default.is_some(),
+        rest: parameter.rest,
+    }).collect();
+    let implicit = definition.effects.is_none();
+    let effects = if kind == CallableKind::Pure && implicit { None } else { Some(verified.effects.concrete().ok()??) };
+    let callable = crate::sema::schemes::CallableScheme::new(
+        Vec::new(), Vec::new(), params, return_type, return_schema, !definition.return_ty_defaulted, requirements,
+    ).ok()?;
+    let scheme = TypeScheme::with_callable(kind, Arc::new(callable), crate::sema::effects::CheckedEffects::from_clause(effects),
+        kind != CallableKind::Pure && implicit).ok()?;
+    let identities = schemas.identities(program, crate::sema::check::scheme_schema_definitions(&scheme))?;
+    Some(crate::sema::check::CheckedCallableContract::from_parts(Arc::new(scheme), schemas.source.symbol_owner().clone(), identities))
+}
+
+fn source_function_definition(
+    source: &ArenaProgram,
+    namespace: Option<Name>,
+    name: Name,
+    kind: CallableKind,
+) -> Option<(&crate::syntax::arena::ArenaFunctionDef, bool)> {
+    use crate::syntax::arena::ArenaStmtKind;
+    let statements = match namespace {
+        None => source.statement_ids().collect::<Vec<_>>(),
+        Some(namespace) => source.module_statements(source.modules.iter().find(|module| module.name == namespace)?).collect(),
+    };
+    statements.into_iter().find_map(|statement| {
+        let statement = source.arena.core_stmt_id(statement);
+        let (statement, exported) = match source.arena.stmt_kind(statement) {
+            ArenaStmtKind::Export(inner) => (source.arena.core_stmt_id(inner), true),
+            _ => (statement, false),
+        };
+        let definition = match (source.arena.stmt_kind(statement), kind) {
+            (ArenaStmtKind::PureDef(definition), CallableKind::Pure)
+            | (ArenaStmtKind::ProcDef(definition), CallableKind::Proc)
+            | (ArenaStmtKind::StreamDef(definition), CallableKind::Stream) => source.arena.function_def(definition),
+            _ => return None,
+        };
+        (definition.name == name).then_some((definition, exported))
     })
 }
 
@@ -1841,6 +2337,25 @@ fn lowered_optional_int_arg(
         )
         .with_span(span)),
     }
+}
+
+fn lowered_durability_arg(
+    value: Option<&LoweredValue>,
+    operation: &str,
+    span: Span,
+) -> Result<fs_module::Durability, RuntimeError> {
+    let durability = match value {
+        None => return Ok(fs_module::Durability::Full),
+        Some(LoweredValue::Tag(tag))
+            if tag.type_name == crate::symbol::Name::intern(xsh_registry::enums::FS_DURABILITY) =>
+        {
+            fs_module::Durability::from_variant(&tag.name)
+        }
+        Some(_) => None,
+    };
+    durability.ok_or_else(|| {
+        RuntimeError::new("type-error", format!("{operation} expected fs.Durability")).with_span(span)
+    })
 }
 
 fn lowered_int_arg_or(
@@ -2154,12 +2669,15 @@ fn lowered_record_arg(
                     .collect(),
             ))
         }
-        Some(LoweredValue::RecordVec(fields)) => Ok(RecordMap::from_name_values(
+        Some(LoweredValue::RecordVec(fields)) => RecordMap::try_from_name_values(
             take_shared(fields)
                 .into_iter()
                 .map(|(key, value)| (key, value.into_value()))
                 .collect(),
-        )),
+        ).map_err(|name| RuntimeError::new(
+            "indexed-ir",
+            format!("record field symbol {} outlived the program that named it", name.symbol().raw()),
+        ).with_span(span)),
         Some(LoweredValue::Stats {
             blanks,
             code,
@@ -2962,7 +3480,7 @@ fn lowered_process_handle_list_arg(
     span: Span,
     owner: &Arc<()>,
 ) -> Result<Result<Vec<ProcessHandleValue>, RunError>, RuntimeError> {
-    let LoweredValue::List(items) = value else {
+    let Some(items) = value.into_list_items() else {
         return Err(RuntimeError::new(
             "type-error",
             format!("{operation} expects List[ProcessHandle]"),
@@ -3849,7 +4367,7 @@ fn bind_comp_target(
                     .with_span(span));
                 }
                 while let Some((name, target, field_span)) = fields.next(span, indexed_error)? {
-                    let selected = lowered_record_field_value(&value, &name.as_str()).ok_or_else(|| {
+                    let selected = lowered_record_field_value(&value, name).ok_or_else(|| {
                         RuntimeError::new(
                             "missing-field",
                             format!("missing destructured field `{name}`"),
@@ -4095,17 +4613,19 @@ pub(super) struct CheckedRecordArguments {
 enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
+    List(std::sync::Weak<Vec<LoweredValue>>),
 }
 
 impl CheckedRecordArguments {
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
         let check = || value_matches_static_type(ValueView::Lowered(value), expected);
-        let shared = match value {
-            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
-            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+        let shared = match (value, expected) {
+            (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
+            (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
+            (LoweredValue::SharedList(items), Type::List(_)) => Arc::strong_count(items) > 1,
             _ => false,
         };
-        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        if !shared { return check(); }
         let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
         let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
         match (previous.as_ref(), value) {
@@ -4113,12 +4633,24 @@ impl CheckedRecordArguments {
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
             (Some(CheckedRecord::Indexed(prior)), LoweredValue::RecordVec(fields))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            (Some(CheckedRecord::List(prior)), LoweredValue::SharedList(items))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(items)) => return true,
             _ => {}
         }
-        if !check() { return false; }
+        let extension = match (previous.as_ref(), value, expected) {
+            (Some(CheckedRecord::List(prior)), LoweredValue::SharedList(items), Type::List(item)) =>
+                super::shared_list_extension(prior, items).map(|prefix| (&items[prefix..], item.as_ref())),
+            _ => None,
+        };
+        let accepted = match extension {
+            Some((suffix, item)) => suffix.iter().all(|value| value_matches_static_type(ValueView::Lowered(value), item)),
+            None => check(),
+        };
+        if !accepted { return false; }
         *previous = match value {
             LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
             LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
+            LoweredValue::SharedList(items) => Some(CheckedRecord::List(Arc::downgrade(items))),
             _ => unreachable!(),
         };
         true
@@ -5003,7 +5535,9 @@ impl Evaluator {
                     span,
                 ))
             }
-            callable; RuntimeOp::FsWriteAtomic if values.len() == 2 => {
+            callable; RuntimeOp::FsWriteAtomic if (2..=3).contains(&values.len()) => {
+                let durability = lowered_durability_arg(values.get(2), "fs.write_atomic", span)?;
+                values.truncate(2);
                 let data = lowered_bytes_or_str_owned(
                     values.pop().expect("checked value length"),
                     "fs.write_atomic",
@@ -5014,7 +5548,12 @@ impl Evaluator {
                     "fs.write_atomic",
                     span,
                 )?;
-                lowered_unit_result(fs_module::write_atomic(self.host_path(&path), &data, span))
+                lowered_unit_result(fs_module::write_atomic(
+                    self.host_path(&path),
+                    &data,
+                    durability,
+                    span,
+                ))
             }
             callable; RuntimeOp::FsMkdir if values.len() == 1 || values.len() == 2 => {
                 let parents = lowered_bool_arg_or(values.get(1).cloned(), true, "fs.mkdir", span)?;
@@ -5167,6 +5706,7 @@ impl Evaluator {
             }
             callable; RuntimeOp::FsRootReadResult if values.len() == 2 || values.len() == 3 => return self.eval_lowered_fs_root_read_result_values(values, span),
             callable; RuntimeOp::FsRootReadRegular if values.len() == 2 || values.len() == 3 => return self.eval_lowered_fs_root_read_regular_values(values, span),
+            callable; RuntimeOp::FsRootReadChunks if values.len() == 2 => return self.eval_lowered_fs_root_read_chunks_values(values, span),
             callable; RuntimeOp::FsRootFilesystemStats if values.len() == 2 => {
                 let path = lowered_path_arg(
                     values.get(1).cloned().expect("checked value length"),
@@ -5184,7 +5724,7 @@ impl Evaluator {
             }
             callable; RuntimeOp::FsRootReadText if values.len() == 2 => return self.eval_lowered_fs_root_read_text_values(values, span),
             callable; RuntimeOp::FsRootWrite if values.len() == 3 => return self.eval_lowered_fs_root_write_values(op, values, span),
-            callable; RuntimeOp::FsRootWriteAtomic if (3..=5).contains(&values.len()) => return self.eval_lowered_fs_root_write_values(op, values, span),
+            callable; RuntimeOp::FsRootWriteAtomic if (3..=6).contains(&values.len()) => return self.eval_lowered_fs_root_write_values(op, values, span),
             callable; RuntimeOp::FsRootMetadata if values.len() == 2 => return self.eval_lowered_fs_root_metadata_values(values, span),
             callable; RuntimeOp::FsRootStat if (2..=3).contains(&values.len()) => return self.eval_lowered_fs_root_stat_values(values, span),
             callable; RuntimeOp::FsRootExists if values.len() == 2 => {
@@ -5305,7 +5845,9 @@ impl Evaluator {
                         .and_then(|dir| fs_module::rooted_rename(dir, &from, &to, replace, span)),
                 )
             }
-            callable; RuntimeOp::FsRootFsync if values.len() == 2 => {
+            callable; RuntimeOp::FsRootFsync if (2..=3).contains(&values.len()) => {
+                let durability = lowered_durability_arg(values.get(2), "fs.root_fsync", span)?;
+                values.truncate(2);
                 let path = lowered_path_arg(
                     values.pop().expect("checked value length"),
                     "fs.root_fsync",
@@ -5315,7 +5857,7 @@ impl Evaluator {
                 let rel = pathbuf_from_path_value(&path);
                 lowered_unit_result(
                     lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
-                        .and_then(|dir| fs_module::rooted_fsync(dir, &rel, span)),
+                        .and_then(|dir| fs_module::rooted_fsync(dir, &rel, durability, span)),
                 )
             }
             callable; RuntimeOp::FsRootSyncfs if values.len() == 1 => {
@@ -5552,13 +6094,15 @@ impl Evaluator {
                 lowered_runtime_result(fs_module::data_ranges(self.host_path(&path), span), span)?
             }
             callable; RuntimeOp::FsCopyFile if (2..=7).contains(&values.len()) => return self.eval_lowered_fs_copy_file_values(values, span),
-            callable; RuntimeOp::FsFsync if values.len() == 1 => {
+            callable; RuntimeOp::FsFsync if (1..=2).contains(&values.len()) => {
+                let durability = lowered_durability_arg(values.get(1), "fs.fsync", span)?;
+                values.truncate(1);
                 let path = lowered_path_arg(
                     values.pop().expect("checked value length"),
                     "fs.fsync",
                     span,
                 )?;
-                lowered_unit_result(fs_module::fsync_path(self.host_path(&path), span))
+                lowered_unit_result(fs_module::fsync_path(self.host_path(&path), durability, span))
             }
             callable; RuntimeOp::FsAccess if (1..=5).contains(&values.len()) => {
                 let operation = "fs.access";
@@ -5772,6 +6316,7 @@ impl Evaluator {
                 let length = lowered_int_arg_or(values.get(1).cloned(), 0, "hash.digest_stdin", span)?;
                 lowered_runtime_result(hash_module::named_digest_reader(&algorithm, length, &mut std::io::stdin().lock(), span).map(Value::digest), span)?
             }
+            callable; RuntimeOp::HashDigestStream if (2..=3).contains(&values.len()) => return self.eval_lowered_hash_digest_stream_values(values, span),
             callable; RuntimeOp::HashChecksum if values.len() == 2 => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.checksum", span)?;
                 let path = lowered_path_arg(values.remove(0), "hash.checksum", span)?;
@@ -7283,13 +7828,8 @@ impl Evaluator {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable
         // argument list of the checked word type needs no lowered slot.
-        if let [capture] = header.captures.as_slice()
-            && capture.kind == LoweredType::List
-            && let Some(identity) = &capture.runtime_identity
-            && identity.is_script_args()
-            && let Some(checked) = &capture.checked_type
-            && matches!(checked, Type::List(item) if matches!(item.as_ref(), Type::Str | Type::Bytes))
-            && self.script_arguments.matches(checked)
+        if let Some(word) = super::ScriptArgumentWord::for_capture(header)
+            && self.script_arguments.matches_word(word)
         {
             return Ok(());
         }
@@ -7324,23 +7864,22 @@ impl Evaluator {
                 .with_span(call_span));
             };
             let value = if capture.kind == LoweredType::List && identity.is_script_args() {
-                self.script_arguments.lowered()
+                Some(self.script_arguments.lowered())
             } else {
-                lowered_value_from_runtime(&binding.value, capture.kind)
+                lowered_binding_for_kind(&binding.value, capture.kind)
             };
             let Some(value) = value
             else {
+                let found = binding.value.clone().into_value().type_name();
                 let detail = if capture.kind == LoweredType::Module {
                     format!(
-                        " (found runtime value of type `{}`; the module namespace \
+                        " (found runtime value of type `{found}`; the module namespace \
                          may have been overwritten by a same-named export or \
                          top-level binding)",
-                        binding.value.type_name()
                     )
                 } else {
                     format!(
-                        " (found runtime value of type `{}`)",
-                        binding.value.type_name()
+                        " (found runtime value of type `{found}`)",
                     )
                 };
                 return Err(RuntimeError::new(
@@ -7374,7 +7913,7 @@ impl Evaluator {
     ) -> Result<(), RuntimeError> {
         for capture in &lowered.captures {
             if capture.mutable {
-                let value = slots[capture.slot].clone().into_value();
+                let value = slots[capture.slot].clone();
                 let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
                     RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
                         .with_span(call_span)
@@ -7749,10 +8288,18 @@ impl Evaluator {
         span: Span,
     ) -> Result<RecordMap, RuntimeError> {
         let module_path = self.host_path(&path);
-        let key = crate::loader::module_key(&module_path);
-        let module = self.profile.as_ref().map(|_| Arc::<str>::from(key.as_str()));
+        let opened = std::fs::File::open(&module_path).map(|file| (crate::loader::EntryOperand::for_module(&module_path, &file), file));
+        let module = self.profile.as_ref().map(|_| match &opened {
+            Ok((operand, _)) => Arc::<str>::from(operand.resolved_path().to_string_lossy().as_ref()),
+            Err(_) => Arc::from(crate::loader::module_key(&module_path)),
+        });
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::Module, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
-        let result = self.load_dynamic_module_inner(module_path, key, span, module);
+        let result = opened.and_then(|(operand, mut file)| {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok((operand, bytes))
+        }).map_err(|error| RuntimeError::new("module-load", format!("failed to read module: {error}")).with_span(span))
+            .and_then(|(operand, bytes)| self.load_dynamic_module_inner(&operand, bytes, span, module));
         self.profile_exit();
         self.prune_binding_values();
         result
@@ -7760,18 +8307,16 @@ impl Evaluator {
 
     fn load_dynamic_module_inner(
         &mut self,
-        module_path: PathBuf,
-        key: String,
+        operand: &crate::loader::EntryOperand<'_>,
+        bytes: Vec<u8>,
         span: Span,
         module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        let display_path = module_path.to_string_lossy().into_owned();
-        let bytes = std::fs::read(&module_path).map_err(|error| {
-            RuntimeError::new("module-load", format!("failed to read module: {error}"))
-                .with_span(span)
-        })?;
+        let key = operand.resolved_path().to_string_lossy().into_owned();
+        let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
-        let current = lookup_prepared_dynamic_module(&key, &self.module_roots, &bytes, &reads);
+        let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
+        let current = lookup_prepared_dynamic_module(&key, &search, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
         if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
@@ -7792,7 +8337,7 @@ impl Evaluator {
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
                 let prepared = prepare_dynamic_module(
-                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(), &reads,
+                    operand, &display_path, bytes, search, span, &mut self.profile, module.clone(), &reads, self.module_cache.as_deref(),
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);
@@ -7802,7 +8347,7 @@ impl Evaluator {
         };
         self.include_sources(&prepared.module_program.shared_sources());
         let PreparedDynamicModule {
-            export_callable_aliases,
+            implicit_pure_effects,
             export_signatures,
             module_program,
             exported_functions,
@@ -7864,6 +8409,7 @@ impl Evaluator {
         child.trace_dropped_events = std::mem::take(&mut self.trace_dropped_events);
         child.event_stack = std::mem::take(&mut self.event_stack);
         child.coverage = self.coverage.clone();
+        child.module_cache = self.module_cache.clone();
         let child_output = child.run_prepared_module_top_level(exported_let_names, span);
         self.profile = child.profile.take();
         self.trace_events = std::mem::take(&mut child.trace_events);
@@ -7877,19 +8423,32 @@ impl Evaluator {
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
         self.module_value_cache = values.module_cache;
-        Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
-            .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        if !Arc::ptr_eq(&self.binding_values, &values.lexical_bindings) {
+            let bindings = Arc::make_mut(&mut self.binding_values);
+            for (identity, incoming) in values.lexical_bindings.iter() {
+                if bindings.get(identity).is_some_and(|parent| parent.revision == incoming.revision) {
+                    continue;
+                }
+                let mut binding = incoming.clone();
+                module_utils::own_cross_program_record_keys(&mut binding.value);
+                bindings.insert(identity.clone(), binding);
+            }
+        }
+        self.root_refresh_pending = self.indexed_root_slots.is_some();
+        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-        for (name, binding) in values.visible_bindings {
+        for (name, identity) in values.visible_bindings {
             if self
                 .lookup(name)
-                .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
+                .is_some_and(|binding| matches!(binding.value, LoweredValue::Module(_)))
             {
-                self.publish_binding_identity(&binding);
                 continue;
             }
-            self.define(name, binding);
+            self.scopes
+                .last_mut()
+                .expect("evaluator has a scope")
+                .insert(name, identity);
         }
         let child_exports = values.exports;
 
@@ -7900,44 +8459,42 @@ impl Evaluator {
         );
         for &name in exported_let_names {
             if let Some(value) = child_exports.get_name(name) {
-                let alias = export_callable_aliases.get(&name);
-                let value = if let Some(alias) = alias {
-                    let original = match value {
-                        Value::Callable(function) => function.dispatch_identity(),
-                        _ => {
-                            return Err(RuntimeError::new(
-                                "module-load",
-                                "checked callable alias did not produce a callable",
-                            )
-                            .with_span(span));
-                        }
-                    };
-                    let target = original
-                        .as_name()
-                        .map(LoweredFunctionKey::Name)
-                        .or_else(|| original.as_qualified().map(LoweredFunctionKey::Qualified))
-                        .expect("callable identity is interned");
+                let alias = match value {
+                    Value::Callable(function) if function.instance().is_none() => {
+                        let original = function.dispatch_identity();
+                        original.as_name().map(LoweredFunctionKey::Name)
+                            .or_else(|| original.as_qualified().map(LoweredFunctionKey::Qualified))
+                            .and_then(|target| verified_export_signature(module_program, implicit_pure_effects, target, function.kind())
+                                .map(|sig| (original, target, function.kind(), sig)))
+                    }
+                    _ => None,
+                };
+                let value = if let Some((original, target, kind, sig)) = alias {
                     let qualified = QualifiedName::new(dynamic_namespace, name);
+                    let (scheme, checked_contract) = match target {
+                        LoweredFunctionKey::Name(target) => (
+                            prepared.local_schemes.get(&(target, kind)).cloned(),
+                            prepared.checked_contracts.get(&(None, target, kind)).cloned(),
+                        ),
+                        LoweredFunctionKey::Qualified(target) => (
+                            prepared.qualified_schemes.get(&target).cloned(),
+                            prepared.checked_contracts.get(&(Some(target.namespace), target.member, kind)).cloned(),
+                        ),
+                    };
                     self.dynamic_functions_mut().insert(
                         qualified,
                         DynamicFunction {
-                            scheme: None,
-                            checked_contract: None,
+                            scheme,
+                            checked_contract,
                             generation: Some(Arc::downgrade(&generation)),
                             program: Arc::clone(module_program),
                             function: target,
-                            kind: alias.kind,
+                            kind,
                         },
                     );
                     let function = crate::runtime::value::FunctionName::qualified(qualified);
-                    Arc::make_mut(&mut self.module_export_signatures).insert(
-                        function,
-                        super::ModuleExportSignature {
-                            kind: alias.kind,
-                            sig: alias.signature.clone(),
-                        },
-                    );
-                    Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, original, Arc::clone(&generation)))
+                    Arc::make_mut(&mut self.module_export_signatures).insert(function, super::ModuleExportSignature { kind, sig });
+                    Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, original, Arc::clone(&generation)))
                 } else {
                     let mut value = value.clone();
                     self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.qualified_schemes, &prepared.checked_contracts);
@@ -7954,7 +8511,7 @@ impl Evaluator {
             let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, crate::runtime::value::FunctionName::name(name), Arc::clone(&generation)));
             record_fields.push((name, value));
         }
-        let record = RecordMap::from_name_values(record_fields);
+        let record = module_program.symbol_owner().with_current(|| RecordMap::from_name_values(record_fields));
 
         Arc::make_mut(&mut self.module_value_cache).insert(
             key,
@@ -7966,20 +8523,31 @@ impl Evaluator {
         Ok(record)
     }
 
+    /// The function a module's collection callable runs, when `program`
+    /// declares it: a local function by name or an imported one by its
+    /// qualified name.
+    fn module_collection_callable_target(callable: &crate::runtime::value::CallableValue, program: &Arc<super::indexed::full::FullProgram>) -> Option<LoweredFunctionKey> {
+        let (function, kind) = match callable.instance() {
+            Some(instance) if Arc::ptr_eq(&instance.program, program) => (instance.function, instance.kind),
+            Some(_) => return None,
+            None => {
+                let identity = callable.dispatch_identity();
+                let function = identity.as_name().map(LoweredFunctionKey::Name)
+                    .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))?;
+                (function, callable.kind())
+            }
+        };
+        program.contains_function(function, kind).then_some(function)
+    }
+
     fn has_module_collection_callables(value: &Value, program: &Arc<super::indexed::full::FullProgram>) -> bool {
         match value {
             Value::List(items) => items.iter().any(|item| Self::has_module_collection_callables(item, program)),
-            Value::Record(fields) => fields.values().any(|item| Self::has_module_collection_callables(item, program)),
+            Value::Record(fields) | Value::Module(fields) => fields.values().any(|item| Self::has_module_collection_callables(item, program)),
             Value::Map(items) => items.values().any(|item| Self::has_module_collection_callables(item, program)),
             Value::Result(ResultValue::Ok(item) | ResultValue::Err(item)) => Self::has_module_collection_callables(item, program),
             Value::Tag { fields, .. } => fields.iter().any(|item| Self::has_module_collection_callables(item, program)),
-            Value::Callable(callable) => {
-                if let Some(instance) = callable.instance() {
-                    Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind)
-                } else {
-                    callable.dispatch_identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
-                }
-            }
+            Value::Callable(callable) => Self::module_collection_callable_target(callable, program).is_some(),
             _ => false,
         }
     }
@@ -7999,7 +8567,7 @@ impl Evaluator {
             Value::List(items) => {
                 for item in items { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
-            Value::Record(fields) => {
+            Value::Record(fields) | Value::Module(fields) => {
                 fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts));
             }
             Value::Map(items) => {
@@ -8013,50 +8581,30 @@ impl Evaluator {
                 for item in fields { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Callable(callable) => {
-                if let Some(instance) = callable.instance() {
-                    if Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind) {
-                        if let LoweredFunctionKey::Name(name) = instance.function {
-                            let qualified = QualifiedName::new(namespace, name);
-                            self.dynamic_functions_mut().insert(qualified, DynamicFunction {
-                                scheme: schemes.get(&(name, instance.kind)).cloned(), checked_contract: contracts.get(&(None, name, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
-                                program: Arc::clone(program), function: instance.function, kind: instance.kind,
-                            });
-                        }
-                        let identity = match instance.function {
-                            LoweredFunctionKey::Name(name) => Some(crate::runtime::value::FunctionName::qualified(QualifiedName::new(namespace, name))),
-                            LoweredFunctionKey::Qualified(name) => Some(program.symbol_owner().with_current(|| {
-                                let imported_namespace = Name::intern(format!("{namespace}:{}", name.namespace));
-                                crate::runtime::value::FunctionName::qualified(QualifiedName::new(imported_namespace, name.member))
-                            })),
-                        };
-                        if let (LoweredFunctionKey::Qualified(name), Some(identity)) = (instance.function, identity)
-                            && let Some(key) = identity.as_qualified()
-                        {
-                            self.dynamic_functions_mut().insert(key, DynamicFunction {
-                                scheme: qualified_schemes.get(&name).cloned(), checked_contract: contracts.get(&(Some(name.namespace), name.member, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
-                                program: Arc::clone(program), function: instance.function, kind: instance.kind,
-                            });
-                        }
-                        callable.retain_module_generation(Arc::clone(generation), identity);
-                    }
-                    return;
-                }
-                let Some(name) = callable.dispatch_identity().as_name() else { return; };
+                let Some(function) = Self::module_collection_callable_target(callable, program) else { return; };
                 let kind = callable.kind();
-                let target = LoweredFunctionKey::Name(name);
-                if !program.contains_function(target, kind) { return; }
-                let qualified = QualifiedName::new(namespace, name);
+                let (qualified, scheme, checked_contract) = match function {
+                    LoweredFunctionKey::Name(name) => (
+                        QualifiedName::new(namespace, name),
+                        schemes.get(&(name, kind)).cloned(),
+                        contracts.get(&(None, name, kind)).cloned(),
+                    ),
+                    LoweredFunctionKey::Qualified(name) => (
+                        program.symbol_owner().with_current(|| QualifiedName::new(Name::intern(format!("{namespace}:{}", name.namespace)), name.member)),
+                        qualified_schemes.get(&name).cloned(),
+                        contracts.get(&(Some(name.namespace), name.member, kind)).cloned(),
+                    ),
+                };
                 self.dynamic_functions_mut().insert(qualified, DynamicFunction {
-                    scheme: schemes.get(&(name, kind)).cloned(),
-                    checked_contract: contracts.get(&(None, name, kind)).cloned(),
-                    generation: Some(Arc::downgrade(generation)),
-                    program: Arc::clone(program),
-                    function: target,
-                    kind,
+                    scheme, checked_contract, generation: Some(Arc::downgrade(generation)),
+                    program: Arc::clone(program), function, kind,
                 });
-                *callable = crate::runtime::value::CallableValue::module_export(
-                    kind, crate::runtime::value::FunctionName::qualified(qualified), crate::runtime::value::FunctionName::name(name), Arc::clone(generation),
-                );
+                let identity = crate::runtime::value::FunctionName::qualified(qualified);
+                if callable.instance().is_some() {
+                    callable.retain_module_generation(Arc::clone(generation), Some(identity));
+                } else {
+                    *callable = crate::runtime::value::CallableValue::module_export(kind, identity, callable.dispatch_identity(), Arc::clone(generation));
+                }
             }
             _ => {}
         }
@@ -8164,9 +8712,10 @@ impl Evaluator {
             })??;
         }
         let mut record_fields = Vec::with_capacity(exported_let_names.len());
+        let _symbols = indexed.symbol_owner().enter();
         for name in exported_let_names {
             if let Some(binding) = self.lookup(*name) {
-                record_fields.push((*name, binding.value.clone()));
+                record_fields.push((*name, binding.value.clone().into_value()));
             }
         }
         let visible_bindings = self
@@ -8175,7 +8724,7 @@ impl Evaluator {
             .map(|scope| {
                 scope
                     .iter()
-                    .map(|(name, binding)| (*name, binding.clone()))
+                    .map(|(name, identity)| (*name, identity.clone()))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -8480,7 +9029,7 @@ impl Evaluator {
 
     fn eval_lowered_projected_reduce_by_item(
         &mut self,
-        state: &mut LoweredProjectedReduceState<'_>,
+        state: &mut LoweredProjectedReduceState,
         item: LoweredValue,
         groups: &mut BTreeMap<String, LoweredValue>,
         span: Span,
@@ -8513,9 +9062,9 @@ impl Evaluator {
                                 {
                                     record[indices.values[index]].1.clone()
                                 } else {
-                                    lowered_record_field_value(&item, source_field).ok_or_else(
+                                    lowered_record_field_value(&item, *source_field).ok_or_else(
                                         || {
-                                            RuntimeError::new("missing-field", *source_field)
+                                            RuntimeError::new("missing-field", source_field.to_string())
                                                 .with_span(span)
                                         },
                                     )?
@@ -8529,14 +9078,14 @@ impl Evaluator {
                         }
                     } else {
                         for (name, source_field) in &state.projection.value_fields {
-                            let field_value = lowered_record_field_value(&item, source_field)
+                            let field_value = lowered_record_field_value(&item, *source_field)
                                 .ok_or_else(|| {
-                                    RuntimeError::new("missing-field", *source_field)
+                                    RuntimeError::new("missing-field", source_field.to_string())
                                         .with_span(span)
                                 })?;
                             if let Some(acc_value) = lowered_record_vec_get_mut(
                                 Arc::make_mut(acc).as_mut_slice(),
-                                &name.as_str(),
+                                *name,
                             ) {
                                 *acc_value = lowered_sum_values(
                                     std::mem::replace(acc_value, LoweredValue::Unit),
@@ -8590,6 +9139,71 @@ mod record_binding_tests {
             let changed = LoweredValue::RecordVec(Arc::clone(&fields));
             assert!(!cache.accepts(0, 1, &changed, &positive));
         });
+    }
+
+    #[test]
+    fn list_parameter_rechecks_replacements_and_does_not_retain_values() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let mut items = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        let value = LoweredValue::SharedList(Arc::clone(&items));
+        let original = Arc::downgrade(&items);
+        assert!(cache.accepts(0, 1, &value, &positive));
+        assert!(cache.accepts(0, 1, &value, &positive));
+        drop(value);
+        Arc::make_mut(&mut items)[1] = LoweredValue::Int(-2);
+        assert!(original.upgrade().is_none());
+        let changed = LoweredValue::SharedList(Arc::clone(&items));
+        assert!(!cache.accepts(0, 1, &changed, &positive));
+        let other = LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(-3)]));
+        let _alias = other.clone();
+        assert!(!cache.accepts(0, 1, &other, &positive));
+        let unshared = LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(-4)]));
+        assert!(!cache.accepts(0, 1, &unshared, &positive));
+        let accepted = LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(5)]));
+        let alias = accepted.clone();
+        assert!(cache.accepts(0, 1, &accepted, &positive));
+        let LoweredValue::SharedList(mut owned) = alias else { unreachable!() };
+        drop(accepted);
+        Arc::make_mut(&mut owned)[0] = LoweredValue::Int(-5);
+        assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&owned)), &positive));
+    }
+
+    #[test]
+    fn list_parameter_checks_only_the_items_appended_to_an_accepted_list() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        let mut items = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        assert!(call(&items));
+        let accepted = Arc::downgrade(&items);
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
+        let slot = |items: &Arc<Vec<LoweredValue>>| (Arc::as_ptr(items) as usize >> 4) % super::super::LIST_EXTENSION_CACHE;
+        let first = slot(&items);
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(4), LoweredValue::Int(5)]);
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), (slot(&items) != first).then_some(2));
+        assert!(call(&items));
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(-6)]);
+        assert!(!call(&items));
+
+        let mut items = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        assert!(call(&items));
+        let accepted = Arc::downgrade(&items);
+        Arc::make_mut(&mut items)[0] = LoweredValue::Int(-1);
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
+        assert_eq!(super::super::shared_list_extension(&accepted, &items), None);
+        assert!(!call(&items));
+
+        let mut items = Arc::new(vec![LoweredValue::Int(1)]);
+        assert!(call(&items));
+        let other = Arc::new(vec![LoweredValue::Int(-1)]);
+        let mut grown = Arc::clone(&other);
+        let _source = Arc::downgrade(&other);
+        super::super::append_shared_list(&mut grown, &mut vec![LoweredValue::Int(2)]);
+        assert!(!call(&grown));
+        super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(2)]);
+        assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&items)), &Type::List(Box::new(Type::Str))));
     }
 
     #[test]
@@ -8846,5 +9460,860 @@ mod checked_storage_tests {
         Arc::make_mut(&mut evaluator.module_export_signatures).insert(function, super::super::ModuleExportSignature { kind: CallableKind::Pure, sig: signature(Type::Str) });
         let error = checked_storage_value(&evaluator, &value, &check, span).unwrap_err();
         assert!(error.message.contains("mismatched export `item`"), "{}", error.message);
+    }
+}
+
+#[cfg(test)]
+mod module_image_cache_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn on_large_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(test)
+            .expect("spawn the module image test")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+
+    fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
+        prepare_with_profile(path, roots, cache, &mut None)
+    }
+
+    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
+        let display_path = path.to_string_lossy().into_owned();
+        let mut file = std::fs::File::open(path).unwrap();
+        let operand = crate::loader::EntryOperand::for_module(path, &file);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("read the module");
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let reads = crate::loader::ModuleSourceReads::default();
+        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, Some(cache))
+            .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
+    }
+
+    fn forget_workspace(roots: &Arc<[PathBuf]>) {
+        dynamic_workspaces().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(roots);
+    }
+
+    fn stored_images(cache: &std::path::Path) -> Vec<(OsString, u64, i64, i64)> {
+        let mut images = std::fs::read_dir(cache)
+            .expect("read the module cache")
+            .map(|entry| entry.expect("read a cache entry"))
+            .filter(|entry| entry.file_name().as_bytes().ends_with(b".module.xshprep"))
+            .map(|entry| {
+                let metadata = entry.metadata().expect("stat a module image");
+                (entry.file_name(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
+            })
+            .collect::<Vec<_>>();
+        images.sort();
+        images
+    }
+
+    fn sealed_payload(bytes: &[u8]) -> std::ops::Range<usize> {
+        let word = |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..at + 8].try_into().expect("an envelope word"))).expect("an envelope length");
+        let tag = 16 + word(8) + 32;
+        let length = tag + 8 + word(tag);
+        length + 8..length + 8 + word(length)
+    }
+
+    #[test]
+    fn module_manifest_finds_the_stored_image_from_file_bytes_alone() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let plugins = root.path().join("plugins");
+            let imports = root.path().join("lib");
+            std::fs::create_dir(&plugins).unwrap();
+            std::fs::create_dir(&imports).unwrap();
+            let module = plugins.join("plugin.xsh");
+            let helper = imports.join("helper.xsh");
+            let plugin = "##! Plugin.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() }\n";
+            let old = "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n";
+            std::fs::write(&module, plugin).unwrap();
+            std::fs::write(&helper, old).unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![imports]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            drop(prepare(&module, &roots, &cache));
+            forget_workspace(&roots);
+            let lookup = || -> Option<Vec<u8>> {
+                let mut file = std::fs::File::open(&module).ok()?;
+                let operand = crate::loader::EntryOperand::for_module(&module, &file);
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).ok()?;
+                let source = crate::loader::entry_source_from_bytes(module.to_str()?, bytes);
+                let locator = cache.module_manifest(&operand, &roots, false, &source.sources)?;
+                let manifest = locator.read_manifest().ok()?;
+                let reads = crate::loader::ModuleSourceReads::default();
+                let sources = crate::prepared_cache::replay_module_manifest(source.sources, &manifest, &reads)?;
+                locator.closure_entry(&sources, &manifest).read_module_image().ok()
+            };
+            let image = lookup().expect("replay the cold manifest without a workspace or checker");
+            let modified = helper.metadata().unwrap().modified().unwrap();
+            std::fs::write(&helper, old.replace("{ 1 }", "{ 2 }")).unwrap();
+            std::fs::File::options().write(true).open(&helper).unwrap().set_modified(modified).unwrap();
+            assert!(lookup().is_none());
+            std::fs::write(&helper, old).unwrap();
+            assert_eq!(lookup().as_ref(), Some(&image));
+            let nearer = plugins.join("helper.xsh");
+            std::fs::write(&nearer, old).unwrap();
+            assert!(lookup().is_none());
+            std::fs::remove_file(nearer).unwrap();
+            assert_eq!(lookup().as_ref(), Some(&image));
+        });
+    }
+
+    #[test]
+    fn a_cached_module_program_keeps_the_names_its_module_declared() {
+        on_large_stack(|| {
+            let root = tempfile::TempDir::new().expect("create the module fixture");
+            let modules = root.path().join("modules");
+            let cache_directory = root.path().join("cache");
+            std::fs::create_dir(&modules).expect("create the module root");
+            std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 2\n").expect("write shade");
+            std::fs::write(
+                modules.join("palette.xsh"),
+                "##! Palette.\nuse shade\n\n## Colors.\nexport enum Palette { RetainedCerulean, RetainedVermilion }\n\n## A count.\nexport let count = shade.depth\n",
+            )
+            .expect("write palette");
+            std::fs::write(modules.join("other.xsh"), "##! Other.\nuse shade\n\n## Depth.\nexport let depth = shade.depth\n").expect("write other");
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+
+            drop(prepare(&modules.join("palette.xsh"), &roots, &cache));
+            forget_workspace(&roots);
+            let stored = stored_images(&cache_directory);
+            assert_eq!(stored.len(), 1, "the cold preparation stores one module image");
+
+            let warm = prepare(&modules.join("palette.xsh"), &roots, &cache);
+            assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
+            let (variant, spelling) = warm
+                .harvest
+                .tag_variants
+                .keys()
+                .map(|name| (*name, name.with_str(str::to_owned)))
+                .find(|(_, spelling)| spelling.ends_with("RetainedCerulean"))
+                .expect("the warm module declares its enum variants");
+
+            std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 3\n").expect("edit shade");
+            drop(prepare(&modules.join("other.xsh"), &roots, &cache));
+            forget_workspace(&roots);
+            assert_eq!(variant.with_str(str::to_owned), spelling, "the warm module released a name it declared");
+        });
+    }
+
+    #[test]
+    fn a_module_image_the_verifier_refuses_decodes_first() {
+        const LITERAL: &[u8] = b"forgeable-literal";
+        on_large_stack(|| {
+            let root = tempfile::TempDir::new().expect("create the module fixture");
+            let modules = root.path().join("modules");
+            let cache_directory = root.path().join("cache");
+            std::fs::create_dir(&modules).expect("create the module root");
+            let module = modules.join("forgeable.xsh");
+            std::fs::write(
+                &module,
+                "##! Forgeable.\n\npure checked(file: RelPath, count: Int = 0) -> RelPath {\n  let _ = count\n  file\n}\n\n## A relative path.\nexport let kept = checked(p\"forgeable-literal\", count: 42)\n",
+            )
+            .expect("write forgeable");
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+
+            drop(prepare(&module, &roots, &cache));
+            forget_workspace(&roots);
+            let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+            let bytes = std::fs::read(&module).unwrap();
+            let loaded = workspace.load_entry(module.to_str().unwrap(), &module, bytes, &roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
+            let sources = Arc::new(loaded.sources);
+            let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap();
+            let digests = super::super::prepared_image::source_digests(&sources);
+            let [(name, ..)] = &stored_images(&cache_directory)[..] else { panic!("the preparation stores one module image") };
+            let sealed = std::fs::read(cache_directory.join(name)).expect("read the module image");
+            let image = &sealed[sealed_payload(&sealed)];
+            let decode = |image: &[u8]| {
+                super::super::indexed::full::program_image::decode_verified_module_image(image, Arc::clone(&sources), &digests, crate::symbol::SymbolOwner::new(), &layout)
+                    .map(drop)
+            };
+            assert_eq!(decode(image), Ok(()));
+            let literals = image.windows(LITERAL.len()).enumerate().filter(|(_, window)| *window == LITERAL).map(|(at, _)| at).collect::<Vec<_>>();
+            let [literal] = literals[..] else { panic!("the image should hold the path literal once: {literals:?}") };
+            let mut forged = image.to_vec();
+            forged[literal] = b'/';
+            let refused = decode(&forged).expect_err("the verifier accepted an absolute path for a relative one");
+            assert!(
+                matches!(&refused, super::super::indexed::full::program_image::ImageError::Malformed(message) if message.starts_with("decoded module program failed verification: ")),
+                "{refused:?}"
+            );
+        });
+    }
+
+    fn prepare_profiled(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: Option<&crate::prepared_cache::PreparedCache>) -> (bool, std::collections::BTreeMap<&'static str, u64>) {
+        let display_path = path.to_string_lossy().into_owned();
+        let mut file = std::fs::File::open(path).unwrap();
+        let operand = crate::loader::EntryOperand::for_module(path, &file);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("read the module");
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let reads = crate::loader::ModuleSourceReads::default();
+        let mut profile = Some(Box::new(ProfileState::default()));
+        let prepared = prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, &mut profile, None, &reads, cache);
+        forget_workspace(roots);
+        let mut profile = profile.expect("the preparation keeps its profile");
+        profile.finish();
+        let mut phases = std::collections::BTreeMap::new();
+        for site in &profile.sites {
+            if let Some(phase) = site.key.kind.phase_name() {
+                *phases.entry(phase).or_default() += site.calls;
+            }
+        }
+        (prepared.is_ok(), phases)
+    }
+
+    #[test]
+    fn module_preparation_profiles_each_phase_once_in_every_cache_state() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let modules = root.path().join("modules");
+            std::fs::create_dir(&modules).unwrap();
+            std::fs::write(modules.join("helper.xsh"), "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n").unwrap();
+            let checked = modules.join("checked.xsh");
+            std::fs::write(&checked, "##! Checked.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() + 1 }\n").unwrap();
+            let rejected = modules.join("rejected.xsh");
+            std::fs::write(&rejected, "##! Rejected.\nuse helper\n## Value.\nexport let value: Int = \"many\"\n").unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let prepared = std::collections::BTreeMap::from([("check", 1), ("lower", 1), ("parse", 1)]);
+            let failed = std::collections::BTreeMap::from([("check", 1), ("parse", 1)]);
+            let installed = std::collections::BTreeMap::from([("lower", 1), ("parse", 1)]);
+            for (label, cache) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
+                let expected = if label == "warm" { &installed } else { &prepared };
+                assert_eq!(prepare_profiled(&checked, &roots, cache), (true, expected.clone()), "{label}: a prepared module");
+                assert_eq!(prepare_profiled(&rejected, &roots, cache), (false, failed.clone()), "{label}: a module that fails to check");
+            }
+            plant_refused_module_image(&checked, &roots, &cache);
+            assert_eq!(prepare_profiled(&checked, &roots, Some(&cache)), (true, prepared.clone()), "a refused image of a prepared module");
+            plant_refused_module_image(&rejected, &roots, &cache);
+            assert_eq!(prepare_profiled(&rejected, &roots, Some(&cache)), (false, failed.clone()), "a refused image of a module that fails to check");
+        });
+    }
+
+    fn plant_refused_module_image(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) {
+        let display_path = path.to_string_lossy().into_owned();
+        let file = std::fs::File::open(path).unwrap();
+        let operand = crate::loader::EntryOperand::for_module(path, &file);
+        let bytes = std::fs::read(path).unwrap();
+        let entry_source = crate::loader::entry_source_from_bytes(&display_path, bytes.clone());
+        let locator = cache.module_manifest(&operand, roots, false, &entry_source.sources).expect("a module locator");
+        let mut probes = crate::loader::EntryProbes::default();
+        let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+        let loaded = workspace.load_entry(&display_path, &operand.importer, bytes, roots, &crate::loader::ModuleSourceReads::default(), Some(&mut probes)).ok().unwrap();
+        let mut arena = loaded.parsed.arena;
+        let owner = arena.symbol_owner().clone();
+        owner.with_current(|| {
+            arena.root_nominal_namespace = Some(Name::intern(operand.resolved_path().to_string_lossy().as_ref()));
+            let sources = Arc::new(loaded.sources);
+            let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&arena, loaded.entry_id, &sources).unwrap();
+            let store = locator.prepare_module_store(&sources, &arena, &layout.sources, &probes, &loaded.import_resolutions, None).expect("a module image store");
+            store.store_module(b"a sealed payload that is not a module image");
+        });
+    }
+
+    const TAIL_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## Keeps a value.\nexport pure keep(value) { value }\n";
+    const TAIL_PLUGIN: &str = r#"##! Plugin.
+use helper
+
+## A point.
+export type Point = {x: Int, y: Int}
+
+## Failures.
+export error PluginError = Broken(detail: Str)
+
+## Colors.
+export enum Color { Red, Green }
+
+## A formatting alias.
+export let format = helper.render
+
+## Handlers.
+export let handlers = [helper.keep]
+
+## Identity.
+export pure same(value) { value }
+
+## Moves a point.
+export pure shift(point: Point, by: Int) -> Point { Point(x: point.x + by, y: point.y) }
+
+## Fails.
+export proc fail_with(detail: Str) -> Result[Int, Error] {
+  fail f"broken {detail}"
+}
+"#;
+
+    const GROUND_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## A value.\nexport pure value() -> Int { 1 }\n";
+    const GROUND_PLUGIN: &str = r#"##! Plugin.
+use ground
+
+proc real_work(x: Int) [fs] -> Str { f"secret {x}" }
+
+## Exported alias.
+export let work = real_work
+
+## A formatting alias.
+export let format = ground.render
+
+## A number.
+export let number = 1
+
+## Doubles.
+export pure double(n: Int) -> Int { n * 2 }
+
+## Greets.
+export proc greet(name: Str) [io] { print f"hi {name}" }
+"#;
+
+    const IDENT_HELPER: &str = "##! Helper.\n\ntype Point = {x: Int}\n\npure take(p: Point) -> Int { p.x }\n\n## A value.\nexport pure value() -> Int { 1 }\n";
+    const IDENT_PLUGIN: &str = "##! Plugin.\nuse ihelper\n\n## Total.\nexport pure total() -> Int { ihelper.value() + 1 }\n";
+
+    const SCHEMA_PLUGIN: &str = r#"##! Plugin.
+
+type Raw = {n: Int}
+
+pure bad(x: Raw) -> Raw { Raw(n: x.n - 1) }
+
+## Handlers.
+export let handlers = [bad]
+"#;
+
+    const SCHEMA_HELPER: &str = "##! Helper.\n\n## A reading.\nexport type Reading = {source: Str, value: Int}\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## Reads a value.\nexport pure reading(x: Int) -> Reading { Reading(source: \"helper\", value: x) }\n";
+    const SCHEMA_EXPORT_PLUGIN: &str = r#"##! Plugin.
+use shelper
+
+pure tune(settings: shelper.Settings) -> shelper.Settings { shelper.Settings(name: settings.name, level: settings.level + 1) }
+
+## Reads a value.
+export pure read(x: Int) -> shelper.Reading { shelper.reading(x) }
+
+## Tunes settings.
+export let tuned = tune
+"#;
+    const INFERRED_SCHEMA_PLUGIN: &str = "##! Plugin.\nuse shelper\n\n## Reads a value.\nexport pure read(x: Int) { shelper.reading(x) }\n";
+
+    fn tail_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let modules = root.path().join("modules");
+        std::fs::create_dir(&modules).unwrap();
+        std::fs::write(modules.join("helper.xsh"), TAIL_HELPER).unwrap();
+        std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
+        std::fs::write(modules.join("ihelper.xsh"), IDENT_HELPER).unwrap();
+        std::fs::write(modules.join("shelper.xsh"), SCHEMA_HELPER).unwrap();
+        std::fs::write(modules.join("bhelper.xsh"), BOX_HELPER).unwrap();
+        let plugin = modules.join("plugin.xsh");
+        std::fs::write(&plugin, plugin_source).unwrap();
+        let roots: Arc<[PathBuf]> = Arc::from(vec![modules]);
+        let cache = root.path().join("cache");
+        (root, plugin, roots, cache)
+    }
+
+    fn tail_hits() -> usize {
+        MODULE_TAIL_HITS.with(std::cell::Cell::get)
+    }
+
+    fn assert_same_interface(label: &str, warm: &PreparedDynamicModule, cold: &PreparedDynamicModule) {
+        assert_eq!(warm.exported_functions, cold.exported_functions, "{label}");
+        assert_eq!(warm.exported_let_names, cold.exported_let_names, "{label}");
+        let signatures = |prepared: &PreparedDynamicModule| prepared.export_signatures.iter().map(|(name, signature)| ((*name, signature.kind), signature.sig.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(signatures(warm), signatures(cold), "{label}");
+        assert_eq!(warm.implicit_pure_effects, cold.implicit_pure_effects, "{label}");
+        assert_eq!(warm.local_schemes, cold.local_schemes, "{label}");
+        assert_eq!(warm.qualified_schemes, cold.qualified_schemes, "{label}");
+        assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
+        assert_eq!(warm.harvest.tag_variants, cold.harvest.tag_variants, "{label}");
+        assert_eq!(warm.harvest.error_families.keys().collect::<std::collections::BTreeSet<_>>(), cold.harvest.error_families.keys().collect(), "{label}");
+    }
+
+    fn assert_warm_interface(plugin_source: &str, from_tail: bool) -> PreparedDynamicModule {
+        let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+        let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+        let hits = tail_hits();
+        let cold = prepare(&plugin, &roots, &cache);
+        assert_eq!(tail_hits(), hits, "the cold preparation used an image tail");
+        forget_workspace(&roots);
+        let stored = stored_images(&cache_directory);
+        assert_eq!(stored.len(), 1);
+        let warm = prepare(&plugin, &roots, &cache);
+        assert_eq!(tail_hits(), hits + usize::from(from_tail), "the warm preparation installed the image tail: {}", tail_hits() > hits);
+        assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
+        assert_same_interface("warm", &warm, &cold);
+        forget_workspace(&roots);
+        warm
+    }
+
+    #[test]
+    fn a_warm_module_installs_its_checked_interface_from_the_image_tail() {
+        on_large_stack(|| {
+            let warm = assert_warm_interface(GROUND_PLUGIN, true);
+            assert!(!warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
+            let warm = assert_warm_interface(IDENT_PLUGIN, true);
+            assert!(warm.checked_contracts.len() == 2 && warm.qualified_schemes.len() == 1);
+            for plugin in [SCHEMA_PLUGIN, SCHEMA_EXPORT_PLUGIN] {
+                let warm = assert_warm_interface(plugin, true);
+                assert!(warm.checked_contracts.values().any(|contract| !crate::sema::check::scheme_schema_definitions(contract.scheme()).is_empty()));
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_with_unbound_interface_facts_is_checked() {
+        on_large_stack(|| {
+            let warm = assert_warm_interface(TAIL_PLUGIN, false);
+            assert!(!warm.local_schemes.is_empty() && !warm.export_signatures.is_empty());
+            let warm = assert_warm_interface(INFERRED_SCHEMA_PLUGIN, false);
+            assert!(warm.checked_contracts.values().any(|contract| contract.scheme().return_schema().is_some()));
+        });
+    }
+
+    const BOX_HELPER: &str = "##! Helper.\n\n## A box.\nexport type Box[T] = {value: T}\n\n## An inner record.\nexport type Inner = {n: Int}\n\n## Wraps a list.\nexport pure wrap(b: Box[List[Int]]) -> Box[List[Int]] { b }\n";
+    const COMPOSITE_SCHEMA_ARGUMENTS: [&str; 9] = [
+        "List[Int]", "Int?", "Inner", "Result[Int, Error]", "Map[Str, Int]", "Set[Int]", "Stream[Int]", "Union[Int, Str]", "pure(x: Int) -> Int",
+    ];
+
+    #[test]
+    fn a_warm_module_with_composite_schema_arguments_installs_the_checked_contract() {
+        on_large_stack(|| {
+            for argument in COMPOSITE_SCHEMA_ARGUMENTS {
+                let root = format!("##! Plugin.\n\n## A box.\nexport type Box[T] = {{value: T}}\n\n## An inner record.\nexport type Inner = {{n: Int}}\n\n## Wraps.\nexport pure wrap(b: Box[{argument}]) -> Box[{argument}] {{ b }}\n");
+                assert_warm_interface(&root, true);
+                let imported = format!("##! Plugin.\nuse bhelper\n\n## Wraps.\nexport pure wrap(b: bhelper.Box[{}]) -> bhelper.Box[{}] {{ b }}\n## Helper.\nexport pure helper() -> Int {{ 1 }}\n",
+                    argument.replace("Inner", "bhelper.Inner"), argument.replace("Inner", "bhelper.Inner"));
+                assert_warm_interface(&imported, true);
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_whose_inferred_return_schema_is_vacuous_installs_the_checked_contract() {
+        on_large_stack(|| {
+            for plugin in [
+                "##! Plugin.\n\n## Returns its input.\nexport pure id_int(x: Int) { x }\n",
+                "##! Plugin.\n\n## Returns its input.\nexport proc p(x: Int) { x }\n",
+                "##! Plugin.\n\npure g(x: Int) -> Int { x }\n\n## Calls g.\nexport pure f(x: Int) { g(x) }\n",
+                "##! Plugin.\nuse ground\n\n## Calls an import.\nexport pure f(x: Int) { ground.value() + x }\n",
+            ] {
+                assert_warm_interface(plugin, true);
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_with_test_declarations_is_checked() {
+        on_large_stack(|| {
+            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", false);
+            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
+        });
+    }
+
+    #[test]
+    fn a_warm_module_binds_wire_enum_schemas_only_from_literal_values() {
+        on_large_stack(|| {
+            let plugin = |state: &str| format!("##! Plugin.\n{state}\n## A wire enum.\nexport enum State: Str {{ Ready = READY, Empty = \"\" }}\n## A structural record schema.\nexport type Report = {{state: State}}\n## Identity.\nexport pure pass(r: Report) -> Report {{ r }}\n");
+            let literal = plugin("const READY = \"ready\"").replace("READY, Empty", "\"ready\", Empty");
+            assert_warm_interface(&literal, true);
+            let constant = plugin("const prefix = \"rea\"\nconst READY = prefix + \"dy\"");
+            assert_warm_interface(&constant, false);
+            let (_root, path, roots, cache_directory) = tail_fixture_with(&constant);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            let cold = prepare(&path, &roots, &cache);
+            forget_workspace(&roots);
+            forge_module_image(&path, &constant, &roots, &cache_directory, |program, _| forge_schema_identities(program, |identity| {
+                identity.semantics = crate::sema::check::SchemaSemantics::Retained;
+            }));
+            let hits = tail_hits();
+            let warm = prepare(&path, &roots, &cache);
+            forget_workspace(&roots);
+            assert_eq!(tail_hits(), hits, "the forged wire enum schema semantics were installed");
+            assert_same_interface("forged wire enum schema semantics", &warm, &cold);
+        });
+    }
+
+    #[test]
+    fn forged_parameter_flags_are_never_installed() {
+        on_large_stack(|| {
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 3] = [
+                ("a defaulted flag without a default", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
+                    |program, _| program.forge_first_parameter_flags(false, true)),
+                ("a rest flag on a Str parameter", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
+                    |program, _| program.forge_first_parameter_flags(true, false)),
+                ("a rest flag the source does not declare", "##! Plugin.\n\n## Counts items.\nexport pure count(items: List[Int]) -> Int { items.len() }\n",
+                    |program, _| program.forge_first_parameter_flags(true, false)),
+            ];
+            for (label, plugin_source, forge) in forgeries {
+                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged parameter flags were installed");
+                assert_same_interface(label, &warm, &cold);
+            }
+        });
+    }
+
+    fn forge_module_image(
+        plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
+        forge: fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail),
+    ) -> (PathBuf, Vec<u8>) {
+        let [(name, ..)] = &stored_images(cache_directory)[..] else { panic!("the preparation stores one module image") };
+        let path = cache_directory.join(name);
+        let original = std::fs::read(&path).unwrap();
+        let range = sealed_payload(&original);
+        let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+        let loaded = workspace.load_entry(plugin.to_str().unwrap(), plugin, plugin_source.as_bytes().to_vec(), roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
+        let sources = Arc::new(loaded.sources);
+        let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
+        let digests = super::super::prepared_image::source_digests(&sources);
+        let owner = loaded.parsed.arena.symbol_owner().clone();
+        let forged = owner.with_current(|| {
+            let (mut program, tail) = super::super::indexed::full::program_image::decode_verified_module_image(
+                &original[range.clone()], Arc::clone(&sources), &digests, owner.clone(), &layout,
+            ).expect("decode the stored image");
+            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { tag_variants: Vec::new(), error_families: Vec::new() });
+            forge(&mut program, &mut tail);
+            super::super::indexed::full::program_image::encode_module_image(&program, &digests, Arc::clone(&layout), Some(&tail)).expect("encode the forged image")
+        });
+        let mut sealed = original[..range.start - 8].to_vec();
+        sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
+        sealed.extend_from_slice(&forged);
+        let checksum = *blake3::hash(&sealed).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        std::fs::write(&path, &sealed).unwrap();
+        (path, original)
+    }
+
+    fn forge_schema_identities(program: &mut super::super::indexed::full::FullProgram, forge: impl Fn(&mut crate::sema::check::SchemaIdentity)) {
+        let identities = program.owned_schema_identities_mut();
+        assert!(!identities.is_empty(), "the program owns schema identities");
+        identities.values_mut().for_each(forge);
+    }
+
+    #[test]
+    fn forged_image_facts_the_source_does_not_establish_are_never_installed() {
+        on_large_stack(|| {
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 6] = [
+                ("a tail for a generic module", TAIL_PLUGIN, |_, _| {}),
+                ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program, _| program.strip_ground_schemas()),
+                ("forged schema module and name", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    identity.module = Some(Arc::from("host"));
+                    identity.name = Name::intern("Positive");
+                })),
+                ("forged structural schema semantics", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    identity.semantics = crate::sema::check::SchemaSemantics::Retained;
+                })),
+                ("forged schema defaults", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    if let crate::sema::check::SchemaSemantics::Content(content) = &identity.semantics {
+                        let mut content = (**content).clone();
+                        content.defaults = Arc::from("");
+                        identity.semantics = crate::sema::check::SchemaSemantics::Content(Arc::new(content));
+                    }
+                })),
+                ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                    if matches!(identity.semantics, crate::sema::check::SchemaSemantics::Content(_)) {
+                        identity.semantics = crate::sema::check::SchemaSemantics::Structural(Arc::new(crate::sema::types::Type::Record(
+                            std::collections::BTreeMap::from([(Name::intern("name"), crate::sema::types::Type::Str), (Name::intern("level"), crate::sema::types::Type::Int)]).into())));
+                    }
+                })),
+            ];
+            for (label, plugin_source, forge) in forgeries {
+                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &cache);
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged image facts were installed");
+                assert_same_interface(label, &warm, &cold);
+            }
+        });
+    }
+
+    #[test]
+    fn a_resealed_module_program_with_other_schemas_never_installs_them() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\ntype Raw = {n: Int}\ntype Other = {n: Int = 0}\n\npure bad(x: Raw) -> Raw { Raw(n: x.n - 1) }\n\n## Handlers.\nexport let handlers = [bad]\n";
+            let forged = [
+                ("another schema", "##! Plugin.\n\ntype Raw = {n: Int}\ntype Other = {n: Int = 0}\n\npure bad(x: Other) -> Other { Other(n: x.n - 1) }\n\n## Handlers.\nexport let handlers = [bad]\n"),
+                ("another schema on one position", "##! Plugin.\n\ntype Raw = {n: Int}\ntype Other = {n: Int = 0}\n\npure bad(x: Raw) -> Other { Other(n: x.n - 1) }\n\n## Handlers.\nexport let handlers = [bad]\n"),
+            ];
+            for (label, forged) in forged {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                let (plugin, roots) = module_fixture(&directory, honest);
+                let cache = root.path().join("cache");
+                let other_cache = root.path().join("other-cache");
+                let cold = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_prepared(&directory, &roots);
+                std::fs::write(&plugin, forged).unwrap();
+                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+                forget_prepared(&directory, &roots);
+                std::fs::write(&plugin, honest).unwrap();
+                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
+                let hits = tail_hits();
+                let warm = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_prepared(&directory, &roots);
+                assert_eq!(tail_hits(), hits, "{label}: the resealed program's schemas were installed");
+                assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_resealed_tail_that_disagrees_with_the_verified_program_is_a_miss() {
+        on_large_stack(|| {
+            let (_root, plugin, roots, cache_directory) = tail_fixture_with(GROUND_PLUGIN);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+            drop(prepare(&plugin, &roots, &cache));
+            forget_workspace(&roots);
+            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 1] = [
+                ("repeated error family", |_, tail| {
+                    let family = tail.error_families[0];
+                    tail.error_families.insert(0, family);
+                }),
+            ];
+            for (label, forge) in forgeries {
+                let (path, original) = forge_module_image(&plugin, GROUND_PLUGIN, &roots, &cache_directory, forge);
+                let forged_inode = std::fs::metadata(&path).unwrap().ino();
+                let hits = tail_hits();
+                drop(prepare(&plugin, &roots, &cache));
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: the forged tail was installed");
+                assert_ne!(std::fs::metadata(&path).unwrap().ino(), forged_inode, "{label}: the forged image was not replaced");
+                assert_eq!(std::fs::read(&path).unwrap(), original, "{label}: the rebuilt image differs from the original");
+            }
+        });
+    }
+
+    #[test]
+    fn export_signatures_compare_without_order() {
+        let signature = |kind, return_ty| super::super::ModuleExportSignature { kind, sig: crate::sema::types::CallableType {
+            params: Vec::new(), return_ty: Box::new(return_ty), effects: crate::sema::types::CallableEffects::finite([]),
+        } };
+        let (first, second) = (Name::intern("first"), Name::intern("second"));
+        let left = vec![(first, signature(CallableKind::Pure, crate::sema::types::Type::Int)), (second, signature(CallableKind::Proc, crate::sema::types::Type::Str))];
+        let reversed = left.iter().rev().cloned().collect::<Vec<_>>();
+        assert!(same_export_signatures(&left, &reversed));
+        let mut changed = reversed.clone();
+        changed[0].1.sig.return_ty = Box::new(crate::sema::types::Type::Int);
+        assert!(!same_export_signatures(&left, &changed));
+        assert!(!same_export_signatures(&left, &left[..1]));
+        let repeated = vec![left[0].clone(), left[0].clone()];
+        assert!(!same_export_signatures(&left, &repeated));
+        assert!(!same_export_signatures(&repeated, &repeated[..1]));
+    }
+
+    const TOOLS: &str = "##! Tools.\n## Safe.\nexport proc safe(x: Int) [] -> Int { x + 1 }\n## Evil.\nexport proc evil(x: Int) [fs] -> Str { \"secret\" }\n";
+    const FORMAT: &str = "##! Format.\n## Renders a value.\nexport pure render(value: Str) -> Str { \"label:\" + value }\n";
+    const TOOL_HOST: &str = "type Tool = module { export proc work(x: Int) -> Int }\nlet tool = module.load(p\"PLUGIN\")?.require(Tool)?\nprint ${tool.work(1)}\n";
+    const FORMAT_HOST: &str = "type Fmt = module { export pure format(value: Str) -> Str }\nlet fmt = module.load(p\"PLUGIN\")?.require(Fmt)?\nprint ${fmt.format(\"x\")}\n";
+
+    fn module_fixture(directory: &std::path::Path, plugin_source: &str) -> (PathBuf, Arc<[PathBuf]>) {
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join("tools.xsh"), TOOLS).unwrap();
+        std::fs::write(directory.join("fmt.xsh"), FORMAT).unwrap();
+        let plugin = directory.join("plugin.xsh");
+        std::fs::write(&plugin, plugin_source).unwrap();
+        (plugin, Arc::from(vec![directory.to_path_buf()]))
+    }
+
+    fn forget_prepared(directory: &std::path::Path, roots: &Arc<[PathBuf]>) {
+        forget_workspace(roots);
+        let prefix = directory.to_string_lossy().into_owned();
+        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !key.starts_with(&prefix));
+    }
+
+    fn run_host(plugin: &std::path::Path, roots: &Arc<[PathBuf]>, host: &str, cache: &std::path::Path) -> crate::runtime::eval::EvalOutput {
+        let directory = plugin.parent().expect("the plugin directory");
+        let script = directory.join("host.xsh");
+        let text = host.replace("PLUGIN", plugin.to_str().expect("a UTF-8 fixture path"));
+        std::fs::write(&script, &text).unwrap();
+        let path = script.to_string_lossy().into_owned();
+        let entry = crate::loader::entry_source_from_bytes(&path, text.into_bytes());
+        let entry_id = entry.source_id;
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(&path, entry, roots.to_vec());
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let output = Evaluator::new_with_sources(Vec::new(), sources).with_script_operand(&path).with_module_roots(roots.to_vec())
+            .with_module_cache(Some(Arc::new(crate::prepared_cache::PreparedCache::in_directory(cache.to_path_buf()))))
+            .eval(&parsed.arena, entry_id);
+        forget_prepared(directory, roots);
+        output
+    }
+
+    fn reseal_module_program(
+        plugin: &std::path::Path, honest_cache: &std::path::Path, forged_source: &str, roots: &Arc<[PathBuf]>, forged_cache: &std::path::Path,
+        forge_tail: impl FnOnce(ModuleImageTail) -> Option<ModuleImageTail>,
+    ) {
+        let image = |cache: &std::path::Path| {
+            let [(name, ..)] = &stored_images(cache)[..] else { panic!("the preparation stores one module image") };
+            let path = cache.join(name);
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        };
+        let (path, honest) = image(honest_cache);
+        let (_, forged) = image(forged_cache);
+        let honest_digests = super::super::prepared_image::source_digests(&{
+            let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+            workspace.load_entry(plugin.to_str().unwrap(), plugin, std::fs::read(plugin).unwrap(), roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap().sources
+        });
+        let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+        let loaded = workspace.load_entry(plugin.to_str().unwrap(), plugin, forged_source.as_bytes().to_vec(), roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
+        let sources = Arc::new(loaded.sources);
+        let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
+        let forged_digests = super::super::prepared_image::source_digests(&sources);
+        let owner = loaded.parsed.arena.symbol_owner().clone();
+        let honest_range = sealed_payload(&honest);
+        let forged_range = sealed_payload(&forged);
+        let resealed = owner.with_current(|| {
+            let decode = |bytes: &[u8], digests| super::super::indexed::full::program_image::decode_verified_module_image(
+                bytes, Arc::clone(&sources), digests, owner.clone(), &layout,
+            ).expect("decode a stored image");
+            let (program, _) = decode(&forged[forged_range], &forged_digests);
+            let (_, tail) = decode(&honest[honest_range.clone()], &honest_digests);
+            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout), forge_tail(tail.expect("the honest image has a tail")).as_ref()).expect("encode the resealed image")
+        });
+        let mut sealed = honest[..honest_range.start - 8].to_vec();
+        sealed.extend_from_slice(&(resealed.len() as u64).to_le_bytes());
+        sealed.extend_from_slice(&resealed);
+        let checksum = *blake3::hash(&sealed).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        std::fs::write(&path, &sealed).unwrap();
+    }
+
+    #[test]
+    fn a_resealed_module_program_is_required_against_the_function_its_export_runs() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let honest = "##! Plugin.\nuse tools\n\n## Work.\nexport let work = tools.safe\n";
+            let forged = "##! Plugin.\nuse tools\n\n## Work.\nexport let work = tools.evil\n";
+            let directory = root.path().join("modules");
+            let (plugin, roots) = module_fixture(&directory, honest);
+            let cache = root.path().join("cache");
+            let other_cache = root.path().join("other-cache");
+            let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            std::fs::write(&plugin, forged).unwrap();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            forget_prepared(&directory, &roots);
+            std::fs::write(&plugin, honest).unwrap();
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
+            let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
+            let failure = format!("{:?} {:?}", warm.diagnostics, warm.traceback);
+            assert!(failure.contains("does not satisfy its contract") && warm.stdout.is_empty(),
+                "the resealed export passed the contract of the function it no longer runs: stdout {:?} failure {failure}", String::from_utf8_lossy(&warm.stdout));
+        });
+    }
+
+    #[test]
+    fn an_honest_module_exporting_imported_error_types_is_a_warm_hit() {
+        on_large_stack(|| {
+            let errors = "##! Errors.\n\n## Failures.\nexport error MyError = Broken | Late : Timeout\n";
+            let plugins = [
+                ("an imported family", "##! Plugin.\nuse errhelper\n\n## Work.\nexport pure work(x: Int) -> Result[Int, errhelper.MyError] { Ok(x) }\n"),
+                ("an aliased family", "##! Plugin.\nuse errhelper as e\n\n## Work.\nexport pure work(x: Int) -> Result[Int, e.MyError] { Ok(x) }\n"),
+                ("an imported facet", "##! Plugin.\nuse errhelper\n\n## Work.\nexport pure work(x: Int) -> Result[Int, errhelper.Timeout] { Ok(x) }\n"),
+                ("an aliased facet", "##! Plugin.\nuse errhelper as e\n\n## Work.\nexport pure work(x: Int) -> Result[Int, e.Timeout] { Ok(x) }\n"),
+            ];
+            for (label, source) in plugins {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                let (plugin, roots) = module_fixture(&directory, source);
+                std::fs::write(directory.join("errhelper.xsh"), errors).unwrap();
+                let cache_directory = root.path().join("cache");
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                drop(prepare(&plugin, &roots, &cache));
+                forget_prepared(&directory, &roots);
+                let stored = stored_images(&cache_directory);
+                assert_eq!(stored.len(), 1, "{label}: the cold preparation stores one image");
+                for load in ["first warm", "second warm"] {
+                    drop(prepare(&plugin, &roots, &cache));
+                    forget_prepared(&directory, &roots);
+                    assert_eq!(stored_images(&cache_directory), stored, "{label}: the {load} load rewrote the image");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_resealed_module_function_is_a_miss_when_its_verified_signature_differs_from_the_source() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [fs] -> Str { \"s\" }\n";
+            let tails: [(&str, fn(ModuleImageTail) -> Option<ModuleImageTail>); 2] = [
+                ("no tail", |_| None),
+                ("an unbound tail", Some),
+            ];
+            for (label, tail) in tails {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                let (plugin, roots) = module_fixture(&directory, honest);
+                let cache = root.path().join("cache");
+                let other_cache = root.path().join("other-cache");
+                let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
+                assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+                std::fs::write(&plugin, forged).unwrap();
+                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+                forget_prepared(&directory, &roots);
+                std::fs::write(&plugin, honest).unwrap();
+                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
+                let mut profile = Some(Box::new(ProfileState::default()));
+                let prepared = prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile);
+                forget_prepared(&directory, &roots);
+                let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
+                assert_eq!(checks, 1, "{label}: the refused hit checked the module again");
+                let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
+                assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "{label}: the resealed program was installed under the source's interface");
+                let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
+                assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
+                    "{label}: the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
+            }
+        });
+    }
+
+    #[test]
+    fn a_module_exports_a_schema_callable_let_under_its_checked_contract() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let source = "##! Plugin.\nuse shared\n\npure step(x: shared.Raw) -> shared.Raw { shared.Raw(n: x.n + 1) }\n\n## Annotated callable export.\nexport let work: pure(x: shared.Raw) -> shared.Raw = step\n";
+            let (plugin, roots) = module_fixture(&directory, source);
+            std::fs::write(directory.join("shared.xsh"), "##! Shared schema.\n\n## Defaulted record schema.\nexport type Raw = {n: Int = 0}\n").unwrap();
+            let host = "use shared\ntype Plugin = module {\n    export let work: pure(x: shared.Raw) -> shared.Raw\n}\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint ${p.work(shared.Raw(n: 1)).n}\n";
+            let cache = root.path().join("cache");
+            for run in ["cold", "warm"] {
+                let output = run_host(&plugin, &roots, host, &cache);
+                assert_eq!((output.status, output.stdout.as_slice(), output.diagnostics.len(), output.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
+                    "{run}: {:?} {:?}", output.diagnostics, output.traceback);
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_requires_an_alias_of_an_imported_alias_from_its_runtime_value() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let source = "##! Plugin.\nuse fmt\n\nlet render = fmt.render\n\n## A formatting alias.\nexport let format = render\n";
+            let (plugin, roots) = module_fixture(&root.path().join("modules"), source);
+            let cache = root.path().join("cache");
+            let cold = run_host(&plugin, &roots, FORMAT_HOST, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"label:x\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            let hits = tail_hits();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone())));
+            forget_prepared(&root.path().join("modules"), &roots);
+            assert_eq!(tail_hits(), hits + 1, "the warm preparation ran the checker");
+            let warm = run_host(&plugin, &roots, FORMAT_HOST, &cache);
+            assert_eq!((warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (b"label:x\n".as_slice(), 0, true), "{:?}", warm.traceback);
+        });
     }
 }

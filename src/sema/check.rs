@@ -341,8 +341,8 @@ pub use body_contract::{BodyContractError, BodyContractOwner};
 pub(crate) use body_contract::{BodyContractSite, CanonicalBodyContractSite, PendingBodyContracts, SemanticBodyContract};
 mod cli_contract;
 pub use cli_contract::{CheckedCliEntryContract, CliContractError};
-pub(crate) use callable_contract::{SchemaIdentity, module_requirement_contracts, module_requirement_schema_identities, schema_identities};
-pub(crate) use callable_contract::SchemaSemantics;
+pub(crate) use callable_contract::{SchemaIdentity, module_requirement_contracts, module_requirement_schema_identities, schema_identities, scheme_schema_definitions};
+pub(crate) use callable_contract::{SchemaContent, SchemaSemantics};
 pub use checked_declarations::{CheckedDeclarations, CheckedErrorDeclaration, CheckedFunctionDeclaration,
     CheckedFunctionKind, CheckedTypeDeclaration, InstantiatedTypeExpressions, ResolvedTypeExpressions};
 pub(crate) use checked_declarations::CheckedFunctionTarget;
@@ -354,6 +354,7 @@ mod command;
 mod compact;
 #[path = "check/decl.rs"]
 mod decl;
+pub(crate) use decl::{declared_parameter_schema, declared_return_schema};
 #[path = "check/scheme_body.rs"]
 mod scheme_body;
 mod recursive_components;

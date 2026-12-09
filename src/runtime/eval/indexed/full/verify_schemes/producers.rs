@@ -272,8 +272,8 @@ struct ProducerOwner {
     siblings: Vec<u32>,
     writers: BTreeMap<ProducerBinding, Vec<usize>>,
     storage_bindings: rustc_hash::FxHashMap<ProducerBinding, StorageBinding>,
-    parents: Vec<Option<usize>>,
-    statements: Vec<Option<usize>>,
+    parents: Vec<u32>,
+    statements: Vec<u32>,
     statement_positions: StatementPositions,
     block_declarations: rustc_hash::FxHashMap<(usize, usize), Vec<(usize, ProducerBinding)>>,
     lexical_slots: rustc_hash::FxHashMap<usize, LexicalSlotIdentity>,
@@ -336,7 +336,7 @@ impl ProducerPrefixContext<'_> {
                 schema::ExprView::Field { .. } | schema::ExprView::Method { .. } | schema::ExprView::Index { .. } => {
                     self.evidence.work.borrow_mut().charge(1)?;
                     let (base, field) = match source.expression_view(instruction)? {
-                        schema::ExprView::Field { base, name, .. } => (base, Name::intern(name)),
+                        schema::ExprView::Field { base, name, .. } => (base, name),
                         schema::ExprView::Index { base, index, .. } => {
                             let Some(index) = index.ordinary() else { return Ok(None); };
                             let Some(field) = source.checked_literal_string(index.raw() as usize)? else { return Ok(None); };
@@ -815,7 +815,8 @@ impl ProducerPrefixContext<'_> {
         if !self.evidence.binding_path_is_snapshot(decoder, protected, target.0, charge)? {
             charge(3)?;
             let Some(&(block, declaration_position)) = self.evidence.statement_positions.get(&declaration) else { return Ok(None) };
-            let Some(anchor) = self.evidence.statements.get(condition - self.evidence.range.start).copied().flatten() else { return Ok(None) };
+            let Some(anchor) = self.evidence.statements.get(condition - self.evidence.range.start).copied()
+                .and_then(|statement| super::super::in_place::instruction_from_offset(self.evidence.range.start, statement)) else { return Ok(None) };
             let Some(&(read_block, read_position)) = self.evidence.statement_positions.get(&anchor) else { return Ok(None) };
             if block != read_block || declaration_position >= read_position { return Ok(None); }
             let roots = &self.evidence.block_statements[&block][declaration_position + 1..read_position];
@@ -881,7 +882,7 @@ impl ProducerPrefixContext<'_> {
             instruction = value;
             match decoder.expression_view(instruction)? {
                 schema::ExprView::Field { base, name, .. } if fields.len() < 128 => {
-                    fields.push(Name::intern(name));
+                    fields.push(name);
                     instruction = base.raw() as usize;
                 }
                 schema::ExprView::Param(slot) if slot == target.0 => {
@@ -1459,6 +1460,14 @@ enum BindingReadGuard<'a> {
 }
 
 impl ProducerOwner {
+    fn parent(&self, local: usize) -> Option<usize> {
+        super::super::in_place::instruction_from_offset(self.range.start, self.parents[local])
+    }
+
+    fn statement(&self, local: usize) -> Option<usize> {
+        super::super::in_place::instruction_from_offset(self.range.start, self.statements[local])
+    }
+
     fn optional_binding_read_is_narrowed(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize, binding: ProducerBinding,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>) -> Result<bool, IrVerifyError> {
         let local_declaration = if let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding {
@@ -1727,7 +1736,7 @@ impl ProducerOwner {
                     }
                 }
             }
-            let Some(parent) = self.parents[at - self.range.start] else { return Ok(false) };
+            let Some(parent) = self.parent(at - self.range.start) else { return Ok(false) };
             if let Some(active) = active.as_mut() {
                 if active(parent, at, charge)? { return Ok(true); }
             } else if let Some((conditions, _)) = decoder.checked_branch_conditions_for_child_with(parent, at,
@@ -1783,8 +1792,11 @@ impl ProducerOwner {
                 if self.region_bindings.is_empty() {
                     let local = root.checked_sub(self.range.start).filter(|&local| local < self.range.len())
                         .ok_or_else(|| IrVerifyError::new("producer lexical query belongs to another owner"))?;
-                    let Some(statement) = self.statements[local] else { break 'resolve self.header_binding(store, owner, slot)? };
-                    if !self.statement_positions.contains_key(&statement) { return Err(IrVerifyError::new("producer lexical anchor is not an owned statement")); }
+                    let Some(statement) = self.statement(local) else { break 'resolve self.header_binding(store, owner, slot)? };
+                    if !self.statement_positions.contains_key(&statement) {
+                        if super::super::driver_owner_index(owner).is_some() && self.parent(statement - self.range.start).is_none() { break 'resolve self.header_binding(store, owner, slot)? }
+                        return Err(IrVerifyError::new("producer lexical anchor is not an owned statement"));
+                    }
                     root = statement;
                 }
                 #[cfg(test)] { let (queries, parents, comparisons) = self.binding_work.get(); self.binding_work.set((queries, parents + 1, comparisons)); }
@@ -1800,7 +1812,7 @@ impl ProducerOwner {
                         }
                         if let Some(previous) = end.checked_sub(1) { break 'resolve Some(declarations[previous].1); }
                     }
-                    let Some(parent) = self.parents[root - self.range.start] else { break 'resolve self.header_binding(store, owner, slot)? };
+                    let Some(parent) = self.parent(root - self.range.start) else { break 'resolve self.header_binding(store, owner, slot)? };
                     if store.tags[parent] != FullTag::StmtGuard
                         && self.declarations.get(&parent).is_some_and(|slots| slots.contains(&slot)) {
                         break 'resolve Some(ProducerBinding::ScopedDeclaration(parent, slot));
@@ -1815,12 +1827,12 @@ impl ProducerOwner {
                     }
                     break;
                 }
-                match self.parents[root - self.range.start] {
+                match self.parent(root - self.range.start) {
                     Some(parent) => root = parent,
                     None => break,
                 }
             }
-            let Some(parent) = self.parents[root - self.range.start] else { break 'resolve self.header_binding(store, owner, slot)? };
+            let Some(parent) = self.parent(root - self.range.start) else { break 'resolve self.header_binding(store, owner, slot)? };
             if self.statement_positions.contains_key(&root)
                 && store.tags[parent] != FullTag::StmtGuard
                 && self.declarations.get(&parent).is_some_and(|slots| slots.contains(&slot))
@@ -2148,7 +2160,16 @@ impl GroundProducerIndex {
         let range = decoder.instruction_range.clone();
         let return_analysis = decoder.share_return_analysis()?;
         work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_values.as_ref().map_or(0, |values| values.len() + values.values().map(Vec::len).sum::<usize>()) + return_analysis.loop_unit_exits.as_ref().map_or(0, |exits| exits.len()))?;
-        let mut owner = ProducerOwner { prepared_constant_work: decoder.prepared_constant_work.get(), work: Rc::clone(&work), children: vec![IR_NONE; range.len()], siblings: vec![IR_NONE; range.len()], writers: BTreeMap::new(), storage_bindings: rustc_hash::FxHashMap::default(), parents: vec![None; range.len()], statements: vec![None; range.len()], statement_positions: StatementPositions::new(&range), block_declarations: rustc_hash::FxHashMap::default(), lexical_slots: rustc_hash::FxHashMap::default(), inherited_bindings: RefCell::default(), bindings: RefCell::default(), #[cfg(test)] binding_work: Cell::new((0, 0, 0)), #[cfg(test)] census_instruction_visits: 0, block_statements: BTreeMap::new(), block_guards: BTreeMap::new(), block_can_complete: rustc_hash::FxHashMap::default(), typed_calls: Vec::new(), completed_optional_reads: RefCell::default(), completed_union_reads: RefCell::default(), snapshot_predicates: RefCell::default(), immutable_initializers: RefCell::default(), guard_scope_conditions: RefCell::default(), declarations: BTreeMap::new(), following_declarations: BTreeMap::new(), region_bindings: rustc_hash::FxHashMap::default(), pattern_sources: BTreeMap::new(), comprehension_sources: BTreeMap::new(), pipeline_sources: BTreeMap::new(), callback_returns: BTreeMap::new(), pipeline_groups: rustc_hash::FxHashMap::default(), pipeline_stages: BTreeMap::new(), unreachable_roots: BTreeSet::new(), returns: Vec::new(), yield_sites: Vec::new(), return_analysis, range: range.clone() };
+        let proof = decoder.instruction_proof.as_ref()
+            .filter(|_| decoder.borrowed_instruction_parents.is_none()).map(RefCell::borrow);
+        let ancestry = proof.as_deref().and_then(|proof| proof.ancestry(&range));
+        let (parents, statements) = ancestry.map_or_else(
+            || (vec![IR_NONE; range.len()], vec![IR_NONE; range.len()]),
+            |(parents, statements)| (parents.to_vec(), statements.to_vec()),
+        );
+        let reused_ancestry = ancestry.is_some();
+        drop(proof);
+        let mut owner = ProducerOwner { prepared_constant_work: decoder.prepared_constant_work.get(), work: Rc::clone(&work), children: vec![IR_NONE; range.len()], siblings: vec![IR_NONE; range.len()], writers: BTreeMap::new(), storage_bindings: rustc_hash::FxHashMap::default(), parents, statements, statement_positions: StatementPositions::new(&range), block_declarations: rustc_hash::FxHashMap::default(), lexical_slots: rustc_hash::FxHashMap::default(), inherited_bindings: RefCell::default(), bindings: RefCell::default(), #[cfg(test)] binding_work: Cell::new((0, 0, 0)), #[cfg(test)] census_instruction_visits: 0, block_statements: BTreeMap::new(), block_guards: BTreeMap::new(), block_can_complete: rustc_hash::FxHashMap::default(), typed_calls: Vec::new(), completed_optional_reads: RefCell::default(), completed_union_reads: RefCell::default(), snapshot_predicates: RefCell::default(), immutable_initializers: RefCell::default(), guard_scope_conditions: RefCell::default(), declarations: BTreeMap::new(), following_declarations: BTreeMap::new(), region_bindings: rustc_hash::FxHashMap::default(), pattern_sources: BTreeMap::new(), comprehension_sources: BTreeMap::new(), pipeline_sources: BTreeMap::new(), callback_returns: BTreeMap::new(), pipeline_groups: rustc_hash::FxHashMap::default(), pipeline_stages: BTreeMap::new(), unreachable_roots: BTreeSet::new(), returns: Vec::new(), yield_sites: Vec::new(), return_analysis, range: range.clone() };
         let mut roots = Vec::new();
         let mut slot_reads = Vec::new();
         let mut pattern_instructions = Vec::new();
@@ -2181,13 +2202,32 @@ impl GroundProducerIndex {
                 let schema::ExprView::Param(slot) = *decoder.expression_view_ref(instruction)? else { unreachable!() };
                 slot_reads.push((instruction, slot));
             }
-            owner.parents[instruction - range.start] = decoder.instruction_parent_of(instruction)?;
-            owner.statements[instruction - range.start] = decoder.instruction_statement_of(instruction)?;
-            if let Some(parent) = owner.parents[instruction - range.start] {
-                let parent = parent.checked_sub(range.start).filter(|index| *index < range.len()).ok_or_else(|| IrVerifyError::new("ground producer parent belongs to another owner"))?;
-                owner.siblings[instruction - range.start] = owner.children[parent];
+            let local = instruction - range.start;
+            if !reused_ancestry {
+                let parent = decoder.instruction_parent_of(instruction)?;
+                let statement = decoder.instruction_statement_of(instruction)?;
+                if let Some(parent) = parent {
+                    let offset = parent.checked_sub(range.start).filter(|offset| *offset < range.len())
+                        .ok_or_else(|| IrVerifyError::new("ground producer parent belongs to another owner"))?;
+                    owner.parents[local] = offset as u32;
+                }
+                if let Some(statement) = statement {
+                    let offset = statement.checked_sub(range.start).filter(|offset| *offset < range.len())
+                        .ok_or_else(|| IrVerifyError::new("instruction statement context escapes its owner range"))?;
+                    owner.statements[local] = offset as u32;
+                }
+            } else if cfg!(any(test, debug_assertions)) {
+                assert_eq!(decoder.instruction_parent_of(instruction), Ok(owner.parent(local)));
+                assert_eq!(decoder.instruction_statement_of(instruction), Ok(owner.statement(local)));
+            }
+            let parent = owner.parents[local];
+            if parent == IR_NONE {
+                roots.push(instruction);
+            } else {
+                let parent = parent as usize;
+                owner.siblings[local] = owner.children[parent];
                 owner.children[parent] = instruction as u32;
-            } else { roots.push(instruction); }
+            }
             if kind == schema::InstructionKind::Stmt
                 && !matches!(tag, FullTag::StmtAssign | FullTag::StmtAssignInt | FullTag::StmtAssignBool | FullTag::StmtAssignField | FullTag::StmtAssignFieldInt | FullTag::StmtAssignPath | FullTag::StmtDefaultParameter | FullTag::StmtScanBytes)
             {
@@ -2245,6 +2285,7 @@ impl GroundProducerIndex {
             }
         }
         let mut callback_anchors = BTreeMap::new();
+        let mut empty_stage_slots = Vec::new();
         for instruction in pattern_instructions {
             #[cfg(test)] { owner.census_instruction_visits += 1; }
             work.borrow_mut().charge(1)?;
@@ -2256,7 +2297,7 @@ impl GroundProducerIndex {
                     let (pattern, guard, body) = arm?;
                     let block = body.block_identity().index();
                     let roots = owner.block_statements.get(&block).cloned().unwrap_or_default();
-                    if let Some(&root) = roots.first() {
+                    if let Some(root) = roots.first().copied().or(guard.map(|guard| guard.raw() as usize)) {
                         for slot in decoder.pattern_capture_slots(pattern.raw() as usize)? {
                             work.borrow_mut().charge(1 + preceding.len() + roots.len())?;
                             let binding = ProducerBinding::ScopedDeclaration(root, slot);
@@ -2384,7 +2425,12 @@ impl GroundProducerIndex {
                 work.borrow_mut().charge(all.len() + reduced.len())?;
                 for is_reduced in [false, true] {
                     let roots = all.iter().copied().filter(|root| reduced.contains(root) == is_reduced).collect::<Vec<_>>();
-                    let Some(&anchor) = roots.iter().min() else { continue };
+                    let Some(&anchor) = roots.iter().min() else {
+                        for (slot, role) in FullDecoder::pipeline_stage_slots(&stage) {
+                            if matches!(role, super::super::PipelineStageSlotRole::ReducedItem { .. }) == is_reduced { empty_stage_slots.push((instruction, slot)); }
+                        }
+                        continue;
+                    };
                     owner.pipeline_groups.insert((instruction, position, is_reduced), anchor);
                     for &root in &roots { callback_anchors.insert(root, anchor); }
                     for (slot, role) in FullDecoder::pipeline_stage_slots(&stage) {
@@ -2413,13 +2459,22 @@ impl GroundProducerIndex {
                 if !matches!(*identity, LexicalSlotIdentity::Unique(previous) if previous == binding) { *identity = LexicalSlotIdentity::Reused; }
             }).or_insert(LexicalSlotIdentity::Unique(binding));
         }
-        if super::super::driver_owner_index(decoder.owner).is_none() {
-            let function = decoder.store.functions[function_index(decoder.owner)?];
-            let mut header_end = function.params.len as usize;
-            for capture in bounded(function.captures, &decoder.store.captures, "lexical preflight capture range is invalid")? {
-                work.borrow_mut().charge(1)?;
-                header_end = header_end.max(((capture.slot_and_flags & !(1 << 31)) as usize).saturating_add(1));
+        for &(_, slot) in &empty_stage_slots {
+            work.borrow_mut().charge(1)?;
+            owner.lexical_slots.insert(slot, LexicalSlotIdentity::Reused);
+        }
+        {
+            let driver = super::super::driver_owner_index(decoder.owner).is_some();
+            let mut header_end = 0;
+            if !driver {
+                let function = decoder.store.functions[function_index(decoder.owner)?];
+                header_end = function.params.len as usize;
+                for capture in bounded(function.captures, &decoder.store.captures, "lexical preflight capture range is invalid")? {
+                    work.borrow_mut().charge(1)?;
+                    header_end = header_end.max(((capture.slot_and_flags & !(1 << 31)) as usize).saturating_add(1));
+                }
             }
+            let active = |binding: Option<ProducerBinding>| binding.is_some_and(|binding| !driver || !matches!(binding, ProducerBinding::DriverBinding(_)));
             let negative_preflight = |binding, slot| -> Result<bool, IrVerifyError> {
                 work.borrow_mut().charge(1)?;
                 Ok(slot >= header_end && matches!(owner.lexical_slots.get(&slot), Some(LexicalSlotIdentity::Unique(unique)) if *unique == binding))
@@ -2427,28 +2482,34 @@ impl GroundProducerIndex {
             for (&binding, source) in &owner.pipeline_sources {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("pipeline producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
-                if owner.visible_binding(decoder.store, decoder.owner, source.pipeline, slot)?.is_some() {
+                if active(owner.visible_binding(decoder.store, decoder.owner, source.pipeline, slot)?) {
+                    return Err(IrVerifyError::new("pipeline producer declaration overwrites an active lexical slot"));
+                }
+            }
+            for &(pipeline, slot) in &empty_stage_slots {
+                work.borrow_mut().charge(1)?;
+                if active(owner.visible_binding(decoder.store, decoder.owner, pipeline, slot)?) {
                     return Err(IrVerifyError::new("pipeline producer declaration overwrites an active lexical slot"));
                 }
             }
             for (&binding, source) in &owner.pattern_sources {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("pattern producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
-                if let Some(active) = owner.visible_binding(decoder.store, decoder.owner, source.source, slot)? {
-                    return Err(IrVerifyError::new(format!("pattern producer {binding:?} overwrites active lexical slot {active:?}")));
+                if let Some(visible) = owner.visible_binding(decoder.store, decoder.owner, source.source, slot)? && active(Some(visible)) {
+                    return Err(IrVerifyError::new(format!("pattern producer {binding:?} overwrites active lexical slot {visible:?}")));
                 }
             }
             for (&binding, &(_, iter)) in &owner.comprehension_sources {
                 let ProducerBinding::ScopedDeclaration(_, slot) = binding else { unreachable!("comprehension producer has a header binding") };
                 if negative_preflight(binding, slot)? { continue; }
-                if owner.visible_binding(decoder.store, decoder.owner, iter, slot)?.is_some() {
+                if active(owner.visible_binding(decoder.store, decoder.owner, iter, slot)?) {
                     return Err(IrVerifyError::new("comprehension producer declaration overwrites an active lexical slot"));
                 }
             }
             for (&declaration, slots) in &owner.declarations {
                 for &slot in slots {
                     if negative_preflight(ProducerBinding::ScopedDeclaration(declaration, slot), slot)? { continue; }
-                    if owner.visible_binding(decoder.store, decoder.owner, declaration, slot)?.is_some() {
+                    if active(owner.visible_binding(decoder.store, decoder.owner, declaration, slot)?) {
                         return Err(IrVerifyError::new("scoped producer declaration overwrites an active lexical slot"));
                     }
                 }
@@ -2504,6 +2565,7 @@ impl GroundProducerIndex {
         let mut has_mutable_storage = false;
         if let Some(step) = super::super::driver_owner_index(decoder.owner) {
             let driver = decoder.store.driver_steps[step];
+            let defined = bounded(driver.writers, &decoder.store.driver_writers, "storage writer definition range is invalid")?;
             for slot in bounded(driver.slots, &decoder.store.driver_slots, "storage writer slot range is invalid")? {
                 work.borrow_mut().charge(1)?;
                 let binding = ProducerBinding::DriverBinding(slot.slot as usize);
@@ -2511,6 +2573,12 @@ impl GroundProducerIndex {
                 let mutable = slot.flags & super::super::DRIVER_SLOT_MUTABLE != 0 && slot.flags & (super::super::DRIVER_SLOT_TEMPORARY | super::super::DRIVER_SLOT_DEFINITION) == 0 && slot.binding_identity != IR_NONE;
                 owner.storage_bindings.insert(binding, StorageBinding { identity: slot.binding_identity, ty: slot.type_id, mutable });
                 has_mutable_storage |= mutable;
+                if slot.flags & super::super::DRIVER_SLOT_TEMPORARY == 0 && slot.binding_identity != IR_NONE
+                    && owner.lexical_slots.contains_key(&(slot.slot as usize))
+                    && { work.borrow_mut().charge(defined.len())?; !defined.iter().any(|writer| writer.binding_identity == slot.binding_identity) }
+                {
+                    return Err(IrVerifyError::new("driver declaration redeclares a root binding slot"));
+                }
             }
             if driver.tag == super::super::FullDriverTag::Assign {
                 let mut payload = super::super::FullCursor::new(decoder.store.payload(driver.data.range())?);
@@ -2580,7 +2648,7 @@ impl GroundProducerIndex {
     pub(in crate::runtime::eval::indexed::full) fn census_matches_depth_first(&self, decoder: &FullDecoder<'_>) -> Result<bool, IrVerifyError> {
         let owner = &self.owners[&decoder.owner];
         assert!(owner.unreachable_roots.is_empty() && owner.pipeline_sources.is_empty());
-        let mut pending = owner.range.clone().filter(|&instruction| owner.parents[instruction - owner.range.start].is_none()).collect::<Vec<_>>();
+        let mut pending = owner.range.clone().filter(|&instruction| owner.parents[instruction - owner.range.start] == IR_NONE).collect::<Vec<_>>();
         let mut statements = BTreeSet::new();
         let mut writers = BTreeMap::<ProducerBinding, BTreeSet<usize>>::new();
         let mut returns = BTreeSet::new();
@@ -2637,7 +2705,7 @@ impl GroundProducerIndex {
                 size_of::<(u32, ProducerOwner)>()
                     + owner.storage_bindings.len() * size_of::<(ProducerBinding, StorageBinding)>()
                     + owner.children.capacity() * size_of::<u32>() + owner.siblings.capacity() * size_of::<u32>()
-                    + owner.parents.capacity() * size_of::<Option<usize>>() + owner.statements.capacity() * size_of::<Option<usize>>() + owner.returns.capacity() * size_of::<usize>()
+                    + (owner.parents.capacity() + owner.statements.capacity()) * size_of::<u32>() + owner.returns.capacity() * size_of::<usize>()
                     + owner.statement_positions.dense.capacity() * size_of::<Option<(usize, usize)>>() + owner.statement_positions.foreign.len() * size_of::<(usize, (usize, usize))>()
                     + owner.snapshot_predicates.borrow().values().map(|paths| size_of::<((usize, usize, usize, usize, bool, bool, ProducerBinding), Vec<Vec<Name>>)>() + paths.capacity() * size_of::<Vec<Name>>() + paths.iter().map(|path| path.capacity() * size_of::<Name>()).sum::<usize>()).sum::<usize>()
                     + owner.immutable_initializers.borrow().values().map(|values| size_of::<(ImmutableInitializerQuery, Vec<(Vec<Name>, (usize, bool))>)>() + values.capacity() * size_of::<(Vec<Name>, (usize, bool))>() + values.iter().map(|(path, _)| path.capacity() * size_of::<Name>()).sum::<usize>()).sum::<usize>()
@@ -2694,10 +2762,16 @@ fn install_condition_regions(decoder: &FullDecoder<'_>, owner: &mut ProducerOwne
         for arm in &mut arms {
             owner.work.borrow_mut().charge(1)?;
             let (_, _, value) = arm?;
-            if let Some(binding) = owner.region_bindings.get(&(value.raw() as usize, slot))
-                && found.replace(*binding).is_some()
-            {
-                return Err(IrVerifyError::new("pattern condition capture has multiple lexical producers"));
+            match owner.region_bindings.get(&(value.raw() as usize, slot)) {
+                Some(binding) => {
+                    if found.replace(*binding).is_some() {
+                        return Err(IrVerifyError::new("pattern condition capture has multiple lexical producers"));
+                    }
+                }
+                None if !matches!(decoder.expression_view(value.raw() as usize)?, schema::ExprView::Bool(false)) => {
+                    return Err(IrVerifyError::new("pattern condition holds on an arm that does not capture its slots"));
+                }
+                None => {}
             }
         }
         let binding = found.ok_or_else(|| IrVerifyError::new("pattern condition capture has no lexical producer"))?;
@@ -2805,6 +2879,7 @@ pub(super) struct ProducerProof<'a> {
     incoming_arguments: rustc_hash::FxHashSet<(usize, usize)>,
     callable_targets: rustc_hash::FxHashMap<(u32, usize), ProducerTargets>,
     callable_target_incoming_reads: rustc_hash::FxHashSet<usize>,
+    typed_call_results: rustc_hash::FxHashSet<(u32, usize)>,
     budget: SchemeInstantiationBudget,
 }
 
@@ -2865,7 +2940,7 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
     for &(owner, instruction, ty) in &index.storage_reads {
         let ty = proof.contract_type(ty)?;
         proof.budget.charge_clone(&ty)?;
-        if ty.contains_typed_callable() { proof.expression(owner, instruction, ty, false); }
+        if ty.contains_typed_callable() || ty.reaches_module_callable_export() { proof.expression(owner, instruction, ty, false); }
     }
     for &(instruction, role) in &index.conditions {
         let owner = index.instruction_owner(instruction)?;
@@ -3254,7 +3329,7 @@ impl ConditionalProducerType {
 
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
-        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
+        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
         if index.demand == crate::runtime::eval::ProducerDemand::Needed {
             for call in &store.checked_call_targets {
                 if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
@@ -3481,7 +3556,9 @@ impl<'a> ProducerProof<'a> {
         super::super::verify_effects::require_callable(decoder, index.scheme_scopes(self.store)?, &mut self.budget, instruction, effects, pure, |at| {
             let owner = index.owners.get(&decoder.owner).ok_or_else(|| IrVerifyError::new("callable effect proof has no executable owner"))?;
             let offset = at.checked_sub(owner.range.start).ok_or_else(|| IrVerifyError::new("callable effect proof leaves its owner"))?;
-            owner.parents.get(offset).copied().ok_or_else(|| IrVerifyError::new("callable effect proof parent is out of bounds"))
+            owner.parents.get(offset).copied()
+                .map(|parent| super::super::in_place::instruction_from_offset(owner.range.start, parent))
+                .ok_or_else(|| IrVerifyError::new("callable effect proof parent is out of bounds"))
         })
     }
 
@@ -3490,7 +3567,7 @@ impl<'a> ProducerProof<'a> {
         let base = base.raw() as usize;
         let Some(receiver) = self.need_context(decoder, base)? else { return Ok(None) };
         let Type::Module(module) = receiver.unvalidated() else { return Ok(None) };
-        let Some(ModuleExportType::Callable { kind, sig: signature, .. }) = module.exports.get(&Name::intern(name)) else { return Ok(None) };
+        let Some(ModuleExportType::Callable { kind, sig: signature, .. }) = module.exports.get(&name) else { return Ok(None) };
         let kind = *kind;
         ensure_closed_type(&receiver)?;
         let effects = signature.effects.concrete()
@@ -4049,6 +4126,44 @@ impl<'a> ProducerProof<'a> {
         }
     }
 
+    fn derived_only_from_uncontracted_success(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
+        let mut pending = vec![root];
+        let mut constructors = 0usize;
+        while let Some(instruction) = pending.pop() {
+            self.budget.charge(1)?;
+            if self.index.checked_contract_type_id(self.store, instruction).is_some() { return Ok(false); }
+            let arm = |value: usize, pending: &mut Vec<usize>| -> Result<(), IrVerifyError> {
+                if let Some(value) = decoder.checked_branch_value_instruction(value)? { pending.push(value); }
+                Ok(())
+            };
+            match decoder.expression_view(instruction)? {
+                schema::ExprView::Ok(_) => constructors += 1,
+                schema::ExprView::ValueBlock { mut body, .. } => match decoder.derive_checked_block_tail_expression(&mut body)? {
+                    Some(tail) => pending.push(tail),
+                    None => return Ok(false),
+                },
+                schema::ExprView::IfExpr { branches, else_value, .. } => {
+                    for branch in branches { arm(branch?.1.raw() as usize, &mut pending)?; }
+                    arm(else_value.raw() as usize, &mut pending)?;
+                }
+                schema::ExprView::PatternIf { branches, else_value, .. } => {
+                    for branch in branches { arm(branch?.1.raw() as usize, &mut pending)?; }
+                    arm(else_value.raw() as usize, &mut pending)?;
+                }
+                schema::ExprView::MatchExpr { arms, .. } => {
+                    if super::super::indexed_identity_match_subject(decoder, instruction)?.is_some() { return Ok(false); }
+                    for value in arms { arm(value?.2.raw() as usize, &mut pending)?; }
+                }
+                schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
+                    for value in arms { arm(value?.1.raw() as usize, &mut pending)?; }
+                    if let Some(fallback) = fallback { arm(fallback.raw() as usize, &mut pending)?; }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(constructors > 0)
+    }
+
     fn has_underivable_result(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
         let mut pending = vec![root];
         while let Some(instruction) = pending.pop() {
@@ -4496,7 +4611,7 @@ impl<'a> ProducerProof<'a> {
                         Type::Optional(payload) if self.optional_read_is_narrowed(decoder, receiver_instruction, &base)? => payload.unvalidated(),
                         receiver => receiver,
                     };
-                    let field = self.interned_name(name);
+                    let field = name;
                     match receiver {
                         Type::Record(fields) => return Ok(fields.get(&field).cloned().map(Arc::new)),
                         Type::Module(module) => return Ok(module.exports.get(&field).and_then(crate::sema::types::ModuleExportType::field_value_type).map(Arc::new)),
@@ -4723,6 +4838,27 @@ impl<'a> ProducerProof<'a> {
             if selected.next().is_some() { return Err(IrVerifyError::new("callable import projection has duplicate value bindings")); }
             return Ok((owner, CallableProducer::Binding(export)));
         }
+        if row.tag == super::super::FullDriverTag::LetRecord {
+            let writers = bounded(row.writers, &self.store.driver_writers, "callable destructuring writer range is invalid")?;
+            self.budget.charge(writers.len())?;
+            let slot = writers.iter().find(|writer| writer.binding_identity == binding).map(|writer| writer.slot as usize)
+                .ok_or_else(|| IrVerifyError::new("callable destructuring binding has no writer slot"))?;
+            let mut cursor = super::super::FullCursor::new(self.store.payload(row.data.range())?);
+            let value = cursor.raw()? as usize;
+            let context = super::super::DecodeContext::from_decoder(&decoder);
+            Vec::<(Name, usize)>::borrow(context, &mut cursor)?;
+            let target = super::super::LoweredCompTarget::borrow(context, &mut cursor)?;
+            let mutable: bool = super::super::FullCodec::decode(&decoder, &mut cursor)?;
+            if mutable && matches!(purpose, ProducerTargetPurpose::Callable | ProducerTargetPurpose::LiteralPayload) { return Err(IrVerifyError::new("callable capture has mutable lexical storage")); }
+            let (target, source, result) = if matches!(target, super::super::decode::CompTargetView::Discard) {
+                let (target, operand, optional) = decoder.driver_guard_source(value)?;
+                (target, operand, !optional)
+            } else { (target, value, false) };
+            let fields = FullDecoder::checked_target_field_path(&target.materialize()?, slot).ok_or_else(|| IrVerifyError::new("callable destructuring binder has no field projection"))?;
+            path.extend(fields.into_iter().rev().map(FunctionProjection::Field));
+            if result { path.push(FunctionProjection::ResultPayload(true)); }
+            return Ok((owner, CallableProducer::Expression(source)));
+        }
         if row.tag != super::super::FullDriverTag::Let { return Err(IrVerifyError::new("callable capture initializer is not a value declaration")); }
         let mut cursor = super::super::FullCursor::new(self.store.payload(row.data.range())?);
         let _: Name = super::super::FullCodec::decode(&decoder, &mut cursor)?;
@@ -4771,7 +4907,7 @@ impl<'a> ProducerProof<'a> {
         let Some(source) = self.index.owners[&owner].storage_bindings.get(&binding).copied().filter(|source| source.mutable) else { return Ok(false) };
         let ty = self.contract_type(source.ty)?;
         self.budget.charge_clone(&ty)?;
-        if !ty.contains_typed_callable() { return Ok(false); }
+        if !ty.contains_typed_callable() && !ty.reaches_module_callable_export() { return Ok(false); }
         self.binding_writer(source.identity, ty)?;
         Ok(true)
     }
@@ -5029,7 +5165,7 @@ impl<'a> ProducerProof<'a> {
                                     let writer_decoder = self.owner(writer_owner)?;
                                     let (written, value) = match writer_decoder.statement_view(writer)? {
                                         schema::StmtView::Assign { value, .. } => (Vec::new(), value.raw() as usize),
-                                        schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(Name::intern(field))], value.raw() as usize),
+                                        schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(field)], value.raw() as usize),
                                         schema::StmtView::AssignPath { path, value, .. } => (path.map(|step| step.map(|step| match step { super::super::decode::AssignStepView::Field(field) => Some(FunctionProjection::Field(field)), super::super::decode::AssignStepView::Index(_) | super::super::decode::AssignStepView::IndexStore(_, _) => Some(FunctionProjection::Element), super::super::decode::AssignStepView::CompoundOperation(_) | super::super::decode::AssignStepView::StoreValue(_) => None })).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect::<Vec<_>>(), value.raw() as usize),
                                         _ => continue,
                                     };
@@ -5051,7 +5187,7 @@ impl<'a> ProducerProof<'a> {
                         self.budget.charge(1)?;
                         let (written, value) = match decoder.statement_view(writer)? {
                             schema::StmtView::Assign { value, .. } => (Vec::new(), value.raw() as usize),
-                            schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(Name::intern(field))], value.raw() as usize),
+                            schema::StmtView::AssignField { field, value, .. } => (vec![FunctionProjection::Field(field)], value.raw() as usize),
                             schema::StmtView::AssignPath { path, value, .. } => {
                                 let written = path.map(|step| step.map(|step| match step { super::super::decode::AssignStepView::Field(field) => Some(FunctionProjection::Field(field)), super::super::decode::AssignStepView::Index(_) | super::super::decode::AssignStepView::IndexStore(_, _) => Some(FunctionProjection::Element), super::super::decode::AssignStepView::CompoundOperation(_) | super::super::decode::AssignStepView::StoreValue(_) => None })).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect::<Vec<_>>();
                                 (written, value.raw() as usize)
@@ -5218,7 +5354,7 @@ impl<'a> ProducerProof<'a> {
                 }
                 schema::ExprView::Require { value, check, .. } => {
                     if purpose == ProducerTargetPurpose::Callable
-                        && let [FunctionProjection::Field(field)] = path.as_slice()
+                        && let [FunctionProjection::Field(field)] | [FunctionProjection::Field(field), FunctionProjection::ResultPayload(true)] = path.as_slice()
                         && let ty @ Type::Module(_) = check.ty.materialize()?
                         && check.schema.is_none_or(|schema| matches!(schema.as_ref(), crate::runtime::eval::require::PreparedSchema::Validate(actual) if actual == &ty))
                         && matches!(&ty, Type::Module(module) if matches!(module.exports.get(field), Some(ModuleExportType::Callable { optional: false, .. })))
@@ -5254,7 +5390,7 @@ impl<'a> ProducerProof<'a> {
                     if let Some(value) = selected { pending.push((owner, CallableProducer::Expression(value), path)); }
                 }
                 schema::ExprView::Field { base, name, .. } => {
-                    path.push(FunctionProjection::Field(Name::intern(name)));
+                    path.push(FunctionProjection::Field(name));
                     pending.push((owner, CallableProducer::Expression(base.raw() as usize), path));
                 }
                 schema::ExprView::Record(mut entries) if !path.is_empty() => {
@@ -5478,6 +5614,46 @@ impl<'a> ProducerProof<'a> {
                 schema::ExprView::EmptyMap => {}
                 schema::ExprView::ModuleCall { .. } => {
                     has_contract_source = true;
+                }
+                schema::ExprView::DynamicCall { callee, .. }
+                    if purpose == ProducerTargetPurpose::Callable
+                        && decoder.module_export_call_return_type(callee.raw() as usize)?.is_some() =>
+                {
+                    has_contract_source = true;
+                }
+                schema::ExprView::DynamicCall { callee, .. }
+                    if purpose == ProducerTargetPurpose::Stream
+                        && decoder.module_export_call_return_type(callee.raw() as usize)?.is_some_and(|returned| {
+                            let projected = match path.as_slice() {
+                                [] => Some(&returned),
+                                [FunctionProjection::ResultPayload(true)] => returned.result_ok(),
+                                _ => None,
+                            };
+                            projected.is_some_and(|ty| matches!(ty.unvalidated(), Type::Stream(_)))
+                        }) =>
+                {
+                    has_contract_source = true;
+                }
+                schema::ExprView::TypedCall { callee, .. } if purpose == ProducerTargetPurpose::Callable => {
+                    if !self.typed_call_results.insert((owner, instruction)) { return Err(IrVerifyError::new("typed callable result depends on its own callee")); }
+                    let callees = self.producer_targets(owner, callee.raw() as usize, ProducerTargetPurpose::Callable, Vec::new());
+                    self.typed_call_results.remove(&(owner, instruction));
+                    let callees = callees?;
+                    has_contract_source |= callees.opaque;
+                    let arguments = call_values(&decoder, instruction)?;
+                    for function in callees.functions {
+                        let target = function_owner(function)?;
+                        let returns = self.index.owners.get(&target).ok_or_else(|| IrVerifyError::new("typed callable target has no indexed owner"))?.header_returns().copied().collect::<Vec<_>>();
+                        for returned in returns {
+                            self.budget.charge(1 + path.len())?;
+                            let target_decoder = self.owner(target)?;
+                            let schema::StmtView::Return { value } = target_decoder.statement_view(returned)? else { unreachable!("callable function return index contains a non-return") };
+                            match self.returned_argument(&target_decoder, value.raw() as usize, &arguments)? {
+                                Some(argument) => pending.push((owner, CallableProducer::Expression(argument), path.clone())),
+                                None => pending.push((target, CallableProducer::Expression(value.raw() as usize), path.clone())),
+                            }
+                        }
+                    }
                 }
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }
@@ -5988,7 +6164,10 @@ impl<'a> ProducerProof<'a> {
             let runtime_checked_input = self.runtime_checked_inputs.contains(owner, instruction);
             let literal_map = matches!(view, schema::ExprView::MapLiteral(_))
                 && matches!((actual.unvalidated(), container.unvalidated()), (Type::Map(_, _), Type::Map(_, _)));
-            if !fits && !noncompleting_result && !imported_callable_contract && !constructor_payload_contract && !validated_path_literal && !confined_path_format && !bounded_literal && !runtime_checked_input && !narrowed_read && !literal_list && !fresh_comprehension && !literal_record && !literal_map && !record_branches && !branch_verified_source && !checked_comprehension && contextual_list_source.is_none() && self.store.tags[instruction] != FullTag::ExprCapture {
+            let payload_derived_success = !fits && !owned_declared_fact
+                && matches!(container, Type::Result(_, _))
+                && self.derived_only_from_uncontracted_success(&decoder, instruction)?;
+            if !fits && !payload_derived_success && !noncompleting_result && !imported_callable_contract && !constructor_payload_contract && !validated_path_literal && !confined_path_format && !bounded_literal && !runtime_checked_input && !narrowed_read && !literal_list && !fresh_comprehension && !literal_record && !literal_map && !record_branches && !branch_verified_source && !checked_comprehension && contextual_list_source.is_none() && self.store.tags[instruction] != FullTag::ExprCapture {
                 if self.store.tags[instruction] == FullTag::ExprListComp
                     && let Some(required) = container.validated()
                     && actual.unvalidated().matches_expected(required.base())
@@ -6380,7 +6559,7 @@ impl<'a> ProducerProof<'a> {
                 let ty = ty.ok_or_else(|| IrVerifyError::new("ground field producer has no receiver contract"))?;
                 if actual.is_none() {
                     let imported = match ty.unvalidated() {
-                        Type::Module(module) if module.exact => match module.get(&Name::intern(name)) {
+                        Type::Module(module) if module.exact => match module.get(&name) {
                             Some(ModuleExportType::GenericCallable { kind, optional: false }) => Some(*kind),
                             _ => None,
                         },
@@ -7143,8 +7322,8 @@ impl<'a> ProducerProof<'a> {
             let source = owner.pattern_sources.get(&identity)
                 .ok_or_else(|| IrVerifyError::new("error transfer binding has no authenticated pattern source"))?;
             if source.source != binding.source || source.pattern != binding.pattern || !source.preceding.is_empty()
-                || owner.parents[binding.source - owner.range.start] != Some(binding.instruction)
-                || owner.parents[binding.result - owner.range.start] != Some(binding.instruction)
+                || owner.parent(binding.source - owner.range.start) != Some(binding.instruction)
+                || owner.parent(binding.result - owner.range.start) != Some(binding.instruction)
                 || owner.region_bindings.get(&(binding.result, binding.slot)) != Some(&identity)
                 || owner.writers.get(&identity).is_some_and(|writers| !writers.is_empty())
                 || owner.storage_bindings.contains_key(&identity)
@@ -7160,7 +7339,7 @@ impl<'a> ProducerProof<'a> {
         self.expression(decoder.owner, value, Arc::clone(&error), false);
         if let Some(cause) = cause { self.expression(decoder.owner, cause, Arc::new(Type::Error), false); }
         let mut child = instruction;
-        while let Some(parent) = self.index.owners[&decoder.owner].parents[child - decoder.instruction_range.start] {
+        while let Some(parent) = self.index.owners[&decoder.owner].parent(child - decoder.instruction_range.start) {
             self.budget.charge(1)?;
             if super::super::verify_effects::captures_child_error(decoder, parent, child)? { return Ok(Some(error)); }
             child = parent;
@@ -7617,7 +7796,7 @@ impl<'a> ProducerProof<'a> {
         let owner = &self.index.owners[&decoder.owner];
         let Some(source) = owner.pattern_sources.get(&binding) else { return Ok(None) };
         if source.source != value.raw() as usize || source.pattern != pattern.raw() || !source.preceding.is_empty()
-            || owner.parents[body.raw() as usize - owner.range.start] != Some(instruction)
+            || owner.parent(body.raw() as usize - owner.range.start) != Some(instruction)
             || owner.writers.get(&binding).is_some_and(|writers| !writers.is_empty())
             || matches!(owner.header_binding(self.store, decoder.owner, slot)?, Some(ProducerBinding::HeaderParameter(_) | ProducerBinding::HeaderCapture(_)))
         { return Ok(None); }
@@ -7650,7 +7829,7 @@ impl<'a> ProducerProof<'a> {
                 match binding {
                     ProducerBinding::ScopedDeclaration(result, _) => {
                         let owner = &self.index.owners[&decoder.owner];
-                        match owner.parents[result - owner.range.start] {
+                        match owner.parent(result - owner.range.start) {
                             Some(parent) => self.contextual_match_binding(decoder, parent)?.filter(|(actual, _)| *actual == binding).map(|(_, source)| source),
                             None => None,
                         }
@@ -7898,7 +8077,7 @@ impl<'a> ProducerProof<'a> {
                 argument = value.raw() as usize;
                 continue;
             }
-            let Some(parent) = owner.parents[result - owner.range.start] else { return Ok(false); };
+            let Some(parent) = owner.parent(result - owner.range.start) else { return Ok(false); };
             let Some((source_binding, source)) = self.checked_match_binding(decoder, parent)? else { return Ok(false); };
             if source_binding != binding { return Ok(false); }
             argument = source;
@@ -8258,7 +8437,7 @@ impl<'a> ProducerProof<'a> {
         let binding = self.binding(decoder.owner, argument, slot)?;
         let ProducerBinding::ScopedDeclaration(result, _) = binding else { return Ok(None) };
         let owner = &self.index.owners[&decoder.owner];
-        let Some(parent) = owner.parents[result - owner.range.start] else { return Ok(None) };
+        let Some(parent) = owner.parent(result - owner.range.start) else { return Ok(None) };
         if self.store.tags[parent] != FullTag::ExprMatch { return Ok(None); }
         let schema::ExprView::MatchExpr { value, .. } = decoder.expression_view(parent)? else { return Ok(None) };
         if !decoder.is_empty_map_module_call(value.raw() as usize)? { return Ok(None); }
@@ -8456,7 +8635,7 @@ impl<'a> ProducerProof<'a> {
                     let ty = self.slot_context_type(decoder, instruction, slot)?.ok_or_else(|| IrVerifyError::new("scalar field read has no slot contract"))?;
                     ensure_substitution_type(&ty)?;
                     let Type::Record(fields) = ty.unvalidated() else { return Err(IrVerifyError::new("scalar field read has a non-record slot")); };
-                    if fields.get(&Name::intern(field)) != Some(&Type::Int) { return Err(IrVerifyError::new("scalar field read has no Int field")); }
+                    if fields.get(&field) != Some(&Type::Int) { return Err(IrVerifyError::new("scalar field read has no Int field")); }
                     self.slot(decoder.owner, instruction, slot, ty)?;
                 }
                 schema::IntView::ListIndexSlot { slot, .. } => {
@@ -8649,8 +8828,13 @@ impl<'a> ProducerProof<'a> {
         };
         let decoder = self.owner(owner)?;
         if let Some(value) = value && super::super::indexed_stage_callback_can_complete(&decoder, stage)? { self.expression(owner, value.raw() as usize, Arc::clone(&expected), false); }
-        if !self.index.owners[&owner].pipeline_groups.contains_key(&(pipeline, position, reduced)) { return Err(IrVerifyError::new("pipeline callback has no lexical region")); }
-        Ok(())
+        if self.index.owners[&owner].pipeline_groups.contains_key(&(pipeline, position, reduced)) { return Ok(()); }
+        if value.is_none() && !reduced {
+            let mut roots = rustc_hash::FxHashSet::default();
+            super::super::indexed_stage_callback_roots(&decoder, stage, &mut roots)?;
+            if roots.is_empty() { return Ok(()); }
+        }
+        Err(IrVerifyError::new("pipeline callback has no lexical region"))
     }
 
     fn pipeline_known_callback(&mut self, decoder: &FullDecoder<'a>, pipeline: usize, position: usize, stage: &super::super::StageView<'_>, value: usize) -> Result<(), IrVerifyError> {
@@ -9295,11 +9479,11 @@ impl<'a> ProducerProof<'a> {
                 self.verify_operands(decoder, instruction)
             },
             schema::StmtView::AssignField { field, value, op, .. } => {
-                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(Name::intern(field))])?;
+                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(field)])?;
                 self.storage_replacement(decoder, value.raw() as usize, op, target)
             }
             schema::StmtView::AssignFieldInt { field, .. } => {
-                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(Name::intern(field))])?;
+                let target = self.storage_assignment_target(&expected, &[super::super::CallableAssignmentPathStep::Field(field)])?;
                 Self::reject_unchecked_unsigned_integer_writer(&target)?;
                 if !Type::Int.matches_expected(&target) { return Err(IrVerifyError::new("integer field writer disagrees with its storage contract")); }
                 self.verify_operands(decoder, instruction)

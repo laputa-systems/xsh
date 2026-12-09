@@ -143,7 +143,7 @@ fn lint_callable_aliases_with_check(
                     });
                 let contract_preserved = selected_target_contract
                     .as_ref()
-                    .is_some_and(|contract| original_contract.equivalent_to(contract));
+                    .is_some_and(|contract| original_contract.equivalent_preserving_schema_context(contract));
                 let offset =
                     replacement.len() as isize - (outer.span.end() - outer.span.start()) as isize;
                 let equivalent = before
@@ -205,7 +205,7 @@ fn same_signature(
         .functions
         .get(&right)?
         .callable_contract()?;
-    if !left_contract.equivalent_to(&right_contract) {
+    if !left_contract.equivalent_preserving_schema_context(&right_contract) {
         return None;
     }
     let left = program.arena.params(program.arena.function_def(left).params);
@@ -264,6 +264,17 @@ mod tests {
     fn callable_aliases_keep_schema_contexts_and_preserve_default_values() {
         let different_schema = "type Quantity = Int\npure target(value: Quantity) -> Quantity { value }\npure wrapper(value: Int) -> Int { target(value) }\n";
         assert!(lint(different_schema, true).is_empty());
+
+        for source in [
+            "type Quantity = Int\npure target(value: Quantity) -> Int { value }\npure wrapper(value: Int) -> Int { target(value) }\n",
+            "type Quantity = Int\npure target(value: Int) -> Quantity { value }\npure wrapper(value: Int) -> Int { target(value) }\n",
+            "type Quantity = Int\npure target(value: Quantity, other) -> Quantity { value }\npure wrapper(value: Int, other) -> Int { target(value, other) }\n",
+        ] {
+            assert!(lint(source, true).is_empty(), "{source}");
+        }
+
+        let same_schema = "type Quantity = Int\npure target(value: Quantity) -> Quantity { value }\npure wrapper(value: Quantity) -> Quantity { target(value) }\n";
+        assert_eq!(lint(same_schema, true).len(), 1);
 
         let different_defaults = "pure target(value: Int = 1) -> Int { value }\npure wrapper(value: Int = 2) -> Int { target(value) }\n";
         assert!(lint(different_defaults, true).is_empty());

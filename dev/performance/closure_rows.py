@@ -2,7 +2,9 @@
 
 Every sample applies its row's cache policy at the launch call, checks the
 exact output against the closure oracle, and proves the cache state from the
-cache directory before and after the run. Raw samples keep wall time, CPU,
+cache directory before and after the run and from the runtime's own receipt
+(XSH_PREPARED_CACHE_RECEIPT); an executable that writes no receipt is recorded
+as proven by the directory alone. Raw samples keep wall time, CPU,
 peak RSS of the single XSH process, user instructions when the kernel allows
 counting, the pair, executable digest, revision, profile, target and host load.
 """
@@ -28,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VARIANTS = ('static', 'dynamic')
 ROWS = ('off', 'miss', 'hit', 'edited', 'comment')
 ENTRY_SUFFIX = '.xshprep'
+RECEIPT_ENV = 'XSH_PREPARED_CACHE_RECEIPT'
 TEMPORARY_SUFFIX = '.tmp'
 RSS_SCOPE = 'single XSH process: wait4 ru_maxrss of the measured child, which starts no children'
 CPU_SCOPE = 'user plus system time of the measured child from wait4'
@@ -87,6 +90,38 @@ def observed_state(row: str, before: Snapshot, after: Snapshot, default_before: 
     if images_before:
         return State.REUSED
     return State.DISABLED if row == 'off' else State.UNSTORED
+
+
+def read_receipt(path: Path) -> dict | None:
+    """The one receipt line the measured process appended, or None when the executable writes none."""
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    if len(lines) != 1:
+        raise SampleRejected(f'expected one runtime receipt, found {len(lines)}')
+    return json.loads(lines[0])
+
+
+def receipt_state(row: str, receipt: dict) -> State:
+    if receipt.get('receipt') != 'xsh-prepared-cache' or receipt.get('version') != 1:
+        raise SampleRejected(f'{row}: unknown runtime receipt {receipt}')
+    policy = 'off' if row == 'off' else 'directory'
+    if receipt['policy'] != policy:
+        raise SampleRejected(f'{row}: runtime receipt policy {receipt["policy"]}, expected {policy}')
+    entry, modules = receipt['entry'], receipt['modules']
+    if entry['lookup'] == 'rejected' or modules['rejected']:
+        raise SampleRejected(f'{row}: runtime receipt reports a rejected prepared entry: {receipt}')
+    if entry['store'] == 'store_failed' or modules['store_failed']:
+        raise SampleRejected(f'{row}: runtime receipt reports a failed store: {receipt}')
+    if entry['store'] == 'stored' or modules['stored']:
+        return State.STORED
+    loads = sum(modules[name] for name in ('disabled', 'hit', 'hit_checked', 'miss', 'rejected'))
+    if entry['lookup'] == 'disabled' and modules['disabled'] == loads:
+        return State.DISABLED
+    if entry['lookup'] == 'hit' and modules['hit'] + modules['hit_checked'] == loads:
+        return State.REUSED
+    return State.UNSTORED
 
 
 def effective_state(row: str, observed: State, receipt: State | None) -> State:
@@ -231,11 +266,13 @@ class Runner:
         self.stable = scratch / 'fixture'
         self.edited = scratch / 'edited-fixture'
         self.default_root = scratch / 'default-cache-home'
+        self.receipts = scratch / 'receipts'
         self.primed: dict[tuple[str, str], Path] = {}
         self.digests = {arm.name: sha256(arm.xsh) for arm in arms}
         closure_fixture.generate(self.stable, spec)
         closure_fixture.generate(self.edited, spec)
         self.default_root.mkdir(mode=0o700)
+        self.receipts.mkdir(mode=0o700)
 
     def command(self, arm: Arm, variant: str, root: Path) -> list[str]:
         if variant == 'static':
@@ -251,20 +288,24 @@ class Runner:
         return Path(tempfile.mkdtemp(prefix=f'{label}-', dir=self.scratch)).resolve()
 
     def run(self, arm: Arm, variant: str, row: str, root: Path, cache: Path | None,
-            edit: closure_fixture.Edit) -> tuple[Launch, State, Snapshot, Snapshot]:
+            edit: closure_fixture.Edit) -> tuple[Launch, State, dict | None, Snapshot, Snapshot]:
         label = f'{arm.name}/{variant}/{row}'
         before = snapshot(cache)
         default_before = snapshot(self.default_root)
+        receipt_path = self.receipts / f'{label.replace("/", "-")}.jsonl'
+        receipt_path.unlink(missing_ok=True)
         with core_bench.window(self.window_lock):
-            result = launch(self.command(arm, variant, root), root, environment(cache, self.default_root),
+            result = launch(self.command(arm, variant, root), root,
+                            {**environment(cache, self.default_root), RECEIPT_ENV: str(receipt_path)},
                             timeout=self.timeout)
         after = snapshot(cache)
         check_output(label, result.status, result.stdout, result.stderr, self.expected(variant, edit))
         state = observed_state(row, before, after, default_before, snapshot(self.default_root))
-        return result, state, before, after
+        receipt = read_receipt(receipt_path)
+        return result, state, receipt, before, after
 
     def prime(self, arm: Arm, variant: str, root: Path, cache: Path, edit: closure_fixture.Edit) -> None:
-        _, state, _, _ = self.run(arm, variant, 'miss', root, cache, edit)
+        _, state, _, _, _ = self.run(arm, variant, 'miss', root, cache, edit)
         if state is not State.STORED:
             raise SampleRejected(f'{arm.name}/{variant}: priming stored no prepared entry ({state.value})')
 
@@ -291,8 +332,9 @@ class Runner:
             closure_fixture.apply_edit(root, self.spec, edit)
         check_preconditions(row, snapshot(cache))
         load = os.getloadavg()
-        result, observed, before, after = self.run(arm, variant, row, root, cache, edit)
-        state = effective_state(row, observed, None)
+        result, observed, receipt, before, after = self.run(arm, variant, row, root, cache, edit)
+        receipted = None if receipt is None else receipt_state(row, receipt)
+        state = effective_state(row, observed, receipted)
         record = {
             'pair': pair, 'arm': arm.name, 'variant': variant, 'row': row,
             'executable': str(arm.xsh), 'executable_sha256': self.digests[arm.name], 'revision': arm.revision,
@@ -300,7 +342,11 @@ class Runner:
             'wall_seconds': result.wall, 'cpu_seconds': result.cpu, 'peak_rss_bytes': result.max_rss_bytes,
             'user_instructions': result.instructions,
             'cache': {'policy': 'off' if cache is None else 'explicit absolute directory',
-                      'observed': observed.value, 'receipt': None, 'effective': state.value,
+                      'observed': observed.value, 'receipt': receipt,
+                      'receipt_state': None if receipted is None else receipted.value,
+                      'evidence': 'directory and runtime receipt' if receipt is not None else
+                                  'directory only: the executable wrote no runtime receipt',
+                      'effective': state.value,
                       'entries_before': len(before), 'entries_after': len(after),
                       'bytes_after': directory_bytes(cache)},
             'host_load': list(load),
@@ -353,6 +399,7 @@ def summarize(samples: list[dict[str, object]]) -> dict[str, object]:
             metrics['user_instructions'] = instructions
         summary[f'{arm}/{variant}/{row}'] = {
             'samples': len(records), 'effective_cache_state': records[0]['cache']['effective'],
+            'receipted_samples': sum(record['cache']['receipt'] is not None for record in records),
             **{name: core_bench.describe(values) for name, values in metrics.items()}}
     return summary
 
@@ -419,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         core_bench.write_json(args.json, result)
     for name, row in result['summary'].items():
-        line = f"{name}: {row['effective_cache_state']}; CPU {row['cpu_seconds']['median']:.4f} s"
+        line = f"{name}: {row['effective_cache_state']} (receipts {row['receipted_samples']}/{row['samples']}); CPU {row['cpu_seconds']['median']:.4f} s"
         if 'user_instructions' in row:
             line += f"; instructions:u {row['user_instructions']['median']:.6g}"
         line += f"; RSS {row['peak_rss_bytes']['median'] / 1048576:.1f} MiB; cache {row['cache_bytes_after']['median']} B"

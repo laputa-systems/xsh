@@ -751,28 +751,43 @@ pub(crate) fn native_static_operation_effect_rule(op: RuntimeOp) -> Option<Nativ
     native_effect_rule(native_static_operation_signatures(op))
 }
 
+struct ScriptImplementationFacts {
+    effects: NativeEffectRule,
+    return_ty: Option<&'static Type>,
+}
+
+fn script_implementation_facts() -> &'static FxHashMap<(&'static str, &'static str), ScriptImplementationFacts> {
+    static FACTS: OnceLock<FxHashMap<(&'static str, &'static str), ScriptImplementationFacts>> = OnceLock::new();
+    FACTS.get_or_init(|| {
+        let spec = api_spec();
+        let module_signatures = spec.module_entries().flat_map(|(_, module)| module.functions.iter())
+            .flat_map(|function| function.overloads.iter());
+        let method_signatures = spec.method_entries().flat_map(|(_, methods)| methods.iter())
+            .flat_map(|method| method.overloads.iter().map(|overload| &overload.sig));
+        let mut facts = FxHashMap::<(&'static str, &'static str), ScriptImplementationFacts>::default();
+        for signature in module_signatures.chain(method_signatures) {
+            let Some(implementation) = signature.script_impl() else { continue; };
+            let effects = NativeEffectRule::Uniform { effects: signature.effects, pure: signature.pure };
+            facts.entry((implementation.module, implementation.function))
+                .and_modify(|facts| {
+                    if facts.effects != effects { facts.effects = NativeEffectRule::OperandDependent; }
+                    if facts.return_ty.is_some_and(|first| *first != signature.return_ty) { facts.return_ty = None; }
+                })
+                .or_insert(ScriptImplementationFacts { effects, return_ty: Some(&signature.return_ty) });
+        }
+        for facts in facts.values_mut() {
+            facts.return_ty = facts.return_ty.filter(|ty| !ty.contains_builtin_parameter() && !ty.contains_inference());
+        }
+        facts
+    })
+}
+
 pub(crate) fn script_implementation_effect_rule(module: &str, function: &str) -> Option<NativeEffectRule> {
-    let spec = api_spec();
-    let module_signatures = spec.module_entries().flat_map(|(_, module)| module.functions.iter())
-        .flat_map(|function| function.overloads.iter());
-    let method_signatures = spec.method_entries().flat_map(|(_, methods)| methods.iter())
-        .flat_map(|method| method.overloads.iter().map(|overload| &overload.sig));
-    native_effect_rule(module_signatures.chain(method_signatures).filter(|signature| {
-        signature.script_impl().is_some_and(|implementation| implementation.module == module && implementation.function == function)
-    }))
+    script_implementation_facts().get(&(module, function)).map(|facts| facts.effects)
 }
 
 pub(crate) fn script_implementation_return_type(module: &str, function: &str) -> Option<Type> {
-    let spec = api_spec();
-    let module_signatures = spec.module_entries().flat_map(|(_, module)| module.functions.iter())
-        .flat_map(|function| function.overloads.iter());
-    let method_signatures = spec.method_entries().flat_map(|(_, methods)| methods.iter())
-        .flat_map(|method| method.overloads.iter().map(|overload| &overload.sig));
-    let mut returns = module_signatures.chain(method_signatures).filter(|signature| {
-        signature.script_impl().is_some_and(|implementation| implementation.module == module && implementation.function == function)
-    }).map(|signature| &signature.return_ty);
-    let first = returns.next()?;
-    (returns.all(|ty| ty == first) && !first.contains_builtin_parameter() && !first.contains_inference()).then(|| first.clone())
+    script_implementation_facts().get(&(module, function))?.return_ty.cloned()
 }
 
 struct NativeMethodEffectRules {
@@ -1106,6 +1121,37 @@ mod tests {
                 NativeOperationContract::Internal(base.clone()), NativeOperationContract::Internal(changed),
             ]), vec![0, 1], "contract mutation {index} was hidden by argv projection");
         }
+    }
+
+    #[test]
+    fn script_implementation_facts_match_a_scan_of_the_spec() {
+        use super::{ModuleFnSig, native_effect_rule, script_implementation_effect_rule, script_implementation_return_type};
+        let spec = api_spec();
+        let signatures = || spec.module_entries().flat_map(|(_, module)| module.functions.iter())
+            .flat_map(|function| function.overloads.iter())
+            .chain(spec.method_entries().flat_map(|(_, methods)| methods.iter())
+                .flat_map(|method| method.overloads.iter().map(|overload| &overload.sig)));
+        let mut implementations = 0;
+        for implementation in signatures().filter_map(ModuleFnSig::script_impl) {
+            implementations += 1;
+            let routed = || signatures().filter(|signature| signature.script_impl() == Some(implementation));
+            assert_eq!(
+                script_implementation_effect_rule(implementation.module, implementation.function),
+                native_effect_rule(routed()),
+                "{}.{}", implementation.module, implementation.function,
+            );
+            let first = &routed().next().unwrap().return_ty;
+            let expected = (routed().all(|signature| signature.return_ty == *first)
+                && !first.contains_builtin_parameter() && !first.contains_inference()).then(|| first.clone());
+            assert_eq!(
+                script_implementation_return_type(implementation.module, implementation.function),
+                expected,
+                "{}.{}", implementation.module, implementation.function,
+            );
+        }
+        assert!(implementations > 0);
+        assert_eq!(script_implementation_effect_rule("template", "no_such_function"), None);
+        assert_eq!(script_implementation_return_type("template", "no_such_function"), None);
     }
 
     #[test]

@@ -151,11 +151,31 @@ fn wire_flag(value: bool) -> WireValue {
     wire_string(if value { "1" } else { "0" })
 }
 
-fn encode_instructions(rows: &RawFullRows, symbols: &crate::symbol::SymbolOwner) -> Result<String, CandidateDecodeError> {
+fn collect_connected_labels(rows: &RawFullRows, symbols: &crate::symbol::SymbolOwner) -> Result<Vec<(u32, String)>, CandidateDecodeError> {
     let _symbols = symbols.enter();
     let mut labels = Vec::<(u32, String)>::new();
+    let mut label = |symbol| {
+        if !labels.iter().any(|entry| entry.0 == symbol) {
+            let spelling = Name::from_symbol(Symbol::from_raw(symbol)).as_str();
+            if spelling == "<invalid-symbol>" {
+                return Err(CandidateDecodeError::Malformed("label has no spelling".into()));
+            }
+            labels.push((symbol, spelling.to_string()));
+        }
+        Ok(())
+    };
     for (tag, data) in rows.tags.iter().zip(&rows.data) {
-        let path = match tag { FullTag::ExprRecord => 0, FullTag::StmtAssignPath => 1, _ => continue };
+        let path = match tag {
+            FullTag::ExprField => {
+                let symbol = *rows.extra.get(data.lhs as usize + 1)
+                    .ok_or_else(|| CandidateDecodeError::Malformed("missing field label".into()))?;
+                label(symbol)?;
+                continue;
+            }
+            FullTag::ExprRecord => 0,
+            FullTag::StmtAssignPath => 1,
+            _ => continue,
+        };
         let block_id = *rows.extra.get(data.lhs as usize + path).ok_or_else(|| CandidateDecodeError::Malformed("missing label block".into()))?;
         let block = rows.blocks.get(block_id.checked_sub(1).ok_or_else(|| CandidateDecodeError::Malformed("missing label block".into()))? as usize)
             .ok_or_else(|| CandidateDecodeError::Malformed("invalid label block".into()))?;
@@ -169,15 +189,17 @@ fn encode_instructions(rows: &RawFullRows, symbols: &crate::symbol::SymbolOwner)
                 else { match kind { 0 | 1 | 3 | 4 => 1, 2 => 2, _ => return Err(CandidateDecodeError::Malformed("invalid assignment step".into())) } };
             if tail.len() < width { return Err(CandidateDecodeError::Malformed("truncated label entry".into())); }
             if kind == 0 {
-                let symbol = tail[0];
-                let spelling = Name::from_symbol(Symbol::from_raw(symbol)).as_str().to_string();
-                if spelling == "<invalid-symbol>" { return Err(CandidateDecodeError::Malformed("label has no spelling".into())); }
-                if !labels.iter().any(|entry| entry.0 == symbol) { labels.push((symbol, spelling)); }
+                label(tail[0])?;
             }
             rest = &tail[width..];
         }
         if !rest.is_empty() { return Err(CandidateDecodeError::Malformed("extra label block words".into())); }
     }
+    Ok(labels)
+}
+
+fn encode_instructions(rows: &RawFullRows, symbols: &crate::symbol::SymbolOwner) -> Result<String, CandidateDecodeError> {
+    let labels = collect_connected_labels(rows, symbols)?;
     let tags = rows.tags.iter().map(|tag| {
         if !CONNECTED_TAGS.contains(tag) {
             return Err(CandidateDecodeError::UnsupportedTag(tag.name().to_string()));
@@ -1020,6 +1042,24 @@ fn result_call_rows_and_signatures_are_the_lean_documents() {
     let mut forged = published;
     forged.declarations.bodies.selected_function_calls.remove(&call);
     assert_ne!(signatures, export_result_signatures(&parsed.arena, &forged).unwrap());
+}
+
+#[test]
+fn connected_field_reads_export_read_only_labels() {
+    let source = "type Row = {private_lane63_marker: Str}\npure pick(row: Row) -> Str { row.private_lane63_marker }\n";
+    let (_, _, program) = build_fixture(source).unwrap();
+    let raw = RawFullProgram::capture(&program);
+    let instruction = raw.rows.tags.iter().position(|tag| *tag == FullTag::ExprField).unwrap();
+    assert!(!raw.rows.tags.contains(&FullTag::ExprRecord));
+    assert!(!raw.rows.tags.contains(&FullTag::StmtAssignPath));
+    let symbol = raw.rows.extra[raw.rows.data[instruction].lhs as usize + 1];
+    let document = encode_instructions(&raw.rows, program.symbol_owner()).unwrap();
+    let mut fields = parse_object_fields(parse_wire_document(&document).unwrap(),
+        &["tags", "resourceTransfers", "checkedCallTargetRequired", "data", "extra", "assignOps", "binaryOps", "locations", "locationSources", "strings", "stringBytes", "labels"]).unwrap();
+    assert_eq!(take_array(&mut fields, "labels").unwrap(), vec![wire_object([
+        ("symbol", wire_word(symbol)),
+        ("bytes", WireValue::Array("private_lane63_marker".bytes().map(|byte| wire_word(u32::from(byte))).collect())),
+    ])]);
 }
 
 #[test]

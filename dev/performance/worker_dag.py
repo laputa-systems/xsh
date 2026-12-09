@@ -178,6 +178,8 @@ ROWS = (Row('source-preparation', 'off', ()),
         Row('edited-import', 'primed', (), edit=True))
 ROW_NAMES = {row.name: row for row in ROWS}
 IMAGE_SUFFIX = '.xshprep'
+MANIFEST_SUFFIX = '.manifest.xshprep'
+RECEIPT_ENV = 'XSH_PREPARED_CACHE_RECEIPT'
 
 
 @dataclass(frozen=True)
@@ -265,13 +267,45 @@ def snapshot(directory: Path) -> dict[str, tuple[int, int, int]]:
 
 
 def images(entries: dict[str, tuple[int, int, int]]) -> dict[str, tuple[int, int, int]]:
-    return {name: entry for name, entry in entries.items() if name.endswith(IMAGE_SUFFIX)}
+    return {name: entry for name, entry in entries.items()
+            if name.endswith(IMAGE_SUFFIX) and not name.endswith(MANIFEST_SUFFIX)}
 
 
-def cache_evidence(cache: str, before: dict, after: dict, leaked: dict) -> dict:
-    """Prove the sample's effective cache state from the cache directory alone.
+def read_receipts(path: Path) -> list[dict] | None:
+    """Every receipt line the driver and its workers appended, or None when the executable writes none."""
+    if not path.exists():
+        return None
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
-    XSH-238 will add a per-process runtime receipt; it joins here as `runtime_receipt` and must agree."""
+
+def receipt_summary(cache: str, receipts: list[dict], processes: int) -> dict:
+    """Check the per-process runtime receipts against the sample's label and summarize their outcomes."""
+    if len(receipts) != processes:
+        raise ValueError(f'{len(receipts)} runtime receipts for {processes} XSH processes')
+    policy = 'off' if cache == 'off' else 'directory'
+    entries: dict[str, int] = {}
+    for receipt in receipts:
+        if receipt.get('receipt') != 'xsh-prepared-cache' or receipt.get('version') != 1:
+            raise ValueError(f'unknown runtime receipt {receipt}')
+        if receipt['policy'] != policy:
+            raise ValueError(f'runtime receipt policy {receipt["policy"]} under the {cache} cache')
+        entry = receipt['entry']
+        if entry['lookup'] == 'rejected' or entry['store'] == 'store_failed':
+            raise ValueError(f'runtime receipt reports {entry["lookup"]} and {entry["store"]}')
+        key = f'{entry["lookup"]}/{entry["store"]}'
+        entries[key] = entries.get(key, 0) + 1
+    stored = entries.get('miss/stored', 0)
+    allowed = {'off': {'disabled/none'}, 'empty': {'miss/stored', 'hit/none'}, 'primed': {'hit/none'},
+               'edited': {'miss/stored', 'hit/none'}}[cache]
+    if set(entries) - allowed or (cache in ('empty', 'edited')) != (stored > 0):
+        raise ValueError(f'runtime receipts {entries} contradict the {cache} cache')
+    return {'processes': len(receipts), 'entries': dict(sorted(entries.items()))}
+
+
+def cache_evidence(cache: str, before: dict, after: dict, leaked: dict, receipts: list[dict] | None = None,
+                   processes: int = 0) -> dict:
+    """Prove the sample's effective cache state from the cache directory and, when the executable writes
+    them, from the per-process runtime receipts (XSH-238), which must agree with the label."""
     if leaked:
         raise ValueError(f'a launch wrote the default cache directory: {sorted(leaked)}')
     temporary = [name for name in after if name.endswith('.tmp')]
@@ -287,7 +321,9 @@ def cache_evidence(cache: str, before: dict, after: dict, leaked: dict) -> dict:
                          f'expected {expected[0]} and {expected[1]}')
     return {'state': cache, 'images_before': len(images(before)), 'images_added': added,
             'bytes_after': sum(size for size, _, _ in after.values()), 'entries_after': sorted(after),
-            'runtime_receipt': None}
+            'runtime_receipt': None if receipts is None else receipt_summary(cache, receipts, processes),
+            'evidence': 'directory only: the executable wrote no runtime receipt' if receipts is None
+                        else 'directory and runtime receipts'}
 
 
 def owned_processes(marker: str) -> list[int]:
@@ -314,12 +350,15 @@ class Launch:
     max_rss_kib: int
     instructions: int | None
     stray: tuple[int, ...]
+    receipts: list[dict] | None
 
 
 def launch_driver(xsh: Path, program: Path, work: Path, jobs: int, policy: str, xdg: Path,
                   perf: bool, barrier: tuple[str, ...] = (), wrapper: tuple[str, ...] = (),
                   worker: Path | None = None, timeout: float = 600) -> Launch:
-    env = {**os.environ, 'XSH_PREPARED_CACHE': policy, 'XDG_CACHE_HOME': str(xdg)}
+    env = {**os.environ, 'XSH_PREPARED_CACHE': policy, 'XDG_CACHE_HOME': str(xdg),
+           RECEIPT_ENV: str(work.parent / f'{work.name}-cache-receipts.jsonl')}
+    Path(env[RECEIPT_ENV]).unlink(missing_ok=True)
     command = [str(xsh), str(program / 'driver.xsh'), str(work), str(jobs), str(worker or xsh), policy, *barrier]
     counter = work.parent / 'perf.csv'
     if perf:
@@ -340,7 +379,7 @@ def launch_driver(xsh: Path, program: Path, work: Path, jobs: int, policy: str, 
         rows = [line.split(',') for line in counter.read_text().splitlines() if 'instructions:u' in line]
         instructions = int(rows[0][0])
     return Launch(os.waitstatus_to_exitcode(status), stdout_path.read_text(), stderr_path.read_text(), wall,
-                  usage.ru_utime + usage.ru_stime, usage.ru_maxrss, instructions, stray)
+                  usage.ru_utime + usage.ru_stime, usage.ru_maxrss, instructions, stray, read_receipts(Path(env[RECEIPT_ENV])))
 
 
 def wait(child: subprocess.Popen, timeout: float):
@@ -362,7 +401,10 @@ def private_directory(path: Path) -> Path:
 
 
 def prepare(root: Path, row: Row, xsh: Path) -> dict[str, Path]:
-    """Build one sample outside timing: program, inputs, cache and current outputs for the row."""
+    """Build one sample outside timing: program, inputs, cache and current outputs for the row.
+
+    The primed cache is filled from the sample's own work directory, because prepared-program keys include the
+    working directory; the priming run's results then move aside and the row starts from fresh inputs."""
     program, work, xdg = root / 'program', root / 'work', private_directory(root / 'xdg')
     write_program(program, 'A')
     write_inputs(work)
@@ -370,9 +412,10 @@ def prepare(root: Path, row: Row, xsh: Path) -> dict[str, Path]:
     if row.cache == 'primed':
         private_directory(cache)
         prime = root / 'prime'
-        write_inputs(prime)
-        done = launch_driver(xsh, program, prime, 1, str(cache), xdg, False)
-        verify(observe(prime, done.status, done.stdout, done.stderr), 'A', 1, TASKS, (), False)
+        done = launch_driver(xsh, program, work, 1, str(cache), xdg, False)
+        verify(observe(work, done.status, done.stdout, done.stderr), 'A', 1, TASKS, (), False)
+        work.rename(prime)
+        write_inputs(work)
         for task in row.current:
             for directory, suffix in (('outputs', '.txt'), ('receipts', '.json')):
                 shutil.copyfile(prime / directory / f'{task}{suffix}', work / directory / f'{task}{suffix}')
@@ -393,7 +436,8 @@ def sample(scratch: Path, row: Row, jobs: int, xsh: Path, perf: bool) -> dict:
         raise ValueError(f'workers outlived the driver: {done.stray}')
     after = snapshot(paths['cache'])
     cache_state = 'edited' if row.edit else row.cache
-    evidence = cache_evidence(cache_state, before, after, snapshot(paths['xdg']))
+    evidence = cache_evidence(cache_state, before, after, snapshot(paths['xdg']),
+                              done.receipts, 1 + len(row.launched))
     observed = observe(paths['work'], done.status, done.stdout, done.stderr)
     schedule = verify(observed, row.version, jobs, row.launched, row.current,
                       require_overlap=jobs > 1 and len(row.launched) == len(TASKS))
@@ -450,7 +494,7 @@ def barrier_control(scratch: Path, xsh: Path) -> dict:
     schedule = verify(observe(paths['work'], done.status, done.stdout, done.stderr), 'A', 4, TASKS, (), True)
     if sorted(os.listdir(arrivals)) != sorted(TASKS):
         raise ValueError(f'barrier arrivals {sorted(os.listdir(arrivals))}')
-    evidence = cache_evidence('empty', {}, snapshot(paths['cache']), snapshot(paths['xdg']))
+    evidence = cache_evidence('empty', {}, snapshot(paths['cache']), snapshot(paths['xdg']), done.receipts, 1 + len(TASKS))
     published = publishes(trace)
     worker_image = max(published, key=lambda name: len(published[name]))
     if len(published[worker_image]) < 2:
@@ -460,7 +504,7 @@ def barrier_control(scratch: Path, xsh: Path) -> dict:
     before = snapshot(paths['cache'])
     again = launch_driver(xsh, paths['program'], reuse, 4, str(paths['cache']), paths['xdg'], False)
     verify(observe(reuse, again.status, again.stdout, again.stderr), 'A', 4, TASKS, (), False)
-    cache_evidence('primed', before, snapshot(paths['cache']), snapshot(paths['xdg']))
+    cache_evidence('primed', before, snapshot(paths['cache']), snapshot(paths['xdg']), again.receipts, 1 + len(TASKS))
     shutil.rmtree(root)
     return {'control': 'barrier', 'concurrent_misses': len(published[worker_image]),
             'publishers': {name: len(pids) for name, pids in published.items()}, 'cache': evidence, **schedule}

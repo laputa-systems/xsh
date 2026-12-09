@@ -746,6 +746,7 @@ fn render_schema_component(component: SchemaComponent) -> String {
         SchemaComponent::Error => "error".to_owned(),
         SchemaComponent::CallableParameter(name) => format!("parameter({name})"),
         SchemaComponent::CallableReturn => "return".to_owned(),
+        SchemaComponent::UnionMember(index) => format!("member({index})"),
     }
 }
 

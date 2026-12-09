@@ -136,77 +136,46 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
 
   return [] when total == 0
   return [line] when layout.mode == "line"
+  return line.split(layout.sep) when layout.mode == "sep"
 
   if let Ok(text) = line.utf8() {
-    if layout.mode == "blank" {
-      let words = [bytes.from_text(hit.text) for hit in rx"[^ \t\n]+".find(text)]
-
-      return words
-    }
-
-    if let Ok(mark) = layout.sep.utf8() {
-      return [bytes.from_text(part) for part in text.split(mark)]
-    }
+    return [bytes.from_text(hit.text) for hit in rx"[^ \t\n]+".find(text)]
   }
 
-  var out = []
+  var first = 0
 
-  if layout.mode == "sep" {
-    let width = layout.sep.len()
-    let lead = layout.sep.byte_at(0) ?? 0
-    var start = 0
-    var at = 0
+  while first < total and is_blank(line.byte_at(first) ?? 0) {
+    first += 1
+  }
 
-    while at < total {
-      let hit = line.byte_at(at) == lead and (width == 1 or (at + width <= total and line[at..at + width] == layout.sep))
+  return [] when first == total
 
-      if hit {
-        out += [line[start..at]]
-        at += width
-        start = at
-      } else {
+  collect {
+    var at = first
+    var more = true
+
+    while more {
+      let start = at
+
+      while at < total and ! is_blank(line.byte_at(at) ?? 0) {
         at += 1
       }
-    }
 
-    out += [line[start..]]
-
-    return out
-  }
-
-  var at = 0
-
-  while at < total and is_blank(line.byte_at(at) ?? 0) {
-    at += 1
-  }
-
-  return [] when at == total
-
-  var more = true
-
-  while more {
-    let start = at
-
-    while at < total and ! is_blank(line.byte_at(at) ?? 0) {
-      at += 1
-    }
-
-    out += [line[start..at]]
-
-    if at == total {
-      more = false
-    } else {
-      while at < total and is_blank(line.byte_at(at) ?? 0) {
-        at += 1
-      }
+      yield line[start..at]
 
       if at == total {
         more = false
+      } else {
+        while at < total and is_blank(line.byte_at(at) ?? 0) {
+          at += 1
+        }
+
+        if at == total {
+          more = false
+        }
       }
     }
   }
-
-  out
 }
 
 pure fold(text: Bytes) -> Bytes {
@@ -259,30 +228,8 @@ proc read_input(name: Bytes) [fs, process, env, error, io] -> Bytes {
 
 # Records of `data` separated by `sep`; a final unterminated record counts.
 pure split_records(data: Bytes, sep: Int) -> List[Bytes] {
-  if let Ok(text) = data.utf8() {
-    var parts = text.split(if sep == 0 { "\0" } else { "\n" })
-
-    if ! parts.is_empty() and parts[-1] == "" {
-      parts = parts[..parts.len() - 1]
-    }
-
-    return [bytes.from_text(part) for part in parts]
-  }
-
-  var start = 0
-
-  let records: List[Bytes] = collect {
-    for index in range(data.len()) {
-      if data.byte_at(index) == sep {
-        yield data[start..index]
-        start = index + 1
-      }
-    }
-
-    yield data[start..] when start < data.len()
-  }
-
-  records
+  let parts = data.split(if sep == 0 { b"\0" } else { b"\n" })
+  if parts[-1].is_empty() { parts[..parts.len() - 1] } else { parts }
 }
 
 pure field_value(fields: List[Bytes], index: Int, filler: Bytes) -> Bytes {

@@ -240,3 +240,20 @@ test inferred_wide_record_types_obey_the_type_size_limit { |ctx|
     stderr: ["check.type-size"],
   )?
 }
+
+test nested_phantom_applications_check_in_bounded_time { |ctx|
+  test.timeout(ctx, 10s)
+  var definitions = "type P0[T] = {n: Int}\n"
+  for level in range(1, 31) {
+    definitions += f"type P{level}[T] = P{level - 1}[P{level - 1}[T]]\n"
+  }
+  test.expect(ctx, f"{definitions}pure f(x: P30[Int]) -> Int {{ x.n }}\nprint f({{n: 1}})\n", status: 0, stdout: ["1\n"])?
+}
+
+test a_builtin_error_family_name_resolves_alike_inside_a_type_application { |ctx|
+  let declarations = "type NetError = {code: Int}\ntype Box[T] = {item: T}\n"
+  let direct = test.expect(ctx, f"{declarations}let n: NetError = {{code: 1}}\n", status: 2, stderr: ["check.type-mismatch"])?
+  let applied = test.expect(ctx, f"{declarations}let b: Box[NetError] = {{item: {{code: 1}}}}\n", status: 2, stderr: ["check.type-mismatch"])?
+  assert "expected NetError, found Record" in direct.stderr, direct.stderr
+  assert "expected NetError, found Record" in applied.stderr, applied.stderr
+}

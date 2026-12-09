@@ -131,6 +131,7 @@ impl Evaluator {
                 if dynamic.kind != kind {
                     return None;
                 }
+                let _symbols = dynamic.program.symbol_owner().enter();
                 return self.call_indexed_direct_in_program(
                     Arc::clone(&dynamic.program),
                     dynamic.function,

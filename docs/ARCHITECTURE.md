@@ -137,8 +137,26 @@ repeating semantic decisions.
 `FullBuilder` encodes the checked program as indexed rows and pools. A
 construction gap is a diagnostic. The builder runs `FullVerifier` before it returns a program. Verification checks schemas, ranges, ownership,
 IDs, and references, then derives the marks used by the in-place evaluator.
-Other instructions use the explicit frame scheduler. Runtime decoders rely on
-the verified representation.
+A marked method requires a ground invocation, a name whose registry overloads
+all perform synchronous native value operations, and a result that needs no
+stream contract. The verifier requires marked operands and enforces the same
+128-level height limit as for other expressions. Fallible operations keep their
+source spans. Receiver updates retain the assignment continuation that can
+transfer the original collection after argument evaluation. Other instructions
+use the explicit frame scheduler. Runtime decoders rely on the verified
+representation.
+
+A route that declines an expression must do so before dispatching observable
+work or consuming a value. In-place execution uses verification marks. Inline
+records, conditionals and value blocks use a memoized eligibility proof over
+verified instructions before evaluating their children. An inline operand
+that exits the expression carries that outcome to its caller. A scalar call
+that can decline runs through the current frame scheduler, which retains
+completed operands and resumes at the next child. Dynamic calls retain
+the callee and evaluated arguments when a scalar body is unavailable.
+Serial stage plans separate integer trees from comparisons.
+They retain the current item through route selection and deliver arithmetic
+errors without reevaluating the stage.
 
 Driver lowering selects immutable input bindings from resolved reads before
 reserving slots. Each step allocates a dense frame for those inputs and its
@@ -1449,6 +1467,75 @@ After verification, dynamic module preparation releases its compact checker body
 tables. The module cache keeps the signatures, schemes and contracts needed to
 bind exported values.
 
+The prepared cache relies on the cache directory's owner and mode to keep
+images from being substituted. Verification does not detect substitution. It
+guarantees that running any verified program cannot break an evaluator
+invariant: memory safety, slot and value types, effect and contract checks at
+`.require`, and nominal construction. A substituted image can still run a
+different valid program than its source.
+
+An entry image's command line binds to the parsed entry. It has one command for
+each `cli main` statement, in order, with that statement's span, function name
+and path, and with each parameter's name, rest flag and whether it has a
+default. Each command the image prepared names a lowered procedure with a
+ground contract whose verified parameters have the plan's parser types and
+carry the runtime validation their types require, as a script `main`'s do.
+Every stored `form` passes the spelling and type checks a fresh build applies,
+and an entry that other entries extend takes no parameters or one rest
+`List[Str]`; the checker and the verifier call the same functions for both
+rules. The checker's other form rules (required positionals before defaulted
+options, an option form for a non-defaulted `List`, a `min` bound only on an
+integer) are not run again: a stored form that breaks one changes how
+arguments parse, never the type a parameter receives. Decoding prepares
+each command's parser again, which refuses a repeated parameter name and a
+default that does not fit the parser type. A prepared `cli.parse`,
+`cli.applet`, `cli.parse_full` or `cli.commands` plan is stored as its
+descriptor and normalized again on decode, so a decoded plan is one a fresh
+build produces. A decoded `Path` holds no NUL byte, as a value or as a set or map key, and
+a pattern that occurs more than once in an image is compiled once. An automatically invoked
+`proc main` has a ground contract, and a function with a scheme contract has no
+ground signature. Anything else is a miss.
+
+Decoding an image costs no more than a fresh build of a source of the same
+size. Work a fresh build does on the same descriptor, such as normalizing a
+stored CLI plan or compiling a stored regex once under regex-lite's default
+size limit, is not an image defect. Payload scans charge a word budget and
+refuse named shapes nested deeper than twice the parser's nesting limit, and
+decoders that recurse do so through a depth-limited reader or a loop.
+
+Some stored fields are installed as read, because no forgery of them yields a
+value of the wrong type or a panic. The run state's tag variants and error
+families are never read by execution. A command line's descriptions and
+summaries, its name and help text, a computed default's source text and the
+value of a stored default change only help output, the `help` word, or a
+default within the parameter's parser type. A parameter's `min` bound only
+narrows the integers the parser accepts.
+
+A dynamic module hit parses the source for its
+exported names, export forms and implicit `pure` effects. It derives each
+exported function's signature from the verified program, and each callable
+`export let` from the value it evaluates to and that value's verified signature.
+A hit without a bound tail runs the checker. It is a miss unless each exported
+function's checked signature equals the verified one, or the function is
+generic; the verified program checks each generic instance when it is bound.
+The image tail carries only facts the verified program cannot express: tag
+variants and error families, which bind by order only, because execution never
+reads them. A bound hit derives each ground function's checked contract and
+each exported qualified scheme from the verified signature and schemas and the
+parsed definition, through the checker's own declaration and generalization
+steps. Every function in the image must be a top-level definition of the
+parsed closure whose parameter names, defaults and rest markers, annotated
+types and effect clause equal the verified ones. It binds only when the parsed
+annotations imply the same parameter and return schemas, so an inferred return
+schema that is not vacuous does not bind, and when each named schema's
+identity, derived from the parsed declarations, equals the program's own; a
+wire enum whose values are not literals does not bind. A closure with a
+generic function does not bind, and neither does a module that declares a
+`test` itself; a `test` in an import is pruned from the image and does not
+prevent binding. The checker publishes
+no vacuous inferred return schema, so the verified program, which stores only
+schemas that constrain, determines that fact.
+
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules
 required by source use and sends them through ordinary checking and lowering.
@@ -1517,6 +1604,55 @@ handles, and trace parentage. `src/runtime/process.rs` and
 waits, cancellation, and detached reaping. `src/runtime/signal.rs` records
 signals in the handler; the evaluator interprets them at checkpoints. Process
 groups are the unit of cancellation.
+
+Top-level statements read indexed frame slots. Name scopes resolve through
+binding identities to the published values. A root assignment publishes its
+result before the next instruction, including cleanup or unwind. When a
+capture writes through the store, the root frame refreshes its slots before
+resuming. Procedure captures, script stream pulls and cancellation read the
+same published bindings. A signal hook snapshots bindings at registration.
+Workers and dynamically loaded modules start with a shared binding map and
+copy it on a write.
+
+A root list assignment keeps the evaluated prefix alive while its arguments
+run. A self-append computes the suffix through ordinary list dispatch and
+joins it to the prefix when the assignment commits. The store holds the
+complete previous list until that commit. With exclusive access to the
+binding map, the writer can release the frame's share and append directly to
+the stored list. An alias or snapshot keeps its original contents through
+copy-on-write. The prefix already belongs to the binding's scope. Only the
+suffix needs a resource transfer. When callbacks require an external lease in
+the frame and an internal namespace edge in the store, the two lists each
+receive their own suffix. Only incoming callbacks add namespace edges.
+Publication detaches a byte or string view when its backing is at least
+64 KiB and its selected bytes occupy at most one eighth of the backing.
+Each byte copied can then release at least seven bytes of unused storage.
+Nested values follow the same rule. Reads share the published value.
+Contexts, hooks, tracing and concurrent worker restrictions retain their
+ordinary assignment checks.
+
+Each binding carries a write revision so refresh detects a replacement even
+when the old and new values compare equal in XSH. The root frame caches the
+store index and write revision for each bound slot. A store key change
+invalidates cached indices. Writes through scope notify the root to check its
+bindings before resuming. Refresh consumes the pending scope revision even
+when a binding cannot be loaded. The affected slot becomes unavailable. A
+refresh reports the first new fault to the caller and reports other new faults
+through cleanup diagnostics. A missing binding stays failed until it returns.
+A change to an incompatible binding's write revision raises a new fault.
+Successful hydration or root assignment clears the slot's fault.
+
+A damaged root unwinds. A defer that references an unavailable slot fails
+before its body executes. Independent defers still run and can read healthy
+slots. The indexed instruction schema checks deferred expressions for slot
+references on this failure path. A refresh error preserves an earlier checked
+error as its cause. Root assignments update slot and store together.
+
+Publication converts compact statistics records in place, including those
+nested inside containers. Views that exceed the lowered offset range also
+use the ordinary owned value. Converting one field preserves its siblings. A record crossing
+between executable programs owns its dynamic field spellings so releasing the
+source module cannot rename a field in a retained value.
 
 Linux post-fork setup applies a plan prepared in the parent. Child setup uses
 async-signal-safe operations and performs no allocation or locking. Keep XSH

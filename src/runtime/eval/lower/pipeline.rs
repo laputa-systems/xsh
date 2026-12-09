@@ -248,7 +248,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if facts.expression_types().contains_key(&base) && !visited.insert(base) { return None; }
         let base = self.lower_bare_ident(base, namespace, slots)?;
         lowered_types.insert(base, source);
-        let value = push_build_row!(self, expr, BuildExprRow::Field { base, name: name.as_str(), span: self.program.arena.expr_span(expression) });
+        let value = push_build_row!(self, expr, BuildExprRow::Field { base, name, span: self.program.arena.expr_span(expression) });
         lowered_types.insert(value, SchemeType::Ground(result));
         Some(value)
     }

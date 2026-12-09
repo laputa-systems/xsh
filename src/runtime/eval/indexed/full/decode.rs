@@ -58,6 +58,7 @@ impl<'a> DecodeContext<'a> {
 
     fn decoder(self) -> FullDecoder<'a> {
         FullDecoder {
+            unavailable_slot: None,
             store: self.store,
             owner: self.owner,
             instruction_range: self.start..self.end,
@@ -806,6 +807,7 @@ impl StatementListPosition {
         Ok(Self { store: context.store as *const FullStore as usize, owner: context.owner, words })
     }
 
+    #[inline(always)]
     pub(in crate::runtime::eval) fn next(&mut self, execution: &FullExecution<'_>) -> Result<Option<u32>, IrVerifyError> {
         let store = execution.store();
         if self.store != store as *const FullStore as usize || self.owner != execution.owner {
@@ -1133,8 +1135,10 @@ macro_rules! struct_schema {
         }
         impl super::wire_shape::PayloadWords for $ty {
             fn shape() -> super::wire_shape::PayloadShape {
-                super::wire_shape::PayloadShape::Named(stringify!($ty), || super::wire_shape::PayloadShape::Fields(
-                    vec![$(<$field_ty as super::wire_shape::PayloadWords>::shape()),*]))
+                super::wire_shape::PayloadShape::Named(stringify!($ty), || {
+                    super::wire_shape::cached_payload!(super::wire_shape::PayloadShape;
+                        super::wire_shape::PayloadShape::Fields(vec![$(<$field_ty as super::wire_shape::PayloadWords>::shape()),*]))
+                })
             }
         }
         impl FullCodec for $ty {
@@ -1226,12 +1230,15 @@ macro_rules! enum_schema {
         }
         impl super::wire_shape::PayloadWords for $ty {
             fn shape() -> super::wire_shape::PayloadShape {
-                super::wire_shape::PayloadShape::Named(stringify!($ty), || super::wire_shape::PayloadShape::Choice(vec![$(
-                    ($tag, super::wire_shape::PayloadShape::Fields(vec![
-                        $($(enum_field_shape!($tuple_ty $(as $wire_ty)?),)*)?
-                        $($(<$field_ty as super::wire_shape::PayloadWords>::shape(),)*)?
-                    ])),
-                )*]))
+                super::wire_shape::PayloadShape::Named(stringify!($ty), || {
+                    super::wire_shape::cached_payload!(super::wire_shape::PayloadShape;
+                        super::wire_shape::PayloadShape::Choice(vec![$(
+                            ($tag, super::wire_shape::PayloadShape::Fields(vec![
+                                $($(enum_field_shape!($tuple_ty $(as $wire_ty)?),)*)?
+                                $($(<$field_ty as super::wire_shape::PayloadWords>::shape(),)*)?
+                            ])),
+                        )*]))
+                })
             }
         }
         impl FullCodec for $ty {

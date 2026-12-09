@@ -6,6 +6,26 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
 
+/// Linux refuses to exec a file that any process holds open for writing. A
+/// thread that forks while another thread writes the target hands the writable
+/// descriptor to its child until that child execs, so exec of a file written a
+/// moment earlier can fail with ETXTBSY after its writer closed it. The
+/// condition clears within milliseconds, so retry for a bounded time.
+fn retry_busy_executable<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const RETRIES: u32 = 20;
+    let mut delay = std::time::Duration::from_millis(1);
+    for _ in 0..RETRIES {
+        match attempt() {
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    attempt()
+}
+
 pub(crate) enum ChildStdio {
     Inherit,
     Null,
@@ -227,7 +247,7 @@ impl Command {
                 });
             }
         }
-        command.spawn().map(Child::from_std)
+        retry_busy_executable(|| command.spawn()).map(Child::from_std)
     }
 
     /// Hands the stdio choices and child hooks to a standard command, for
@@ -554,19 +574,21 @@ mod direct {
         }
 
         let mut pid: libc::pid_t = 0;
-        // SAFETY: every pointer refers to storage that lives until the call returns,
-        // and the argument and environment arrays are null-terminated.
-        let code = unsafe {
-            libc::posix_spawn(
-                &mut pid,
-                program.as_ptr(),
-                &actions.0,
-                &attributes.0,
-                argv.as_ptr(),
-                envp.as_ptr(),
-            )
-        };
-        check(code)?;
+        super::retry_busy_executable(|| {
+            // SAFETY: every pointer refers to storage that lives until the call returns,
+            // and the argument and environment arrays are null-terminated.
+            let code = unsafe {
+                libc::posix_spawn(
+                    &mut pid,
+                    program.as_ptr(),
+                    &actions.0,
+                    &attributes.0,
+                    argv.as_ptr(),
+                    envp.as_ptr(),
+                )
+            };
+            check(code)
+        })?;
         drop(child_ends);
 
         let [stdin, stdout, stderr] = parent_ends;
@@ -669,4 +691,41 @@ mod tests {
         assert_eq!(output, "retained");
     }
 
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod busy_executable_tests {
+    use super::{Command, SignalReset};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn spawn_while_written(direct: bool) {
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("script");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let writer = std::fs::OpenOptions::new().append(true).open(&script).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(writer);
+        });
+        let mut command = Command::new(&script);
+        if direct {
+            command.reset_signals(SignalReset { signals: &[], sigpipe_ignored: true });
+        }
+        assert_eq!(command.spawns_directly(), direct);
+        let mut child = command.spawn().expect("exec waits for the writer to close");
+        assert!(child.wait().unwrap().success());
+        release.join().unwrap();
+    }
+
+    #[cfg(target_env = "musl")]
+    #[test]
+    fn exec_of_a_file_still_open_for_writing_waits_for_the_writer_on_the_direct_route() {
+        spawn_while_written(true);
+    }
+
+    #[test]
+    fn exec_of_a_file_still_open_for_writing_waits_for_the_writer_on_the_standard_route() {
+        spawn_while_written(false);
+    }
 }

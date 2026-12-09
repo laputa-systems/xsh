@@ -263,13 +263,13 @@ export proc native(
     stages.execute(stages.command("test-xsh-scratch-group", ctx.target.triple, "setpriv",
       [@as_host, "/bin/chgrp", f"{host_gid}", scratch.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-scratch-mode", ctx.target.triple, "setpriv",
-      [@as_host, "/bin/chmod", "700", scratch.display()], ctx.root, {}))
+      [@as_host, "/bin/chmod", "u=rwx,go=,g-s", scratch.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-directories", ctx.target.triple, "setpriv",
       [@as_host, "/bin/mkdir", "-p", home.display(), temp.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-directory-groups", ctx.target.triple, "setpriv",
       [@as_host, "/bin/chgrp", f"{host_gid}", home.display(), temp.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-directory-modes", ctx.target.triple, "setpriv",
-      [@as_host, "/bin/chmod", "700", home.display(), temp.display()], ctx.root, {}))
+      [@as_host, "/bin/chmod", "u=rwx,go=,g-s", home.display(), temp.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-config-root", ctx.target.triple, "setpriv",
       [@as_host, "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh", ctx.target.triple, "setpriv",

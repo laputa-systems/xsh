@@ -169,8 +169,9 @@ impl SymbolOwner {
         let mut symbols = self.0.symbols.write().expect("symbol owner poisoned");
         let mut interner = interner().write().expect("symbol interner poisoned");
         let symbol = interner.intern_dynamic(text);
-        if symbols.insert(symbol, ()).is_none() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = symbols.entry(symbol) {
             interner.retain(symbol, self.identity());
+            entry.insert(());
         }
         Name(symbol)
     }
@@ -180,14 +181,14 @@ impl SymbolOwner {
     }
 
     fn intern_existing(&self, text: &str, symbol: Symbol) -> Name {
-        if self
-            .0
-            .symbols
-            .read()
-            .expect("symbol owner poisoned")
-            .contains_key(&symbol)
         {
-            return Name(symbol);
+            let owned = self.0.symbols.read().expect("symbol owner poisoned");
+            if owned.contains_key(&symbol) {
+                let interner = interner().read().expect("symbol interner poisoned");
+                if interner.dynamic_entry(symbol).is_some_and(|entry| entry.text.as_ref() == text) {
+                    return Name(symbol);
+                }
+            }
         }
         self.intern_dynamic(text)
     }
@@ -219,6 +220,28 @@ impl SymbolOwner {
             .sum();
         (symbols.len(), bytes)
     }
+
+    pub(crate) fn owns_names(&self, names: &[Name]) -> bool {
+        let owned = self.0.symbols.read().expect("symbol owner poisoned");
+        names.iter().all(|name| name.is_preloaded() || owned.contains_key(&name.symbol()))
+    }
+}
+
+/// The spelling of each name of a record whose names `owner` does not all
+/// hold, or `None` for a name whose ID may no longer mean the spelling its
+/// producer gave it. A name keeps its spelling when it is preloaded, held by
+/// `owner`, or live in a slot that has never held another symbol.
+pub(crate) fn foreign_spellings(owner: Option<&SymbolOwner>, names: &[Name]) -> Vec<Option<std::sync::Arc<str>>> {
+    let owned = owner.map(|owner| owner.0.symbols.read().expect("symbol owner poisoned"));
+    let interner = interner().read().expect("symbol interner poisoned");
+    names.iter().map(|name| {
+        if let Some(text) = name.preloaded_text() {
+            return Some(std::sync::Arc::from(text));
+        }
+        let entry = interner.dynamic_entry(name.symbol())?;
+        let held = owned.as_ref().is_some_and(|owned| owned.contains_key(&name.symbol()));
+        (held || !entry.recycled).then(|| entry.text.clone())
+    }).collect()
 }
 
 impl Default for SymbolOwner {
@@ -323,6 +346,17 @@ impl Name {
             let symbol = interner.get(text)?;
             symbols.contains_key(&symbol).then_some(Self(symbol))
         })
+    }
+
+    /// Looks up a spelling across live owners without retaining it. The
+    /// callback must only use the name for comparison while the interner is
+    /// read-locked.
+    pub(crate) fn with_lookup<R>(text: &str, compare: impl FnOnce(Self) -> R) -> Option<R> {
+        if let Some(symbol) = preloaded_symbol(text) {
+            return Some(compare(Self(symbol)));
+        }
+        let interner = interner().read().expect("symbol interner poisoned");
+        interner.get(text).map(|symbol| compare(Self(symbol)))
     }
 
     pub fn intern(text: impl AsRef<str>) -> Self {
@@ -582,6 +616,7 @@ struct DynamicSymbol {
     text: std::sync::Arc<str>,
     owners: usize,
     sole_owner: Option<usize>,
+    recycled: bool,
 }
 
 impl Interner {
@@ -594,6 +629,7 @@ impl Interner {
             return symbol;
         }
         let text: std::sync::Arc<str> = text.into();
+        let recycled = self.free_dynamic.last().is_some();
         let index = self.free_dynamic.pop().unwrap_or_else(|| {
             u32::try_from(self.dynamic.len()).expect("too many dynamic symbols")
         });
@@ -606,6 +642,7 @@ impl Interner {
             text: text.clone(),
             owners: 0,
             sole_owner: None,
+            recycled,
         };
         if let Some(slot) = self.dynamic.get_mut(index as usize) {
             debug_assert!(slot.is_none(), "reused dynamic symbol slot was still live");
@@ -619,9 +656,7 @@ impl Interner {
     }
 
     fn retain(&mut self, symbol: Symbol, owner: usize) {
-        let Some(entry) = self.dynamic_entry_mut(symbol) else {
-            return;
-        };
+        let entry = self.dynamic_entry_mut(symbol).expect("retaining an unallocated dynamic symbol");
         if entry.owners == 0 {
             entry.sole_owner = Some(owner);
         } else if entry.sole_owner != Some(owner) {
@@ -662,18 +697,16 @@ impl Interner {
         self.dynamic.get_mut(dynamic_index(symbol)?)?.as_mut()
     }
 
+    fn dynamic_entry(&self, symbol: Symbol) -> Option<&DynamicSymbol> {
+        self.dynamic.get(dynamic_index(symbol)?)?.as_ref()
+    }
+
     fn dynamic_text_len(&self, symbol: Symbol) -> Option<usize> {
-        self.dynamic
-            .get(dynamic_index(symbol)?)?
-            .as_ref()
-            .map(|entry| entry.text.len())
+        self.dynamic_entry(symbol).map(|entry| entry.text.len())
     }
 
     fn sole_owner(&self, symbol: Symbol) -> Option<usize> {
-        self.dynamic
-            .get(dynamic_index(symbol)?)?
-            .as_ref()?
-            .sole_owner
+        self.dynamic_entry(symbol)?.sole_owner
     }
 }
 
@@ -922,6 +955,109 @@ mod tests {
     use crate::sema::types::Type;
     use xsh_registry::types::BUILTIN_TYPE_NAMES;
     use xsh_registry::{CORE_BUILTIN_SYMBOLS, FIXED_SEMANTIC_SYMBOLS};
+
+    fn with_isolated_interner(test: &str, run: impl FnOnce()) {
+        const CHILD_TEST: &str = "XSH_ISOLATED_SYMBOL_TEST";
+        if std::env::var(CHILD_TEST).as_deref() == Ok(test) {
+            run();
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD_TEST, test)
+            .output().unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && output.contains("1 passed"),
+            "{output}{}", String::from_utf8_lossy(&child.stderr));
+    }
+
+    #[test]
+    fn shaped_record_cannot_claim_a_released_key() {
+        with_isolated_interner(concat!(module_path!(), "::shaped_record_cannot_claim_a_released_key").trim_start_matches("xsh::"), || {
+            use crate::runtime::value::{RecordMap, Value};
+
+            let producer = SymbolOwner::new();
+            let stale = producer.intern("lane63_released_shape_key");
+            drop(producer);
+            assert_eq!(interner().read().unwrap().get("lane63_released_shape_key"), None);
+
+            let consumer = SymbolOwner::new();
+            let rejected_vacant_slot = consumer.with_current(|| {
+                RecordMap::try_from_name_values(vec![(stale, Value::Int(7))]).is_err()
+            });
+            let invalid = consumer.with_current(|| RecordMap::from_name_values(vec![(stale, Value::Int(7))]));
+            let recorded_vacant_slot = consumer.dynamic_stats().0 != 0;
+
+            let other = SymbolOwner::new();
+            let replacement = other.intern("lane63_reused_shape_key");
+            assert_eq!(replacement, stale, "the isolated interner reuses the released slot");
+            let forged_match = |record: &RecordMap| record.get("lane63_reused_shape_key").is_some()
+                || record.get_name(replacement).is_some()
+                || record.keys().any(|key| key == "lane63_reused_shape_key" || key == "lane63_released_shape_key");
+            let rejected_after_reuse = consumer.with_current(|| {
+                RecordMap::try_from_name_values(vec![(stale, Value::Int(8))]).is_err()
+            });
+            let late = consumer.with_current(|| RecordMap::from_name_values(vec![(stale, Value::Int(8))]));
+            let forged = forged_match(&invalid) || forged_match(&late);
+            let marked = [&invalid, &late].iter().all(|record| record.keys().eq([format!("<invalid-symbol:{}>", stale.symbol().raw()).as_str()]));
+            let recorded_reused_slot = consumer.dynamic_stats().0 != 0;
+            drop(late);
+            drop(invalid);
+            drop(consumer);
+
+            assert_eq!(
+                (rejected_vacant_slot, recorded_vacant_slot, forged, marked, rejected_after_reuse, recorded_reused_slot,
+                 interner().read().unwrap().get("lane63_reused_shape_key")),
+                (true, false, false, true, true, false, Some(replacement.symbol())),
+            );
+        });
+    }
+
+    #[test]
+    fn record_from_a_live_foreign_owner_keeps_its_spellings() {
+        with_isolated_interner(concat!(module_path!(), "::record_from_a_live_foreign_owner_keeps_its_spellings").trim_start_matches("xsh::"), || {
+            use crate::runtime::value::{RecordMap, Value};
+
+            let producer = SymbolOwner::new();
+            let field = producer.intern("lane70_producer_only_field");
+            let consumer = SymbolOwner::new();
+            let shared = consumer.with_current(|| Name::intern("lane70_shared_field"));
+            producer.with_current(|| Name::intern("lane70_shared_field"));
+            let record = consumer.with_current(|| RecordMap::try_from_name_values(vec![
+                (field, Value::Int(70)), (shared, Value::Int(71)), (Name::INT, Value::Int(72)),
+            ])).expect("a live slot that never held another symbol keeps its spelling");
+            drop(producer);
+
+            assert_eq!(record.get("lane70_producer_only_field"), Some(&Value::Int(70)));
+            assert_eq!(record.get("lane70_shared_field"), Some(&Value::Int(71)));
+            assert_eq!(record.get(Name::INT.as_str().as_str()), Some(&Value::Int(72)));
+            assert_eq!(record.keys().collect::<Vec<_>>(), ["Int", "lane70_producer_only_field", "lane70_shared_field"]);
+            assert_eq!(consumer.dynamic_stats().0, 1, "the consumer keeps only the name it interned itself");
+        });
+    }
+
+    #[test]
+    fn foreign_owner_interning_survives_observed_slot_reuse() {
+        with_isolated_interner(concat!(module_path!(), "::foreign_owner_interning_survives_observed_slot_reuse").trim_start_matches("xsh::"), || {
+            let producer = SymbolOwner::new();
+            let observed = producer.intern("lane63_foreign_spelling").symbol();
+            assert_eq!(interner().read().unwrap().get("lane63_foreign_spelling"), Some(observed));
+
+            let consumer = SymbolOwner::new();
+            let replacement = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    drop(producer);
+                    consumer.intern("lane63_replacement_spelling")
+                }).join().unwrap()
+            });
+            assert_eq!(replacement.symbol(), observed);
+
+            let resumed = consumer.intern_existing("lane63_foreign_spelling", observed);
+            assert_eq!(resumed.as_str(), "lane63_foreign_spelling");
+            assert_eq!(resumed, consumer.intern("lane63_foreign_spelling"));
+            assert_ne!(resumed, replacement);
+        });
+    }
 
     #[test]
     fn name_order_matches_spelling_for_preloaded_and_dynamic_symbols() {

@@ -148,7 +148,7 @@ print "preserved"
   assert result.stdout == "preserved\n"
 }
 
-test checked_script_argument_capture_rejects_a_byte_entry_in_a_dynamic_module { |ctx|
+test checked_script_argument_capture_follows_a_byte_entry_into_a_dynamic_module { |ctx|
   let root = test.temp_dir(ctx, name: "dynamic-argument-type")?.resolve()?
   let library = fp"{root}/helper.xsh"
   library.write("##! Argument capture probe.\n## Returns a fixed value.\nexport pure value() -> Int { 23 }")
@@ -160,5 +160,6 @@ proc main(...words: List[Bytes]) {{
 """
   let empty = test.expect(ctx, source, status: 0, args: [])?
   assert empty.stdout == "23\n"
-  test.expect(ctx, source, status: 3, args: ["word"], stderr: ["script arguments do not match their checked type"])?
+  let words = test.expect(ctx, source, status: 0, args: ["word"])?
+  assert words.stdout == "23\n"
 }

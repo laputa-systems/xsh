@@ -175,32 +175,9 @@ proc utf8_locale() [env] -> Bool {
 }
 
 # Records of `data` separated by `sep`; a final unterminated record counts.
-proc split_records(data: Bytes, sep: Int) [error] -> Result[List[Bytes]] {
-  if let Ok(text) = data.utf8() {
-    let mark = if sep == 0 { "\0" } else { "\n" }
-    var parts = text.split(mark)
-
-    if ! parts.is_empty() and parts[-1] == "" {
-      parts = parts[..parts.len() - 1]
-    }
-
-    return [bytes.from_text(part) for part in parts]
-  }
-
-  var start = 0
-
-  let records: List[Bytes] = collect {
-    for index in range(data.len()) {
-      if data.byte_at(index) == sep {
-        yield data[start..index]
-        start = index + 1
-      }
-    }
-
-    yield data[start..] when start < data.len()
-  }
-
-  records
+pure split_records(data: Bytes, sep: Int) -> List[Bytes] {
+  let parts = data.split(if sep == 0 { b"\0" } else { b"\n" })
+  if parts[-1].is_empty() { parts[..parts.len() - 1] } else { parts }
 }
 
 pure is_blank(value: Int) -> Bool {
@@ -415,13 +392,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
       # Bulk-count exact records only when no option transforms the comparison key.
       if key.fields == 0 and key.skip == 0 and key.width < 0 and ! key.fold {
-        var end = 0
-
-        while end < data.len() and data.byte_at(end) != sep {
-          end += 1
-        }
-
-        if end < data.len() {
+        if let end = data.find(mark) {
           let line = data[0..end]
           let pattern = bytes.concat([line, mark])
           let copies = bytes.repeat_prefix_count(data, pattern)?
@@ -451,17 +422,11 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
           }
         }
       } else {
-        var at = 0
+        let records = data.split(mark)
 
-        loop {
-          break when at >= data.len()
-
-          if data.byte_at(at) == sep {
-            state = count_record(state, data[start..at], key, select, mark)
-            start = at + 1
-          }
-
-          at += 1
+        for record in records[..records.len() - 1] {
+          state = count_record(state, record, key, select, mark)
+          start += record.len() + 1
         }
       }
 
@@ -484,7 +449,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     exit 1
   }
 
-  let records = split_records(data, sep)?
+  let records = split_records(data, sep)
   var out = []
   var bunch = []
   var group_key = b""

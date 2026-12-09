@@ -77,7 +77,7 @@ impl Evaluator {
                         }
                         continue;
                     }
-                    let Some(field) = lowered_record_field(value, &name.as_str()) else {
+                    let Some(field) = lowered_record_field(value, name) else {
                         matched = false;
                         continue;
                     };

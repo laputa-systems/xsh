@@ -40,16 +40,13 @@ pub(super) fn apply_indexed_assignment(
     singleton: bool,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    if op == AssignOp::Add && matches!(current, LoweredValue::List(_) | LoweredValue::SharedList(_))
-    {
-        if singleton {
-            let owned = std::mem::replace(current, LoweredValue::Unit);
-            return super::super::lowered_method_value(owned, "push", vec![value], span);
-        }
-        if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)) {
-            let owned = std::mem::replace(current, LoweredValue::Unit);
-            return lowered_assign_value(op, owned, value, span);
-        }
+    if indexed_assignment_takes_target(current, op, &value, singleton) {
+        let owned = std::mem::replace(current, LoweredValue::Unit);
+        return if singleton {
+            super::super::lowered_method_value(owned, "push", vec![value], span)
+        } else {
+            lowered_assign_value(op, owned, value, span)
+        };
     }
     let value = if singleton {
         LoweredValue::List(vec![value])
@@ -57,6 +54,18 @@ pub(super) fn apply_indexed_assignment(
         value
     };
     lowered_assign_value(op, current.clone(), value, span)
+}
+
+#[inline]
+pub(super) fn indexed_assignment_takes_target(
+    current: &LoweredValue,
+    op: AssignOp,
+    value: &LoweredValue,
+    singleton: bool,
+) -> bool {
+    op == AssignOp::Add
+        && matches!(current, LoweredValue::List(_) | LoweredValue::SharedList(_))
+        && (singleton || matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)))
 }
 
 pub(super) fn resolve_assign_index(
@@ -128,7 +137,7 @@ pub(super) fn apply_indexed_path_assignment(
             && position + 1 == path.len()
         {
             inline_field = Some(
-                lowered_record_field_value(selected, name.as_str().as_str()).ok_or_else(|| {
+                lowered_record_field_value(selected, *name).ok_or_else(|| {
                     RuntimeError::new("missing-field", name.to_string()).with_span(span)
                 })?,
             );
@@ -136,7 +145,7 @@ pub(super) fn apply_indexed_path_assignment(
         }
         selected = match (step, selected) {
             (ResolvedAssignStep::Field(name), record) => {
-                lowered_record_field(record, name.as_str().as_str()).ok_or_else(|| {
+                lowered_record_field(record, *name).ok_or_else(|| {
                     RuntimeError::new("missing-field", name.to_string()).with_span(span)
                 })?
             }
@@ -270,6 +279,7 @@ pub(in crate::runtime::eval::lowered_run) fn lowered_shares_backing(left: &Lower
         | (LoweredValue::Module(left), LoweredValue::Module(right)) => Arc::ptr_eq(left, right),
         (LoweredValue::RecordVec(left), LoweredValue::RecordVec(right)) => Arc::ptr_eq(left, right),
         (LoweredValue::Map(left), LoweredValue::Map(right)) => Arc::ptr_eq(left, right),
+        (LoweredValue::Set(left), LoweredValue::Set(right)) => Arc::ptr_eq(left, right),
         (LoweredValue::SharedList(left), LoweredValue::SharedList(right)) => {
             Arc::ptr_eq(left, right)
         }
