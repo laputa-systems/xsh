@@ -2097,7 +2097,14 @@ fn prepared_cache_initializes_a_module_in_a_non_utf8_directory_once() {
     let fixture = Fixture::new();
     let count = fixture.root.path().join("COUNT");
     let directory = fixture.root.path().join(std::ffi::OsStr::from_bytes(b"plugins-\xff"));
-    std::fs::create_dir(&directory).expect("create a directory whose name is not UTF-8");
+    match std::fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EILSEQ) => {
+            eprintln!("host filesystem rejected invalid UTF-8 directory name: {error}");
+            return;
+        }
+        Err(error) => panic!("create a directory whose name is not UTF-8: {error}"),
+    }
     std::fs::write(directory.join("counted.xsh"), format!(
         "##! Counted.\n\nproc bump() [fs, error] -> Result[Int] {{\n  let file = p{count:?}\n  let count = if file.exists() {{ file.read_text()? as Int }} else {{ 0 }}\n  file.write(f\"{{count + 1}}\")?\n  Ok(count + 1)\n}}\n\n## Times initialized.\nexport let value: Int = bump()?\n",
     )).expect("write the module");
