@@ -1852,6 +1852,8 @@ if args[0] == "test" {{
   exit 7
 }}
 """, mode: 0o755)
+  let results = fp"{root}/dev/performance/results.py"
+  results.write("import time\ntime.sleep(1.25)\n" + results.read_text()?)
   let failed = test.expect(ctx, request_source, status: 1, args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
@@ -1866,6 +1868,7 @@ if args[0] == "test" {{
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
   }})?
   assert "Cargo diagnostics could not be read" in slow.stdout, slow.stdout
+  assert "reader timed out" in slow.stdout, slow.stdout
   assert "raw_status=3" in slow.stdout, slow.stdout
   let ready = fp"{root}/ready"
   let stdout = fp"{root}/stdout"
