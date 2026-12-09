@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.sys_cpu
 
 const USAGE = """Usage: who [OPTION]... [ FILE | ARG1 ARG2 ]
 Print information about users who are currently logged in.
@@ -224,7 +225,7 @@ proc read_sessions(file: Path) [process, env, error] -> List[UnixUtmp] {
 # The default utmp file often lacks a BOOT_TIME record (containers, systemd
 # hosts). A file without one uses its modification time; a missing file
 # uses the kernel boot epoch. An explicit FILE is reported as it is.
-proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs] -> List[UnixUtmp] {
+proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs, error] -> List[UnixUtmp] {
   for entry in sessions {
     return sessions when entry.kind == "boot_time"
   }
@@ -234,7 +235,11 @@ proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs] -> List[UnixUtm
   if let Ok(info) = fs.stat(file) {
     stamp = info.mtime_ns / 1000000000
   } else {
-    guard let boot = kernel_boot_seconds() else {
+    guard let root = fs.open_root(p"/") else {
+      return sessions
+    }
+    defer root.close()
+    guard let boot = sys_cpu.read_boot_epoch_seconds(root) else {
       return sessions
     }
 
@@ -258,17 +263,6 @@ proc with_boot_record(sessions: List[UnixUtmp], file: Path) [fs] -> List[UnixUtm
       user: "reboot",
     },
   ]
-}
-
-proc kernel_boot_seconds() [fs] -> Int? {
-  let stat = p"/proc/stat".read_text() ?? ""
-  for line in stat.lines() {
-    continue unless line.starts_with("btime ")
-    if let Ok(seconds) = line.byte_slice(6).trim().parse_int() {
-      return seconds
-    }
-  }
-  null
 }
 
 pure is_user(entry: UnixUtmp) -> Bool {

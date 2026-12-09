@@ -73,6 +73,16 @@ test test_btop_cpu_source_withholds_a_truncated_stat_prefix {
   assert parsed.cores == []
 }
 
+test test_cpu_source_reads_boot_epoch_seconds {
+  let root = fs.tempdir()?
+  defer root.close()
+  assert syscpu.read_boot_epoch_seconds(root) == null
+  write_proc_stat(root, "cpu 160 0 70 970", "cpu0 80 0 35 485", "cpu1 80 0 35 485")
+  assert syscpu.read_boot_epoch_seconds(root) == 1700000000
+  root.write(p"proc/stat", "btime invalid\n")
+  assert syscpu.read_boot_epoch_seconds(root) == null
+}
+
 test test_btop_cpu_source_marks_malformed_uptime_and_load_without_values {
   let root = fs.tempdir()?
   defer root.close()

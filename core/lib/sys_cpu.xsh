@@ -1,4 +1,4 @@
-##! Reads aggregate and sparse per-core CPU counters, uptime, and load from one rooted procfs view.
+##! Reads CPU counters, boot time, uptime, and load from one rooted procfs view.
 ##!
 ##! Counter rows retain all kernel fields so consumers can apply distinct aggregate
 ##! and per-process denominator policies without consulting a live-only sampler.
@@ -171,6 +171,20 @@ export pure parse_loadavg(source: src.SourceRead) -> LoadAverage {
     values += [value]
   }
   {state: report.Observed, values: values}
+}
+
+## Reads the kernel boot epoch in whole Unix seconds, if available.
+export proc read_boot_epoch_seconds(root: FsRoot) [fs, error] -> Int? {
+  let stat = src.read_source_text(root, p"proc/stat", max_bytes: 1048576)
+  guard let text = stat.observation.value else { return null }
+  for line in text.lines() {
+    let fields = src.parse_words(line)
+    if fields.len() == 2 and fields[0] == "btime" {
+      let seconds = src.parse_integer(fields[1])
+      return seconds when (seconds ?? -1) >= 0
+    }
+  }
+  null
 }
 
 ## Reads only the aggregate CPU, uptime, and load inputs for the monitor.
