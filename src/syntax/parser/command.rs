@@ -125,12 +125,6 @@ impl<'a> Parser<'a> {
         Some(Name::intern(name))
     }
 
-    /// Whether a `{` opens a block later on this command's line. The `}` that
-    /// closes a `${...}` word part does not end the line.
-    pub(super) fn command_line_has_block(&self) -> bool {
-        crate::syntax::grammar::command_line_has_block(|offset| self.grammar_token(offset))
-    }
-
     pub(super) fn parse_core_command_arena_only(
         &mut self,
         name: CoreCommand,

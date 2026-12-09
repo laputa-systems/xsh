@@ -663,6 +663,14 @@ fn context_scope_calls_end_before_a_trailing_operator() {
 }
 
 #[test]
+fn cd_at_the_start_of_a_binary_expression_is_not_a_scope() {
+    assert_parser_and_grammar_agree(
+        "let values = range(16) |> par-map(jobs: 16) { cd|i| i } |> collect()\n",
+        true,
+    );
+}
+
+#[test]
 fn bare_exit_and_fail_do_not_end_before_arm_commas() {
     for source in ["match x { else => fail , }\n", "match x { else => exit, }\n"] {
         assert_parser_and_grammar_agree(source, false);

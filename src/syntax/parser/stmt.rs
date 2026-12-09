@@ -208,7 +208,7 @@ impl<'a> Parser<'a> {
                 } else if self.lookahead_is_dotted_command()
                     // `cd /tmp { ... }`: a bare path before the block is the
                     // scope's directory, not a division.
-                    || (self.current_name().is_some_and(|name| name == "cd") && (self.command_line_has_block() || self.lookahead_is_blockless_cd()))
+                    || grammar::cd_starts_command(|offset| self.grammar_token(offset))
                 {
                     self.parse_command_statement_arena_only(start, arena)
                 } else if self.lookahead_is_expr_call_or_postfix()
@@ -1730,21 +1730,6 @@ impl<'a> Parser<'a> {
                 )
             ))
         .then_some(operator)
-    }
-
-    /// Shell `cd DIR` on its own line. The command form reports the missing
-    /// block instead of reading `cd /tmp` as a division of two names.
-    fn lookahead_is_blockless_cd(&self) -> bool {
-        matches!(
-            self.peek_tag(1),
-            Some(
-                TokenTag::Slash
-                    | TokenTag::Dot
-                    | TokenTag::PathString
-                    | TokenTag::String
-                    | TokenTag::DollarIdent
-            )
-        ) && !matches!(self.peek_tag(2), Some(TokenTag::Equals))
     }
 
     /// `local x=1` and friends declare a shell variable; parsing continues
