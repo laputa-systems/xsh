@@ -1172,13 +1172,22 @@ pub fn name_statement_is_expression<'s>(mut peek: impl FnMut(usize) -> Option<Gr
     if context_scope_suffix_lookahead(&mut peek) == Some(true) {
         return true;
     }
-    if first.tag == TokenTag::Ident && first.text == "cd" {
+    if cd_starts_command(&mut peek) {
         return false;
     }
     !matches!(first.tag, TokenTag::Ident | TokenTag::ProcIdent)
         || name_starts_collect(&mut peek)
         || name_starts_context(&mut peek)
         || !name_is_dotted_command(&mut peek) && (name_has_postfix(&mut peek) || name_has_binary(&mut peek))
+}
+
+pub fn cd_starts_command<'s>(mut peek: impl FnMut(usize) -> Option<GrammarToken<'s>>) -> bool {
+    peek(0).is_some_and(|token| token.tag == TokenTag::Ident && token.text == "cd")
+        && (command_line_has_block(&mut peek)
+            || peek(1).is_some_and(|token| matches!(
+                token.tag,
+                TokenTag::Slash | TokenTag::Dot | TokenTag::PathString | TokenTag::String | TokenTag::DollarIdent
+            )) && !peek(2).is_some_and(|token| token.tag == TokenTag::Equals))
 }
 
 /// A block on a command's line selects its scoped form. Braces and line breaks
