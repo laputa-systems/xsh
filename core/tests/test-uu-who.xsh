@@ -20,8 +20,7 @@ proc empty_selector(kind: Str) [process, error] -> Result[Str, Error] {
   Ok("")
 }
 
-# The kernel boot epoch supplies the missing default utmp boot record; it is
-# independent of the applet's clock and uptime arithmetic.
+# Use the kernel boot epoch when the default utmp file is missing.
 proc boot_stdout() [fs, process, time, error] -> Result[Str, Error] {
   let records = default_utmp()?
   let boots = [entry for entry in records if entry.kind == "boot_time"]
