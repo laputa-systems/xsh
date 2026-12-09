@@ -213,7 +213,7 @@ impl<'a> ValueView<'a> {
         if self.is_stream() {
             return "Stream";
         }
-        if self.is_record(false) {
+        if self.is_record() {
             return "Record";
         }
         if self.module_len().is_some() {
@@ -295,13 +295,10 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn is_record(self, erased: bool) -> bool {
-        match self {
-            Self::Runtime(Value::Record(_) | Value::FsEntry(_))
-            | Self::Lowered(LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)) => true,
-            Self::Lowered(LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)) => !erased,
-            _ => false,
-        }
+    fn is_record(self) -> bool {
+        matches!(self, Self::Runtime(Value::Record(_) | Value::FsEntry(_))
+            | Self::Lowered(LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
+                | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)))
     }
 
     fn field(self, name: Name) -> Option<Self> {
@@ -467,8 +464,8 @@ pub(super) fn value_matches_type_with_contract_paths(
         }
         Type::Set(item) => value.set().is_some_and(|items| items.iter().all(|key| child(ValueView::Key(key.as_ref()), item, path, SchemaComponent::Item, accepts_contract))),
         Type::Stream(item) => accepts_contract(value, RetainedValueContract::Stream(item), path),
-        Type::ErasedRecord => value.is_record(true),
-        Type::Record(fields) => value.is_record(false) && fields.iter().all(|(name, ty)| value.field(*name).is_some_and(|field| child(field, ty, path, SchemaComponent::Field(*name), accepts_contract))),
+        Type::ErasedRecord => value.is_record(),
+        Type::Record(fields) => value.is_record() && fields.iter().all(|(name, ty)| value.field(*name).is_some_and(|field| child(field, ty, path, SchemaComponent::Field(*name), accepts_contract))),
         Type::Module(contract) => {
             let Some(len) = value.module_len() else { return false; };
             let mut present = 0;

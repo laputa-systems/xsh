@@ -86,7 +86,7 @@ test test_runtime_optimized_record_checks_borrow_stats_fields {
     stats is Record,
     stats_blob is Record,
     stats_blob is TypeContractWrongCounts,
-  ] == [true, true, false, false, false]
+  ] == [true, true, true, true, false]
 }
 
 test test_runtime_mock_type_contract_accepts_process_errors_as_errors { |ctx|
