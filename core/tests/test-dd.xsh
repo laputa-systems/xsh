@@ -489,9 +489,7 @@ test test_dd_streams_output_records_to_a_fifo { |ctx|
   let fifo = fp"{root}/fifo"
   let received = fp"{root}/received"
   fs.mkfifo(fifo, 0o600)
-  let reader_script = fp"{root}/reader.xsh"
-  reader_script.write(f"let data = fp\"{fifo}\".read_bytes()?\nfp\"{received}\".write(data)\n")
-  let reader = spawn run timeout -s KILL 2 ${ctx.xsh_bin} $reader_script ?
+  let reader = spawn run sh -c "cat < \"$1\" > \"$2\"" sh $fifo $received ?
   defer reader.cancel(kill_after: 100ms)
 
   let result = invoke(ctx, ["status=none", f"of={fifo}", "bs=3"], b"payload")?
