@@ -989,6 +989,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Str.parse_int_decimal() -> Result[Int, Error]` — Parses text as a strict decimal integer.
 - `Str.parse_uint() -> Result[Int, Error]` — Parses text as a non-negative decimal integer, trimming surrounding whitespace.
 - `Str.parse_uint_positive() -> Result[Int, Error]` — Parses text as a positive decimal integer, trimming surrounding whitespace.
+- `Str.percent_decode(plus_as_space: Bool = default) -> Result[Str, Error]` — Decodes percent escapes in URL text.
 - `Str.replace(from: Str, with: Str) -> Str` — Replaces text occurrences.
 - `Str.reverse() -> Str` — Transforms text characters.
 - `Str.split(separator: Str, maxsplit: Int = default) -> List[Str]` — Splits text at an explicit separator.

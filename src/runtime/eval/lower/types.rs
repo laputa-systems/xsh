@@ -278,6 +278,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             "wrap" | "delete" | "starts_with" | "ends_with" => arg_count == 1,
             "replace" | "translate" => arg_count == 2,
             "byte_at" => arg_count == 1,
+            "percent_decode" => arg_count <= 1,
             "byte_slice" | "find" => arg_count == 1 || arg_count == 2,
             _ => false,
         },
