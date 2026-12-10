@@ -289,7 +289,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("csv", "write") => Some(("Writes delimited rows after validating encoding.", "Uses the csv.encode options and defaults overwrite to false. Complete encoding precedes destination creation or replacement, so encoding failure preserves an existing destination.", &["csv", "filesystem", "encoding"])),
         ("codec", "decode") | ("yaml", "decode") | ("toml", "decode") => Some((
             "Decode one bounded text document with strict duplicate-key rejection.",
-            "Untyped INI fields remain strings.",
+            "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
         ("toml", "declared_keys") => Some((
@@ -302,7 +302,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Trailing documents and values outside the XSH representation fail.",
             &["codec", "bytes", "dynamic"],
         )),
-        ("codec", "encode") | ("yaml", "encode") | ("toml", "encode") => Some((
+        ("codec", "encode") | ("toml", "encode") => Some((
+            "Encode a value as one text document.",
+            "Unsupported values fail rather than being stringified or omitted. For TOML only, source supplies the original document and preserves comments and formatting of retained entries where possible.",
+            &["codec", "encoding", "text"],
+        )),
+        ("yaml", "encode") => Some((
             "Encode a value as one text document.",
             "Unsupported values fail rather than being stringified or omitted.",
             &["codec", "encoding", "text"],
@@ -379,7 +384,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "The lock file is opened without following a symlink and created when missing; a symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((

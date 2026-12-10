@@ -2,6 +2,7 @@ pub(crate) mod sequence;
 pub(crate) mod config;
 pub(crate) mod json_fast;
 pub(crate) mod table;
+pub(crate) mod toml_source;
 use crate::runtime::value::{FloatValue, RecordMap, RuntimeError, Value};
 use crate::source::Span;
 use crate::symbol::Name;
@@ -304,7 +305,9 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
             Atom::Str(v) | Atom::Lexical(v) => DecodedAtom::Str(v.as_ref().into()),
             Atom::Bytes(v) if format.supports_bytes() => DecodedAtom::Bytes(v.into_owned()),
             Atom::Ext(v) => {
-                if let Some(number) = v.downcast_value_ref::<deser::ext::Number>() {
+                if format == Format::Toml && let Some(datetime) = v.downcast_ref::<deser::ext::Datetime>() {
+                    DecodedAtom::Str(datetime.to_string().into())
+                } else if let Some(number) = v.downcast_value_ref::<deser::ext::Number>() {
                     if number.is_integer() { return Err(Error::new(ErrorKind::OutOfRange, "integer exceeds i64")); }
                     decoded_float(number.value(), format)?
                 } else if let Some(&integer) = v.downcast_ref::<i128>() {

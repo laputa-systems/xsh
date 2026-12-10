@@ -14,7 +14,8 @@ impl deser::de::Layer for DecodeGuard {
         if self.format == Format::Yaml && deser_yaml::take_tag(next.state_mut()).is_some() {
             return Err(Error::new(ErrorKind::UnsupportedType, "custom YAML tags are not representable"));
         }
-        if let Event::Atom(Atom::Ext(value)) = event.event()
+        if self.format != Format::Toml
+            && let Event::Atom(Atom::Ext(value)) = event.event()
             && value.downcast_ref::<deser::ext::Datetime>().is_some()
         {
             return Err(Error::new(ErrorKind::UnsupportedType, "calendar values are not representable"));
@@ -213,7 +214,7 @@ mod tests {
             (Format::Yaml, "a: 1\na: 2", "DuplicateKey"),
             (Format::Yaml, "base: &base {a: 1}\napp: {<<: *base, a: 2}", "DuplicateKey"),
             (Format::Yaml, "--- 1\n--- 2\n", "Syntax"),
-            (Format::Toml, "when = 2026-10-26\n", "UnsupportedValue"),
+            (Format::Toml, "when = 2026-02-30\n", "Syntax"),
             (Format::Toml, "a = 1e400\n", "Overflow"),
             (Format::Ini, "a=1\na=2", "DuplicateKey"),
             (Format::Ini, "server=root\n[server]\na=b", "DuplicateKey"),

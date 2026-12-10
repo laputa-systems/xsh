@@ -3314,7 +3314,7 @@ impl ConditionalProducerType {
         if self.incompatible { self.candidate = self.records.then(|| Arc::new(Type::ErasedRecord)); }
         let candidate = match self.candidate {
             Some(candidate) if self.null.is_some() && !Type::Null.matches_expected(&candidate) => {
-                ensure_substitution_type(&candidate)?;
+                ensure_closed_type(&candidate)?;
                 budget.charge(1)?;
                 budget.charge_clone(&candidate)?;
                 Some(Arc::new(Type::Optional(Box::new((*candidate).clone()))))

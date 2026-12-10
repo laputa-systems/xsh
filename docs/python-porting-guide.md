@@ -86,13 +86,24 @@ print (output.trim())
   signals after cleanup. Compare raw wait status and descendant cleanup for
   success, timeout, and interruption. Retest against your pin rather than
   assuming either the old gap or the shim is needed today.
-- **Data equivalence doesn't imply write compatibility.** Stuff's pinned
-  `fs.lock` did not accept its directory lock path, and TOML decode/encode
-  lost comments. A new lock file would not coordinate with the existing
-  Python writer. Verify that both writers contend on the same lock and that
-  edits preserve required source text before moving ownership. Compare
-  canonical bytes as well as parsed values when hashes or revision IDs are
-  part of the interface.
+- **Data equivalence doesn't imply write compatibility.** When Python
+  takes a `flock` on a directory, use `fs.lock(directory)` on that same
+  directory; a new lock file would not coordinate. Keep the original TOML
+  text beside the decoded value and pass it as `source:` to
+  `codec.encode("toml", updated, source: original)` to retain comments on
+  surviving entries. Check contention and source preservation before
+  moving ownership. Compare canonical bytes as well as parsed values when
+  hashes or revision IDs are part of the interface.
+- **Treat TOML calendar values as strings at the boundary.** Unlike
+  Python's `tomllib`, XSH decodes dates, times and date-times as normalized
+  strings. A civil date such as `2027-01-31` is not a timestamp, and local
+  times acquire no offset. Source-aware encoding retains an unchanged
+  calendar literal; fresh encoding of the string quotes it.
+- **Keep optional record observations explicit.** A typed binding such as
+  `let observed: Rows? = if offline { null } else { rows()? }` works even
+  when `Rows` contains dynamic fields. This keeps absence distinct from
+  an empty record and still propagates errors from `rows()`. Test both
+  branches before replacing a mutable null-seeded binding.
 - **Test recovery across both implementations.** usr used the same writer
   lease and ownership records for both executors. Its
   [contention and recovery tests](https://github.com/joshuarli/usr/commit/6879a2b882cb46b4a0ae82f4e8d9c91eb92b4086)
@@ -145,6 +156,10 @@ print (output.trim())
   subprocess and durability costs before attributing a result to the
   language. These results apply to those workloads and pins, not to Python
   ports in general.
+- Use `xsht runtime-stats` to separate preparation and execution, and
+  `xsht profile` to attribute calls. Use an uninstrumented release binary
+  and the same output oracle for the actual timings; a debug or profiled
+  run isn't a speed comparison.
 
 ## How to update this guide
 

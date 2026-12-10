@@ -477,6 +477,9 @@ pub(super) fn record_width_join_matches(actual: BodyTypeRef<'_>, claimed: BodyTy
     if depth > 128 { return Err(IrVerifyError::new("generic record join nesting is too deep")); }
     budget.charge(1)?;
     if actual.validation().is_some() || claimed.validation().is_some() { return Ok(false); }
+    if let Some(payload) = claimed.optional_payload() {
+        return record_width_join_matches(actual.optional_payload().unwrap_or(actual), payload, budget, depth + 1);
+    }
     let (Some((_, crate::sema::schemes::SchemeRowTail::Closed)), Some(_)) = (claimed.record_shape(), actual.record_shape()) else { return Ok(false) };
     let Some(names) = claimed.record_field_names() else { return Ok(false) };
     budget.charge(names.len())?;

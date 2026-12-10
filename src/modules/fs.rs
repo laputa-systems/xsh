@@ -2969,9 +2969,22 @@ pub(crate) fn lock_path(
     span: Span,
 ) -> Result<std::fs::File, RuntimeError> {
     let flags = rfs::OFlags::RDWR | rfs::OFlags::CREATE | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC;
-    let file = match rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666)) {
+    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666));
+    let mut lock_path = path.as_path();
+    let opened = if matches!(opened, Err(rustix::io::Errno::ISDIR)) {
+        let bytes = path.as_os_str().as_bytes();
+        if let Some(last) = bytes.iter().rposition(|&byte| byte != b'/') {
+            lock_path = Path::new(std::ffi::OsStr::from_bytes(&bytes[..=last]));
+        }
+        let flags = rfs::OFlags::RDONLY | rfs::OFlags::DIRECTORY | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC;
+        rfs::openat(CWD, lock_path, flags, rfs::Mode::empty())
+    } else {
+        opened
+    };
+    let file = match opened {
         Ok(descriptor) => std::fs::File::from(descriptor),
-        Err(rustix::io::Errno::LOOP) if std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_symlink()) => {
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
+            if std::fs::symlink_metadata(lock_path).is_ok_and(|entry| entry.file_type().is_symlink()) => {
             let error = std::io::Error::from(rustix::io::Errno::LOOP);
             return Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
                 .with_host_facet(&error)

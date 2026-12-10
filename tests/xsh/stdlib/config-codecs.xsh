@@ -89,12 +89,50 @@ port = 8081
   test.error_kind(toml.decode("a = 18446744073709551616\n"), "CodecError.Overflow")
   test.error_kind(toml.decode("a = -9223372036854775809\n"), "CodecError.Overflow")
   test.error_kind(toml.decode("a = 1e400\n"), "CodecError.Overflow")
-  test.error_kind(toml.decode("when = 2026-10-26T12:34:56.123456789Z\n"), "CodecError.UnsupportedValue")
-  test.error_kind(toml.decode("when = 2026-10-26\n"), "CodecError.UnsupportedValue")
-  test.error_kind(toml.decode("when = 12:34:56\n"), "CodecError.UnsupportedValue")
   test.error_kind(toml.encode({missing: null}), "CodecError.UnsupportedValue")
   test.error_kind(toml.encode({bytes: b"text"}), "CodecError.UnsupportedValue")
   test.error_kind(toml.encode({values: [null]}), "CodecError.UnsupportedValue")
+}
+
+test test_toml_calendar_values_decode_as_strings {
+  let decoded = codec.decode("toml", """expires = 2027-01-31
+local = 2027-01-31 12:34:56
+offset = 2027-01-31T12:34:56.123456789Z
+times = [12:34:56, 01:02:03.5]
+""")?
+  assert json.get(decoded, ["expires"])?.require(Str)? == "2027-01-31"
+  assert json.get(decoded, ["local"])? == "2027-01-31T12:34:56"
+  assert json.get(decoded, ["offset"])? == "2027-01-31T12:34:56.123456789Z"
+  assert json.get(decoded, ["times"])? == ["12:34:56", "01:02:03.5"]
+  test.error_kind(toml.decode("expires = 2027-02-30\n"), "CodecError.Syntax")
+}
+
+test test_toml_source_encoding_keeps_catalog_comments {
+  let source = """# Fleet catalog
+expires = 2027-01-31 # Review date
+
+[repos."example.org"] # Owner
+# Managed
+zebra = ['lib', "#literal"] # Tags
+alpha = ['cli']
+
+# Last line
+"""
+  let original = codec.decode("toml", source)?
+  assert codec.encode("toml", original, source:)? == source
+  let desired = {
+    expires: "2027-01-31",
+    repos: {"example.org": {zebra: ["lib", "#new"], beta: ["test"]}},
+  }
+  let encoded = codec.encode("toml", desired, source:)?
+  assert encoded.starts_with("# Fleet catalog\nexpires = 2027-01-31 # Review date\n")
+  assert "[repos.\"example.org\"] # Owner\n# Managed\n" in encoded
+  assert "zebra = ['lib', \"#new\"] # Tags" in encoded
+  assert encoded.ends_with("\n# Last line\n")
+  assert json.encode(toml.decode(encoded)?)? == json.encode(desired)?
+  assert toml.encode(desired, source:)? == encoded
+  test.error_kind(codec.encode("json", desired, source:), "CodecError.UnsupportedFormat")
+  test.error_kind(toml.encode(desired, source: "bad = ["), "CodecError.Syntax")
 }
 
 test test_toml_declared_keys_follow_first_definition_order {
@@ -146,7 +184,7 @@ test test_toml_declared_keys_reject_what_decode_rejects_and_non_tables {
   test.error_kind(toml.declared_keys("[a]\nx = 1\n[a]\ny = 2\n"), "CodecError.DuplicateKey")
   test.error_kind(toml.declared_keys("a = 1\na = 2\n"), "CodecError.DuplicateKey")
   test.error_kind(toml.declared_keys("a = [\n"), "CodecError.Syntax")
-  test.error_kind(toml.declared_keys("when = 2026-10-26\n"), "CodecError.UnsupportedValue")
+  assert toml.declared_keys("when = 2026-10-26\n")? == ["when"]
   test.error_kind(toml.declared_keys("a = 18446744073709551616\n"), "CodecError.Overflow")
   let source = "value = 1\nlist = [{x = 1}]\n[[rows]]\nname = \"one\"\n[table]\nkey = 1\n"
   for table_path in [["missing"], ["value"], ["list"], ["rows"], ["table", "missing"], ["table", "key"]] {

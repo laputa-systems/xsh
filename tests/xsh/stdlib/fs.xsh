@@ -987,6 +987,23 @@ proc refused_lock(link: Path, eloop: Int) [fs, error] {
   if let Err(failure) = locked { assert failure.errno == eloop }
 }
 
+test test_fs_lock_directory_contends_on_the_directory { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-directory")?
+  let exclusive = fs.lock(dir)?
+  assert exclusive.path == dir
+  assert fs.lock(dir, shared: true, nonblocking: true) is Err(_)
+  assert fs.lock(dir, nonblocking: true) is Err(_)
+  fs.unlock(exclusive)
+  let first = fs.lock(dir, shared: true, nonblocking: true)?
+  let second = fs.lock(dir, shared: true, nonblocking: true)?
+  assert fs.lock(dir, nonblocking: true) is Err(_)
+  fs.unlock(second)
+  fs.unlock(first)
+  let again = fs.lock(dir, nonblocking: true)?
+  fs.unlock(again)
+  assert (fs.children(dir)? |> count()) == 0
+}
+
 test test_fs_lock_refuses_a_symlink_and_leaves_its_target_alone { |ctx|
   let dir = test.temp_dir(ctx, name: "lock-symlink")?
   let victim = fp"{dir}/victim"
@@ -997,6 +1014,10 @@ test test_fs_lock_refuses_a_symlink_and_leaves_its_target_alone { |ctx|
   let eloop = if system.uname()?.sysname == "Linux" { 40 } else { 62 }
   refused_lock(fp"{dir}/existing", eloop)
   refused_lock(fp"{dir}/dangling", eloop)
+  fp"{dir}/directory".mkdir()
+  fp"{dir}/directory-link".symlink(to: p"directory")
+  refused_lock(fp"{dir}/directory-link", eloop)
+  refused_lock(fp"{dir}/directory-link/", eloop)
   let after = fs.stat(victim)?
   assert victim.read_text()? == "keep"
   assert after.mtime_ns == before.mtime_ns and after.ctime_ns == before.ctime_ns

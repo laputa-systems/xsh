@@ -63,7 +63,7 @@ Structured text encoding, decoding, and files.
 - `codec.decode_all_bytes(format: Str, bytes: Bytes) -> Result[Stream[Result[Any, CodecError]], CodecError]` — Creates an owned lazy stream of decoded items.
 - `codec.decode_as(format: Str, text: Str, T) -> Result[T, Error]` — Decodes lexical fields using an explicit schema.
 - `codec.decode_bytes(format: Str, bytes: Bytes) -> Result[Any, CodecError]` — Decode bytes after strict UTF-8 validation.
-- `codec.encode(format: Str, value: Any) -> Result[Str, CodecError]` — Encode a value as one text document.
+- `codec.encode(format: Str, value: Any, source: Str? = default) -> Result[Str, CodecError]` — Encode a value as one text document.
 - `codec.encode_all(format: Str, values: List[Any]) -> Result[Str, CodecError]` — Encodes an explicit list as a format sequence.
 - `codec.encode_all_bytes(format: Str, values: List[Any]) -> Result[Bytes, CodecError]` — Encodes an explicit list as a format sequence.
 - `codec.encode_bytes(format: Str, value: Any) -> Result[Bytes, CodecError]` — Encode a value as UTF-8 text bytes.
@@ -611,7 +611,7 @@ TOML decoding, encoding, and files.
 
 - `toml.declared_keys(text: Str, path: List[Str] = default) -> Result[List[Str], CodecError]` — List the keys of one TOML table in the order the document declares them.
 - `toml.decode(text: Str) -> Result[Any, CodecError]` — Decode one bounded text document with strict duplicate-key rejection.
-- `toml.encode(value: Any) -> Result[Str, CodecError]` — Encode a value as one text document.
+- `toml.encode(value: Any, source: Str? = default) -> Result[Str, CodecError]` — Encode a value as one text document.
 - `toml.read(path: Path) -> Result[Any, Error]` — Read and decode one bounded document from a path.
 - `toml.write(path: Path, value: Any, overwrite: Bool = default) -> Result[Unit, Error]` — Encode fully before creating or replacing the destination.
 

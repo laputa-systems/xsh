@@ -218,7 +218,14 @@ impl Evaluator {
             }
             Operation::Encode => {
                 let value = super::super::json::borrowed_lowered(format, &values[0]);
-                match codec::encode_text(format, &value, span) {
+                let encoded = match values.get(1) {
+                    None | Some(LoweredValue::Null) => codec::encode_text(format, &value, span),
+                    Some(source) if format == Format::Toml => {
+                        codec::toml_source::encode_with_source(&value, lowered_str_value(source).expect("checked TOML source"), span)
+                    }
+                    Some(_) => Err(codec::failure("UnsupportedFormat", format.identifier(), "source-preserving encoding is only supported for TOML", span)),
+                };
+                match encoded {
                     Ok(text) => lowered_result_ok(LoweredValue::Str(text.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
