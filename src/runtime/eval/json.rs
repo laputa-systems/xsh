@@ -464,7 +464,7 @@ mod tests {
             (Format::Json, "{\"direct_bad_key_7q\":1,"),
             (Format::Yaml, "direct_bad_key_7q: 1\n42: 2\n"),
             (Format::Yaml, "--- 1\n--- 2\n"),
-            (Format::Toml, "direct_bad_key_7q = 2026-10-26\n"),
+            (Format::Toml, "direct_bad_key_7q = 2026-02-30\n"),
             (Format::Ini, "direct_bad_key_7q=1\ndirect_bad_key_7q=2\n"),
         ] {
             let expected = crate::modules::codec::decode_text_into::<Value>(format, text, span()).unwrap_err();
