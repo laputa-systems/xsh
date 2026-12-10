@@ -153,6 +153,14 @@ passes them to a command without splitting a name that contains a space:
   values. Each call decodes exactly one layer and leaves malformed
   `%HH` escapes literal. Invalid decoded UTF-8 is an error, unlike Python's
   default replacement behavior; use strict UTF-8 when comparing with Python.
+- Validate decoded inventory rows once at the JSON or TOML boundary. Give
+  fields the types the graph traversal actually uses (for example, `Str?` for
+  optional text) and use typed field access in the loop. Stuff's upgrade
+  planner repeatedly looked up string keys in `Map[Str, Any]` and ran
+  `.require(Str)` on each result. Faster checks still leave a lookup and
+  validation on every read; validating once also reports malformed data closer
+  to its source. Normalize missing fields at the boundary if the Python
+  implementation treats them as null or empty.
 
 ## How to update this guide
 
