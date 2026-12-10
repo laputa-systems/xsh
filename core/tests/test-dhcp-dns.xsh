@@ -194,10 +194,14 @@ test test_updates_are_serialized_by_one_lock { |ctx|
 
 test test_unusable_lock_path_preserves_the_filesystem_error { |ctx|
   let fx = setup(ctx, name: "dns-lock-path")?
-  fp"{fx.state}/dns/dns.lock".mkdir(true)
+  let directory = fp"{fx.state}/dns"
+  directory.mkdir()
+  fp"{directory}/target".mkdir()
+  fp"{directory}/dns.lock".symlink(to: p"target")
+  let eloop = if system.uname()?.sysname == "Linux" { 40 } else { 62 }
   match dns_owner.update(fx.layout, "eth0", contribution("eth0", ["192.168.0.1"], [])) {
-    Ok(_) => assert false, "a directory cannot serve as the lock file"
-    Err(failure) => assert failure.errno == 21, failure.message
+    Ok(_) => assert false, "a symlink cannot serve as the lock path"
+    Err(failure) => assert failure.errno == eloop, failure.message
   }
   assert ! fx.resolv.exists()?
 }
