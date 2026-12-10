@@ -630,6 +630,12 @@ docs.build_release(ctx)?
     "[test-soundness target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-lib-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-lib target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-allocator-unit-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-allocator-unit target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-allocator-raw-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-allocator-raw target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-allocator-global-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-allocator-global target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-xsht-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-xsht target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
   ]
@@ -663,6 +669,12 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib preload=",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib --no-run {preloaded}",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib preload=",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator --no-run {preloaded}",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator preload=",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global --no-run {preloaded}",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip examples::example_corpus_is_formatted --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
   ]
@@ -744,6 +756,9 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test fs_transfer -- --skip split:: --skip runtime::coverage:: preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip examples::example_corpus_is_formatted --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
   ]
 }

@@ -2603,10 +2603,18 @@ dependencies = [
  "tempfile",
  "unicode-width",
  "walkdir",
+ "xsh-allocator",
  "xsh-archive",
  "xsh-net",
  "xsh-registry",
  "xsh-root",
+]
+
+[[package]]
+name = "xsh-allocator"
+version = "0.0.1"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2713,7 +2721,6 @@ dependencies = [
  "laputa-ignore",
  "laputa-rustix",
  "libc",
- "mimalloc",
  "rustc-hash",
  "sha2",
  "syscalls",

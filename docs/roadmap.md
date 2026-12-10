@@ -214,6 +214,48 @@ Balanced eight-core hashing qualified at 6.34×. Callback ownership across par-m
 
 Run checkpoint timings in one serialized window on identified shipping products, record readiness, and retain the per-workload times, memory measures and oracle results. Compare both with the fixed campaign baseline and with the immediate predecessor. A portfolio median alone cannot qualify routine profiling or application latency.
 
+#### Bun-derived allocator experiment
+
+Keep mimalloc as the Linux default. The [Bun-derived candidate](RELENG.md#allocator)
+changes only the Rust allocation backend. Compare it on matching Linux products
+using the frozen startup, JSON, traversal and parallel stream workloads, the
+worker DAG with empty and primed caches, and the offline Laputa catalog and usr
+layer check. Check exact output before comparing per-workload wall time and peak
+RSS; measure RSS again after repeated work and an idle interval. Use the actual
+repomod and fleet paths once their ports are ready. Do not treat the worker DAG
+as a substitute for those application measurements.
+
+First Linux x86-64 musl comparison (2026-12-10): pinned test image,
+`verification` builds on a busy Intel Xeon VM, not release qualification.
+Each row is the median of 11 samples per allocator (three for each four-worker
+DAG row), with alternating allocator order and the first pair discarded.
+Output and subprocess/cache oracles passed. Peak RSS used a separate invocation
+for the non-DAG rows; the DAG column is the harness's driver wait4 peak, not
+aggregate worker residency. Laputa was `3ef1e24` and usr was `52ae93b`.
+Binary SHA-256: mimalloc
+`29a6d149d52acc7bfc7ceaa0a484ff7113a33b1316df600ee40fca48ae3608e1`,
+Bun `f71da0bf65b6e0868d32db18c5fe138dfa75eab8495981f6d4813c5f595e3250`.
+
+| Workload | mimalloc ms | Bun ms | mimalloc peak KiB | Bun peak KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Trivial startup | 4.85 | 5.53 | 19,200 | 19,328 |
+| Large JSON | 97.53 | 77.72 | 33,280 | 33,664 |
+| Large filesystem traversal | 47.42 | 48.87 | 36,352 | 36,352 |
+| Parallel stream map | 163.31 | 166.30 | 114,688 | 99,992 |
+| Offline Laputa catalog | 539.09 | 519.87 | 73,216 | 67,968 |
+| usr sync layer selection | 642.49 | 583.75 | 130,944 | 123,848 |
+| Worker DAG, empty shared cache | 423.68 | 437.06 | 81,388 | 81,388 |
+| Worker DAG, prepared hits | 323.48 | 320.52 | 81,388 | 81,388 |
+
+After four bursts of 32,000 1-KiB strings through a four-thread parallel map,
+median process RSS immediately after the burst and two seconds later was
+145,676 → 145,676 KiB with mimalloc and 112,988 → 28,392 KiB with Bun
+(three samples per allocator). That is a promising reclamation result for this
+probe, not a general retention bound. The slower trivial startup and mixed
+workload timings do not justify a default switch. Still needed: quiet-host
+release pairs, separate allocation-traffic diagnostics, native macOS tests,
+and the real repomod/fleet workloads.
+
 ### December optimization results
 
 On the quiet December 4 Linux x86_64 window, shipping XSH `1c934d3ca` met the balanced eight-core hashing target. Sixteen 16 MiB artifacts took 115.70 ms with one worker and 18.41 ms with eight. The median paired speedup was 6.34× (6.02–6.77×, seven pairs); the small and straggler controls reached 1.15× and 1.07×. Eight independent XSH processes reached 6.25× on the balanced input. Every run checked all 16 digests in order and an empty working directory. CPUs 8–15 are eight physical cores on this host; both host-wide readiness checks passed.

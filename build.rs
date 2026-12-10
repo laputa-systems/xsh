@@ -184,7 +184,10 @@ fn build_native_boundaries(root: &Path) {
         root.join("src/startup_stdio.c").display().to_string(), "-o".into(), out.join("startup_stdio.o").display().to_string()]);
     run(compiler.clone(), startup_flags);
     println!("cargo:rerun-if-changed=src/startup_stdio.c");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && env::var_os("CARGO_FEATURE_ALLOCATOR_MIMALLOC").is_some()
+        && env::var_os("CARGO_FEATURE_ALLOCATOR_BUN").is_none()
+    {
         let include = env::var_os("DEP_MIMALLOC_INCLUDE_DIR").expect("mimalloc header directory set");
         let mut allocator_flags = c_build_words(&setting("CFLAGS").unwrap_or_default());
         allocator_flags.extend(["-std=c11".into(), "-O2".into(), "-fPIC".into(), "-I".into(),

@@ -7,8 +7,10 @@ publish = false
 autotests = false
 
 [features]
-default = ["native-tests"]
-native-tests = ["xsh/default", "xsh-registry/native-tests"]
+default = ["allocator-mimalloc", "native-tests"]
+allocator-bun = ["xsh/allocator-bun"]
+allocator-mimalloc = ["xsh/allocator-mimalloc"]
+native-tests = ["xsh/native-tests", "xsh/ssh", "xsh-registry/native-tests"]
 
 [dependencies]
 deser = { package = "laputa-deser", version = "=0.10.3", registry = "mycrates", features = ["derive"] }
@@ -16,7 +18,6 @@ deser-json = { package = "laputa-deser-json", version = "=0.10.3", registry = "m
 crossbeam-channel = "0.5"
 ignore = { package = "laputa-ignore", version = "=0.4.33", registry = "mycrates" }
 libc = "0.2"
-mimalloc = "0.1.52"
 rustc-hash = "2.1.3"
 rustix = { package = "laputa-rustix", version = "1.1.6", registry = "mycrates", features = ["fs", "process"] }
 tempfile = "3"

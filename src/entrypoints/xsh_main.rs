@@ -1,11 +1,11 @@
 use std::process::ExitCode;
+use xsh::product_allocator::Allocator;
 
 #[path = "xsh.rs"]
 mod app;
 
-#[cfg(target_os = "linux")]
 #[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOC: Allocator = Allocator;
 
 fn main() -> ExitCode {
     app::main()

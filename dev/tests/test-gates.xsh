@@ -31,6 +31,7 @@ const harness_owner_paths = [
 
 const harnesses_run_outside_change_cases = [
   {package: "xsh", harness: "linux_priv"},
+  {package: "xsh-allocator", harness: "first_allocation"},
   {package: "xsht", harness: "profile_parity"},
   {package: "oxish-client", harness: "connect"},
   {package: "oxish-client", harness: "exec"},
@@ -836,6 +837,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "src/diagnostic.rs", stage: "test-core-integration", words: ["-p", "xsh", "--test", "integration", "--skip", "runtime::"], debug: false},
     {path: "src/diagnostic.rs", stage: "test-core-compat-extra", words: ["-p", "xsh", "--test", "core_compat_extra", "--skip", "split::", "--skip", "date_clock::test_date_set_valid"], debug: false},
     {path: "src/diagnostic.rs", stage: "test-ambient-fs-policy", words: ["-p", "xsh", "--test", "ambient_fs_policy"], debug: true},
+    {path: "crates/xsh-allocator/global.rs", stage: "test-allocator-global", words: ["-p", "xsh-allocator", "--test", "global"], debug: false},
     {path: "crates/xsh-root/src/lib.rs", stage: "test-root-security", words: ["-p", "xsh-root", "--test", "security"], debug: true},
     {path: "crates/xsh-root/src/transfer.rs", stage: "test-fs-transfer", words: ["-p", "xsh", "--test", "fs_transfer"], debug: false},
     {path: "crates/xsh-net/src/lib.rs", stage: "test-net-unit", words: ["-p", "xsh-net", "--lib"], debug: true},
@@ -994,6 +996,12 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       assert "test-soundness" in stages
       assert "test-linux-priv" in stages
       assert "test-lib" in stages
+      let allocator = [spec for spec in plan |> where .stage.starts_with("test-allocator-")]
+      assert [spec.argv[7..] for spec in allocator] == [
+        ["-p", "xsh-allocator", "--lib"],
+        ["-p", "xsh-allocator", "--test", "allocator"],
+        ["-p", "xsh-allocator", "--test", "global"],
+      ]
       let privileged = [spec for spec in plan |> where .stage == "test-linux-priv"]
       assert [spec.argv[10] for spec in privileged] == ["core_compat_extra", "linux_priv"]
       for spec in privileged {
@@ -1019,7 +1027,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage == "test-lib" {
+        if spec.stage in ["test-lib", "test-allocator-unit"] {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1179,7 +1187,7 @@ p"{observed}".write(args.join("|"))?
   assert [spec.stage for spec in rust_plan] == [
     "test-products",
     "test-rust", "test-rust", "test-rust", "test-rust", "test-rust", "test-rust",
-    "test-soundness", "test-lib", "test-xsht",
+    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-global", "test-xsht",
     "test-linux-priv", "test-linux-priv",
   ]
 

@@ -505,6 +505,7 @@ pub(super) fn value_matches_type_with_contract_paths(
 mod tests {
     use super::*;
     use crate::mem_track::{CountingAllocator, begin_stage, enable_tracking, end_stage};
+    use crate::product_allocator::Allocator;
     use crate::runtime::process::ProcessStatus;
     use crate::runtime::value::{
         DurationValue, FloatValue, PathValue, RecordMap, run_error_constructor,
@@ -514,13 +515,8 @@ mod tests {
     use crate::symbol::SymbolOwner;
     use std::sync::Arc;
 
-    #[cfg(target_os = "linux")]
     #[global_allocator]
-    static ALLOCATOR: CountingAllocator<mimalloc::MiMalloc> = CountingAllocator::new(mimalloc::MiMalloc);
-
-    #[cfg(not(target_os = "linux"))]
-    #[global_allocator]
-    static ALLOCATOR: CountingAllocator = CountingAllocator::new(std::alloc::System);
+    static ALLOCATOR: CountingAllocator<Allocator> = CountingAllocator::new(Allocator);
 
     #[test]
     fn display_views_share_scalar_output_and_keep_lowered_outcomes() {
