@@ -6,6 +6,8 @@ A check error exits 2 and nothing runs; a runtime failure exits 3 with a traceba
 up exact signatures with `xsht api api:fs.walk`, `xsht api method:Path.write_atomic`,
 `xsht api language:core`, or `xsht api search:WORDS`.
 
+If you are porting Python, start with the [Python-to-XSH porting guide](python-porting-guide.md).
+
 ## Values
 
 - `let` is immutable, `var` reassignable, `const` fixed at check time. Types are
