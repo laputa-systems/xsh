@@ -2397,10 +2397,12 @@ fn profile_sleep_and_compute_are_distinguished() {
     let compute = run_profile_fixture("compute.xsh");
     let (_, sleep) = profile_site(&sleep, "sleeper");
     let (_, compute) = profile_site(&compute, "compute");
+    assert!(sleep.blocked_ns >= 200_000_000, "sleeper blocked {} ns of its 200 ms sleep", sleep.blocked_ns);
     assert!(sleep.blocked_ns * 100 >= sleep.inclusive_ns * 80);
+    assert!(sleep.exclusive_ns * 100 <= sleep.inclusive_ns * 20);
+    assert!(compute.exclusive_ns > 0);
     assert!(compute.exclusive_ns * 100 >= compute.inclusive_ns * 80);
-    assert!(sleep.inclusive_ns < compute.inclusive_ns.saturating_mul(4));
-    assert!(compute.inclusive_ns < sleep.inclusive_ns.saturating_mul(4));
+    assert_eq!(compute.blocked_ns, 0);
 }
 
 #[test]
