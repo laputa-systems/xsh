@@ -2173,6 +2173,24 @@ pub(super) fn lowered_str_method_value(
                 Err(message) => Ok(lowered_result_err("invalid-base32", message)),
             }
         }
+        "percent_decode" if args.len() <= 1 => {
+            let plus_as_space = match args.first() {
+                None => false,
+                Some(LoweredValue::Bool(value)) => *value,
+                _ => return Err(RuntimeError::new("type-error", "percent_decode plus_as_space expected Bool").with_span(span)),
+            };
+            match crate::modules::text::percent_decode(text_value, plus_as_space) {
+                Ok(decoded) => Ok(LoweredValue::ResultOk(Box::new(decoded.map_or_else(
+                    || text.clone(),
+                    |decoded| LoweredValue::Str(decoded.into()),
+                )))),
+                Err(error) => Ok(LoweredValue::ResultErr(Box::new(Value::Error(Box::new(
+                    RuntimeError::new("invalid-utf8", format!(
+                        "percent-decoded data is not valid UTF-8 at byte {}", error.utf8_error().valid_up_to(),
+                    )).with_span(span),
+                ))))),
+            }
+        }
         "is_empty" if args.is_empty() => Ok(LoweredValue::Bool(text_value.is_empty())),
         "count_lines" if args.is_empty() => {
             Ok(LoweredValue::Int(lowered_str_count_lines_text(text_value)))

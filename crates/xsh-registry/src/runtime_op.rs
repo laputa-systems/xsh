@@ -746,4 +746,5 @@ pub enum RuntimeOp {
     SqliteInTransaction,
     SqliteClose,
     SqliteCloseIfOpen,
+    TextPercentDecode,
 }

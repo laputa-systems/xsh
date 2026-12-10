@@ -4,6 +4,43 @@ use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use rustc_hash::FxHashSet;
 
+pub(crate) fn percent_decode(text: &str, plus_as_space: bool) -> Result<Option<String>, std::string::FromUtf8Error> {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    let input = text.as_bytes();
+    let first = if plus_as_space {
+        memchr::memchr2(b'%', b'+', input)
+    } else {
+        memchr::memchr(b'%', input)
+    };
+    let Some(first) = first else { return Ok(None); };
+    let mut output = Vec::with_capacity(input.len());
+    output.extend_from_slice(&input[..first]);
+    let mut rest = &input[first..];
+    while let Some((&byte, tail)) = rest.split_first() {
+        match byte {
+            b'%' if let [high, low, suffix @ ..] = tail
+                && let (Some(high), Some(low)) = (hex(*high), hex(*low)) =>
+            {
+                output.push(high * 16 + low);
+                rest = suffix;
+                continue;
+            }
+            b'+' if plus_as_space => output.push(b' '),
+            _ => output.push(byte),
+        }
+        rest = tail;
+    }
+    String::from_utf8(output).map(Some)
+}
+
 // The fixed conversion and length modifier determine the C vararg type.
 // Caller code owns printf syntax, flags, padding and argument selection.
 pub(crate) fn format_number(value: f64, conversion: &str, precision: i64, span: Span) -> Result<String, RuntimeError> {

@@ -905,6 +905,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Value,
                     RuntimeOp::BytesBase32Decode,
                 ),
+                method(
+                    "percent_decode",
+                    vec![default_param("plus_as_space", Type::Bool)],
+                    result(Type::Str),
+                    Value,
+                    RuntimeOp::TextPercentDecode,
+                ),
             ]),
         },
         MethodReceiverSig {

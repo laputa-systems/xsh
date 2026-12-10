@@ -2615,6 +2615,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Invalid alphabet or padding returns an error rather than partially decoded bytes.",
             &["text", "encoding", "bytes"],
         )),
+        ("Str", "percent_decode") => Some((
+            "Decodes percent escapes in URL text.",
+            "Decodes one layer of %HH escapes, leaving malformed escapes literal. A literal plus becomes a space only with plus_as_space: true (form encoding). Invalid decoded UTF-8 returns an error.",
+            &["text", "encoding", "url"],
+        )),
         ("Bytes", "len") => Some((
             "Returns the number of bytes.",
             "The count is a pure snapshot and is not a character count.",

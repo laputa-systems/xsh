@@ -147,6 +147,12 @@ passes them to a command without splitting a name that contains a space:
   `xsht profile` to attribute calls. Use an uninstrumented release binary
   and the same output oracle for the actual timings; a debug or profiled
   run isn't a speed comparison.
+- Decode URL escapes with `value.percent_decode()?` instead of slicing
+  a string and collecting an intermediate list of bytes. Use
+  `value.percent_decode(plus_as_space: true)?` for form-encoded query
+  values. Each call decodes exactly one layer and leaves malformed
+  `%HH` escapes literal. Invalid decoded UTF-8 is an error, unlike Python's
+  default replacement behavior; use strict UTF-8 when comparing with Python.
 
 ## How to update this guide
 
