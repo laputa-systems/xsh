@@ -441,7 +441,13 @@ the signal-cancellation tests then cannot cancel and leak their fixtures.
 Run the native corpus on a macOS arm64 host with `cargo dev test xsh`, and the
 Rust lanes with `cargo dev test macos --ci`. Keep `TMPDIR` outside the
 checkout: `xsht` ignores files under `.work/`, so a temporary root inside the
-repository makes fixture files invisible to the lint and test tools. A
+repository makes fixture files invisible to the lint and test tools. Keep it
+off a Spotlight-indexed directory and free of symlinks, for example
+`$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)/xsh-tmp`: indexing reads new
+files and resets their access time, which breaks the `touch` and `test -N`
+atime checks, and a symlinked root such as `/var` breaks the `realpath`-style
+path checks. The HTTPS fixtures need a Rustls-backed
+`python3.15` on `PATH`, the pinned `cpython` from `.github/tools.lock.json`. A
 detached run must restore default SIGINT, SIGTERM, SIGQUIT and SIGHUP before
 starting the suite, for the reason given above, and a launcher written in
 Python must also restore SIGPIPE and SIGXFSZ, which Python ignores: XSH passes
