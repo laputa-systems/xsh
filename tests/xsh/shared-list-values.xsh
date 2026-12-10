@@ -173,6 +173,16 @@ test test_append_after_field_read_keeps_the_read { |ctx|
   }
 }
 
+test test_splicing_a_shared_field_preserves_its_items_and_order {
+  let items = [i for i in range(64)]
+  let holder = {items}
+  let copy = [-1, @holder.items, 64, @holder.items]
+  assert copy.len() == 130
+  assert copy[..66] == [-1, @items, 64]
+  assert copy[66..] == holder.items
+  assert holder.items == [i for i in range(64)]
+}
+
 test test_par_map_workers_copy_shared_field_lists { |ctx|
   let output = test.expect(ctx, PAR_MAP_WORKERS, status: 0)?
   assert output.stdout == "4\n", output.stdout
