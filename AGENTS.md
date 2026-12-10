@@ -7,6 +7,8 @@ the topic owner below. For capability or architecture work, apply the
 userspace growth remove machinery rather than duplicate its responsibilities.
 
 For Ubuntu bootstrap and default verification, see [Development](docs/DEVELOPMENT.md).
+If you are porting Python, start with the [Python-to-XSH porting guide](docs/python-porting-guide.md)
+and add any reusable lessons from your port.
 
 ## Commands and invariants
 
