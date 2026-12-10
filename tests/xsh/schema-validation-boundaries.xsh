@@ -77,6 +77,32 @@ print reached
 
 type TableSection = {size: Int}
 
+test test_scalar_requirement_immediate_consumers_preserve_results {
+  let text = "prefix:value"[7..]
+  let value: Any = text
+  assert value.require(Str)? == "value"
+  let selected = if let Ok(s) = value.require(Str) { s } else { "fallback" }
+  assert selected == text
+  let invalid: Any = 42
+  let rejected = if let Ok(s) = invalid.require(Str) { s } else { "fallback" }
+  assert rejected == "fallback"
+  test.error_kind(invalid.require(Str), "schema")
+  let guarded = match value.require(Str) {
+    Ok(s) if s == "other" => "unexpected"
+    Ok(s) => s
+    else => "fallback"
+  }
+  assert guarded == text
+}
+
+test test_map_get_coalescing_distinguishes_missing_and_present_null {
+  let row: Map[Str, Any] = {["text"]: "value", ["null"]: null}
+  assert (row.get("text") ?? "fallback") == "value"
+  assert (row.get("null") ?? "fallback") == null
+  assert (row.get("missing") ?? "fallback") == "fallback"
+  test.error_kind(row.get("missing"), "map-missing")
+}
+
 test test_decoded_tables_and_objects_require_as_string_keyed_maps {
   let table = toml.decode("[a]\nsize = 1\n[b]\nsize = 2\n")?
   let sections = table.require(Map[Str, Any])?

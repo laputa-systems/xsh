@@ -433,6 +433,12 @@ impl PreparedSchema {
                 if policy == UnknownFields::Strip { Ok(LoweredValue::RecordVec(Arc::new(projected))) } else { Ok(value) }
             }
             Self::List(schema) => {
+                if !lexical && policy == UnknownFields::Preserve
+                    && let LoweredValue::SharedList(items) = &value
+                    && items.iter().all(|item| schema.accepts_unchanged(item))
+                {
+                    return Ok(value);
+                }
                 let items = match value {
                     LoweredValue::EnvPathList(paths) => paths.entries().iter().cloned().map(LoweredValue::Path).collect(),
                     LoweredValue::List(items) => items,
@@ -509,6 +515,12 @@ impl PreparedSchema {
                 Ok(LoweredValue::Set(Arc::new(elements)))
             }
             Self::Map(key_type, schema) => {
+                if !lexical && policy == UnknownFields::Preserve
+                    && let LoweredValue::Map(items) = &value
+                    && items.iter().all(|(key, item)| super::map_key_matches_type(key, key_type) && schema.accepts_unchanged(item))
+                {
+                    return Ok(value);
+                }
                 let items = match value {
                     LoweredValue::Map(items) => super::lower::take_shared(items),
                     LoweredValue::Record(items) if *key_type == Type::Str => {
@@ -541,6 +553,23 @@ impl PreparedSchema {
                 }
                 Ok(LoweredValue::Map(Arc::new(converted)))
             }
+        }
+    }
+
+    fn accepts_unchanged(&self, value: &LoweredValue) -> bool {
+        match self {
+            Self::Validate(ty) if !matches!(ty, Type::Module(_)) =>
+                scalar_matches(value, ty) || super::type_view::value_matches_runtime_type(ValueView::Lowered(value), ty),
+            Self::Optional(schema) => matches!(value, LoweredValue::Null) || schema.accepts_unchanged(value),
+            Self::List(schema) => match value {
+                LoweredValue::SharedList(items) => items.iter().all(|item| schema.accepts_unchanged(item)),
+                _ => false,
+            },
+            Self::Map(key_type, schema) => match value {
+                LoweredValue::Map(items) => items.iter().all(|(key, item)| super::map_key_matches_type(key, key_type) && schema.accepts_unchanged(item)),
+                _ => false,
+            },
+            _ => false,
         }
     }
 }
@@ -623,11 +652,24 @@ pub(super) fn require_value(
     check: &LoweredTypeCheck,
     span: Span,
 ) -> LoweredValue {
-    let result = if matches!((&value, &check.ty), (LoweredValue::Module(_), Type::Module(_))) {
+    wrap_requirement(check_requirement(evaluator, value, check, span))
+}
+
+pub(super) fn check_prepared_requirement(
+    evaluator: &Evaluator, value: LoweredValue, schema: &PreparedSchema, span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    if schema.accepts_unchanged(&value) { return Ok(value); }
+    schema.decode(evaluator, value, "$", span)
+}
+
+fn check_requirement(
+    evaluator: &Evaluator, value: LoweredValue, check: &LoweredTypeCheck, span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    if matches!((&value, &check.ty), (LoweredValue::Module(_), Type::Module(_))) {
         let schema = match check.schema.as_deref() { Some(PreparedSchema::Module(schema)) => Some(schema), _ => None };
         require_module_value(evaluator, value, &check.ty, schema, "$", span)
-    } else if let Some(schema) = &check.schema {
-        schema.decode(evaluator, value, "$", span)
+    } else if let Some(schema) = check.schema.as_deref() {
+        check_prepared_requirement(evaluator, value, schema, span)
     } else if super::type_view::value_matches_runtime_type(ValueView::Lowered(&value), &check.ty) {
         Ok(value.materialize_validated_list(&check.ty))
     } else {
@@ -640,7 +682,10 @@ pub(super) fn require_value(
             ),
         )
         .with_span(span))
-    };
+    }
+}
+
+pub(super) fn wrap_requirement(result: Result<LoweredValue, RuntimeError>) -> LoweredValue {
     match result {
         Ok(value) => LoweredValue::ResultOk(Box::new(value)),
         Err(error) => LoweredValue::ResultErr(Box::new(super::Value::Error(Box::new(error)))),
@@ -651,6 +696,25 @@ pub(super) fn require_value(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn prepared_requirement_preserves_shared_map_and_list_storage() {
+        let evaluator = Evaluator::new(Vec::new());
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let items = Arc::new(vec![LoweredValue::Int(7)]);
+        let map = Arc::new(BTreeMap::from([("items".into(), LoweredValue::SharedList(Arc::clone(&items)))]));
+        let ty = Type::Map(Type::Str.into(), Type::List(Type::Int.into()).into());
+        let schema = PreparedSchema::compile(&ty, &PreparedWireEnums::default());
+        let LoweredValue::Map(checked) = check_prepared_requirement(&evaluator, LoweredValue::Map(Arc::clone(&map)), &schema, span).unwrap() else {
+            panic!("requirement retains the map");
+        };
+        assert!(Arc::ptr_eq(&map, &checked));
+        let list_schema = PreparedSchema::compile(&Type::List(Type::Int.into()), &PreparedWireEnums::default());
+        let LoweredValue::SharedList(checked) = check_prepared_requirement(&evaluator, LoweredValue::SharedList(Arc::clone(&items)), &list_schema, span).unwrap() else {
+            panic!("requirement retains the list");
+        };
+        assert!(Arc::ptr_eq(&items, &checked));
+    }
 
     #[test]
     fn module_contract_preserves_shared_aggregate_storage() {

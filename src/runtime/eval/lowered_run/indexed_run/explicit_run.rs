@@ -52,7 +52,7 @@ use super::{LoweredMapCursor, LoweredScalarCursor};
 use crate::map_key::MapKey;
 use crate::runtime::eval::indexed::{IrBlockId, IrFunctionId};
 use crate::runtime::eval::indexed::full::schema::{
-    BoolView, ExprView, ExprViewKind, InstructionKind, IntView,
+    BoolView, ExprView, ExprViewKind, InstructionKind, IntView, PatternView,
 };
 use crate::runtime::eval::indexed::full::schema::StmtView;
 use crate::runtime::eval::indexed::full::statement_matches::{IndexedStatementMatch, StatementMatchArm};
@@ -1350,10 +1350,15 @@ struct StatementIfState {
     }
 
 struct RequireState {
-        check: LoweredTypeCheck,
+        check: RequireCheck,
         span: Span,
         next: Box<FrameContinuation>,
     }
+
+enum RequireCheck {
+    Prepared(Arc<crate::runtime::eval::require::PreparedSchema>),
+    Runtime(LoweredTypeCheck),
+}
 
 struct IndexValueState {
         base: LoweredValue,
@@ -4732,6 +4737,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .wrapper_mode(instruction, &self.calls[index].applications)
                     .map_err(|error| indexed_error(error, span))?
                     .unwrap_or(crate::sema::wrapper_operation::WrapperMode::Result);
+                if mode == crate::sema::wrapper_operation::WrapperMode::Result
+                    && let Some(selected) = self.try_inline_map_get(index, left.raw(), span)?
+                {
+                    return match selected {
+                        InlineOperand::Value(value) => Ok(InlineOperand::Value(value)),
+                        InlineOperand::Escaped => Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => self.eval_inline_child(index, right.raw(), span),
+                    };
+                }
                 let left_val = match self.eval_inline_child(index, left.raw(), span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
@@ -4763,6 +4777,52 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn expr_in_place(&self, index: usize, instruction: u32) -> bool {
         !self.evaluator.force_frames && self.calls[index].execution.is_in_place(instruction)
+    }
+
+    fn try_inline_map_get(
+        &mut self, index: usize, instruction: u32, span: Span,
+    ) -> Result<Option<InlineOperand>, RuntimeError> {
+        if self.evaluator.profile.is_some() || self.evaluator.trace_enabled
+            || !self.can_eval_inline_expr(index, instruction, 4)
+        {
+            return Ok(None);
+        }
+        let execution = self.calls[index].execution.thread_local();
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        if tag != FullTag::ExprMethod
+            || !execution.registered_call_plan(instruction).is_some_and(|plan| plan.signature.op == RuntimeOp::MapGet)
+            || !self.expr_wrappers(index, instruction, span)?.is_empty()
+        {
+            return Ok(None);
+        }
+        let ExprView::Method { receiver, mut args, span, .. } =
+            ExprView::decode(&execution, tag, payload).map_err(|error| indexed_error(error, span))?
+        else { unreachable!("map get has a method view") };
+        if args.len() != 1 { return Ok(None); }
+        let key = args.next().unwrap().map_err(|error| indexed_error(error, span))?.raw();
+        let receiver = match self.eval_inline_child(index, receiver.raw(), span)? {
+            InlineOperand::Value(value) => value,
+            InlineOperand::Escaped => return Ok(Some(InlineOperand::Escaped)),
+            InlineOperand::Pending => unreachable!("checked inline map receiver"),
+        };
+        let key = match self.eval_inline_child(index, key, span)? {
+            InlineOperand::Value(value) => value,
+            InlineOperand::Escaped => return Ok(Some(InlineOperand::Escaped)),
+            InlineOperand::Pending => unreachable!("checked inline map key"),
+        };
+        let LoweredValue::Map(map) = receiver else { unreachable!("verified map method receiver") };
+        let (_, found) = crate::runtime::eval::lowered_ops::lowered_map_get(&map, &key, span)?;
+        Ok(Some(match found {
+            Some(value) => {
+                let mut value = value.clone();
+                self.evaluator.register_returned_lowered_stream(&mut value, span)?;
+                InlineOperand::Value(value)
+            }
+            None => {
+                self.evaluator.pending_traceback = None;
+                InlineOperand::Pending
+            }
+        }))
     }
 
     fn expr_wrappers(
@@ -8234,6 +8294,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => {}
                     }
                 }
+                let next = self.evaluator.frame_scratch.take_continuation(next);
                 self.push_expr(
                     index,
                     value,
@@ -8242,7 +8303,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         instruction,
                         arms: arms_position,
                         span: value_span,
-                        next: Box::new(next),
+                        next,
                     })),
                 );
             }
@@ -8486,13 +8547,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("result-fallback tag has a result-fallback view")
                 };
+                let mode = self.calls[index].execution.wrapper_mode(instruction, &self.calls[index].applications).map_err(|error| indexed_error(error, span))?.unwrap_or(crate::sema::wrapper_operation::WrapperMode::Result);
+                if mode == crate::sema::wrapper_operation::WrapperMode::Result
+                    && let Some(selected) = self.try_inline_map_get(index, left.raw(), span)?
+                {
+                    match selected {
+                        InlineOperand::Value(value) => self.push_value(index, FrameValue::Value(value), next),
+                        InlineOperand::Escaped => {}
+                        InlineOperand::Pending => self.push_expr(index, right.raw(), span, next),
+                    }
+                    return Ok(());
+                }
                 self.push_expr(
                     index,
                     left.raw(),
                     span,
                     FrameContinuation::ResultFallback {
                         right: right.raw(),
-                        mode: self.calls[index].execution.wrapper_mode(instruction, &self.calls[index].applications).map_err(|error| indexed_error(error, span))?.unwrap_or(crate::sema::wrapper_operation::WrapperMode::Result),
+                        mode,
                         span,
                         next: Box::new(next),
                     },
@@ -8607,7 +8679,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("require tag has a require view")
                 };
-                let check = super::indexed_type_check(check, span)?;
+                let check = match check.schema {
+                    Some(schema) if !matches!(schema.as_ref(), crate::runtime::eval::require::PreparedSchema::Validate(crate::sema::types::Type::Module(_))) =>
+                        RequireCheck::Prepared(Arc::clone(schema)),
+                    _ => RequireCheck::Runtime(super::indexed_type_check(check, span)?),
+                };
+                let next = self.evaluator.frame_scratch.take_continuation(next);
                 self.push_expr(
                     index,
                     value.raw(),
@@ -8615,7 +8692,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     FrameContinuation::Require(RequireState {
                         check,
                         span: value_span,
-                        next: Box::new(next),
+                        next,
                     }),
                 );
             }
@@ -10635,7 +10712,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if matches!(value, LoweredValue::ResultErr(_)) {
                         self.evaluator.pending_traceback = None;
                     }
-                    self.select_expr_match_arm(index, instruction, arms, value, span, *next)?;
+                    let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
+                    self.select_expr_match_arm(index, instruction, arms, value, span, next)?;
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
@@ -10916,17 +10994,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             } },
-            FrameContinuation::Require(state) => { let RequireState { check, span, next } = state; match value {
+            FrameContinuation::Require(state) => { let RequireState { check, span, next } = state;
+                let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
+                match value {
                 FrameValue::Value(value) => {
-                    let value = super::super::super::require::require_value(
-                        self.evaluator,
-                        value,
-                        &check,
-                        span,
-                    );
-                    self.push_value(index, FrameValue::Value(value), *next);
+                    use crate::runtime::eval::require::{check_prepared_requirement, require_value, wrap_requirement};
+                    match check {
+                        RequireCheck::Prepared(schema) => {
+                            match check_prepared_requirement(self.evaluator, value, &schema, span) {
+                                Ok(value) => self.push_requirement_success(index, value, next)?,
+                                Err(error) => self.push_value(index, FrameValue::Value(wrap_requirement(Err(error))), next),
+                            }
+                        }
+                        RequireCheck::Runtime(check) => self.push_value(index, FrameValue::Value(require_value(self.evaluator, value, &check, span)), next),
+                    }
                 }
-                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
+                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), next),
             } },
             FrameContinuation::MethodReceiver(state) => { let MethodReceiverState {
                 instruction,
@@ -14079,6 +14162,47 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
+    fn push_requirement_success(
+        &mut self,
+        index: usize,
+        value: LoweredValue,
+        next: FrameContinuation,
+    ) -> Result<(), RuntimeError> {
+        if self.evaluator.coverage.is_none() && !self.evaluator.force_frames
+            && self.evaluator.route_witness_sink.is_none()
+        {
+            match next {
+                FrameContinuation::Try { next, .. } => {
+                    self.push_value(index, FrameValue::Value(value), *next);
+                    return Ok(());
+                }
+                FrameContinuation::MatchExprValue(ref state) => {
+                    let execution = &self.calls[index].execution;
+                    if let Some(((pattern, None, body), _)) =
+                        match_expr_arm_at(execution, state.instruction, state.arms, state.span)?
+                    {
+                        let (tag, payload) = execution.pattern(pattern).map_err(|error| indexed_error(error, state.span))?;
+                        if let PatternView::ResultOk { slot, unit_only } =
+                            PatternView::decode(execution, tag, payload).map_err(|error| indexed_error(error, state.span))?
+                            && (!unit_only || matches!(value, LoweredValue::Unit))
+                        {
+                            if let Some(slot) = slot {
+                                self.calls[index].slots[slot] = value;
+                            }
+                            let FrameContinuation::MatchExprValue(state) = next else { unreachable!() };
+                            let next = self.evaluator.frame_scratch.recycle_continuation(state.next, state.span);
+                            self.push_expr(index, body, state.span, next);
+                            return Ok(());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.push_value(index, FrameValue::Value(LoweredValue::ResultOk(Box::new(value))), next);
+        Ok(())
+    }
+
     fn continue_loop(&mut self, index: usize) -> Result<(), RuntimeError> {
         match self.innermost_loop(index) {
             Some(loop_index) => self.discard_work_from(index, loop_index + 1),
@@ -14198,15 +14322,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// captures clear and the scope closes when the work above them finishes
     /// or unwinds.
     fn open_pattern_scope(&mut self, index: usize, captures: Vec<usize>) {
-        let scope_id = self.evaluator.enter_owned_host_scope();
-        let defer_offset = self.calls[index].defers.len();
-        self.calls[index].block_scopes.push(scope_id);
-        self.calls[index].block_defer_offsets.push(defer_offset);
-        self.calls[index].work.push(FrameWork::Statements {
-            cursor: StatementCursor::empty(),
-            complete_call: false,
-            scope_id: Some(scope_id),
-        });
+        self.push_block_record(index, StatementCursor::empty());
         self.calls[index].work.push(FrameWork::ClearSlots(captures));
     }
 

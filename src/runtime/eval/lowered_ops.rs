@@ -2018,11 +2018,16 @@ pub(super) fn lowered_str_method_value(
     let text_value = lowered_str_arg(text, name, span)?;
     match name {
         "trim" if args.is_empty() => lowered_trim_str_value(text, span),
-        "lower" if args.is_empty() => Ok(LoweredValue::Str(if text_value.is_ascii() {
-            arc_str_ascii_case(text_value, false)
-        } else {
-            crate::modules::text::lower_text(text_value).into()
-        })),
+        "lower" if args.is_empty() => {
+            if text_value.is_ascii() {
+                if !text_value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                    return Ok(text.clone());
+                }
+                Ok(LoweredValue::Str(arc_str_ascii_case(text_value, false)))
+            } else {
+                Ok(LoweredValue::Str(crate::modules::text::lower_text(text_value).into()))
+            }
+        }
         "upper" if args.is_empty() => Ok(LoweredValue::Str(if text_value.is_ascii() {
             arc_str_ascii_case(text_value, true)
         } else {
@@ -3303,6 +3308,16 @@ pub(super) fn lowered_nonnegative_count(
     }
 }
 
+pub(super) fn lowered_map_get<'a, 'k>(
+    map: &'a BTreeMap<MapKey, LoweredValue>,
+    key: &'k LoweredValue,
+    span: Span,
+) -> Result<(MapKeyRef<'k>, Option<&'a LoweredValue>), RuntimeError> {
+    let key = lowered_map_key_ref(key, span)?;
+    require_lowered_map_key_domain(map, key, span)?;
+    Ok((key, key.get(map)))
+}
+
 /// Evaluate a read-only `Map` method against a borrowed receiver, or report that
 /// the method needs an owned map.
 ///
@@ -3326,9 +3341,8 @@ fn lowered_map_method_ref(
         "len" if args.is_empty() => Ok(Some(LoweredValue::Int(map.len() as i64))),
         "is_empty" if args.is_empty() => Ok(Some(LoweredValue::Bool(map.is_empty()))),
         "get" if args.len() == 1 => {
-            let key = lowered_map_key_ref(&args[0], span)?;
-            require_lowered_map_key_domain(map, key, span)?;
-            let result = match key.get(map) {
+            let (key, found) = lowered_map_get(map, &args[0], span)?;
+            let result = match found {
                 Some(value) => LoweredValue::ResultOk(Box::new(value.clone())),
                 None => lowered_result_err("map-missing", format!("map has no key {key:?}")),
             };
@@ -3348,9 +3362,8 @@ pub(super) fn lowered_map_method_value(
         "len" if args.is_empty() => Ok(LoweredValue::Int(map.len() as i64)),
         "is_empty" if args.is_empty() => Ok(LoweredValue::Bool(map.is_empty())),
         "get" if args.len() == 1 => {
-            let key = lowered_map_key_ref(&args[0], span)?;
-            require_lowered_map_key_domain(&map, key, span)?;
-            let result = match key.get(&map) {
+            let (key, found) = lowered_map_get(&map, &args[0], span)?;
+            let result = match found {
                 Some(value) => LoweredValue::ResultOk(Box::new(value.clone())),
                 None => lowered_result_err("map-missing", format!("map has no key {key:?}")),
             };
