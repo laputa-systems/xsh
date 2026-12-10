@@ -1450,7 +1450,8 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 - `NetJob` is a live network transfer from `net.start` (see 11.8).
 - `FsRoot` is an open directory capability; see the standard modules.
 - `FsLock` is an opaque filesystem lock capability returned by `fs.lock`
-  (see 10.4 and 11.8).
+  (see 10.4 and 11.8). Existing directories are locked directly; missing lock
+  paths are created as files. Final symlinks are refused.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
 - `Regex` and `Digest` are immutable values with methods.
@@ -5598,6 +5599,19 @@ emit UTF-8 bytes. Identifiers are fixed and case-sensitive: `json`, `yaml`,
 `CodecError.UnsupportedFormat`.
 No filename detection or aliases apply. `codec.formats()` returns capabilities
 in that order. `yaml` and `toml` expose thin decode/encode/read/write entries.
+
+TOML calendar values decode to normalized strings: a date retains its civil
+date, a local time or date-time has no inferred offset, and an offset
+date-time retains its explicit offset. Encoding a string without a source
+emits a quoted TOML string; it does not infer a calendar type.
+
+`codec.encode("toml", value, source: original)` and
+`toml.encode(value, source: original)` edit the supplied TOML text. Unchanged
+documents are returned verbatim; edits preserve the order, spelling and
+trivia (comments and whitespace) of retained entries where possible. Replaced
+structures or removed entries may lose their trivia. Arrays are matched by
+position. Formatting is not part of the decoded `Any` value, so encoding
+without a source produces fresh text. Non-TOML formats reject a source.
 
 `toml.declared_keys(text, path: [])` returns `Result[List[Str], CodecError]`:
 the immediate keys of the table at `path` (the root when empty) in the order

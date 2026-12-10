@@ -100,6 +100,7 @@ deser = { package = "laputa-deser", version = "=0.10.3", registry = "mycrates", 
 deser-json = { package = "laputa-deser-json", version = "=0.10.3", registry = "mycrates" }
 deser-yaml = { package = "laputa-deser-yaml", version = "=0.10.3", registry = "mycrates" }
 deser-toml = { package = "laputa-deser-toml", version = "=0.10.3", registry = "mycrates" }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 deser-ini = { package = "laputa-deser-ini", version = "=0.10.3", registry = "mycrates" }
 deser-csv = { package = "laputa-deser-csv", version = "=0.10.3", registry = "mycrates" }
 deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }

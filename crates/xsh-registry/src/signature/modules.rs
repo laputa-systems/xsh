@@ -5392,8 +5392,15 @@ fn text_codec_entries(ops: [RuntimeOp; 4]) -> Vec<(&'static str, super::ModuleFn
 
 fn toml_module() -> ModuleSig {
     let mut entries = text_codec_entries([RuntimeOp::TomlDecode, RuntimeOp::TomlEncode, RuntimeOp::TomlRead, RuntimeOp::TomlWrite]);
+    entries[1].1 = sig(vec![param("value", Type::Any), codec_source()], codec_result(Type::Str), true, RuntimeOp::TomlEncode);
     entries.push(("declared_keys", sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, RuntimeOp::TomlDeclaredKeys)));
     module_sig(entries)
+}
+
+fn codec_source() -> ParamSig {
+    let mut source = default_param("source", Type::Optional(Box::new(Type::Str)));
+    source.label = LabelRule::Required;
+    source
 }
 
 fn codec_module() -> ModuleSig {
@@ -5406,7 +5413,7 @@ fn codec_module() -> ModuleSig {
         ("decode_bytes", sig(vec![param("format", Type::Str), param("bytes", Type::Bytes)], codec_result(Type::Any), true, RuntimeOp::CodecDecodeBytes)),
         ("decode_all", sig(vec![param("format", Type::Str), param("text", Type::Str)], codec_result(Type::Stream(Box::new(codec_result(Type::Any)))), true, RuntimeOp::CodecDecodeAll)),
         ("decode_all_bytes", sig(vec![param("format", Type::Str), param("bytes", Type::Bytes)], codec_result(Type::Stream(Box::new(codec_result(Type::Any)))), true, RuntimeOp::CodecDecodeAllBytes)),
-        ("encode", sig(vec![param("format", Type::Str), param("value", Type::Any)], codec_result(Type::Str), true, RuntimeOp::CodecEncode)),
+        ("encode", sig(vec![param("format", Type::Str), param("value", Type::Any), codec_source()], codec_result(Type::Str), true, RuntimeOp::CodecEncode)),
         ("encode_bytes", sig(vec![param("format", Type::Str), param("value", Type::Any)], codec_result(Type::Bytes), true, RuntimeOp::CodecEncodeBytes)),
         ("encode_all", sig(vec![param("format", Type::Str), param("values", Type::List(Box::new(Type::Any)))], codec_result(Type::Str), true, RuntimeOp::CodecEncodeAll)),
         ("encode_all_bytes", sig(vec![param("format", Type::Str), param("values", Type::List(Box::new(Type::Any)))], codec_result(Type::Bytes), true, RuntimeOp::CodecEncodeAllBytes)),
