@@ -1,6 +1,18 @@
 #![recursion_limit = "256"]
 extern crate self as xsh;
 
+#[doc(hidden)]
+pub mod product_allocator {
+    #[cfg(feature = "allocator-bun")]
+    pub use xsh_allocator::Global as Allocator;
+
+    #[cfg(all(not(feature = "allocator-bun"), feature = "allocator-mimalloc", target_os = "linux"))]
+    pub use mimalloc::MiMalloc as Allocator;
+
+    #[cfg(not(any(feature = "allocator-bun", all(feature = "allocator-mimalloc", target_os = "linux"))))]
+    pub use std::alloc::System as Allocator;
+}
+
 pub(crate) mod arith;
 pub(crate) mod map_key;
 pub mod api {

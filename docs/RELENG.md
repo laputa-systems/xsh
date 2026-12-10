@@ -17,8 +17,8 @@ profile each test and gate uses.
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
-aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools`; `xsht`
-is built in a separate Cargo invocation with `xsht/native-tests`, so no
+aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-mimalloc`;
+`xsht` is built separately with `xsht/native-tests,xsht/allocator-mimalloc`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
 or fixture environment overrides. Linux products link statically against musl: with the
 host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
@@ -132,13 +132,28 @@ name-keyed sorts through one helper (0.5 to 0.8 MB), consolidating cold-path
 
 ## Allocator
 
-On Linux, `xsh` and `xsht` use mimalloc as the global allocator. `xshi` uses
+By default on Linux, `xsh` and `xsht` use mimalloc as the global allocator. `xshi` uses
 it on Linux only when its `laputa-asterinas` feature is enabled; the standard
 distribution ships the disabled stub. Other platforms use the system allocator.
 The jemalloc package in `Dockerfile.test` is a different thing: `cargo dev` preloads
 it into compiler steps only, to speed up builds, and no product links it.
 Changing the product allocator needs a paired runtime and memory comparison
 first.
+
+For a candidate build, disable the default Cargo features and explicitly select
+the Bun-derived allocator alongside the normal product features:
+
+```sh
+cargo build --release --locked -p xsh -p xsht --bin xsh --bin xsht \
+  --no-default-features --features xsh/allocator-bun,xsht/native-tests
+```
+
+The `xsht/native-tests` feature also restores `xsh`'s normal non-allocator
+features for this paired build. For `xsh` alone, use
+`--no-default-features --features allocator-bun,native-tests,net,ssh,tools`. Do not leave
+`allocator-mimalloc` selected for this experiment: Cargo features are additive.
+The candidate omits the Linux eager-commit constructor, and `xsht` counts
+allocations over the same backend as `xsh`. Neither selection changes `xshi`.
 
 `xsh` reserves mimalloc arenas without committing them up front
 (`src/entrypoints/allocator_commit.c`), so arena space a process never touches

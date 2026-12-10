@@ -196,6 +196,12 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-fuzz", "--test", "soundness"], ctx.root, environment),
     stages.command("test-lib", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh", "--lib"], ctx.root, environment),
+    stages.command("test-allocator-unit", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--lib"], ctx.root, environment),
+    stages.command("test-allocator-raw", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "allocator"], ctx.root, environment),
+    stages.command("test-allocator-global", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "global"], ctx.root, environment),
     stages.command("test-xsht", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
