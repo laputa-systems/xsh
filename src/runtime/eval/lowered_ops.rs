@@ -38,7 +38,14 @@ pub(super) fn append_lowered_list_element(
     if splice {
         let items = match value.materialize_list() {
             LoweredValue::List(items) => items,
-            LoweredValue::SharedList(items) => take_shared(items),
+            LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
+                Ok(items) => items,
+                Err(items) => {
+                    reserve_list_elements(output, items.len(), span)?;
+                    output.extend(items.iter().cloned());
+                    return Ok(());
+                }
+            },
             other => {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -50,19 +57,19 @@ pub(super) fn append_lowered_list_element(
                 .with_span(span));
             }
         };
-        output.try_reserve(items.len()).map_err(|_| {
-            RuntimeError::new("list-capacity", "list literal exceeds available capacity")
-                .with_span(span)
-        })?;
+        reserve_list_elements(output, items.len(), span)?;
         output.extend(items);
     } else {
-        output.try_reserve(1).map_err(|_| {
-            RuntimeError::new("list-capacity", "list literal exceeds available capacity")
-                .with_span(span)
-        })?;
+        reserve_list_elements(output, 1, span)?;
         output.push(value);
     }
     Ok(())
+}
+
+fn reserve_list_elements(output: &mut Vec<LoweredValue>, additional: usize, span: Span) -> Result<(), RuntimeError> {
+    output.try_reserve(additional).map_err(|_| {
+        RuntimeError::new("list-capacity", "list literal exceeds available capacity").with_span(span)
+    })
 }
 
 pub(super) fn lowered_map_key_ref(
