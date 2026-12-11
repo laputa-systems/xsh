@@ -22,6 +22,20 @@ def mutate (needle replacement : String) (codes : ExchangeCodes) : ExchangeCodes
 
 def mutatedExport (needle replacement : String) : ExchangeCodes := mutate needle replacement exportedDocumentCodes
 
+private def countMatches (needle : ExchangeCodes) : ExchangeCodes → Nat → Nat
+  | [], count => count
+  | code :: rest, count =>
+      countMatches needle rest (if needle.isPrefixOf (code :: rest) then count + 1 else count)
+
+private def mutateOnce (needle replacement : String) (codes : ExchangeCodes)
+    (_unique : countMatches (codesOf needle) codes 0 = 1 := by decide +kernel)
+    (_different : codesOf needle ≠ codesOf replacement := by decide +kernel) : ExchangeCodes :=
+  mutate needle replacement codes
+
+private def extraFieldPrefix : String := "\"extra\":[\"00000000\",\"00000000\","
+private def pointFieldWord : String := "\"00000766\""
+private def beforeOperands : String := ",\"00000002\",\"00000000\",\"00000000\",\"00000000\","
+
 set_option maxRecDepth 10000 in
 theorem exported_document_is_accepted : verifyCodes exportedDocumentCodes = true := by
   decide +kernel
@@ -99,8 +113,8 @@ theorem absent_string_id_is_rejected :
 
 set_option maxRecDepth 10000 in
 theorem absent_field_symbol_is_rejected :
-    verifyCodes (mutatedExport "\"extra\":[\"00000000\",\"00000000\",\"00000764\""
-      "\"extra\":[\"00000000\",\"00000000\",\"ffffffff\"") = false := by
+    verifyCodes (mutateOnce (extraFieldPrefix ++ pointFieldWord) (extraFieldPrefix ++ "\"ffffffff\"")
+      exportedDocumentCodes) = false := by
   decide +kernel
 
 set_option maxRecDepth 10000 in
@@ -123,9 +137,10 @@ theorem out_of_domain_operator_is_rejected :
 set_option maxRecDepth 10000 in
 /-- Instruction 3 (`ExprBinary`) reads instructions 1 and 2; reading instruction 1 twice takes it twice. -/
 theorem doubly_claimed_operand_is_rejected :
-    verifyCodes (mutatedExport
-      "\"extra\":[\"00000000\",\"00000000\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\",\"00000002\""
-      "\"extra\":[\"00000000\",\"00000000\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\",\"00000001\"") =
+    verifyCodes (mutateOnce
+      (extraFieldPrefix ++ pointFieldWord ++ beforeOperands ++ "\"00000001\",\"00000002\"")
+      (extraFieldPrefix ++ pointFieldWord ++ beforeOperands ++ "\"00000001\",\"00000001\"")
+      exportedDocumentCodes) =
       false := by
   decide +kernel
 
@@ -136,11 +151,12 @@ theorem block_kind_mismatch_is_rejected :
       "\"blocks\":[[\"00000015\",\"00000002\",\"ffffffff\",\"00000001\",\"00000000\"") = false := by
   decide +kernel
 
+set_option maxRecDepth 10000 in
 /-- Instructions 0 (`ExprParam`) and 1 (`ExprField`) trade rows, and the two operand words that
 named them follow, so only the order of operand before user changes. -/
 def swappedOperandCodes : ExchangeCodes :=
-  mutate "\"extra\":[\"00000000\",\"00000000\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000001\""
-    "\"extra\":[\"00000000\",\"00000001\",\"00000764\",\"00000002\",\"00000000\",\"00000000\",\"00000000\",\"00000000\""
+  mutateOnce (extraFieldPrefix ++ pointFieldWord ++ beforeOperands ++ "\"00000001\"")
+    ("\"extra\":[\"00000000\",\"00000001\"," ++ pointFieldWord ++ beforeOperands ++ "\"00000000\"")
     (mutate "\"data\":[[\"00000000\",\"00000001\"],[\"00000001\",\"00000003\"]"
       "\"data\":[[\"00000001\",\"00000003\"],[\"00000000\",\"00000001\"]"
       (mutatedExport
