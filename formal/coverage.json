@@ -2417,7 +2417,8 @@
         "SqliteRollback",
         "SqliteInTransaction",
         "SqliteClose",
-        "SqliteCloseIfOpen"
+        "SqliteCloseIfOpen",
+        "TextPercentDecode"
       ]
     },
     "types.callable_contract": {

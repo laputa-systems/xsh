@@ -486,6 +486,29 @@ export pure resolve_selection(entries: List[CatalogCase], ids: List[Str], explic
   {tier: tier, cases: resolved, products: products, unresolved: [], available_scenarios: []}
 }
 
+const formal_inventory_case_id = "check-formal-inventory"
+
+## Rust declarations tracked by the formal inventory checker.
+export const formal_inventory_rust_paths = [
+  "crates/xsh-registry/src/managed_resource.rs",
+  "crates/xsh-registry/src/runtime_op.rs",
+  "crates/xsh-registry/src/stream_parameters.rs",
+  "crates/xsh-registry/src/types.rs",
+  "src/runtime/eval.rs",
+  "src/runtime/eval/indexed.rs",
+  "src/runtime/eval/indexed/full.rs",
+  "src/runtime/eval/indexed/full/schema.rs",
+  "src/runtime/eval/indexed/semantic.rs",
+  "src/runtime/value.rs",
+  "src/sema/constants.rs",
+  "src/sema/types.rs",
+  "src/sema/validated.rs",
+  "src/source.rs",
+  "src/syntax/arena.rs",
+  "src/syntax/grammar.rs",
+  "src/syntax/node.rs",
+]
+
 type SourceEditCase = {source: Str, id: Str, reason: Str, test_ids: List[Str]}
 
 const source_edit_cases: List[SourceEditCase] = [
@@ -1487,6 +1510,12 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     continue when entry.tier == Scenario
     chosen += [entry]
     selected_ids += [entry.id] when entry.id not in selected_ids
+  }
+  let inventory_paths = [source_path for source_path in paths if tier == Change and source_path in formal_inventory_rust_paths]
+  if (! inventory_paths.is_empty() or formal_inventory_case_id in explicit_ids) and formal_inventory_case_id not in [entry.id for entry in chosen] {
+    let reasons = if inventory_paths.is_empty() { ["explicit case selection"] } else { [f"changed {source_path}" for source_path in inventory_paths] }
+    chosen += [entry for entry in area_cases(ctx, profile, Formal, reasons)? if entry.id == formal_inventory_case_id]
+    selected_ids += [formal_inventory_case_id] when formal_inventory_case_id not in selected_ids
   }
   let explicit_reasons = ["explicit case selection"]
   let common_entries = catalogue(ctx, profile, Selection(areas: [], native_files: []), explicit_reasons)?
