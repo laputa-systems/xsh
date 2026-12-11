@@ -44,6 +44,15 @@ successful outputs must fail comparison. Run the focused test and
 before wiring a release requirement. This scopes two configurations, not all
 optimized routes or an extension of a Lean theorem.
 
+The [focused review](https://github.com/laputa-systems/xsh/commit/01b8084f9e18b3878c40b07a0b0bd1571dffd1a6)
+passed five tests on Linux x86-64 musl, pinned `nightly-2026-11-09`,
+offline locked verification build. Three legal-source cases agreed across
+the checker, reference outputs and both execution routes; the comparison
+rejected differing successful outputs. The harness kept its environment
+filtering and sent the marker only to the explicit frames worker.
+The full `test-soundness` gate still needs the exact Linux image registered;
+this is not a release qualification.
+
 
 **Process-test stability (2026-12-11).** The [XSH-336/339 draft](https://github.com/laputa-systems/xsh/tree/draft/xsh-336-339-process-tests) at `d2677552` eliminates sleep-dependent readiness and tests slow progress against an actual stall. The focused Linux controls passed; nine exact change-gate cases remain open. The locked amd64 test image was reachable and digest-verified, but a rootless VFS executor ran out of unpack headroom before it could register the image. Do not retry a large cold pull on that storage or replace the pin: use an executor with the exact image already registered and matching warm verification artifacts. This is not a runtime or macOS qualification.
 
