@@ -8,10 +8,18 @@ from pathlib import Path
 
 import prompts
 from config import (
+    CONTAINER_CPUS,
+    CONTAINER_MEMORY,
+    CONTAINER_PIDS,
+    HARNESS,
     LANE_BASE,
+    LUNA_ROUTE,
+    MAX_PROGRAMS,
     MODEL,
     PI,
+    PI_ISOLATION,
     ROOT,
+    SYSTEM_PROMPT,
     SX_REVISION,
     THINKING,
     TOOLCHAIN,
@@ -24,6 +32,14 @@ from config import (
 from tasks import Task
 
 SCHEMA = "codemode-manifest/1"
+LUNA_SCHEMA = "codemode-luna-plan/1"
+LUNA_DEV_TASKS = (
+    "dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs",
+)
+LUNA_HARNESS = (
+    "bindings.py", "boundary.py", "config.py", "evaluate.py", "fixtures.py", "manifest.py", "model.py",
+    "prompts.py", "report.py", "service.mjs", "tasks.py", "trial.py",
+)
 
 
 def sha256(path: Path) -> str:
@@ -119,6 +135,39 @@ def load(out: Path) -> dict:
     if manifest.get("schema") != SCHEMA:
         raise ValueError(f"{out / 'manifest.json'} is not a {SCHEMA} manifest")
     return manifest
+
+
+def luna_plan(tasks: list[Task]) -> dict:
+    if not tasks or any(task.id not in LUNA_DEV_TASKS or task.data["split"] != "dev" for task in tasks):
+        raise ValueError("the Luna development plan only accepts the registered development tasks")
+    conditions = prompts.LUNA_CONDITIONS
+    provider, model, reasoning = LUNA_ROUTE
+    return {
+        "schema": LUNA_SCHEMA,
+        "purpose": "development-only",
+        "split": "dev",
+        "requested": {"provider": provider, "model": model, "reasoning": reasoning},
+        "required_evidence": "provider-response",
+        "system": SYSTEM_PROMPT,
+        "isolation": list(PI_ISOLATION),
+        "budget": {
+            "programs": MAX_PROGRAMS, "cpus": CONTAINER_CPUS, "memory": CONTAINER_MEMORY, "pids": CONTAINER_PIDS,
+            "output_tokens_per_call": 8192, "author_seconds_per_call": 180,
+        },
+        "extraction_rule": prompts.EXTRACTION_RULE,
+        "toolchain_expected": TOOLCHAIN_SHA256,
+        "images_expected": {"xsh": XSH_IMAGE, "ts_id": TS_IMAGE_ID, "ts_base": TS_BASE_IMAGE},
+        "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
+        "contexts": {
+            name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
+            for name, condition in conditions.items()
+        },
+        "tasks": {task.id: task.digest() for task in tasks},
+        "samples": 1,
+        "jobs": 1,
+        "seed": 20261211,
+        "schedule": schedule(tasks, list(conditions), 1, 20261211),
+    }
 
 
 def log_event(out: Path, event: dict) -> None:

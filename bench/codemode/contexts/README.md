@@ -2,7 +2,9 @@
 
 Each XSH condition puts one context file before the task. The task section, the task's
 API facts, and the run instructions are identical across XSH conditions; only this file
-varies. The TypeScript arm has no context file.
+varies. The historical TypeScript arm has no context file. The Luna development
+plan uses [a separate TypeScript aid](typescript-sx.md) and keeps the historical
+conditions intact.
 
 | File | Condition | Status |
 |---|---|---|

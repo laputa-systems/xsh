@@ -1,15 +1,19 @@
 import json
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import evaluate
 import model
 import prompts
-from config import MAX_PROGRAMS
+from config import LUNA_ROUTE, MAX_PROGRAMS
 from tasks import Task
 
 TRIAL_SCHEMA = "codemode-trial/1"
+LUNA_TRIAL_SCHEMA = "codemode-luna-trial/1"
+LunaAuthor = Callable[[str, Path], tuple[model.Reply, str]]
 
 
 @dataclass(slots=True)
@@ -73,8 +77,10 @@ def trial_directory(out: Path, task_id: str, condition: str, sample: int) -> Pat
 
 def run_trial(
     task: Task, condition: prompts.Condition, sample: int, out: Path, backoff: model.Backoff,
-    expected_context: str | None,
+    expected_context: str | None, *, luna_author: LunaAuthor | None = None, synthetic: bool = False,
 ) -> TrialRecord:
+    if synthetic and luna_author is None:
+        raise ValueError("synthetic trials need an explicit offline author")
     directory = trial_directory(out, task.id, condition.name, sample)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "trial.json"
@@ -82,14 +88,26 @@ def run_trial(
     if digest != expected_context:
         raise RuntimeError(f"{condition.name}: context digest {digest} differs from the manifest's {expected_context}")
     record = load(path)
+    schema = TRIAL_SCHEMA if luna_author is None else LUNA_TRIAL_SCHEMA
+    requested_model, requested_thinking = (
+        (model.MODEL, model.THINKING) if luna_author is None else ("/".join(LUNA_ROUTE[:2]), LUNA_ROUTE[2])
+    )
     if record is None:
         record = TrialRecord(
-            TRIAL_SCHEMA, f"{task.id}/{condition.name}/{sample}", task.id, task.digest(), task.data["track"],
-            condition.name, condition.arm, digest, sample, model.MODEL, model.THINKING, "running", [], time.time(),
+            schema, f"{task.id}/{condition.name}/{sample}", task.id, task.digest(), task.data["track"],
+            condition.name, condition.arm, digest, sample, requested_model, requested_thinking, "running", [], time.time(),
         )
+    elif (record.schema, record.model, record.thinking_requested, record.context_digest) != (
+        schema, requested_model, requested_thinking, digest,
+    ):
+        raise ValueError(f"{record.cell}: trial route or context differs from the requested route")
+    if luna_author is not None and any(
+        a.reply.get("attestation", {}).get("synthetic") is not synthetic for a in record.attempts
+    ):
+        raise ValueError(f"{record.cell}: cannot mix synthetic and measured attempts")
     if record.task_digest != task.digest():
         raise RuntimeError(f"{record.cell}: the task changed since the trial started")
-    if record.state in ("done", "infra-error"):
+    if record.state in ("done", "infra-error", "unscored"):
         return record
     original = prompts.initial_prompt(task, condition)
     while len(record.attempts) < MAX_PROGRAMS:
@@ -99,19 +117,38 @@ def run_trial(
         prompt_file = directory / f"prompt-{index}.md"
         prompts.write_text(prompt_file, prompt)
         started = time.time()
-        reply, interruptions = model.ask_with_backoff(prompt, directory, directory / f"events-{index}.jsonl", backoff)
+        attestation = None
+        if luna_author is None:
+            reply, interruptions = model.ask_with_backoff(prompt, directory, directory / f"events-{index}.jsonl", backoff)
+        else:
+            # The author gets just this prompt and an empty directory, never the trial records or judge files.
+            with tempfile.TemporaryDirectory(prefix="sx-luna-author-") as room:
+                reply, source = luna_author(prompt, Path(room))
+            attestation = model.luna_attestation(reply, source, synthetic=synthetic)
+            interruptions = []
         reply_file = directory / f"reply-{index}.md"
         prompts.write_text(reply_file, reply.text)
-        code, rule = prompts.extract(reply.text, condition.arm)
+        stopped = attestation is not None and attestation["status"] != "attested"
+        if attestation is not None and not stopped and set(reply.content_kinds) - {"text", "thinking"}:
+            attestation["status"] = "author-boundary-error"
+            stopped = True
+        code, rule = ("", "not-graded") if stopped else prompts.extract(reply.text, condition.arm)
+        reply_data = reply.to_json()
+        if attestation is not None:
+            reply_data["attestation"] = attestation
         base = dict(
             index=index, prompt_file=prompt_file.name, prompt_chars=len(prompt),
-            prompt_sections=prompts.prompt_sections(prompt), reply_file=reply_file.name, reply=reply.to_json(),
+            prompt_sections=prompts.prompt_sections(prompt), reply_file=reply_file.name, reply=reply_data,
             interruptions=interruptions, extraction=rule, started=started,
         )
         if not code:
-            status = "provider-error" if reply.error and reply.stop_reason != "length" else "no-answer"
+            if stopped:
+                status = attestation["status"]
+                record.state = "unscored"
+            else:
+                status = "provider-error" if reply.error and reply.stop_reason != "length" else "no-answer"
             record.attempts.append(Attempt(
-                **base, code_file=None, evaluation=None, status=status, detail=reply.error or "empty reply",
+                **base, code_file=None, evaluation=None, status=status, detail=reply.error or (status if stopped else "empty reply"),
                 feedback=None, finished=time.time(),
             ))
             break
@@ -128,7 +165,7 @@ def run_trial(
             break
         if evaluation.status == "correct" or evaluation.feedback is None:
             break
-    if record.state != "infra-error":
+    if record.state == "running":
         record.state = "done"
     record.finished = time.time()
     save(record, path)
