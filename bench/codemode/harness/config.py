@@ -29,6 +29,7 @@ CONTAINER_PIDS = "512"
 PI = Path.home() / ".local" / "bin" / "pi"
 MODEL = "opencode-go/hy4-flash-free"
 THINKING = "medium"
+LUNA_ROUTE = ("openai", "gpt-6-luna", "medium")
 SYSTEM_PROMPT = "You write one program that solves the task you are given. Reply with the program only."
 PI_ISOLATION = (
     "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files",

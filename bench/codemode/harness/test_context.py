@@ -2,13 +2,22 @@ import argparse
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import codemode
 import contexts
+import boundary
+import manifest
+import model
+import prompts
+import report
+import tasks
+import trial
 
 
 class ContextCommandTests(unittest.TestCase):
@@ -69,6 +78,194 @@ class ContextCommandTests(unittest.TestCase):
         status, output = self.run_context()
         self.assertEqual(status, 1)
         self.assertIn("differs from the baseline", output)
+
+
+class LunaSmokeTests(unittest.TestCase):
+    def setUp(self):
+        scratch = contexts.ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
+        self.tasks = {task.id: task for task in tasks.load(
+            "dev", ["dev-file-inventory", "dev-run-jobs", "dev-audit-errors"],
+        )}
+        self.plan = manifest.luna_plan(list(self.tasks.values()))
+        patches = [
+            patch.object(model, "ask_with_backoff", side_effect=AssertionError("offline smoke reached live provider")),
+            patch.object(prompts, "xsh_api_facts", return_value="synthetic API facts"),
+            patch.object(boundary, "check_xsh", side_effect=self.check),
+            patch.object(boundary, "check_ts", side_effect=self.check),
+            patch.object(boundary, "start_service", side_effect=self.service),
+            patch.object(boundary, "run_program", side_effect=self.execute),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    @staticmethod
+    def check(program):
+        code = next(program.glob("main.*")).read_text().strip()
+        if code == "repair":
+            return boundary.Execution([], 2, "", "The public checker needs a repair.", 0, False)
+        return boundary.Execution([], 0, "", "", 0, False)
+
+    @staticmethod
+    def service(spec, _):
+        class FixtureService:
+            def calls(self):
+                return [{"capability": row["capability"], "input": row["input"]} for row in spec["responses"]]
+
+            def stop(self):
+                pass
+
+            def output(self):
+                errors = dict.fromkeys(
+                    event["id"] for row in spec["responses"] for event in row["results"][0]["output"]["events"]
+                    if event["kind"] == "error"
+                )
+                return json.dumps({"errors": list(errors), "pages": len(spec["responses"])})
+
+        return FixtureService()
+
+    def execute(self, arm, program, work, argv, env, stdin, duration, service):
+        code = (program / f"main{tasks.EXTENSIONS[arm]}").read_text().strip()
+        if service is not None:
+            return boundary.Execution([], 0, service.output(), "", 0, False)
+        if (work / "jobs.json").is_file():
+            jobs = json.loads((work / "jobs.json").read_text())
+            rows = []
+            for job in jobs:
+                exe, *args = job["argv"]
+                if exe != "/work/bin/probe":
+                    rows.append(dict(name=job["name"], exit=None, stdout="", stderr=""))
+                    continue
+                result = subprocess.run(
+                    [work / "bin/probe", *args], cwd=work / job["cwd"],
+                    env={"PATH": "/usr/bin:/bin", **env, **job["env"]}, capture_output=True, text=True, timeout=2,
+                )
+                rows.append(dict(name=job["name"], exit=result.returncode,
+                                 stdout=result.stdout.replace(str(work), "/work", 1), stderr=result.stderr))
+            (work / "results.json").write_text(json.dumps(rows))
+            return boundary.Execution([], 4 if any(row["exit"] != 0 for row in rows) else 0, "", "", 0, False)
+        data = work / "data"
+        rows = []
+        for path in sorted(data.rglob("*"), key=lambda p: os.fsencode(p.relative_to(data))):
+            if path.is_symlink():
+                row = {"kind": "symlink", "target": os.readlink(path)}
+            elif path.is_file():
+                row = {"kind": "file", "size": path.stat().st_size}
+            else:
+                continue
+            rows.append({"path": str(path.relative_to(data)), **row})
+        (work / "summary.json").write_text(json.dumps({
+            "files": sum(r["kind"] == "file" for r in rows), "symlinks": sum(r["kind"] == "symlink" for r in rows),
+            "bytes": sum(r.get("size", 0) for r in rows),
+        }))
+        if work.parent.name == "variant-tricky":
+            if code == "wrong-output":
+                rows.pop()
+            if code == "wrong-effect":
+                (data / "app.log").write_text("unexpected overwrite")
+        return boundary.Execution([], 0, "".join(json.dumps(row) + "\n" for row in rows), "", 0, False)
+
+    def author_trial(self, name, condition, codes, *, out=None, source="fixture", provider="openai",
+                     model_id="gpt-6-luna", effort="medium", synthetic=True, interrupted=False, kinds=("text",)):
+        calls = []
+        task = self.tasks[name]
+
+        def author(prompt, room):
+            self.assertEqual(list(room.iterdir()), [])
+            self.assertNotIn(self.out, room.parents)
+            self.assertNotIn("hidden-answer", prompt)
+            self.assertNotIn("Zeta/alpha.txt", prompt)
+            code = codes[len(calls)]
+            calls.append(prompt)
+            (room / "sentinel").write_text("this must not reach the next author call")
+            self.assertNotIn("this must not reach", prompt)
+            return model.Reply(
+                code, model.Usage(input=40, output=9, cache_read=0, cache_write=0),
+                "stop", "no provider" if interrupted else None, interrupted, model_id, provider, effort, None, 0, 0, list(kinds),
+            ), source
+
+        out = out or self.out
+        result = trial.run_trial(
+            task, prompts.LUNA_CONDITIONS[condition], 0, out, model.Backoff(0), self.plan["contexts"][condition]["sha256"],
+            luna_author=author, synthetic=synthetic,
+        )
+        return result, calls
+
+    def test_matched_static_smoke_and_public_repair(self):
+        first = {}
+        service_notes = {}
+        for item in self.plan["schedule"]:
+            condition, task = item["condition"], item["task"]
+            codes = ["repair", "good"] if task == "dev-file-inventory" else ["good"]
+            record, calls = self.author_trial(task, condition, codes)
+            self.assertEqual([a.status for a in record.attempts],
+                             ["rejected", "correct"] if len(codes) == 2 else ["correct"])
+            first[task, condition] = calls[0].split("## Your task\n\n")[1].split("\n\n## Facts")[0]
+            if task == "dev-audit-errors":
+                service_notes[condition] = calls[0].split("How the service behaves:\n")[1].split("## How your program runs")[0]
+                self.assertIn("audit_page", calls[0])
+            if len(calls) == 2:
+                self.assertIn("The public checker needs a repair.", calls[1])
+        for task in self.tasks:
+            self.assertEqual(first[task, "xsh-selected"], first[task, "ts"])
+        self.assertEqual(service_notes["xsh-selected"], service_notes["ts"])
+        self.assertEqual(self.plan["budget"]["programs"], 3)
+        for switch in ("--no-session", "--no-tools", "--no-skills", "--no-context-files", "--no-mcp"):
+            self.assertIn(switch, self.plan["isolation"])
+        summary, scored = report.render_luna(self.out, self.plan)
+        self.assertEqual(scored, 0)
+        self.assertIn("0 complete pairs of 3 planned", summary)
+        self.assertEqual(summary.count(": synthetic"), 6)
+        self.assertIn("No scored language results.", summary)
+
+    def test_hidden_output_and_effect_controls(self):
+        for code, reason in (("wrong-output", "listing differs"), ("wrong-effect", "changed /work/data")):
+            for condition in prompts.LUNA_CONDITIONS:
+                record, calls = self.author_trial("dev-file-inventory", condition, [code], out=self.out / code)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(record.attempts[0].status, "wrong")
+                variants = record.attempts[0].evaluation["variants"]
+                self.assertTrue(variants[0]["verdict"]["correct"])
+                self.assertIn(reason, variants[1]["verdict"]["reason"])
+                self.assertIsNone(record.attempts[0].feedback)
+
+    def test_three_program_cap_and_failed_cell_token_accounting(self):
+        task = "dev-file-inventory"
+        for condition in prompts.LUNA_CONDITIONS:
+            failed, calls = self.author_trial(task, condition, ["repair"] * 3, out=self.out / "failed")
+            solved, _ = self.author_trial(task, condition, ["good"], out=self.out / "solved")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual([a.status for a in failed.attempts], ["rejected"] * 3)
+            cells = [report.cell_of(failed), report.cell_of(solved)]
+            self.assertEqual(report.per_solved(cells, [task], strict=True), 196)
+
+    def test_provider_drift_and_missing_evidence_never_reach_the_checker(self):
+        with self.assertRaises(model.ModelRefused):
+            model.allowed_model("openai/gpt-6-luna")
+        controls = (
+            ({"effort": "max"}, "attestation-mismatch"),
+            ({"model_id": "gpt-6.2-sol"}, "attestation-mismatch"),
+            ({"provider": "other"}, "attestation-mismatch"),
+            ({"effort": None}, "attestation-unavailable"),
+            ({"source": "request-echo"}, "attestation-unavailable"),
+            ({"synthetic": False}, "attestation-unavailable"),
+            ({"interrupted": True}, "provider-unavailable"),
+            ({"kinds": ("toolCall",)}, "author-boundary-error"),
+        )
+        for index, (options, expected) in enumerate(controls):
+            with self.subTest(options=options), patch.object(boundary, "check_xsh") as checker:
+                record, calls = self.author_trial(
+                    "dev-file-inventory", "xsh-selected", ["good"], out=self.out / str(index), **options,
+                )
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(record.state, "unscored")
+                self.assertEqual(record.attempts[0].status, expected)
+                self.assertIsNone(record.attempts[0].code_file)
+                checker.assert_not_called()
 
 
 if __name__ == "__main__":
