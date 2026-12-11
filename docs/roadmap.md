@@ -4,6 +4,24 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**SX clean-room authoring (resumed 2026-12-11).** Use the [existing Code Mode harness](../bench/codemode/README.md)
+and preserve the [historical SX report](../bench/codemode/results/REPORT.md) and frozen
+guide/corpus. That pilot used HY4, requested medium but reported max. The compact guide
+cut tokens per solved compared with the long XSH baseline, but first-shot correct was
+25.0% versus 91.7% for TypeScript on eight held-out tasks; it is not evidence about Luna.
+
+Next: attest the actual Luna model and Medium reasoning in a clean room with the same
+task, capability and repair budgets for XSH and TypeScript. Keep model/provider drift,
+unavailable tools and infrastructure failures distinct from program failures. First
+prove the oracle with known-good and wrong-effect controls and a non-billable smoke.
+Primary: first-shot correctness on matched tasks with task-level uncertainty; secondary:
+within-three correctness, tool/repair turns, and all tokens per solved task including
+failures. Report static and interactive measurements separately. Use development failures
+to improve the compact guide and the API facts it points to; verify examples against the
+pinned product, freeze the candidate before loading a fresh held-out set, and register
+comparability margins before scoring. Do not claim TypeScript parity from successful
+repairs alone or start a paid model run without authorization.
+
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
 The first slice is in `crates/xsh-fuzz/{src/harness.rs,tests/soundness.rs}`. The sandbox
