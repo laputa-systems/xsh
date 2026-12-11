@@ -22,6 +22,16 @@ pinned product, freeze the candidate before loading a fresh held-out set, and re
 comparability margins before scoring. Do not claim TypeScript parity from successful
 repairs alone or start a paid model run without authorization.
 
+The [offline draft](https://github.com/laputa-systems/xsh/tree/draft/sx-luna-offline)
+at `c42b6ba7` preserves the historical arm and passed eight controls including
+route drift, missing attestation, hidden wrong output, unauthorized writes, and the
+repair cap. A plan-only run reports no scored pairs. Next, recover the exact archived
+`xsh` and `xsht` hashes and pinned XSH/TypeScript fixture images documented in the
+[draft configuration](https://github.com/laputa-systems/xsh/blob/c42b6ba706ddd80edb8ccb314b925479509ae9b7/bench/codemode/harness/config.py#L8-L19).
+Run one matched development pair on an authorized actual Luna Medium route before
+scaling the dev set. The exact guide check, live model availability and comparative
+scores remain unverified.
+
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
 The first slice is in `crates/xsh-fuzz/{src/harness.rs,tests/soundness.rs}`. The sandbox
