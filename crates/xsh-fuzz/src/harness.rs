@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, Severity};
-use xsh::execution::evaluator::Evaluator;
+use xsh::execution::evaluator::{Evaluator, NATIVE_TEST_FORCE_FRAMES_ENV};
 use xsh::frontend::check::{CheckOptions, Checker};
 use xsh::frontend::load::parse_load_check_text;
 use xsh::frontend::source::SourceMap;
@@ -243,6 +243,21 @@ impl Sandbox {
 
     /// Runs `source` as a script in a fresh private directory.
     pub fn run(&self, source: &str) -> std::io::Result<RunReport> {
+        self.run_worker(source, false)
+    }
+
+    /// Runs `source` with the native test worker forced to frames.
+    ///
+    /// Uses the same sandbox and limits as [`Self::run`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if sandbox setup or child execution fails.
+    pub fn run_forced_frames(&self, source: &str) -> std::io::Result<RunReport> {
+        self.run_worker(source, true)
+    }
+
+    fn run_worker(&self, source: &str, force_frames: bool) -> std::io::Result<RunReport> {
         let dir = tempfile::Builder::new().prefix("xsh-fuzz-").tempdir()?;
         let script = dir.path().join("program.xsh");
         std::fs::write(&script, source)?;
@@ -257,6 +272,9 @@ impl Sandbox {
         // removed after execution. No other caller environment is inherited.
         if let Some(destination) = std::env::var_os("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", destination);
+        }
+        if force_frames {
+            command.env(NATIVE_TEST_FORCE_FRAMES_ENV, "1");
         }
         let mut child = command
             .current_dir(&work)

@@ -16,6 +16,7 @@ mod metamorphic;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use xsh::execution::evaluator::NATIVE_TEST_FORCE_FRAMES_ENV;
 use xsh::frontend::source::SourceId;
 use xsh::frontend::syntax::grammar::earley::Recognizer;
 use xsh::frontend::syntax::grammar::{grammar, lex_grammar_tokens};
@@ -23,7 +24,7 @@ use xsh::frontend::syntax::parser::Parser;
 use xsh_fuzz::ast::{Block, Expr, Program, Stmt};
 use xsh_fuzz::driver::{minimize, run_seed};
 use xsh_fuzz::generator::GenConfig;
-use xsh_fuzz::harness::{Sandbox, check_text};
+use xsh_fuzz::harness::{RunReport, Sandbox, check_text};
 use xsh_fuzz::mutate::{check_mutant, corpus_files, mutate};
 use xsh_fuzz::rng::Rng;
 
@@ -112,14 +113,28 @@ fn sandbox_without_profile_destination_clears_caller_environment() {
         // cannot trigger an LLVM default-file write in the sandbox child.
         let root = tempfile::tempdir().expect("environment probe directory");
         let executable = root.path().join("environment-probe.sh");
-        std::fs::write(&executable,
-            "#!/bin/sh\nprintf '%s\\n' \"${LLVM_PROFILE_FILE-missing}\" \"${XSH_FUZZ_PROFILE_ENV_SENTINEL-missing}\" \"${XSH_FUZZ_CLEAR_ENV_TEST_WORKER-missing}\"\n")
+        let probe = format!(r#"#!/bin/sh
+printf '%s\n' \
+  "${{LLVM_PROFILE_FILE-missing}}" \
+  "${{XSH_FUZZ_PROFILE_ENV_SENTINEL-missing}}" \
+  "${{XSH_FUZZ_CLEAR_ENV_TEST_WORKER-missing}}" \
+  "${{{NATIVE_TEST_FORCE_FRAMES_ENV}-missing}}"
+"#);
+        std::fs::write(&executable, probe)
             .expect("write uninstrumented environment probe");
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
             .expect("make environment probe executable");
-        let report = Sandbox::new(executable).run("unused").expect("run environment probe");
-        assert_eq!(report.status, Some(0), "{report:?}");
-        assert_eq!(report.stdout, "missing\nmissing\nmissing\n");
+        let sandbox = Sandbox::new(executable);
+        let default = sandbox.run("unused").expect("run default environment probe");
+        let frames = sandbox.run_forced_frames("unused").expect("run frames environment probe");
+        assert_eq!(
+            observable(&default),
+            (Some(0), "missing\nmissing\nmissing\nmissing\n", ""),
+        );
+        assert_eq!(
+            observable(&frames),
+            (Some(0), "missing\nmissing\nmissing\n1\n", ""),
+        );
         return;
     }
 
@@ -132,6 +147,7 @@ fn sandbox_without_profile_destination_clears_caller_environment() {
         .args(["--exact", "sandbox_without_profile_destination_clears_caller_environment", "--nocapture"])
         .env_remove("LLVM_PROFILE_FILE")
         .env(WORKER, "1")
+        .env(NATIVE_TEST_FORCE_FRAMES_ENV, "1")
         .env("XSH_FUZZ_PROFILE_ENV_SENTINEL", "must remain outside the sandbox")
         .current_dir(directory)
         .output()
@@ -256,6 +272,54 @@ fn well_typed_programs_run_and_match_the_reference_evaluator() {
 /// variable the loop body assigns between pulls, pinning the item-by-item
 /// consumption the runtime and the reference evaluator must agree on.
 const LAZY_PIPELINE_SEEDS: &[u64] = &[1791136586894360375];
+
+fn observable(run: &RunReport) -> (Option<i32>, &str, &str) {
+    assert!(
+        !run.timed_out && run.memory_exceeded.is_none() && run.signal.is_none(),
+        "{run:?}",
+    );
+    (run.status, &run.stdout, &run.stderr)
+}
+
+fn routes_match(default: &RunReport, frames: &RunReport) -> bool {
+    observable(default) == observable(frames)
+}
+
+#[test]
+fn fixed_programs_match_the_reference_on_default_and_forced_frames() {
+    let sandbox = sandbox();
+    let config = GenConfig::default();
+    for seed in [0, 3].into_iter().chain(LAZY_PIPELINE_SEEDS.iter().copied()) {
+        let generated = xsh_fuzz::generator::generate(seed, &config);
+        let checked = check_text("program.xsh", &generated.source);
+        assert!(
+            checked.accepted() && checked.internal_error().is_none(),
+            "seed {seed}: {checked:?}\n{}",
+            generated.source,
+        );
+        let default = sandbox.run(&generated.source).expect("run default worker");
+        let frames = sandbox.run_forced_frames(&generated.source).expect("run frames worker");
+        assert_eq!(
+            observable(&default),
+            (Some(0), generated.expected.as_str(), ""),
+            "seed {seed}: default",
+        );
+        assert!(
+            routes_match(&default, &frames),
+            "seed {seed}: default {default:?}, forced frames {frames:?}",
+        );
+    }
+}
+
+#[test]
+fn route_comparison_rejects_different_successful_outputs() {
+    let sandbox = sandbox();
+    let default = sandbox.run("print \"default\"\n").expect("run default control");
+    let frames = sandbox.run_forced_frames("print \"frames\"\n").expect("run frames control");
+    assert_eq!(observable(&default), (Some(0), "default\n", ""));
+    assert_eq!(observable(&frames), (Some(0), "frames\n", ""));
+    assert!(!routes_match(&default, &frames));
+}
 
 #[test]
 fn pipeline_stage_blocks_observe_loop_body_mutations() {
