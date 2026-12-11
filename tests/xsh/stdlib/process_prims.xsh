@@ -68,24 +68,42 @@ test test_process_identity_reads {
   test.error_kind(process.session_id(-5), "pid-range")
 }
 
-test test_children_lead_their_own_process_group_and_can_be_signaled_as_a_group {
-  let handle = spawn run sleep 30 ?
-  assert process.group_id(handle.pid)? == handle.pid
-  assert process.session_id(handle.pid)? == process.session_id()?
-  process.kill_group(handle.pid, "0")
+test test_children_lead_their_own_process_group_and_can_be_signaled_as_a_group { |ctx|
+  let root = test.temp_dir(ctx, name: "process-group")?
+  let ready = fp"{root}/exec-ready"
+  let gate = fp"{root}/gate"
+  fs.mkfifo(gate, mode: 0o600)
+  let handle = spawn run sh -c r"""printf 'ready\n' > "$1" && read -r token < "$2" """ sh $ready $gate ?
 
-  # An exec'd child can no longer be moved into another group (EACCES).
-  let moved = process.set_group_id(handle.pid, process.group_id()?)
-  test.error_kind(moved, "process-set-group-id")
-  if let Err(failure) = moved {
-    assert failure.errno == 13
+  let checked = try {
+    # The shell can write this file only after exec. The FIFO keeps this same PID alive.
+    wait until ready.exists() within 10s every 10ms
+    assert process.group_id(handle.pid)? == handle.pid
+    assert process.session_id(handle.pid)? == process.session_id()?
+    process.kill_group(handle.pid, "0")
+
+    # An exec'd child can no longer be moved into another group (EACCES).
+    let moved = process.set_group_id(handle.pid, process.group_id()?)
+    test.error_kind(moved, "process-set-group-id")
+    if let Err(failure) = moved {
+      assert failure.errno == 13
+    }
+
+    process.kill_group(handle.pid)
+    let finished = process.wait_timeout([handle], 10s)?
+    assert finished != null, "the process group did not exit after SIGTERM"
+    finished
   }
-
-  process.kill_group(handle.pid)
-  let status = wait handle?
-  assert status.signaled()
-  assert status.signal_number()? == 15
-  assert status.shell_code()? == 143
+  if checked is Err(_) {
+    # The child may no longer belong to its original group.
+    let _ = process.kill(handle.pid, signal: "KILL")
+    let _ = process.wait_timeout([handle], 5s)
+  }
+  let finished = checked?
+  assert finished.pid == handle.pid
+  assert finished.status.signaled()
+  assert finished.status.signal_number()? == 15
+  assert finished.status.shell_code()? == 143
 }
 
 test test_kill_group_reports_a_missing_group_and_a_bad_signal {

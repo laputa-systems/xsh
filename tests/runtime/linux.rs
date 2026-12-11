@@ -146,41 +146,134 @@ fn xsht_syscall_trace_includes_summary_when_ptrace_available() {
 }
 
 #[cfg(target_os = "linux")]
+struct SyscallTraceProgress {
+    started: Instant,
+    last_progress: Instant,
+    milestones: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl SyscallTraceProgress {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            last_progress: now,
+            milestones: 0,
+        }
+    }
+
+    fn observe(&mut self, now: Instant, milestones: usize) -> Option<&'static str> {
+        if milestones > self.milestones {
+            self.milestones = milestones;
+            self.last_progress = now;
+        }
+        if now.duration_since(self.started) >= Duration::from_secs(25) {
+            return Some("hard deadline");
+        }
+        if now.duration_since(self.last_progress) >= Duration::from_secs(10) {
+            return Some("no progress");
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn stop_syscall_trace_group(child: &mut Child) -> Option<std::process::ExitStatus> {
+    // The fixture keeps its subprocess in this group even when ptrace detaches it.
+    let group = child.id() as libc::pid_t;
+    // SAFETY: this group was created for this still-owned child by process_group(0).
+    if unsafe { libc::kill(-group, libc::SIGKILL) } == -1 {
+        let _ = child.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().expect("reap syscall tracer") {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn syscall_trace_deadline_distinguishes_progress_from_a_stall() {
+    let start = Instant::now();
+    let after = |seconds| start + Duration::from_secs(seconds);
+
+    let mut stalled = SyscallTraceProgress::new(start);
+    assert_eq!(stalled.observe(after(10), 0), Some("no progress"));
+
+    let mut slow = SyscallTraceProgress::new(start);
+    assert_eq!(slow.observe(after(9), 1), None);
+    assert_eq!(slow.observe(after(10), 1), None);
+    assert_eq!(slow.observe(after(19), 1), Some("no progress"));
+
+    let mut advancing = SyscallTraceProgress::new(start);
+    assert_eq!(advancing.observe(after(9), 1), None);
+    assert_eq!(advancing.observe(after(18), 2), None);
+    assert_eq!(advancing.observe(after(25), 2), Some("hard deadline"));
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn xsht_syscall_trace_subprocess_spawn_reaches_exec() {
-    let script = write_temp_script(
-        "syscall-trace-subprocess-spawn",
+    use std::os::unix::process::CommandExt;
+
+    let scratch = tempfile::tempdir().expect("create syscall trace fixture");
+    let root = scratch.path();
+    let script = root.join("spawn.xsh");
+    let started_marker = root.join("started");
+    let exec_marker = root.join("exec-completed");
+    let stdout_file = root.join("stdout");
+    let stderr_file = root.join("stderr");
+    std::fs::write(
+        &script,
         r#"
-let out = run.text printf "%s\n" "hi" ?
-print ${out.trim()}
+let root = Path(args[0])
+fp"{root}/started".write("")?
+let command = process.command_argv("printf", ["printf", "%s\n", "hi"], same_group: true)
+let child = spawn command?
+assert (wait child?).exited_with(0)
+fp"{root}/exec-completed".write("")?
 "#,
-    );
+    )
+    .expect("write syscall trace fixture");
     let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
         .args(["trace", "--syscalls", "--trace-top-syscalls", "3"])
         .arg(&script)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .arg(root)
+        .env("TMPDIR", root)
+        .process_group(0)
+        .stdout(std::fs::File::create(&stdout_file).expect("create trace stdout capture"))
+        .stderr(std::fs::File::create(&stderr_file).expect("create trace stderr capture"))
         .spawn()
         .expect("run xsht");
 
-    let status = wait_child_status(&mut child, Duration::from_secs(10));
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    child
-        .stdout
-        .take()
-        .expect("child stdout")
-        .read_to_end(&mut stdout)
-        .expect("read child stdout");
-    child
-        .stderr
-        .take()
-        .expect("child stderr")
-        .read_to_end(&mut stderr)
-        .expect("read child stderr");
-    let _ = std::fs::remove_file(script);
+    // The tracer only publishes its output at the end. Observe the tracee's
+    // progress around the subprocess instead.
+    let mut progress = SyscallTraceProgress::new(Instant::now());
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll syscall tracer") {
+            break status;
+        }
+        let milestones = usize::from(started_marker.exists()) + usize::from(exec_marker.exists());
+        let now = Instant::now();
+        if let Some(reason) = progress.observe(now, milestones) {
+            let status = stop_syscall_trace_group(&mut child);
+            panic!(
+                "syscall tracer reached {reason} after {:?}; {} milestones, last progress {:?} ago; cleanup status {status:?}",
+                now.duration_since(progress.started),
+                progress.milestones,
+                now.duration_since(progress.last_progress),
+            );
+        }
+        std::thread::park_timeout(Duration::from_millis(10));
+    };
 
-    let stderr = String::from_utf8(stderr).unwrap();
+    let stderr = std::fs::read_to_string(stderr_file).expect("read trace stderr");
     if !status.success() && stderr.contains("syscall tracing setup failed") {
         eprintln!(
             "skipped: ptrace syscall tracing unavailable: {}",
@@ -190,7 +283,8 @@ print ${out.trim()}
     }
 
     assert!(status.success(), "{stderr}");
-    assert_eq!(String::from_utf8(stdout).unwrap(), "hi\n");
+    assert!(started_marker.exists() && exec_marker.exists(), "expected both trace milestones");
+    assert_eq!(std::fs::read_to_string(stdout_file).expect("read trace stdout"), "hi\n");
     assert!(stderr.contains("top_syscalls_by_count:"), "{stderr}");
 }
 
