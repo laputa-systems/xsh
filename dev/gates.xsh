@@ -285,6 +285,29 @@ const ratchet_native_files = [
   "dev/tests/test-ratchets.xsh",
 ]
 
+const formal_inventory_case_id = "check-formal-inventory"
+
+## Rust declarations tracked by the formal inventory checker.
+export const formal_inventory_rust_paths = [
+  "crates/xsh-registry/src/managed_resource.rs",
+  "crates/xsh-registry/src/runtime_op.rs",
+  "crates/xsh-registry/src/stream_parameters.rs",
+  "crates/xsh-registry/src/types.rs",
+  "src/runtime/eval.rs",
+  "src/runtime/eval/indexed.rs",
+  "src/runtime/eval/indexed/full.rs",
+  "src/runtime/eval/indexed/full/schema.rs",
+  "src/runtime/eval/indexed/semantic.rs",
+  "src/runtime/value.rs",
+  "src/sema/constants.rs",
+  "src/sema/types.rs",
+  "src/sema/validated.rs",
+  "src/source.rs",
+  "src/syntax/arena.rs",
+  "src/syntax/grammar.rs",
+  "src/syntax/node.rs",
+]
+
 const manual_lean_conformance = "production_matches_lean_"
 const manual_raw_full_tests = [
   "formal_bridge::raw_full::image_round_trip::awk_program_image_write",
@@ -485,29 +508,6 @@ export pure resolve_selection(entries: List[CatalogCase], ids: List[Str], explic
   }
   {tier: tier, cases: resolved, products: products, unresolved: [], available_scenarios: []}
 }
-
-const formal_inventory_case_id = "check-formal-inventory"
-
-## Rust declarations tracked by the formal inventory checker.
-export const formal_inventory_rust_paths = [
-  "crates/xsh-registry/src/managed_resource.rs",
-  "crates/xsh-registry/src/runtime_op.rs",
-  "crates/xsh-registry/src/stream_parameters.rs",
-  "crates/xsh-registry/src/types.rs",
-  "src/runtime/eval.rs",
-  "src/runtime/eval/indexed.rs",
-  "src/runtime/eval/indexed/full.rs",
-  "src/runtime/eval/indexed/full/schema.rs",
-  "src/runtime/eval/indexed/semantic.rs",
-  "src/runtime/value.rs",
-  "src/sema/constants.rs",
-  "src/sema/types.rs",
-  "src/sema/validated.rs",
-  "src/source.rs",
-  "src/syntax/arena.rs",
-  "src/syntax/grammar.rs",
-  "src/syntax/node.rs",
-]
 
 type SourceEditCase = {source: Str, id: Str, reason: Str, test_ids: List[Str]}
 
