@@ -577,9 +577,11 @@ that will skip.
 An Edit request for `core/cat.xsh` selects bounded byte-stream tests. Change
 selects the cat behavior module and its exact external consumers.
 Edit rejects Change-only cases before preparing products. Edit runtime is limited
-to 30 seconds and Change runtime to 300 seconds across selected automatic cases.
-Each automatic command also has its declared case limit. Explicit Scenario cases use their
-declared per-case limit and do not increase any automatic case's budget.
+to 30 seconds. The host `build-formal-lean` Change case uses a separate
+30-minute deadline. The remaining selected automatic Change cases share 300
+seconds, and each automatic command also has its declared case limit. Explicit
+Scenario cases use their declared per-case limit and do not increase any
+automatic case's budget.
 
 Corpus-wide checks are Scenario cases, not part of the component Change contract.
 `native-core/tests` runs the whole core suite, about 9,800 native tests, within 3600

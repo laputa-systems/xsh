@@ -517,9 +517,9 @@ export proc sweep_stale_containers(ctx: context.Context) [fs, process, error, io
 ## Returns the owned container launch status without replacing its raw child code. The container is recorded by a
 ## cidfile in the run's registry. Whatever way the client ends, a container that is still present is removed and its
 ## removal verified. A cancellation hook removes the registered containers before the client can be killed.
-export proc run_internal_status(ctx: context.Context, operation: Str, privileged: Bool, extra: List[Str], confinement: Confinement = Default) [fs, process, env, error, io, time] -> Result[Status, Error] {
+export proc run_internal_status(ctx: context.Context, operation: Str, privileged: Bool, extra: List[Str], confinement: Confinement = Default, pinned_image: Str? = null) [fs, process, env, error, io, time] -> Result[Status, Error] {
   sweep_stale_containers(ctx)
-  let image = if gate_operation(operation) { resolve_image(ctx)? } else { ensure_image(ctx)? }
+  let image = pinned_image ?? (if gate_operation(operation) { resolve_image(ctx)? } else { ensure_image(ctx)? })
   let steps = if gate_operation(operation) { [true, false] } else { [false] }
   var outcome: Result[Status, Error]? = null
   for build_only in steps {

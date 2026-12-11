@@ -579,11 +579,11 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
   assert gates.areas_for("tests/grammar.rs")? == [gates.Syntax]
   assert gates.areas_for("docs/snippets/api/fs.xsh")? == [gates.Docs, gates.Api]
   assert gates.areas_for("examples/sqlite-settings.xsh")? == [gates.Examples]
-  assert gates.areas_for("formal/coverage.json")? == [gates.Formal]
-  assert gates.areas_for("formal/Xsh/IR/Raw/Exported.lean")? == [gates.Formal]
-  assert gates.areas_for("formal/README.md")? == [gates.Formal]
-  assert gates.areas_for("formal/scripts/MembershipCases.lean")? == [gates.Formal]
-  assert gates.areas_for("formal/tests/inventory/test_check_inventory.py")? == [gates.Formal]
+  assert gates.areas_for("formal/coverage.json")? == [gates.FormalLean, gates.Formal]
+  assert gates.areas_for("formal/Xsh/IR/Raw/Exported.lean")? == [gates.FormalLean, gates.Formal]
+  assert gates.areas_for("formal/README.md")? == [gates.FormalLean, gates.Formal]
+  assert gates.areas_for("formal/scripts/MembershipCases.lean")? == [gates.FormalLean, gates.Formal]
+  assert gates.areas_for("formal/tests/inventory/test_check_inventory.py")? == [gates.FormalLean, gates.Formal]
   let baseline = gates.select(["dev/ratchets.json"])?
   assert baseline.areas.is_empty()
   assert baseline.native_files == ["dev/tests/test-source-metrics.xsh", "dev/tests/test-ratchets.xsh"]
@@ -598,10 +598,192 @@ test test_generated_formal_artifacts_and_examples_select_their_checks {
   let selected = gates.select(["formal/coverage.json", "formal/Xsh/IR/Raw/Exported.lean", "examples/sqlite-settings.xsh"])?
   let plan = gates.lane_plan(ctx, tests.Verification, selected)?
   let stages = plan |> map .stage
+  assert "build-formal-lean" in stages
   assert "test-formal-raw-export" in stages
+  assert "test-formal-record-export" in stages
   assert "check-formal-inventory" in stages
   assert "check-examples" in stages
-  assert gates.areas_for("formal/Xsh/IR/Raw/Certificate.lean") is Err(_)
+}
+
+test test_formal_sources_select_the_lean_change_case {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let paths = ["formal/Xsh/IR/Raw/Certificate.lean", "formal/Xsh/IR/Raw/FeaturesCertificate.lean",
+    "formal/Xsh/Conformance/Connected/RawRows.lean", "formal/Xsh.lean", "formal/lakefile.toml", "formal/lean-toolchain"]
+  for selected in [[paths[0]], paths] {
+    let plan = gates.plan_paths(ctx, tests.Verification, selected, [], gates.Change)?
+    assert plan.unresolved.is_empty()
+    assert [entry.id for entry in plan.cases] == ["build-formal-lean"]
+    assert plan.cases[0].tier == gates.Change and plan.cases[0].limit == gates.RuntimeSeconds(1800)
+    assert plan.products.is_empty()
+  }
+  let explicit = gates.plan_paths(ctx, tests.Verification, [], ["build-formal-lean"], gates.Change)?
+  assert [entry.id for entry in explicit.cases] == ["build-formal-lean"]
+  assert explicit.products.is_empty()
+  assert gates.plan_paths(ctx, tests.Verification, paths, [], gates.Edit) is Err(_)
+  let unrelated = gates.plan_paths(ctx, tests.Verification, ["formal-extra/model.lean"], [], gates.Change)?
+  assert unrelated.cases.is_empty() and unrelated.unresolved.len() == 1
+}
+
+test test_formal_mirrors_keep_their_rust_owners {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let mirrored = [
+    {path: "src/runtime/eval/indexed/full/schema.rs", owner: "test-lowering"},
+    {path: "crates/xsh-registry/src/symbols.rs", owner: "test-registry"},
+    {path: "crates/xsh-registry/src/signature/methods.rs", owner: "test-registry"},
+    {path: "crates/xsh-registry/src/signature/modules.rs", owner: "test-registry"},
+  ]
+  for item in mirrored {
+    let plan = gates.plan_paths(ctx, tests.Verification, [item.path], [], gates.Change)?
+    let ids = [entry.id for entry in plan.cases]
+    assert plan.unresolved.is_empty()
+    assert item.owner in ids, ids.join(", ")
+    assert "build-formal-lean" in ids and "test-formal-raw-export" in ids and "test-formal-record-export" in ids
+    assert [entry.limit for entry in plan.cases if entry.id == item.owner] == [gates.RuntimeSeconds(300)]
+  }
+  let unrelated = gates.plan_paths(ctx, tests.Verification, ["crates/xsh-registry/src/signature/docs.rs"], [], gates.Change)?
+  assert "build-formal-lean" not in [entry.id for entry in unrelated.cases]
+}
+
+test test_formal_gate_reports_unavailable_and_failing_lake_separately { |ctx|
+  let repository = fs.cwd()?
+  let root = test.temp_dir(ctx, name: "formal-gate")?
+  fp"{root}/formal/scripts".mkdir()
+  fp"{root}/formal/scripts/build-lean.py".write(fp"{repository}/formal/scripts/build-lean.py".read_bytes()?)
+  fp"{root}/formal/lean-toolchain".write("leanprover/lean4:v7.6.5\n")
+  let model = fp"{root}/formal/Xsh.lean"
+  model.write("-- fixture\n")
+  init_gate_repository(root, repository)
+  let bin = fp"{root}/.work/toolchains/lean/bin"
+  bin.mkdir()
+  let lake = fp"{bin}/lake"
+  let source = f"""
+use gates
+use fixtures
+proc main() [fs, process, env, time, error, io] {{
+  gates.execute(fixtures.linux_context(p"{root}")?, ["formal/Xsh.lean"])?
+}}
+main()?
+"""
+  let environment = {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification"}
+  lake.write("#!/missing-lake-loader\n", mode: 0o755)
+  test.expect(ctx, source, status: 2, stdout: ["incomplete: build-formal-lean"], stderr: ["Lean build blocked"], args: [], env: environment)?
+  lake.write("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\nprintf '%s\\n' 'Lake fixture (Lean version 0.0.0)'\n", mode: 0o755)
+  test.expect(ctx, source, status: 2, stdout: ["incomplete: build-formal-lean"], stderr: ["expected leanprover/lean4:v7.6.5"], args: [], env: environment)?
+  let pinned = "#!/bin/sh\n[ -f lean-toolchain ] || exit 99\nif [ \"$1\" = --version ]; then\n  printf '%s\\n' 'Lake fixture (Lean version 7.6.5)'\n  exit 0\nfi\n[ \"$1\" = build ] || exit 99\n"
+  lake.write(pinned + "exit 2\n", mode: 0o755)
+  test.expect(ctx, source, status: 1, stdout: ["failed: build-formal-lean raw_status=1"], args: [], env: environment)?
+  lake.write(pinned + "printf '%s\\n' 'Lake fixture built'\n", mode: 0o755)
+  test.expect(ctx, source, status: 0, stdout: ["Lake fixture built"], args: [], env: environment)?
+  let record = fp"{root}/.work/gate/cases/build-formal-lean.json"
+  assert record.exists()?
+  let status_source = source.replace("[\"formal/Xsh.lean\"]", with: "[\"--status\", \"formal/Xsh.lean\"]")
+  test.expect(ctx, status_source, status: 0, stdout: ["build-formal-lean: current"], args: [], env: environment)?
+  model.write("-- changed fixture\n")
+  test.expect(ctx, status_source, status: 0, stdout: ["build-formal-lean: stale (source changed)"], args: [], env: environment)?
+  lake.write(pinned + "printf '%s\\n' '-- changed during build' > Xsh.lean\n", mode: 0o755)
+  test.expect(ctx, source, status: 2, stdout: ["incomplete: build-formal-lean source changed"], args: [], env: environment)?
+  assert ! record.exists()?
+
+  lake.write(pinned + "exit 0\n", mode: 0o755)
+  test.expect(ctx, source, status: 0, args: [], env: environment)?
+  assert record.exists()?
+  let timeout_source = f"""
+use gates
+use fixtures
+use test_workflows as tests
+proc main() [fs, process, env, time, error, io] {{
+  let context = fixtures.linux_context(p"{root}")?
+  let paths = ["formal/Xsh.lean"]
+  let plan = gates.plan_paths(context, tests.Verification, paths, [], gates.Change)?
+  let selected = [{{...plan.cases[0], limit: gates.RuntimeSeconds(2)}}]
+  match gates.execute_plan(context, tests.Verification, {{...plan, cases: selected}}, paths, null) {{
+    Err(gates.ExecutionError.TimedOut {{case_id: id, ..}}) => assert id == "build-formal-lean"
+    Err(failure) => fail f"unexpected error: {{failure.message}}"
+    Ok(_) => fail "Lean exceeded its deadline"
+  }}
+}}
+main()?
+"""
+  lake.write(pinned + "touch ../.work/lean-started\nexec sleep 30\n", mode: 0o755)
+  test.expect(ctx, timeout_source, status: 0, stdout: ["build-formal-lean"], args: [], env: environment)?
+  assert fp"{root}/.work/lean-started".exists()?
+  assert ! record.exists()?
+}
+
+test test_mixed_formal_gate_requires_both_phases_and_the_current_host_record { |ctx|
+  let repository = fs.cwd()?
+  let root = test.temp_dir(ctx, name: "mixed-formal-gate")?
+  fp"{root}/formal/scripts".mkdir()
+  fp"{root}/formal/scripts/build-lean.py".write(fp"{repository}/formal/scripts/build-lean.py".read_bytes()?)
+  fp"{root}/formal/lean-toolchain".write("leanprover/lean4:v7.6.5\n")
+  let model = fp"{root}/formal/Xsh.lean"
+  model.write("-- fixture\n")
+  let phases = fp"{root}/.work/phases"
+  fp"{root}/formal/scripts/check-inventory.py".write("""
+import os
+import sys
+with open('.work/phases', 'a') as phases:
+    phases.write('inventory\\n')
+sys.exit(1 if os.environ['MIXED_TEST'] == 'bad-container' else 0)
+""")
+  init_gate_repository(root, repository)
+  let bin = fp"{root}/.work/toolchains/lean/bin"
+  bin.mkdir()
+  fp"{bin}/lake".write("""#!/bin/sh
+if [ "$1" = --version ]; then
+    printf '%s\\n' 'Lake fixture (Lean version 7.6.5)'
+    exit 0
+fi
+[ "$1" = build ] || exit 99
+printf '%s\\n' lean >> ../.work/phases
+[ "$MIXED_TEST" != bad-lean ]
+""", mode: 0o755)
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  fp"{tools}/docker".write(f"""#!{ctx.xsh_bin}
+use gates
+use fixtures
+let mode = env.get("MIXED_TEST")?
+if args[0] == "image" {{
+  exit 1 when mode == "missing-image"
+  print "{image}"
+  exit 0
+}}
+assert "{image}" in args
+assert p"{phases}".read_lines()? == ["lean"]
+exit 0 when "cargo" in args
+var start = 0
+while start < args.len() and args[start] != "--source-digest" {{ start += 1 }}
+assert start < args.len()
+assert "--host-lean-record" in args and "formal/Xsh.lean" in args and "check-formal-inventory" in args
+if mode == "missing-record" {{
+  p"{root}/.work/gate/cases/build-formal-lean.json".remove()
+}}
+if mode == "changed-source" {{ p"{model}".write("-- edited between phases\\n")? }}
+gates.lane(fixtures.linux_context(p"{root}")?, args[start..])?
+""", mode: 0o755)
+  let source = f"""
+use gates
+use fixtures
+gates.execute(fixtures.linux_context(p"{root}")?, ["formal/Xsh.lean", "--case", "check-formal-inventory"])?
+"""
+  let inherited = env.get_or("PATH", "")?
+  let environment = {PATH: f"{tools}:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+    XSH_TEST_IMAGE: image, XSH_TEST_IMAGE_BUILD: "0", DIST_PROFILE: "verification"}
+  for item in [
+    {mode: "ok", status: 0, phases: ["lean", "inventory"]},
+    {mode: "bad-container", status: 1, phases: ["lean", "inventory"]},
+    {mode: "missing-image", status: 2, phases: []},
+    {mode: "bad-lean", status: 1, phases: ["lean"]},
+    {mode: "missing-record", status: 2, phases: ["lean"]},
+    {mode: "changed-source", status: 2, phases: ["lean"]},
+  ] {
+    phases.write("")
+    test.expect(ctx, source, status: item.status, args: [], env: {...environment, MIXED_TEST: item.mode})?
+    assert phases.read_lines()? == item.phases
+    assert fp"{root}/.work/gate/cases/check-formal-inventory.json".exists()? == (item.mode == "ok")
+  }
 }
 
 test test_cargo_callers_select_their_exact_native_tests_and_products {

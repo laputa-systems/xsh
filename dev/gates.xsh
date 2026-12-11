@@ -10,7 +10,7 @@ use stage_contract as contract
 use test_workflows as tests
 
 ## Gate families owned by the repository's testing contract.
-export enum Area { Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Examples, Formal, Automation, Core, Showcase, Soundness, Interactive }
+export enum Area { Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Examples, Formal, FormalLean, Automation, Core, Showcase, Soundness, Interactive }
 
 ## A path that has no known verification owner.
 export error GateError = UnmappedPath(path: Str)
@@ -74,6 +74,15 @@ const cargo_caller_native_files = [
   "dev/tests/test-lifecycle.xsh",
   "dev/tests/test-gates.xsh",
   "dev/tests/test-native-workflows.xsh",
+]
+
+const formal_build_case_id = "build-formal-lean"
+const formal_build_seconds = 1800
+
+const formal_symbol_inputs = [
+  "crates/xsh-registry/src/symbols.rs",
+  "crates/xsh-registry/src/signature/methods.rs",
+  "crates/xsh-registry/src/signature/modules.rs",
 ]
 
 const lsmem_edit_test_ids = [
@@ -522,17 +531,20 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Syntax] when changed_path.starts_with("src/syntax/") or changed_path == "tests/grammar.rs" or changed_path == "crates/xsht/tests/syntax.rs"
   return [Memory] when changed_path == "src/frontend_stats.rs"
   return [Checker] when changed_path.starts_with("src/sema/") or changed_path == "src/sema.rs" or changed_path == "tests/sema.rs" or changed_path == "tests/sema_bundle_view.rs" or changed_path == "src/loader.rs"
+  return [FormalLean, Formal, Lowering] when changed_path == "src/runtime/eval/indexed/full/schema.rs"
   return [Lowering] when changed_path.starts_with("src/runtime/eval/indexed/") or changed_path == "src/runtime/eval/indexed.rs" or changed_path.starts_with("src/runtime/eval/lower.") or changed_path.starts_with("src/runtime/eval/lower/")
   return [RouteWitness] when changed_path == "src/runtime/eval/route_witness.rs"
   return [Runtime] when changed_path.starts_with("src/runtime/") or changed_path == "src/runtime.rs" or changed_path.starts_with("src/trace") or changed_path == "src/runner.rs" or changed_path.starts_with("tests/runtime/") or changed_path == "tests/runtime.rs"
   return [Sugar] when changed_path.starts_with("crates/xsht/src/sugar_") or changed_path.starts_with("crates/xsht/src/desugar")
   return [Tooling] when changed_path.starts_with("crates/xsht/src/") or changed_path.starts_with("crates/xsht/tests/")
+  return [FormalLean, Formal, Api] when changed_path in formal_symbol_inputs
   return [Api] when changed_path.starts_with("crates/xsh-registry/") or changed_path.starts_with("src/api/") or changed_path == "tests/libxsh_api.rs"
   return [Stdlib, Api] when changed_path == "src/stdlib.rs" or changed_path == "tests/stdlib_port.rs" or changed_path.starts_with("stdlib/") or changed_path.starts_with("src/modules/") or changed_path == "src/modules.rs"
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
   return [Docs] when changed_path.starts_with("docs/")
   return [Examples] when changed_path.starts_with("examples/")
-  return [Formal] when changed_path in ["formal/coverage.json", "formal/Xsh/IR/Raw/Schema.lean", "formal/Xsh/IR/Raw/Exported.lean", "formal/Xsh/IR/Raw/ExportedFeatures.lean", "formal/README.md"] or changed_path.starts_with("formal/scripts/") or changed_path.starts_with("formal/tests/")
+  return [FormalLean, Formal] when changed_path in ["formal/coverage.json", "formal/Xsh/IR/Raw/Schema.lean", "formal/Xsh/IR/Raw/Exported.lean", "formal/Xsh/IR/Raw/ExportedFeatures.lean", "formal/Xsh/Conformance/Connected/RawRecordDocuments.lean", "formal/README.md"] or changed_path.starts_with("formal/scripts/") or changed_path.starts_with("formal/tests/")
+  return [FormalLean] when changed_path == "formal" or changed_path.starts_with("formal/")
   return [Core] when changed_path.starts_with("core/")
   return [Showcase] when changed_path.starts_with("showcase/")
   return [Automation] when changed_path.starts_with("dev/") or changed_path.starts_with("tools/") or changed_path == "Makefile"
@@ -634,6 +646,7 @@ pure requires_process_products(area: Area) -> Bool {
     Docs => false
     Examples => true
     Formal => false
+    FormalLean => false
     Automation => true
     Core => true
     Showcase => true
@@ -774,8 +787,11 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         [tests.product_path(ctx, profile, tests.Xsht).display(), "check", "examples"], ctx.root, {})],
       Formal => plan += [
         rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
+        rust_gate(ctx, profile, "test-formal-record-export", [@root_lib, "connected_record_labels_match_lean_document"], debug: true)?,
         stages.command("check-formal-inventory", ctx.target.triple, "python3", ["python3", "formal/scripts/check-inventory.py"], ctx.root, {}),
       ],
+      FormalLean => plan += [stages.command(formal_build_case_id, ctx.target.triple, "python3",
+        ["python3", "-B", "formal/scripts/build-lean.py"], ctx.root, {})],
       Automation => plan += [native_gate(ctx, profile, "dev/tests")],
       Core => plan += [native_gate(ctx, profile, "core/tests")],
       Showcase => plan += [native_gate(ctx, profile, "showcase/tests")],
@@ -874,8 +890,9 @@ pure scenario_seconds_for_stage(stage: Str) -> Int? {
 
 pure declared_case(spec: contract.CommandSpec, products: List[tests.Product], reasons: List[Str]) -> CatalogCase {
   let scenario_seconds = scenario_seconds_for_stage(spec.stage)
+  let seconds = if spec.stage == formal_build_case_id { formal_build_seconds } else { scenario_seconds ?? 300 }
   {id: spec.stage, tier: if scenario_seconds != null { Scenario } else { Change },
-    limit: RuntimeSeconds(scenario_seconds ?? 300), products: products,
+    limit: RuntimeSeconds(seconds), products: products,
     prerequisite_ids: [], reasons: reasons, execution: RunCommand(spec)}
 }
 
@@ -1268,7 +1285,7 @@ export pure full_plan(ctx: context.Context, profile: tests.TestProfile) -> Resul
 }
 
 pure all_areas() -> List[Area] {
-  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Interactive]
+  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Formal, FormalLean, Automation, Core, Showcase, Soundness, Interactive]
 }
 
 ## Plans known ownership, discovers owned native-file IDs, and records unknown scope.
@@ -1893,6 +1910,22 @@ proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: St
   }
 }
 
+proc run_linux_lane(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, paths: List[Str], ids: List[Str], source: Str, confinement: docker.Confinement = docker.Default) [fs, process, env, time, error, io] {
+  var forwarded = ["--source-digest", source]
+  let lean = [entry for entry in plan.cases if entry.id == formal_build_case_id]
+  let image = if ! lean.is_empty() and plan.cases.len() > 1 { docker.resolve_image(ctx)? } else { null }
+  if ! lean.is_empty() {
+    execute_plan(ctx, profile, {...plan, cases: lean, products: []}, paths, source)
+    return when plan.cases.len() == 1
+    let record = case_evidence_path(ctx, formal_build_case_id)
+    forwarded += ["--host-lean-record", hash.sha256(record)?.hex()]
+  }
+  forwarded += ["--tier", tier_name(plan.tier), @paths]
+  for id in ids { forwarded += ["--case", id] }
+  container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)},
+    "gate-lane", false, forwarded, confinement:, pinned_image: image)?)
+}
+
 proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[Str], output: OutputMode, laputa_root: Str?) [fs, process, env, time, error, io] {
   let source = if output == Execute { automatic_budget_ns(tier) |> bind_source(ctx, "selection", _)? } else { null }
   let selected_laputa_ids = [id for id in ids if id in laputa_case_ids]
@@ -1921,11 +1954,9 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
     }
     var regular_incomplete = false
     if ! paths.is_empty() or ! regular_ids.is_empty() {
-      var forwarded = ["--source-digest", source ?? "", "--tier", tier_name(tier), @paths]
-      for id in regular_ids { forwarded += ["--case", id] }
       let regular = try {
         env ({XSH_TEST_IMAGE: image, XSH_TEST_IMAGE_BUILD: "0"}) {
-          container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, forwarded)?)?
+          run_linux_lane(ctx, profile, plan, paths, regular_ids, source ?? "")?
         }
       }
       match regular {
@@ -1975,10 +2006,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
     return run_tokei_rust(ctx, profile, source ?? "", xsh_product, tokei_path, corpus_root, image)
   }
   if ctx.target.os == "linux" {
-    var forwarded = ["--source-digest", source ?? "", "--tier", tier_name(tier), @paths]
-    for id in ids { forwarded += ["--case", id] }
-    let confinement = lane_confinement(ids)
-    return container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, forwarded, confinement:)?)
+    return run_linux_lane(ctx, profile, plan, paths, ids, source ?? "", confinement: lane_confinement(ids))
   }
   execute_plan(ctx, profile, plan, paths, source)
 }
@@ -2033,9 +2061,13 @@ pure automatic_budget_ns(tier: Tier) -> Int {
   match tier { Edit => 30000000000, Change => 300000000000, Scenario => 0 }
 }
 
-pure case_budget_ns(tier: Tier, seconds: Int, remaining_ns: Int, binding_ns: Int) -> Int {
+pure shares_runtime_budget(entry: CatalogCase) -> Bool {
+  entry.tier != Scenario and entry.id != formal_build_case_id
+}
+
+pure case_budget_ns(entry: CatalogCase, seconds: Int, remaining_ns: Int, binding_ns: Int) -> Int {
   let case_ns = seconds * 1000000000 - binding_ns
-  if tier == Scenario or case_ns < remaining_ns { case_ns } else { remaining_ns }
+  if ! shares_runtime_budget(entry) or case_ns < remaining_ns { case_ns } else { remaining_ns }
 }
 
 proc leaf_adapter(ctx: context.Context, profile: tests.TestProfile, action: Str, id: Str, paths: List[Str]) [process, error] -> Result[contract.CommandSpec, Error] {
@@ -2550,18 +2582,18 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
     }
     if compiled {
       let started = time.monotonic()?
-      let available_ns = required_runtime_seconds(entry.limit)? |> case_budget_ns(entry.tier, _, remaining_ns, binding_ns)
+      let available_ns = required_runtime_seconds(entry.limit)? |> case_budget_ns(entry, _, remaining_ns, binding_ns)
       binding_ns = 0
       require_products(ctx, profile, products, entry.id, available_ns)
       require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - started))
       let elapsed = time.monotonic()? - started
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when elapsed > available_ns
-      remaining_ns -= elapsed when entry.tier != Scenario
+      remaining_ns -= elapsed when shares_runtime_budget(entry)
     }
     for command in commands {
       let case_started = time.monotonic()?
       let seconds = required_runtime_seconds(entry.limit)?
-      let available_ns = case_budget_ns(entry.tier, seconds, remaining_ns, binding_ns)
+      let available_ns = case_budget_ns(entry, seconds, remaining_ns, binding_ns)
       binding_ns = 0
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when available_ns < 1000000
       require_products(ctx, profile, products, entry.id, available_ns)
@@ -2583,12 +2615,13 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
       let cases_file = fp"{scratch.host_path()?}/selected-cases.json"
       let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
       let native_command = command.executable == xsht
-      if native_command {
+      let user_command = native_command or (entry.id == formal_build_case_id and env.get_or("HOST_UID", "")?.trim() != "")
+      if user_command {
         if ! native_prepared {
           native = native_user(ctx)?
           native_prepared = true
         }
-        hand_to_native_user(ctx, native, scratch.host_path()?)
+        if native_command { hand_to_native_user(ctx, native, scratch.host_path()?) }
       }
       if command.executable == xsht and command.argv.len() == 3 and command.argv[1] == "test" {
         let output = fp"{scratch.host_path()?}/native-ids"
@@ -2709,12 +2742,13 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
       let execution_ns = available_ns - (time.monotonic()? - case_started)
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when execution_ns < 1000000
       let limit = gate_execution.limit_ms(seconds, execution_ns)?
-      let launched = if native_command and entry.id != root_native_case_id { as_native_user(native, selected_command) } else { selected_command }
+      let launched = if user_command and entry.id != root_native_case_id { as_native_user(native, selected_command) } else { selected_command }
       let outcome = gate_execution.execute(launched, limit, output: if result_runner == "cargo" { events } else { null })?
       match outcome {
         gate_execution.Finished(status) => {
           let raw = status.shell_code()?
           return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
+          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when entry.id == formal_build_case_id and raw == 2
           return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when (entry.id in [item.id for item in core_pipeline_cases] or entry.id in [item.id for item in core_standalone_trace_cases] or entry.id == frontend_scenario_case_id) and raw == 143
           return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when (entry.id in [item.id for item in core_pipeline_cases] or entry.id in [item.id for item in core_standalone_trace_cases] or entry.id == frontend_scenario_case_id) and raw == 2
           let failed_child = raw != 0 and (raw != 2 or result_runner == "cargo")
@@ -2769,7 +2803,7 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
       }
       let case_elapsed = time.monotonic()? - case_started
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when case_elapsed > available_ns
-      remaining_ns -= case_elapsed when entry.tier != Scenario
+      remaining_ns -= case_elapsed when shares_runtime_budget(entry)
     }
     match entry.execution {
       RunCommand(_) | DocumentationCheck => {
@@ -2850,7 +2884,12 @@ proc lane_request(ctx: context.Context, requested: List[Str]) [fs, process, env,
     return Err(PlanError.Invalid(detail: "missing source digest")) when requested.len() < 2
     requested[1]
   } else { null }
-  let incoming = if expected_source != null { requested[2..] } else { requested }
+  let sourced = if expected_source != null { requested[2..] } else { requested }
+  let host_lean_record = if ! sourced.is_empty() and sourced[0] == "--host-lean-record" {
+    return Err(PlanError.Invalid(detail: "host Lean record requires a source digest and record hash")) when expected_source == null or sourced.len() < 2
+    sourced[1]
+  } else { null }
+  let incoming = if host_lean_record != null { sourced[2..] } else { sourced }
   let laputa_preparation = ! incoming.is_empty() and incoming[0] == "--laputa-preparation"
   return Err(PlanError.Invalid(detail: "Laputa preparation requires a case ID")) when laputa_preparation and incoming.len() < 2
   let arguments = if laputa_preparation { incoming[2..] } else { incoming }
@@ -2871,6 +2910,17 @@ proc lane_request(ctx: context.Context, requested: List[Str]) [fs, process, env,
       if ! plan.unresolved.is_empty() { exit 2 }
       return when output != Execute
       return Err(ExecutionError.Incomplete(case_id: "selection", raw_status: 0)) when plan.cases.is_empty()
+      if let digest = host_lean_record {
+        return Err(PlanError.Invalid(detail: "host Lean record requires a selected Lean case")) when laputa_preparation or formal_build_case_id not in [entry.id for entry in plan.cases]
+        let record = case_evidence_path(ctx, formal_build_case_id)
+        let unavailable = ExecutionError.Incomplete(case_id: formal_build_case_id, raw_status: 2)
+        let observed = try { hash.sha256(record)?.hex() } ?? { |_| return Err(unavailable) }
+        return Err(unavailable) when observed != digest
+        let state = evidence_state(ctx, record, formal_build_case_id, Ok(expected_source ?? ""), tests.profile_name(profile))?
+        return Err(unavailable) unless state is Current(_)
+        let remaining = [entry for entry in plan.cases if entry.id != formal_build_case_id]
+        return execute_plan(ctx, profile, {...plan, cases: remaining}, paths, expected_source)
+      }
       return execute_plan(ctx, profile, plan, paths, expected_source)
     }
   }

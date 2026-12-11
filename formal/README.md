@@ -6,6 +6,23 @@ imports mathematical models of selected XSH behavior. A `SPEC_PROVED` theorem
 proves a property of its Lean definitions; it does not establish correspondence
 with XSH source, indexed IR, Rust runtime, or host behavior.
 
+`cargo dev gate --plan formal/Xsh/Core/Arith.lean` shows the Change case
+`build-formal-lean`. Run it by path or with
+`cargo dev gate --case build-formal-lean`. The case runs `lake build` in
+`formal/` after checking Lake's Lean release against `lean-toolchain`. Put a
+compatible release distribution under `.work/toolchains/lean/` with Lake at
+`bin/lake`, or make the pinned Lake available on the gate's `PATH`. The host
+Lean build has its own 30-minute deadline. For a mixed Linux request, the
+gate resolves the pinned musl image before building Lean. It then runs the
+remaining cases in that image after checking the host result against the
+same source snapshot. An unavailable or mismatched toolchain or a timeout
+leaves the request incomplete (exit 2).
+
+The generated IR and record documents also have separate Rust export checks.
+The raw schema and selected preloaded-symbol inputs add these checks and the
+Lean build to their existing Rust owners. The export checks compare individual
+fixtures, and the Lean build checks the project's Lean definitions and theorems.
+
 [`coverage.json`](coverage.json) is the authority for coverage. It records
 the frozen source commit and tree. A universal obligation is planned or
 closed. A row closes only when its theorem covers the whole frozen core for
