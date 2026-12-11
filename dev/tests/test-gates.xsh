@@ -593,6 +593,44 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
   }
 }
 
+test test_formal_inventory_covers_the_checkers_exact_rust_owners {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let owners = (run.text python3 -B -c "import runpy; specs = runpy.run_path('formal/scripts/check-inventory.py')['OWNER_SPECS']; print(*sorted({spec.source for spec in specs.values()}), sep=chr(10))")?.trim().split("\n")
+  assert gates.formal_inventory_rust_paths == owners
+  for source_path in owners {
+    let plan = gates.plan_paths(ctx, tests.Verification, [source_path], [], gates.Change)?
+    assert plan.unresolved.is_empty(), source_path
+    assert [entry.id for entry in plan.cases if entry.id == "check-formal-inventory"] == ["check-formal-inventory"], source_path
+  }
+  for case_ids in [[], ["check-formal-inventory"]] {
+    let plan = gates.plan_paths(ctx, tests.Verification, owners, case_ids, gates.Change)?
+    assert plan.unresolved.is_empty()
+    assert [entry.id for entry in plan.cases if entry.id == "check-formal-inventory"] == ["check-formal-inventory"]
+  }
+  let explicit = gates.plan_paths(ctx, tests.Verification, [], ["check-formal-inventory"], gates.Change)?
+  assert [entry.id for entry in explicit.cases] == ["check-formal-inventory"]
+  assert explicit.products.is_empty()
+}
+
+test test_formal_inventory_keeps_regular_rust_verification_scope {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let examples = [
+    {path: "crates/xsh-registry/src/runtime_op.rs", owner: "test-registry"},
+    {path: "src/runtime/eval.rs", owner: "test-runtime"},
+    {path: "src/syntax/node.rs", owner: "test-syntax"},
+  ]
+  for item in examples {
+    let plan = gates.plan_paths(ctx, tests.Verification, [item.path], [], gates.Change)?
+    let ids = [entry.id for entry in plan.cases]
+    assert item.owner in ids and "check-formal-inventory" in ids, item.path
+    assert "build-formal-lean" not in ids and "test-formal-raw-export" not in ids and "test-formal-record-export" not in ids, item.path
+  }
+  let nearby = gates.plan_paths(ctx, tests.Verification, ["crates/xsh-registry/src/signature/docs.rs"], [], gates.Change)?
+  let ids = [entry.id for entry in nearby.cases]
+  assert nearby.unresolved.is_empty()
+  assert "test-registry" in ids and "check-formal-inventory" not in ids
+}
+
 test test_generated_formal_artifacts_and_examples_select_their_checks {
   let ctx = fixtures.linux_context(p"/repo")?
   let selected = gates.select(["formal/coverage.json", "formal/Xsh/IR/Raw/Exported.lean", "examples/sqlite-settings.xsh"])?
