@@ -37,6 +37,8 @@ PI_ISOLATION = (
     "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files",
     "--no-prompt-templates", "--offline",
 )
+LUNA_OUTPUT_TOKEN_LIMIT = 8192
+LUNA_AUTHOR_TIMEOUT_S = 180
 MAX_PROGRAMS = 3
 FEEDBACK_LINES = 60
 FEEDBACK_CHARS = 6000
