@@ -11,6 +11,8 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: 0
+  # Releases ship LLVM-built binaries. Forge builds everything else.
+  XSH_CODEGEN: llvm
 
 jobs:
   preflight:
@@ -110,7 +112,7 @@ jobs:
         env:
           RELEASE_TARGET: ${{ matrix.target }}
         run: python3 -B dev/release_test_linux.py
-      - uses: laputa-systems/buildlib/setup@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+      - uses: laputa-systems/buildlib/setup@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
         if: matrix.os == 'darwin'
         with:
           tools: cpython
