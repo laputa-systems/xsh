@@ -2343,30 +2343,36 @@ main()?
     assert "--source-digest" in invocation.read_lines()?
   }
   invocation.unlink()
-  for scenario in [{inspect: "1", identity: "0", raw: 1}, {inspect: "0", identity: "1", raw: 1}, {inspect: "130", identity: "0", raw: 130}, {inspect: "0", identity: "130", raw: 130}] {
-    env ({PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(), INSPECT_STATUS: scenario.inspect,
-      IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture"}) {
-      match gates.execute_request(fixtures.linux_context(root)?, ["--case", "showcase/tokei/correctness"]) {
-        Err(docker.ImageError.Unavailable {raw_status: raw}) => assert raw == scenario.raw and raw == 1
-        Err(docker.ImageError.Cancelled {raw_status: raw}) => assert raw == scenario.raw and raw == 130
-        Err(failure) => test.fail(f"unexpected error: {failure.message}")
-        Ok(_) => test.fail("failed image inspection was accepted")
-      }
-    }
+  let inspect = f"""
+use docker
+use fixtures
+use gates
+proc main() [fs, process, env, time, error, io] {{
+  match gates.execute_request(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"]) {{
+    Err(docker.ImageError.Unavailable {{raw_status: raw}}) => print f"unavailable {{raw}}"
+    Err(docker.ImageError.Cancelled {{raw_status: raw}}) => print f"cancelled {{raw}}"
+    Err(docker.ImageError.InvalidIdentity {{detail: detail}}) => print f"invalid identity: {{detail}}"
+    Err(failure) => return Err(failure)
+    Ok(_) => print "accepted"
+  }}
+}}
+main()?
+"""
+  let image_env = {PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(),
+    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_TEST_IMAGE_BUILD: "0"}
+  for scenario in [{inspect: "1", identity: "0", expected: "unavailable 1"}, {inspect: "0", identity: "1", expected: "unavailable 1"}, {inspect: "130", identity: "0", expected: "cancelled 130"}, {inspect: "0", identity: "130", expected: "cancelled 130"}] {
+    test.expect(ctx, inspect, status: 0, stdout: [scenario.expected], args: [], env: {
+      ...image_env, INSPECT_STATUS: scenario.inspect, IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE: "xsh-test:status-fixture",
+    })?
     assert ! invocation.exists()?
   }
   for scenario in [
     {image: "xsh-test:status-fixture", bad: "1", detail: "Docker returned an invalid image ID"},
     {image: "sha256:1111111111111111111111111111111111111111111111111111111111111111", bad: "", detail: "Docker resolved a different image ID"},
   ] {
-    env ({PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(), BAD_IMAGE_ID: scenario.bad,
-      XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: scenario.image}) {
-      match gates.execute_request(fixtures.linux_context(root)?, ["--case", "showcase/tokei/correctness"]) {
-        Err(docker.ImageError.InvalidIdentity {detail: detail}) => assert detail == scenario.detail
-        Err(failure) => test.fail(f"unexpected error: {failure.message}")
-        Ok(_) => test.fail("invalid image identity was accepted")
-      }
-    }
+    test.expect(ctx, inspect, status: 0, stdout: [f"invalid identity: {scenario.detail}"], args: [], env: {
+      ...image_env, BAD_IMAGE_ID: scenario.bad, XSH_TEST_IMAGE: scenario.image,
+    })?
     assert ! invocation.exists()?
   }
   assert ! invocation.exists()?
