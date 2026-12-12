@@ -1,0 +1,72 @@
+{
+  "schema": "codemode-luna-preregistration/1",
+  "registered_before": "any task in the pre split exists or any Luna call on it is made",
+  "route": {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "reasoning": "medium"
+  },
+  "aids": {
+    "xsh": "contexts/luna.md",
+    "ts": "contexts/typescript-sx.md",
+    "frozen": "the aids' SHA-256 at the commit that adds the pre split; no aid edit after the first scored call"
+  },
+  "tasks": {
+    "split": "pre",
+    "native": 12,
+    "shared_capability": 12,
+    "coverage": [
+      "paths",
+      "process boundaries",
+      "filtering",
+      "JSON",
+      "input failures",
+      "persistent effects"
+    ],
+    "qualification": "before any scored call: both references correct on every variant, every judge rejects its wrong programs, luna-smoke holds on every task",
+    "historical": "dev and held tasks stay for historical comparison and are not pooled with pre"
+  },
+  "design": {
+    "samples_per_arm": 3,
+    "order": "within each task and sample the arm that runs first alternates: xsh first when (task index + sample) is even, in task-id order",
+    "author": "a fresh stateless author per call; at most three programs per cell; budgets as in the Luna plan",
+    "unscored": "an unscored cell (attestation, provider, author budget) is rerun once; still unscored, its pair is excluded and listed; more than 10% of pairs excluded makes the run invalid"
+  },
+  "analysis": {
+    "unit": "task-clustered: samples averaged within a task, then tasks averaged; 95% percentile bootstrap over tasks, matched pairs, 4000 rounds, seed 7",
+    "tracks": [
+      "all",
+      "native",
+      "shared"
+    ],
+    "primary": {
+      "measure": "first-program correct rate, xsh minus ts",
+      "margin": 0.1,
+      "reading": {
+        "comparable": "the interval's lower bound is above -0.10",
+        "worse": "the interval's upper bound is below -0.10",
+        "inconclusive": "otherwise"
+      },
+      "decides": "the all-tasks track; native and shared are reported, not separately decided"
+    },
+    "secondary": [
+      {
+        "measure": "correct-within-three rate, xsh minus ts",
+        "margin": 0.05,
+        "reading": "comparable when the lower bound is above -0.05"
+      },
+      {
+        "measure": "total tokens per solved task, xsh over ts (failed cells' tokens included)",
+        "margin": 1.25,
+        "reading": "comparable when the upper bound is below 1.25"
+      },
+      {
+        "measure": "repairs per solved task, per arm",
+        "reading": "reported with intervals; no margin"
+      }
+    ],
+    "per_task": "every task's per-arm first-shot and within-three rates are reported",
+    "no_claim": "TypeScript parity is never claimed from within-three alone"
+  },
+  "separate": "interactive sessions and discovery are a separate study"
+}
