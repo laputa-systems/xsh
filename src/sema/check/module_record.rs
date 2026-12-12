@@ -1278,6 +1278,110 @@ mod tests {
         }
     }
 
+    const GENERIC_MODULE: &str = "##! Generic helpers.\n\n## Returns its argument.\nexport pure same(value) { value }\n\n## Keeps each value.\nexport pure each(values: List[Int]) -> List[Int] {\n  collect {\n    for value in values {\n      yield same(value)\n    }\n  }\n}\n";
+    const INT_MODULE: &str = "##! Integer users.\nuse generic\n\n## An integer.\nexport pure int_value() -> Int { generic.same(1) }\n\n## Each integer.\nexport pure ints(values: List[Int]) -> List[Int] { generic.each(values) }\n";
+    const STR_MODULE: &str = "##! String users.\nuse generic\n\n## A string.\nexport pure str_value() -> Str { generic.same(\"s\") }\n\n## Each string.\nexport pure strs() -> List[Int] { generic.each([1]) }\n";
+    const INT_ENTRY: &str = "use generic\nuse int\nuse str\nprint f\"{int.int_value()}{str.str_value()}{int.ints([1]).len()}\"\n";
+    const STR_ENTRY: &str = "use str\nuse int\nuse generic\nprint f\"{str.str_value()}{int.int_value()}{str.strs().len()}\"\n";
+
+    /// One workspace grown the way the dynamic loader grows it: each load
+    /// resumes the previous arena and appends its entry and any new modules.
+    struct GrowingWorkspace {
+        program: Arc<ArenaProgram>,
+        sources: crate::source::SourceMap,
+        module_sources: Vec<SourceId>,
+        entries: usize,
+    }
+
+    impl GrowingWorkspace {
+        fn new() -> Self {
+            Self { program: Arc::new(ArenaProgram::default()), sources: crate::source::SourceMap::new(), module_sources: Vec::new(), entries: 0 }
+        }
+
+        fn load(&mut self, entry: &str, modules: &[(&str, &str)]) -> (crate::syntax::arena::ArenaRange, SourceId) {
+            let mut sources = self.sources.clone();
+            let mut builder = ArenaProgramBuilder::resume((*self.program).clone());
+            let mut parsed = Vec::new();
+            let entry_id = sources.add_file(format!("entry{}.xsh", self.entries), entry.to_owned());
+            self.entries += 1;
+            let root = Parser::parse_source_into_arena_builder(entry_id, entry, &mut builder);
+            assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
+            parsed.push((root.statements, entry));
+            for &(name, text) in modules {
+                let source_id = sources.add_file(format!("{name}.xsh"), text.to_owned());
+                let module = Parser::parse_source_into_arena_builder(source_id, text, &mut builder);
+                assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+                let symbol = builder.symbol_owner().intern(name);
+                builder.push_arena_module(name.to_string(), symbol, module.source_id(), module.statements);
+                parsed.push((module.statements, text));
+                self.module_sources.push(source_id);
+            }
+            for (statements, text) in parsed {
+                let mut imports = text.lines().filter_map(|line| line.strip_prefix("use "));
+                for statement in builder.statement_ids(statements) {
+                    if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                        builder.set_use_resolved(use_id, Arc::from(imports.next().unwrap()));
+                    }
+                }
+            }
+            self.program = Arc::new(builder.finish_with_statements(root.statements));
+            self.sources = sources;
+            (root.statements, entry_id)
+        }
+
+        fn rows(&self, source: SourceId) -> Vec<crate::syntax::arena::ExprId> {
+            self.program.arena.source_rows().expr_ids(source).collect()
+        }
+    }
+
+    #[test]
+    fn cached_module_rows_replay_against_a_grown_arena_and_match_full_publication() {
+        let mut workspace = GrowingWorkspace::new();
+        let (first_root, first_entry) = workspace.load(INT_ENTRY, &[("generic", GENERIC_MODULE), ("int", INT_MODULE), ("str", STR_MODULE)]);
+        let mut records = SharedModuleRecords::default();
+        let first_rows = workspace.module_sources.iter().map(|&source| (source, workspace.rows(source))).collect::<Vec<_>>();
+        let mut pointers = None;
+        for round in 0..3 {
+            let (root, entry) = if round == 0 {
+                (first_root, first_entry)
+            } else {
+                let (root, entry) = workspace.load(if round == 1 { STR_ENTRY } else { INT_ENTRY }, &[]);
+                if round == 2 {
+                    records.retain_arena_prefix(&workspace.program);
+                }
+                (root, entry)
+            };
+            for (source, rows) in &first_rows {
+                assert_eq!(&workspace.rows(*source), rows, "the arena only grows: round {round} left a module's rows in place");
+            }
+            if round > 0 {
+                assert!(!workspace.rows(entry).is_empty(), "round {round} appended its entry's rows");
+            }
+            let direct = records.check_compact_root(&workspace.program, &workspace.sources, root, entry, false);
+            assert!(direct.imports.iter().all(|import| matches!(import, CompactImport::Published(_))), "round {round}");
+            let actual = direct.into_compact();
+            assert!(actual.diagnostics.is_empty(), "round {round}: {:?}", actual.diagnostics);
+            let full = SharedModuleRecords::default().check_root(&workspace.program, &workspace.sources, root, entry);
+            let expected = Checker::compact_declarations(&workspace.program, full);
+            workspace.program.symbol_owner().with_current(|| assert_same_bodies(&actual.bodies, &expected.bodies));
+            let shared = records.records.lock().unwrap();
+            let users = shared.values().filter(|record| record.key.role == ModuleRecordRole::User).collect::<Vec<_>>();
+            for record in &users {
+                let output = &record.checked.get().expect("every imported module is checked").output;
+                let named = output.expr_types.keys().map(|span| span.source_id)
+                    .chain(output.selected_function_calls.keys().map(|span| span.source_id))
+                    .chain(output.call_instantiations.keys().map(|site| site.source.source_id))
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(named, std::collections::BTreeSet::from([record.key.source_id]), "round {round}: {} names rows outside its own source", record.key.module_key);
+            }
+            let now = users.iter().map(|record| {
+                (record.key.module_key.clone(), std::ptr::from_ref(record.checked.get().unwrap().body_fact_rows.get().expect("matched on first load")))
+            }).collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(now.len(), 3);
+            assert_eq!(*pointers.get_or_insert_with(|| now.clone()), now, "round {round} reuses each module's rows");
+        }
+    }
+
     #[test]
     fn compact_import_relationships_keep_their_destination_table() {
         let workspace = workspace(&[
