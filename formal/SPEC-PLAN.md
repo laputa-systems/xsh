@@ -38,6 +38,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- **Optional construction and membership** (part of 4.6). `Xsh/Typing/Optional.lean`
+  proves constructor idempotence and the membership rule for a union with null.
+  The typing corpus checks ordinary guarded-result construction and assignability.
+  Nullable-local inference stays in 4.6.
+
 - **Grammar** (was Appendix A, the keyword list of 2.3, the operator table of
   6.1 and 6.2). `Xsh/Syntax/Grammar/Productions.lean` is the definition: the
   165 productions and the binary-operator table. `scripts/ExportGrammar.lean`

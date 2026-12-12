@@ -11270,6 +11270,33 @@
       "boundary": "The constraints are the Lean equality and record-field relations. The premises require principal solutions; this theorem does not implement a solver, prove constraint generation, or establish Rust correspondence."
     },
     {
+      "id": "fragment.Xsh.Typing.Optional.make_idempotent",
+      "module": "Xsh.Typing.Optional",
+      "declaration": "Xsh.Typing.Optional.make_idempotent",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Applying optional construction twice yields the same type as applying it once.",
+      "boundary": "The theorem concerns the Lean type model. The typing corpus checks finite ordinary checker witnesses."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Optional.make_membership",
+      "module": "Xsh.Typing.Optional",
+      "declaration": "Xsh.Typing.Optional.make_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A constructed optional admits null and the members of its payload type.",
+      "boundary": "The theorem concerns the Lean type model. The typing corpus checks finite ordinary checker witnesses."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Optional.optional_union_null",
+      "module": "Xsh.Typing.Optional",
+      "declaration": "Xsh.Typing.Optional.optional_union_null",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Optional membership agrees with membership in the two-member union of the payload and null.",
+      "boundary": "The theorem concerns the Lean type model. The typing corpus checks finite ordinary checker witnesses."
+    },
+    {
       "id": "fragment.Xsh.Typing.Assignability.size_membersOf",
       "module": "Xsh.Typing.Assignability",
       "declaration": "Xsh.Typing.Assignability.size_membersOf",

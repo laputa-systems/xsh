@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Xsh.Typing.Assignability
+import Xsh.Typing.Optional
 
 /-!
 Checks `Xsh.Typing.Assignability.fits` against the Rust checker's verdicts on
@@ -7,7 +8,8 @@ the typing corpus `formal/corpus/typing.json`, which the Rust test
 `typing_corpus_is_current` (`src/runtime/eval/lower.rs`) writes and keeps
 current. The corpus holds every pair of types `Type::matches_expected`
 compares while it checks the repository's sources, and every pair of a set of
-generated small types, each with the checker's verdict. The encoding of a type
+generated small types, each with the checker's verdict. The optional witnesses compare guarded-result
+construction and assignability for ordinary types. The encoding of a type
 is described in `src/sema/types/typing_corpus.rs`.
 
 Exit 0 when Lean and the checker agree on every pair, 1 when they differ, and
@@ -191,9 +193,20 @@ def run (path : String) (limit : Option Nat) : IO UInt32 := do
   let text ← IO.FS.readFile path
   let lines := text.splitOn "\n"
   let some header := lines.head? | IO.eprintln "empty corpus"; return 2
-  let processError ← match Json.parse (header ++ "]}") >>= (·.getObjValAs? String "processError") with
+  let .ok metadata := Json.parse (header ++ "]}") | IO.eprintln "bad corpus header"; return 2
+  let processError ← match metadata.getObjValAs? String "processError" with
     | .ok name => pure name
     | .error message => IO.eprintln s!"bad corpus header: {message}"; return 2
+  let .ok witnesses := metadata.getObjValAs? (Array Json) "optional"
+    | IO.eprintln "missing optional witnesses"; return 2
+  for witness in witnesses do
+    let .arr #[a, p, e, .bool verdict] := witness | IO.eprintln "bad optional witness"; return 2
+    let .ok actual := valueType a | IO.eprintln "bad actual type"; return 2
+    let .ok payload := valueType p | IO.eprintln "bad optional payload"; return 2
+    let .ok expected := valueType e | IO.eprintln "bad expected type"; return 2
+    unless Optional.make payload == expected && Assignability.fits processError actual expected == verdict do
+      IO.eprintln s!"optional witness differs: {witness.compress}"
+      return 1
   let mut pairs := 0
   let mut differences := 0
   for line in lines.drop 1 do
@@ -210,7 +223,7 @@ def run (path : String) (limit : Option Nat) : IO UInt32 := do
           differences := differences + 1
           if differences ≤ 40 then
             IO.println s!"differ: Rust {verdict}, Lean {lean}: {(line.take 400).toString}"
-  IO.println s!"typing corpus: {pairs} pairs, differ {differences}"
+  IO.println s!"typing corpus: {witnesses.size} optional witnesses, {pairs} pairs, differ {differences}"
   return if differences == 0 then 0 else 1
 
 end Xsh.Typing.Corpus
