@@ -173,6 +173,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   `src/sema/check/effect_solver_conformance.rs` replay it against
   `EffectGraph::solve_with_external` and the checker. Which callees are unknown
   or unrestricted is still prose in 9.6.
+- **Standard modules** (was section 15, with its SQLite part, its list of
+  contracts and 15.1 `template`). The API data in `crates/xsh-registry` is
+  the definition: each module, function and method has a summary and a
+  contract, which `xsht api` prints, and the template language is the
+  contract of `template.render`. Each rule that the section stated is in that
+  data, and `crates/xsh-registry/tests/standard_module_contracts.rs` fails
+  when a contract loses one. The section's examples are API examples in
+  `docs/snippets/api/`.
 
 ## Proposed order
 
@@ -221,7 +229,8 @@ Some sections are guidance, rationale or tool documentation, not rules a proof
 can check. They leave `SPEC.md` too, but they go to the documents that already
 hold that kind of text, not to Lean:
 
-- 15 Standard modules is already the generated API data (`xsht api`).
+- 15 Standard modules is deleted; its rules are the API data that `xsht api`
+  prints (see [Done](#done)).
 - 16 Runtime errors and traces: the codes become Lean data; their wording is
   not a contract.
 - 17 Native tests goes to `docs/TESTING.md`.
