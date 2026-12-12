@@ -440,7 +440,7 @@ stream and agent harnesses and the native `tests/xsh/ssh-` tests need disposable
 OpenSSH servers: run them through `crates/oxish-client/fixture/ssh-fixture.sh exec
 COMMAND` (Docker, loopback only). The scripted-peer harnesses (`authentication`,
 `descriptors`, `hostile`, `policy`, `protocol`, `review_probes`, `wipe`,
-`private_key_wipe`) need no server and no OpenSSH binary and are Change cases. The
+`private_key_wipe`) need no server and no OpenSSH binary and are Change cases; every Rust test run (`test_workflows.ssh_offline_harnesses`) runs them too. The
 `known_hosts` harness compares host matching with OpenSSH's `ssh-keygen -F`, which the
 gate image lacks; run it with `cargo test -p oxish-client --test known_hosts` on a host
 with OpenSSH or through the fixture script. `xsh-archive`'s `interop`

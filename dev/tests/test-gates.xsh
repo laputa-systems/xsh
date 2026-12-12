@@ -1108,7 +1108,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-allocator-unit"] {
+        if spec.stage in ["test-lib", "test-allocator-unit", "test-ssh-unit"] {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1268,7 +1268,7 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
       }
-      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"]]
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client"]]
       for spec in plan |> where .argv[1] == "test" {
         let package = cargo_flag_values(spec.argv, "-p")[0]
         let target = cargo_flag_values(spec.argv, "--test")
@@ -1307,6 +1307,7 @@ p"{observed}".write(args.join("|"))?
     "test-products",
     "test-rust", "test-rust", "test-rust", "test-rust", "test-rust", "test-rust",
     "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global", "test-xsht",
+    "test-ssh-unit", @["test-ssh" for _ in tests.ssh_offline_harnesses],
     "test-linux-priv", "test-linux-priv",
   ]
 

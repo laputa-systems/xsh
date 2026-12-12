@@ -24,6 +24,15 @@ export const xsht_integration_exclusions = [
 ## them and the privileged stage runs them with `--ignored`.
 export const privileged_core_compat_filters = ["privilege::", "rm::", "cp::privileged::"]
 
+## The `oxish-client` test harnesses that need no server and no OpenSSH binary:
+## they run against the client crate's scripted peer, so every Rust run takes
+## them. The connect, exec, stream and agent harnesses need the Docker OpenSSH
+## fixture, and known_hosts compares with `ssh-keygen -F`.
+export const ssh_offline_harnesses = [
+  "fifo", "hash_wipe", "policy", "protocol", "hostile", "authentication",
+  "descriptors", "review_probes", "wipe", "private_key_wipe",
+]
+
 ## The only profiles accepted by process and native tests.
 export enum TestProfile { Verification, Release }
 
@@ -199,7 +208,8 @@ pure xsh_test_targets(ctx: context.Context) -> List[Str] {
 ## Compiles every test executable of `rust_plan` without running it, so the
 ## `xsh` library's test build overlaps the integration test builds instead of
 ## following them. Cargo applies `--lib` to every selected package, so the
-## `xsh` library tests build apart from the other packages' test targets.
+## `xsh` and `oxish-client` library tests build apart from the other packages'
+## test targets.
 export pure rust_prebuilds(
   ctx: context.Context,
   profile: TestProfile,
@@ -224,7 +234,18 @@ export pure rust_prebuilds(
       [@build, "-p", "xsh", "--lib", @xsh_selection], ctx.root, environment),
     stages.command("test-build-packages", ctx.target.triple, "cargo",
       [@build, "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @package_selection], ctx.root, environment),
+    stages.command("test-build-ssh", ctx.target.triple, "cargo",
+      [@build, "-p", "oxish-client", "--lib", @ssh_harness_selection()], ctx.root, environment),
   ]
+}
+
+# `--test NAME` for each offline `oxish-client` harness.
+pure ssh_harness_selection() -> List[Str] {
+  collect {
+    for harness in ssh_offline_harnesses {
+      yield @["--test", harness]
+    }
+  }
 }
 
 ## Specifies process boundaries once so ordinary tests and coverage run the
@@ -260,6 +281,12 @@ export pure rust_plan(
     stages.command("test-xsht", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
+  plan += [stages.command("test-ssh-unit", ctx.target.triple, "cargo",
+    ["cargo", "test", @profile_args, "-p", "oxish-client", "--lib"], ctx.root, environment)]
+  for harness in ssh_offline_harnesses {
+    plan += [stages.command("test-ssh", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "oxish-client", "--test", harness], ctx.root, environment)]
+  }
   if privileged {
     plan += [
       stages.command("test-linux-priv", ctx.target.triple, "cargo",

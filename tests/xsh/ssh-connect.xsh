@@ -1,5 +1,8 @@
 ##! Connect, pin, and scope cleanup for the native SSH module.
 
+## Option and trust-material checks run before any connection, so these hosts are never contacted.
+const unreachable_pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
 type Fixture = {
   host: Str,
   port: Int,
@@ -162,9 +165,6 @@ test ssh_known_hosts_refuses_unknown_changed_and_revoked_keys { |ctx|
     assert "ssh-ed25519" in fp"{root}/{name}".read_text()?, "a refused connect changed the known_hosts file"
   }
 }
-
-## Option and trust-material checks run before any connection, so these hosts are never contacted.
-const unreachable_pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 test ssh_connect_requires_exactly_one_trust_and_identity {
   let host = "127.0.0.1"
