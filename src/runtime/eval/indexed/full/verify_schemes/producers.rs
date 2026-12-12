@@ -3260,6 +3260,23 @@ fn call_parts(decoder: &FullDecoder<'_>, instruction: usize) -> Result<(usize, V
     Ok((function, call_values(decoder, instruction)?))
 }
 
+/// The value of an integer literal, or of a negated one, which lowers as
+/// `0 - literal`.
+fn integer_literal(store: &FullStore, decoder: &FullDecoder<'_>, view: &schema::ExprView<'_>) -> Result<Option<i64>, IrVerifyError> {
+    Ok(match view {
+        schema::ExprView::Int(value) | schema::ExprView::UInt(value) => Some(*value),
+        schema::ExprView::Binary { op: super::super::BinaryOp::Sub, left, right, .. } => {
+            let (left, right) = (left.raw() as usize, right.raw() as usize);
+            if store.tags.get(left).zip(store.tags.get(right)).is_none_or(|(left, right)| left.kind() != schema::InstructionKind::Expr || right.kind() != schema::InstructionKind::Expr) { return Ok(None); }
+            match (decoder.expression_view(left)?, decoder.expression_view(right)?) {
+                (schema::ExprView::Int(0), schema::ExprView::Int(value)) => value.checked_neg(),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
 fn call_values(decoder: &FullDecoder<'_>, instruction: usize) -> Result<Vec<ProducerArgument>, IrVerifyError> {
     let arguments = match &*decoder.expression_view_ref(instruction)? {
         schema::ExprView::Call { args, .. } | schema::ExprView::DirectPureCall { args, .. } | schema::ExprView::SelfCall { args, .. } | schema::ExprView::TypedCall { args, .. } | schema::ExprView::DynamicCall { args, .. } | schema::ExprView::ExternalCall { args, .. } => args.clone(),
@@ -6113,11 +6130,12 @@ impl<'a> ProducerProof<'a> {
                 && actual.as_ref() == &Type::Path
                 && matches!(literal_target, Type::Validated(validated) if validated.validation() == crate::sema::validated::Validation::RelPath)
                 && self.confined_path_format(&decoder, instruction)?;
-            let literal_in_range = |target: &Type| matches!(target, Type::Validated(validated) if actual.matches_expected(validated.base()) && match (validated.validation(), &view) {
-                (crate::sema::validated::Validation::Range(range), schema::ExprView::Int(value) | schema::ExprView::UInt(value)) => range.contains(*value),
+            let literal = if fits { None } else { integer_literal(self.store, &decoder, &view)? };
+            let literal_in_range = |target: &Type| matches!(target, Type::Validated(validated) if actual.matches_expected(validated.base()) && match (validated.validation(), literal) {
+                (crate::sema::validated::Validation::Range(range), Some(value)) => range.contains(value),
                 _ => false,
             });
-            let bounded_literal = !fits && match literal_target {
+            let bounded_literal = literal.is_some() && match literal_target {
                 Type::Union(members) => members.iter().any(literal_in_range),
                 other => literal_in_range(other),
             };

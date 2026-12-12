@@ -27,6 +27,21 @@ pure describe(item: Union[Str, Port]) -> Str {
   }
 }
 
+pure distance(offset: Offset) -> Int {
+  if offset > 0 { offset } else { 0 - offset }
+}
+
+pure place(item: Union[Str, Offset]) -> Str {
+  match item {
+    offset is Offset => f"offset {offset}"
+    text is Str => f"text {text}"
+  }
+}
+
+pure maybe_place(item: Union[Str, Offset]?) -> Str {
+  if item == null { "none" } else { place(item ?? "x") }
+}
+
 pure pick(first: Port, second: Port?) -> Port {
   second ?? first
 }
@@ -428,4 +443,11 @@ test test_fmt_writes_the_bounds_as_declared { |ctx|
 test test_a_literal_in_range_passes_where_a_union_holds_the_bounded_type {
   assert describe(443) == "port 443"
   assert describe("x") == "text x"
+}
+
+test test_a_negative_literal_in_range_passes_where_the_bounded_type_is_expected {
+  assert distance(-3) == 3
+  assert place(-3) == "offset -3"
+  assert maybe_place(-3) == "offset -3"
+  assert maybe_place(null) == "none"
 }
