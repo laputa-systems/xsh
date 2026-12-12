@@ -287,6 +287,13 @@ const ratchet_native_files = [
   "dev/tests/test-ratchets.xsh",
 ]
 
+# Only the repository contract checks in `dev/checks` read the origin data in
+# `core/tests/origins`, so those files select the checks' tests, not core/tests.
+const repository_contract_native_files = [
+  "dev/tests/test-repository-contracts.xsh",
+  "dev/tests/test-repository-checks.xsh",
+]
+
 const formal_inventory_case_id = "check-formal-inventory"
 
 ## Rust declarations tracked by the formal inventory checker.
@@ -595,6 +602,12 @@ export pure select(paths: List[Str]) -> Result[Selection, Error] {
     }
     if changed_path in ["dev/source_metrics.xsh", "dev/ratchets.xsh", "dev/ratchets.json"] or changed_path in ratchet_native_files {
       for file in ratchet_native_files {
+        native_files += [file] when file not in native_files
+      }
+      continue
+    }
+    if changed_path.starts_with("core/tests/origins/") {
+      for file in repository_contract_native_files {
         native_files += [file] when file not in native_files
       }
       continue

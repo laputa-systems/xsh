@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 399
+Next: 400
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -909,3 +909,20 @@ match total() {
 - **Recommendation:** Add `shlex.split(text) -> Result[List[Str], Error]` with POSIX quoting, no expansion, and operators kept inside words unless spaces separate them; replace `shell_words` with it.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-399 · P4 · Regexes have no Unicode word, digit or space class
+
+- **Area:** Standard library, regex
+- **Where:** the `regex-lite` dependency in `Cargo.toml` (`third_party/regex-lite`), used by `rx` literals and `regex.compile`
+- **Problem:** `\w`, `\d`, `\s` and `\b` match ASCII only, `(?u)` changes nothing, `\p{...}` is rejected, and `(?i)` folds ASCII case only. Python's `str` patterns are Unicode by default, so a ported pattern changes meaning next to non-ASCII text, and no XSH pattern can say "a Unicode letter". The Python-to-XSH slice P2 (`dev/checks/inventory.xsh`) met this in `(?<![\w-])NAME(?![\w-])` and kept ASCII semantics; the tree has no case where the two differ. The SPEC now states the ASCII classes. Reproduction (XSH `94e4443`): the program below prints `[true,false,false]`; Python's `re` gives `False`, `True` and `True`.
+- **Recommendation:** Decide whether Unicode classes are worth their tables in the product. If they are, offer them by an explicit flag or a separate class syntax, so that existing ASCII patterns keep their meaning; if not, keep the SPEC statement and point ports at `Str` methods for character tests.
+- **Fix with:** none
+- **Effort:** M
+
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+

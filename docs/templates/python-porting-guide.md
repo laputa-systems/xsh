@@ -140,6 +140,49 @@ passes them to a command without splitting a name that contains a space:
   with `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG_*` set both in the caller
   and in an `env` scope.
 
+## Port regular expressions and generated files
+
+The repository contract checks in `dev/checks` (campaign slice P2, XSH
+`94e4443` on Linux x86-64; tests in `dev/tests/test-repository-checks.xsh`)
+showed these differences from Python's `re` and `json`:
+
+- **Classes are ASCII.** XSH regexes use regex-lite: `\w`, `\d`, `\s` and
+  `\b` match ASCII only, `(?u)` changes nothing, and `\p{...}` is rejected.
+  Python's `str` patterns are Unicode by default, so `\bfoo` matches in
+  `éfoo` under XSH but not under Python. Source code and test names rarely
+  put a non-ASCII letter next to an identifier, and the checks agreed on the
+  whole tree, but state the difference where it can matter.
+- **There is no lookaround and no backreference.** For a search, replace a
+  lookahead such as `"x"(?=\s*[,)])` with the consumed suffix
+  `"x"\s*[,)]`: the text matches either way. For a count of guarded words,
+  such as `(?<![\w-])mount(?![\w-])`, loop over `text.find(word, start:)`
+  and test the neighboring bytes with `byte_at`. Advance past a rejected
+  match by one character, not by the word, or overlapping candidates such as
+  `aa` in `aaa aa` give a different count.
+- **`finditer` with groups is `find`, then `captures`.** `Regex.find` returns
+  match spans and text without groups. Run `captures` again on each match's
+  text; a pattern that matched there matches again from its start.
+- **Put a literal test in front of a pattern over large text.** regex-lite has
+  no literal prefilter. Checking that `"name"` occurs with `in` before running
+  five patterns over 544 test files cut the inventory check from 6.4 s to 3.2 s
+  (Python: 1.3 s).
+- **Generated JSON sorts its keys.** `json.encode(value, pretty: true)`
+  writes record fields in sorted order with two-space indentation, which
+  equals Python's `json.dumps(value, indent=2, sort_keys=True)` for ASCII
+  data. Without `sort_keys`, Python keeps insertion order, so a committed file
+  that a check compares byte for byte gets one regeneration to the XSH order.
+  Compare the decoded values of the old and new files before you commit it.
+  Unlike Python's default `ensure_ascii`, XSH writes non-ASCII text as is.
+- **`.require` needs every field.** A record schema rejects an object that
+  lacks a field, even when the field's type is optional or has a default.
+  Where Python read loosely shaped entries with `dict.get`, require
+  `Map[Any]` and read each field with `entry.get(name) ?? null`, then
+  `.require(Str)`.
+- **Match the file set of `glob` and `rglob`.** `fs.walk(root, gitignore:
+  false, hidden: true)` lists what `Path.rglob("*.xsh")` lists; the
+  defaults skip hidden and ignored files. Sort the paths, because Python's
+  `sorted(...)` was usually what fixed the order.
+
 ## Prove parity before comparing speed
 
 - Run `xsht check`, `xsht lint`, and native `xsht test` on the port. Add a

@@ -1257,9 +1257,12 @@ test test_batch_automatic_checks_use_retained_repository_gates {
     assert spec.executable != "python3"
     assert [arg for arg in spec.argv |> where .starts_with("dev/compat/")].is_empty()
   }
-  let retained = gates.select(["dev/checks/check_inventory.py"])?
+  let retained = gates.select(["dev/checks/inventory.xsh"])?
   assert retained.areas == [gates.Automation]
   assert retained.native_files.is_empty()
+  let origin_data = gates.select(["core/tests/origins/freeze.json"])?
+  assert origin_data.areas.is_empty()
+  assert origin_data.native_files == ["dev/tests/test-repository-contracts.xsh", "dev/tests/test-repository-checks.xsh"]
 }
 
 test test_batch_preserves_rust_plan_and_bounds_native_case_admission { |ctx|
