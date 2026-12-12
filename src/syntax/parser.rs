@@ -19,7 +19,9 @@ mod command;
 pub(crate) mod expr;
 mod literals;
 #[cfg(test)]
-pub(crate) use self::literals::{LiteralValue, literal_records};
+pub(crate) use self::literals::{
+    FmtSpecSplit, LiteralValue, NumberValue, fmt_spec_records, literal_records, number_records,
+};
 mod pattern;
 mod stmt;
 mod sugar;

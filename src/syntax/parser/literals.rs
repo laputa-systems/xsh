@@ -386,6 +386,42 @@ pub(in crate::syntax::parser) fn parse_fmt_interpolation_for(
     offset: usize,
     arena: &mut ArenaProgramBuilder<'_>,
 ) -> (Option<ExprId>, Option<FormatSpec>, Vec<Diagnostic>) {
+    let (expr_id, split, diagnostics) = split_fmt_interpolation_for(source_id, source, offset, arena);
+    let spec = match split {
+        FmtSpecSplit::Spec { spec, .. } => spec,
+        FmtSpecSplit::Unread | FmtSpecSplit::End | FmtSpecSplit::Trailing => None,
+    };
+    (expr_id, spec, diagnostics)
+}
+
+/// What follows the expression of an f-string interpolation body.
+#[derive(Debug)]
+pub(crate) enum FmtSpecSplit {
+    /// The expression did not parse without diagnostics, so nothing after it
+    /// was read.
+    Unread,
+    /// The expression runs to the end of the body.
+    End,
+    /// The `:` at `colon`, an offset into the body, starts a width spec;
+    /// `spec` is `None` when the spec is invalid. Only the lexer corpus reads
+    /// `colon`.
+    Spec {
+        #[cfg_attr(not(test), allow(dead_code))]
+        colon: usize,
+        spec: Option<FormatSpec>,
+    },
+    /// A token other than `:` follows the expression.
+    Trailing,
+}
+
+/// Parses one f-string interpolation body and says what follows its
+/// expression (`parse_fmt_interpolation_for`).
+fn split_fmt_interpolation_for(
+    source_id: crate::source::SourceId,
+    source: &str,
+    offset: usize,
+    arena: &mut ArenaProgramBuilder<'_>,
+) -> (Option<ExprId>, FmtSpecSplit, Vec<Diagnostic>) {
     let symbols = arena.symbol_owner().clone();
     symbols.with_current(|| {
         let lexed = Lexer::new_with_symbols(source_id, source, symbols.clone()).lex_compact();
@@ -395,15 +431,15 @@ pub(in crate::syntax::parser) fn parse_fmt_interpolation_for(
         parser.skip_newlines();
         let expr_id = parser.parse_expr_id_arena_only(arena);
         parser.skip_newlines();
-        let mut spec = None;
+        let mut split = FmtSpecSplit::Unread;
         let mut expression_end = source.len();
         if expr_id.is_some() && parser.diagnostics.is_empty() {
             match parser.current_tag() {
-                TokenTag::Eof => {}
+                TokenTag::Eof => split = FmtSpecSplit::End,
                 TokenTag::Colon => {
                     expression_end = parser.current_start();
                     let text = source[expression_end + 1..].trim_end();
-                    spec = parse_format_spec(text);
+                    let spec = parse_format_spec(text);
                     if spec.is_none() {
                         parser.diagnostics.push(
                             Diagnostic::error("invalid f-string format spec")
@@ -418,8 +454,10 @@ pub(in crate::syntax::parser) fn parse_fmt_interpolation_for(
                                 )),
                         );
                     }
+                    split = FmtSpecSplit::Spec { colon: expression_end, spec };
                 }
                 _ => {
+                    split = FmtSpecSplit::Trailing;
                     let span = parser.current_span();
                     parser.diagnostics.push(
                         Diagnostic::error("unexpected token in f-string interpolation")
@@ -450,7 +488,7 @@ pub(in crate::syntax::parser) fn parse_fmt_interpolation_for(
                 hint.span = hint.span.map(shift);
             }
         }
-        (expr_id, spec, diagnostics)
+        (expr_id, split, diagnostics)
     })
 }
 
@@ -576,4 +614,104 @@ fn literal_records_with(source: &str, symbols: crate::symbol::SymbolOwner) -> Ve
         });
     }
     records
+}
+
+/// What a number token stands for, as the parser reads it and the checker
+/// judges it.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) enum NumberValue {
+    /// An integer literal; `None` when it has no value (`check.int-literal`).
+    Int(Option<i64>),
+    /// A size literal's byte count; `None` when it has none
+    /// (`check.size-literal`).
+    Size(Option<i64>),
+    /// The bits of a float literal; `None` when it does not parse.
+    Float(Option<u64>),
+    /// A duration literal's milliseconds; `None` when they do not fit
+    /// (`check.duration-literal`).
+    Duration(Option<u64>),
+}
+
+/// One number token for the number corpus.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct NumberRecord {
+    pub start: usize,
+    pub value: NumberValue,
+}
+
+/// Reads every `Int`, `Float` and `Duration` token of `source` the way the
+/// parser does.
+#[cfg(test)]
+pub(crate) fn number_records(source: &str) -> Vec<NumberRecord> {
+    use crate::syntax::node::{DurationLiteral, FloatLiteral, IntLiteral};
+    let symbols = crate::symbol::SymbolOwner::new();
+    symbols.with_current(|| {
+        let parser = Parser::from_source(crate::source::SourceId::new(0), source, symbols.clone());
+        let mut records = Vec::new();
+        for index in 0..parser.token_table.len() {
+            let (Some(tag), Some(span)) = (parser.token_table.tag_at(index), parser.span_at(index)) else {
+                continue;
+            };
+            let text = parser.span_text(span);
+            let value = match tag {
+                TokenTag::Int => {
+                    let literal = IntLiteral::from_text(text);
+                    if literal.is_size() {
+                        NumberValue::Size(literal.value())
+                    } else {
+                        NumberValue::Int(literal.value())
+                    }
+                }
+                TokenTag::Float => NumberValue::Float(FloatLiteral::from_text(text).value().map(f64::to_bits)),
+                TokenTag::Duration => NumberValue::Duration(DurationLiteral::from_text(text).millis()),
+                _ => continue,
+            };
+            records.push(NumberRecord { start: span.start(), value });
+        }
+        records
+    })
+}
+
+/// What follows the expression of one f-string interpolation body.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct FmtSpecRecord {
+    /// Where the body starts in the source.
+    pub start: usize,
+    pub split: FmtSpecSplit,
+}
+
+/// Parses the body of every `{...}` of every terminated f-string token of
+/// `source` the way the expression parser does, and says what follows each
+/// body's expression.
+#[cfg(test)]
+pub(crate) fn fmt_spec_records(source: &str) -> Vec<FmtSpecRecord> {
+    let symbols = crate::symbol::SymbolOwner::new();
+    symbols.with_current(|| {
+        let source_id = crate::source::SourceId::new(0);
+        let parser = Parser::from_source(source_id, source, symbols.clone());
+        let mut arena = ArenaProgramBuilder::with_token_capacity_and_symbols(0, symbols.clone());
+        let mut records = Vec::new();
+        for index in 0..parser.token_table.len() {
+            let (Some(tag), Some(span)) = (parser.token_table.tag_at(index), parser.span_at(index)) else {
+                continue;
+            };
+            if !matches!(tag, TokenTag::FmtString | TokenTag::PathFmtString)
+                || !matches!(parser.scan_quoted_at(span.start()), Some(literal::QuotedScan::Terminated(_)))
+            {
+                continue;
+            }
+            let raw = tag == TokenTag::FmtString
+                && parser.token_table.string_flags_at(index).is_some_and(|flags| flags.raw_literal);
+            for part in parser.fmt_text_parts(span, raw).0 {
+                if let FmtTextPart::Expr { source: body, offset } = part {
+                    let (_, split, _) = split_fmt_interpolation_for(source_id, body, offset, &mut arena);
+                    records.push(FmtSpecRecord { start: offset, split });
+                }
+            }
+        }
+        records
+    })
 }
