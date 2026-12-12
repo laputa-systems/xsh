@@ -10,7 +10,7 @@ def main() -> None:
     mode = sys.argv[1:]
     if mode in (["--lint-container"], ["--test-container"]):
         commands = [
-            ["cargo", "build", "--release", "-p", "xsht", "--bin", "xsht"],
+            ["cargo", "build", "--release", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
             ["target/aarch64-unknown-linux-musl/release/xsht", "check"],
             ["target/aarch64-unknown-linux-musl/release/xsht", "lint"],
             ["cargo", "dev", "docs", "check"],
@@ -30,7 +30,10 @@ def main() -> None:
     image = (root / "dev/images.lock").read_text().splitlines()[0]
     python = Path(sys.executable).parent.parent
     privileged = ["--privileged"] if mode == ["test"] else []
-    test_environment = ["-e", "DIST_PROFILE=verification", "-e", "HOST_UID=1000", "-e", "HOST_GID=1000"] if privileged else []
+    test_environment = [
+        "-e", "DIST_PROFILE=verification", "-e", "HOST_UID=1000", "-e", "HOST_GID=1000",
+        "-e", f"XSH_CI_TEST_PART={os.environ.get('XSH_CI_TEST_PART', 'all')}",
+    ] if privileged else []
     subprocess.run([
         "docker", "run", "--rm", "--init", *privileged, "--platform", "linux/arm64",
         "-v", f"{root}:/work", "-w", "/work",
