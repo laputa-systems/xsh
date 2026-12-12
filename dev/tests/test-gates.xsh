@@ -639,6 +639,7 @@ test test_generated_formal_artifacts_and_examples_select_their_checks {
   assert "test-formal-raw-export" in stages
   assert "test-formal-grammar-export" in stages
   assert "test-formal-runtime-codes" in stages
+  assert "test-formal-corpora" in stages
   assert "check-formal-inventory" in stages
   assert "check-examples" in stages
   assert "test-formal-connected" in stages
@@ -652,8 +653,14 @@ test test_every_formal_path_has_the_formal_owner {
     assert gates.areas_for(changed_path)? == [gates.Formal]
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert plan.unresolved.is_empty()
-    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-runtime-codes", "test-formal-connected", "check-formal-inventory"]
+    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-runtime-codes", "test-formal-corpora", "test-formal-connected", "check-formal-inventory"]
   }
+}
+
+test test_formal_corpora_gate_can_be_selected_by_case {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
+  assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
 }
 
 # Workflow files, the CI settings they read and the checker select one Python case.
@@ -850,7 +857,7 @@ test test_sema_gate_runs_the_library_unit_tests_of_the_files_it_owns {
   assert "--lib" in unit[0].argv
   assert "sema::" in unit[0].argv
   assert "sema::check::resource::tests::w9_resource_scope_attribution" in unit[0].argv
-  assert "production_matches_lean_" in unit[0].argv
+  assert "production_matches_lean_" not in unit[0].argv
   let integration = [spec for spec in plan |> where .stage == "test-sema"]
   assert integration.len() == 1
   assert "--lib" not in integration[0].argv

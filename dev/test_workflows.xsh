@@ -275,6 +275,26 @@ export pure rust_plan(
   plan
 }
 
+## Writes `.work/lexer-corpus.jsonl` and `.work/grammar-corpus.jsonl`, which
+## CI's Lean corpus job checks with `formal/scripts/LexerCorpus.lean` and
+## `GrammarCorpus.lean`. Only the Rust half of CI writes them: together they
+## hold hundreds of megabytes, so they are uploaded rather than committed.
+export pure lean_corpus_writers(
+  ctx: context.Context,
+  profile: TestProfile,
+) -> Result[List[contract.CommandSpec], Error] {
+  let environment = cargo_environment(ctx)?
+  let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
+  [
+    stages.command("write-lean-lexer-corpus", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--lib", "syntax::grammar::lean::tests::write_lean_lexer_corpus",
+        "--", "--ignored", "--exact"], ctx.root, environment),
+    stages.command("write-lean-grammar-corpus", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "integration", "grammar::write_lean_grammar_corpus",
+        "--", "--ignored", "--exact"], ctx.root, environment),
+  ]
+}
+
 ## Executes compiler steps with the existing allocator policy. Test execution
 ## never inherits the allocator selected only for its preceding build.
 export proc run_commands(plan: List[contract.CommandSpec]) [fs, process, env, error, io] -> Result[Unit, Error] {
@@ -375,6 +395,9 @@ export proc full(
       else => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
         run_commands(rust_plan(ctx, profile, privileged)?)
+        if part == Rust {
+          run_commands(lean_corpus_writers(ctx, profile)?)
+        }
       }
     }
   }
