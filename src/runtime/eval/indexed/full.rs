@@ -14198,8 +14198,16 @@ impl<'a> FullDecoder<'a> {
             }
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
-            return Ok(*kind == callable.kind
-                && module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type).as_ref() == Some(checked));
+            let Some(Type::Callable(export)) = module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type) else { return Ok(false); };
+            // A typed proc parameter with no effect annotation can receive an
+            // export with known effects. Prove the signature from that export.
+            let contextual_proc = module.exact
+                && callable.kind == crate::sema::types::CallableKind::Proc
+                && matches!(callable.sig.effects.contract(), crate::sema::effects::EffectContract::Unknown)
+                && export.kind == callable.kind
+                && export.sig.params == callable.sig.params
+                && export.sig.return_ty == callable.sig.return_ty;
+            return Ok(*kind == callable.kind && (export == *callable || contextual_proc));
         }
         let (Type::Function(kind), Type::SchemeCallable(id)) = (registered, checked) else { return Ok(false); };
         let Some(prefix) = &self.producer_prefix else { return Ok(false); };

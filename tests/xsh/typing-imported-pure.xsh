@@ -140,6 +140,24 @@ print "direct"
   assert "[check.type-mismatch]" in rejected.stderr, rejected.stderr
 }
 
+test test_imported_proc_passed_to_a_typed_proc_parameter { |ctx|
+  let modules = test.temp_dir(ctx, name: "imported-typed-proc-argument")?
+  fp"{modules}/helpers.xsh".write("""##! Integer callback helpers.
+## Adds one.
+export proc increment(value: Int) -> Int { value + 1 }
+## Returns a string.
+export proc label(value: Int) -> Str { "label" }
+## Calls the supplied procedure.
+export proc apply(callback: proc(value: Int) -> Int, value: Int) -> Int { callback(value) }
+""")
+  let output = test.run_xsh(ctx, "use helpers\nprint helpers.apply(helpers.increment, 41)\n", env: {XSH_MODULE_PATH: modules})?
+  assert output.status == 0, output.stderr
+  assert output.stdout == "42\n"
+  let rejected = test.run_xsh(ctx, "use helpers\nprint helpers.apply(helpers.label, 41)\n", env: {XSH_MODULE_PATH: modules})?
+  assert rejected.status == 2, rejected.stderr
+  assert "[check.callable-mismatch]" in rejected.stderr, rejected.stderr
+}
+
 test test_imported_callable_arguments_keep_their_module_environment { |ctx|
   let modules = test.temp_dir(ctx, name: "typing-imported-callable-environment")?
   fp"{modules}/state.xsh".write("""##! Exports that read module state.
