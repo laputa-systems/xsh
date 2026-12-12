@@ -1725,7 +1725,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("test", "mock") => Some((
             "Installs a scoped host-effect mock for a native XSH test.",
-            "Only these operations consult mocks: dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload; a mock for any other op is never used. A call matches a mock when every field of `matcher` equals the call's argument record, recursively, so a matcher is a partial record. Each mock answers at most `times` calls (default 1; fewer than 1 fails with test-mock), the first matching mock with calls left answers, and `result` must match the operation's return type. When an operation has mocks and none matches, the call fails with test-unmatched-mock; operations without mocks reach the real host. Mocks last for the rest of the test.",
+            "Only these operations consult mocks: dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload; a mock for any other op fails with test-mock. A call matches a mock when every field of `matcher` equals the call's argument record, recursively, so a matcher is a partial record. Each mock answers at most `times` calls (default 1; fewer than 1 fails with test-mock), the first matching mock with calls left answers, and `result` must match the operation's return type. When an operation has mocks and none matches, the call fails with test-unmatched-mock; operations without mocks reach the real host. Mocks last for the rest of the test.",
             &["test", "mock", "native-tests"],
         )),
         ("test", "calls") => Some((

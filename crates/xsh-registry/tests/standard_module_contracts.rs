@@ -541,6 +541,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
         "module.test.mock",
         &[
             "dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload",
+            "a mock for any other op fails with test-mock",
             "a matcher is a partial record",
             "default 1",
             "test-unmatched-mock",
