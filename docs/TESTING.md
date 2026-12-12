@@ -409,7 +409,9 @@ Every file under `formal/` has the Formal owner. The gate image has no Lean
 toolchain, so its cases are the raw-export test, the grammar-export test
 (`test-formal-grammar-export`: the Rust grammar data matches the Lean grammar,
 the token module matches the lexer, and the lookahead digest matches the Rust
-lookahead code), the connected conformance tests that read
+lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
+`formal/Xsh/Runtime/Codes.lean` matches the Rust error and trace code
+tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
@@ -947,6 +949,19 @@ prints and rerun the matching corpus below:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
+```
+
+The runtime's error and trace codes are generated the same way:
+`formal/Xsh/Runtime/Codes.lean` comes from the code enums in `src/trace.rs`
+and the error vocabulary in `crates/xsh-registry/src/errors.rs`, and
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. After a change to those tables, regenerate it and
+build `Xsh.Runtime.CodeFacts`, whose facts (complete code lists, distinct
+spellings, a built-in source for every facet) must still hold:
+
+```sh
+cargo test -p xsh --lib trace::lean::tests::write_lean_runtime_codes -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Runtime.CodeFacts
 ```
 
 The parser stays hand-written Rust and reads its operator, keyword, stage and

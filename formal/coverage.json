@@ -3809,6 +3809,24 @@
   ],
   "fragment_roots": [
     {
+      "id": "fragment.Xsh.Runtime.traceKind_spellings_distinct",
+      "module": "Xsh.Runtime.CodeFacts",
+      "declaration": "Xsh.Runtime.traceKind_spellings_distinct",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The generated list of trace event kinds names every kind once, and no two kinds share a spelling; the same holds for process status kinds, traceback frame kinds, retry stop reasons and error facets.",
+      "boundary": "This is a fact about the generated Lean copy of the Rust code enums in src/trace.rs and crates/xsh-registry/src/errors.rs; the copy is tied to the Rust tables by a byte-equality test, not by a proof about Rust code. Which events the runtime emits, and their payloads, are not modelled."
+    },
+    {
+      "id": "fragment.Xsh.Runtime.errorFacet_has_builtin_source",
+      "module": "Xsh.Runtime.CodeFacts",
+      "declaration": "Xsh.Runtime.errorFacet_has_builtin_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every built-in error facet is implemented by a variant of a built-in error family, by an OS error, or by a failed module contract check.",
+      "boundary": "This is a fact about the generated Lean copy of crates/xsh-registry/src/errors.rs. That the runtime raises each variant with the facets listed, and maps OS errors as hostIoFacets says, is not proved."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Profile.profile_erasure",
       "module": "Xsh.Proofs.Core.Profile",
       "declaration": "Xsh.Proofs.Core.Profile.profile_erasure",
