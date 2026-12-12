@@ -644,7 +644,7 @@ test test_generated_formal_artifacts_and_examples_select_their_checks {
 
 # Every Lean source and the Lake manifests have the Formal owner, so a change set
 # that touches them can be gated by path.
-test test_every_formal_path_has_the_formal_owner { |ctx|
+test test_every_formal_path_has_the_formal_owner {
   let context = fixtures.linux_context(p"/repo")?
   for changed_path in ["formal/Xsh/IR/Raw/Certificate.lean", "formal/Xsh/IR/Raw/FeaturesCertificate.lean", "formal/Xsh/Conformance/Connected/RawRows.lean", "formal/Xsh/Conformance/Connected/RawRecordDocuments.lean", "formal/lakefile.toml", "formal/lean-toolchain"] {
     assert gates.areas_for(changed_path)? == [gates.Formal]
@@ -655,7 +655,7 @@ test test_every_formal_path_has_the_formal_owner { |ctx|
 }
 
 # Workflow files and the checker that reads them select one Python case.
-test test_workflow_files_select_the_workflow_checker { |ctx|
+test test_workflow_files_select_the_workflow_checker {
   let context = fixtures.linux_context(p"/repo")?
   for changed_path in [".github/workflows/release.yml", ".github/workflows/ci.yml", "dev/check_workflows.py", "dev/test_check_workflows.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
@@ -665,6 +665,20 @@ test test_workflow_files_select_the_workflow_checker { |ctx|
       assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.test_check_workflows"]
     } else {
       test.fail("workflow owner did not select its checker")
+    }
+  }
+}
+
+# The route differential tool's Python contract is its own Change case.
+test test_route_differential_files_select_their_python_contract {
+  let context = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/route_differential.py", "dev/test_route_differential.py"] {
+    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in plan.cases] == ["verification/route-differential"]
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.test_route_differential"]
+    } else {
+      test.fail("route differential owner did not select its contract test")
     }
   }
 }
