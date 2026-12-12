@@ -245,15 +245,14 @@ The dated counts below are historical snapshots. Reproduce their diagnostic
 classes before treating them as current failures. [Campaign close](#campaign-close)
 and the TODO tickets hold the current blockers.
 
-`dev/performance/corpus/erase_sites.py` measures how many inventory sites a
+`dev/performance/corpus/erase_sites.xsh` measures how many inventory sites a
 compiler lets a source tree drop. It erases each site alone, then every site
 that passed alone together, and prints counts and the first diagnostic of each
 failure. It writes no state file. `inventory.sh` produces the input table.
-Run its test directly with `python3 -B -m unittest test_erase_sites` from
-`dev/performance/corpus`; the gate plan does not select that directory.
+Its test is `xsht test dev/tests/test-erase-sites.xsh`.
 
 ```sh
-python3 -B dev/performance/corpus/erase_sites.py SITES.tsv \
+xsh dev/performance/corpus/erase_sites.xsh -- SITES.tsv \
   --root xsh=XSH_TREE --root laputa=LAPUTA_TREE --xsht XSHT \
   --scratch .work/tmp/erase --kind parameter --kind return --kind local
 ```
@@ -404,11 +403,11 @@ mkdir -p "$scratch/original/xsh" "$scratch/original/laputa"
 git archive bda41cd5d339053a7c2cc5a833d134c5b7b3cf77 | tar -x -C "$scratch/original/xsh"
 git -C "$LAPUTA_ROOT" archive ca658ce1da9d89c55209c25268dfdf687ff4fdc6 | tar -x -C "$scratch/original/laputa"
 git show 93617191:dev/""consolidation/typing-corpus/retained.tsv > "$scratch/retained-1040.tsv"
-python3 dev/performance/corpus/typing/cohort.py \
+xsh dev/performance/corpus/typing/cohort.xsh -- \
   "$scratch/original" --reduced "$scratch/reduced-1040" --retain "$scratch/retained-1040.tsv"
-python3 dev/performance/corpus/typing/apply_witness_fixture.py \
+xsh dev/performance/corpus/typing/apply_witness_fixture.xsh -- \
   "$scratch/original/xsh" "$scratch/reduced-1040/xsh"
-python3 dev/performance/corpus/typing/validate.py \
+xsh dev/performance/corpus/typing/validate.xsh -- \
   "$scratch/original" "$scratch/reduced-1040" --retain "$scratch/retained-1040.tsv"
 python3 dev/performance/corpus/typing/view_digest.py \
   "$scratch/original" "$scratch/reduced-1040"
@@ -565,8 +564,9 @@ bash dev/performance/corpus/check_views.sh \
 ```
 
 `SITE_IDS` is a comma-separated list of exact `project|path|kind|line|owner`
-selectors from the inventory. The scripts reject dirty or mismatched checkouts.
-`apply_spans.py` rejects exported parameters, entry declarations, private proc
+selectors from the inventory. The scripts reject dirty or mismatched checkouts
+and run their XSH helpers with the `xsh` on `PATH` when they start.
+`apply_spans.xsh` rejects exported parameters, entry declarations, private proc
 returns, effect clauses, Stream declarations, Map-typed locals, and `.require()`
 target annotations; private proc parameters are eligible. `check_views.sh`
 checks 12 XSH and three Laputa roots in both views, runs six exact behavior
@@ -586,8 +586,9 @@ bash dev/performance/corpus/check.sh "$XSH_SOURCE" "$LAPUTA_SOURCE" \
 ```
 
 Each exact test must report `1 passed; 0 failed; 0 skipped`. Run the adapter
-tests with `XSH_LAPUTA_CORPUS="$LAPUTA_ROOT" python3 dev/performance/corpus/test_check.py`
-and `test_check_views.py`, and the witness tests with
+tests with `XSH_LAPUTA_CORPUS="$LAPUTA_ROOT" xsht test dev/tests/test-corpus-check.xsh`
+and `dev/tests/test-corpus-check-views.xsh` (both skip without it), and the
+witness tests with
 `PYTHONDONTWRITEBYTECODE=1 python3 dev/performance/corpus/test_frozen_witnesses.py`.
 `frozen_witnesses.py` writes one minimal source record per retained site of the
 frozen views and edits neither view.

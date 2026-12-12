@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# The corpus scripts run with the xsh on PATH when this script starts, not with the product
+# under test, which the checks below put first on PATH.
+corpus_xsh=$(command -v xsh || true)
+run_corpus_script() {
+  if [[ -z $corpus_xsh ]]; then
+    printf 'xsh must be on PATH to run the corpus scripts\n' >&2
+    return 127
+  fi
+  local script=$1
+  shift
+  "$corpus_xsh" "$repo/dev/performance/corpus/$script" -- "$@"
+}
+
 run_check_root() {
   local name=$1
   local root=$2
@@ -109,8 +122,8 @@ frozen_main() {
   xsht=$8
   expected_xsh_sha256=$9
   expected_xsht_sha256=${10}
-  retained=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${11}")
-  views=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${12}")
+  retained=$(realpath -m -- "${11}")
+  views=$(realpath -m -- "${12}")
   shift 12
 
   local -a selector_projects=()
@@ -188,12 +201,12 @@ frozen_main() {
   verify_views() {
     local failed=0
     for project in xsh laputa; do
-      if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+      if ! run_corpus_script compare_tree.xsh \
         "$scratch/archive/original/$project" "$views/original/$project"; then
         printf 'original %s view changed during frozen paired checking\n' "$project" >&2
         failed=1
       fi
-      if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+      if ! run_corpus_script compare_tree.xsh \
         "$scratch/expected/reduced/$project" "$views/reduced/$project"; then
         printf 'reduced %s view changed during frozen paired checking\n' "$project" >&2
         failed=1
@@ -234,38 +247,38 @@ frozen_main() {
   git -C "$laputa_source" archive "$laputa_revision" | tar --no-same-permissions -x -C "$scratch/archive/original/laputa"
   local frozen_retained=$scratch/retained-1040.tsv
   git -C "$repo" show 93617191c26012d89e6cfdc2a2fc0588ee69b865:dev/""consolidation/typing-corpus/retained.tsv >"$frozen_retained"
-  if ! python3 "$repo/dev/performance/corpus/typing/cohort.py" \
+  if ! run_corpus_script typing/cohort.xsh \
     "$scratch/archive/original" --reduced "$scratch/archive/reduced-1040" \
     --retain "$frozen_retained" >"$scratch/accepted-cohort.log" 2>&1; then
     cat "$scratch/accepted-cohort.log" >&2
     return 1
   fi
-  if ! python3 "$repo/dev/performance/corpus/typing/apply_witness_fixture.py" \
+  if ! run_corpus_script typing/apply_witness_fixture.xsh \
     "$scratch/archive/original/xsh" "$scratch/archive/reduced-1040/xsh" \
     >"$scratch/fixture.log" 2>&1; then
     cat "$scratch/fixture.log" >&2
     return 1
   fi
-  if ! python3 "$repo/dev/performance/corpus/typing/validate.py" \
+  if ! run_corpus_script typing/validate.xsh \
     "$scratch/archive/original" "$scratch/archive/reduced-1040" \
     --retain "$frozen_retained" >"$scratch/accepted-validation.log" 2>&1; then
     cat "$scratch/accepted-validation.log" >&2
     return 1
   fi
-  if ! PYTHONDONTWRITEBYTECODE=1 python3 "$repo/dev/performance/corpus/frozen_witnesses.py" \
+  if ! run_corpus_script frozen_witnesses.xsh \
     "$scratch/archive" --validate-retained-candidate "$frozen_retained" "$retained" \
     >/dev/null; then
     return 1
   fi
 
   mkdir -p "$scratch/expected"
-  if ! python3 "$repo/dev/performance/corpus/typing/cohort.py" \
+  if ! run_corpus_script typing/cohort.xsh \
     "$scratch/archive/original" --reduced "$scratch/expected/reduced" \
     --retain "$retained" >"$scratch/candidate-cohort.log" 2>&1; then
     cat "$scratch/candidate-cohort.log" >&2
     return 1
   fi
-  if ! python3 "$repo/dev/performance/corpus/typing/validate.py" \
+  if ! run_corpus_script typing/validate.xsh \
     "$scratch/archive/original" "$scratch/expected/reduced" \
     --retain "$retained" >"$scratch/candidate-validation.log" 2>&1; then
     cat "$scratch/candidate-validation.log" >&2
@@ -326,9 +339,9 @@ xsh=$7
 xsht=$8
 expected_xsh_sha256=$9
 expected_xsht_sha256=${10}
-inventory=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${11}")
+inventory=$(realpath -m -- "${11}")
 site_ids=${12}
-views=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${13}")
+views=$(realpath -m -- "${13}")
 repo=$(git rev-parse --show-toplevel)
 exclude=$(git -C "$repo" rev-parse --git-path info/exclude)
 
@@ -396,12 +409,12 @@ git -C "$xsh_source" archive "$xsh_revision" | tar -x -C "$scratch/expected/orig
 git -C "$laputa_source" archive "$laputa_revision" | tar -x -C "$scratch/expected/original/laputa"
 cp -a "$scratch/expected/original/xsh/." "$scratch/expected/reduced/xsh/"
 cp -a "$scratch/expected/original/laputa/." "$scratch/expected/reduced/laputa/"
-python3 "$repo/dev/performance/corpus/apply_spans.py" \
+run_corpus_script apply_spans.xsh \
   "$inventory" "$site_ids" "$xsh_revision" "$laputa_revision" \
   "$scratch/expected/reduced/xsh" "$scratch/expected/reduced/laputa"
 for view in original reduced; do
   for project in xsh laputa; do
-    if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+    if ! run_corpus_script compare_tree.xsh \
       "$scratch/expected/$view/$project" "$views/$view/$project"; then
       printf '%s %s view differs from its pinned source and selected spans\n' "$view" "$project" >&2
       exit 1
@@ -471,7 +484,7 @@ for view in original reduced; do
 done
 
 probe_views=$scratch/signature-probes
-python3 "$repo/dev/performance/corpus/append_probes.py" \
+run_corpus_script append_probes.xsh \
   "$inventory" "$xsh_revision" "$laputa_revision" "$views" "$probe_views"
 
 for view in original reduced; do
@@ -495,7 +508,7 @@ cmp "$scratch/signatures.original.xsh" "$scratch/signatures.reduced.xsh"
 cmp "$scratch/signatures.original.laputa" "$scratch/signatures.reduced.laputa"
 for view in original reduced; do
   for project in xsh laputa; do
-    if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+    if ! run_corpus_script compare_tree.xsh \
       "$scratch/expected/$view/$project" "$views/$view/$project"; then
       printf '%s %s view changed during paired checking\n' "$view" "$project" >&2
       exit 1
