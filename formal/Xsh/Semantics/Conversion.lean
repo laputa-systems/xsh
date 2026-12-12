@@ -284,21 +284,21 @@ private theorem parseIntText_digits (l : List Char) (nonempty : l ≠ []) (h : �
   rcases digit_cases (h c (by simp)) with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl
   case inl =>
     cases cs with
-    | nil => simp_all [int64FromRadix]
+    | nil => simp_all
     | cons d ds =>
       rcases digit_cases (hl d (by simp)) with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl <;>
-        simp_all [int64FromRadix, digits_filter]
-  all_goals simp_all [int64FromRadix, digits_filter]
+        simp_all [digits_filter]
+  all_goals simp_all [digits_filter]
 
 /-- `parse_int` reads `-` and a run of decimal digits as the negated value. -/
 private theorem parseIntText_negative_digits (l : List Char) (nonempty : l ≠ []) (h : ∀ c ∈ l, c.isDigit = true)
-    (bound : Nat.ofDigitChars 10 l 0 ≤ 9223372036854775807) :
+    (bound : Nat.ofDigitChars 10 l 0 ≤ 9223372036854775808) :
     parseIntText (String.ofList ('-' :: l)) = .ok (-(Nat.ofDigitChars 10 l 0 : Int)) := by
   obtain ⟨c, cs, rfl⟩ := List.exists_cons_of_ne_nil nonempty
   have hl : ∀ d ∈ cs, d.isDigit = true := fun d hd => h d (by simp [hd])
   have value := digitsValue_digits (c :: cs) nonempty h
-  have bound' : (Nat.ofDigitChars 10 (c :: cs) 0 : Int) ≤ 9223372036854775807 := by omega
   have low : -9223372036854775808 ≤ -(Nat.ofDigitChars 10 (c :: cs) 0 : Int) := by omega
+  have high : -(Nat.ofDigitChars 10 (c :: cs) 0 : Int) ≤ 9223372036854775807 := by omega
   have spaces : ∀ d ∈ '-' :: c :: cs, isUnicodeWhitespace d = false := by
     intro d hd
     rcases List.mem_cons.mp hd with rfl | hd
@@ -309,11 +309,11 @@ private theorem parseIntText_negative_digits (l : List Char) (nonempty : l ≠ [
   rcases digit_cases (h c (by simp)) with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl
   case inl =>
     cases cs with
-    | nil => simp_all [int64FromRadix]
+    | nil => simp_all
     | cons d ds =>
       rcases digit_cases (hl d (by simp)) with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl <;>
-        simp_all [int64FromRadix, digits_filter]
-  all_goals simp_all [int64FromRadix, digits_filter]
+        simp_all [digits_filter]
+  all_goals simp_all [digits_filter]
 
 private theorem validateInt_val (n : IntValue) : validateInt? n.val = some n := by
   unfold validateInt?
@@ -328,21 +328,19 @@ private theorem toDigits_facts (m : Nat) :
 variable (boundary : Boundary Declaration Identity Source) (family : Declaration)
   (errors : Errors Declaration Identity Source)
 
-/-- An `Int` formatted as text converts back to itself: `f"{n}" as Int == n`,
-for every `Int` but the least, whose digits `parse_int` reads before the sign
-and so overflow. -/
-theorem convert_int_text_round_trip (n : IntValue) (above : signed64Min < n.val) :
+/-- Every `Int` formatted as text converts back to itself:
+`f"{n}" as Int == n`, `Int`'s least value included. -/
+theorem convert_int_text_round_trip (n : IntValue) :
     convert boundary family errors (.scalar (.string (toString n.val))) (.primitive .integer) =
       some (.ok (.scalar (.integer n))) := by
   rw [convert_text_int]
   obtain ⟨v, range⟩ := n
-  dsimp only at above
-  unfold signed64Min signed64Limit at range
-  unfold signed64Min at above
+  have range' := range
+  unfold signed64Min signed64Limit at range'
   have parsed : parseIntText (toString v) = .ok v := by
     cases v with
     | ofNat m =>
-      simp only [Int.ofNat_eq_natCast] at range
+      simp only [Int.ofNat_eq_natCast] at range'
       obtain ⟨nonempty, digits, value⟩ := toDigits_facts m
       have bound : Nat.ofDigitChars 10 (Nat.toDigits 10 m) 0 ≤ 9223372036854775807 := by
         rw [value]; omega
@@ -350,9 +348,9 @@ theorem convert_int_text_round_trip (n : IntValue) (above : signed64Min < n.val)
       rw [value, ← Nat.repr_eq_ofList_toDigits] at this
       exact this
     | negSucc m =>
-      rw [Int.negSucc_eq] at above
+      rw [Int.negSucc_eq] at range'
       obtain ⟨nonempty, digits, value⟩ := toDigits_facts (m + 1)
-      have bound : Nat.ofDigitChars 10 (Nat.toDigits 10 (m + 1)) 0 ≤ 9223372036854775807 := by
+      have bound : Nat.ofDigitChars 10 (Nat.toDigits 10 (m + 1)) 0 ≤ 9223372036854775808 := by
         rw [value]; omega
       have := parseIntText_negative_digits _ nonempty digits bound
       rw [value] at this
@@ -495,6 +493,14 @@ theorem convert_int_bounded (bounds : Xsh.Validation.BoundedSpec) (n : IntValue)
       simp [this]
     have : ¬ bounds.accepts n.val := by simpa [Membership.value, Value.eraseNominal] using member
     simp [converted, this]
+
+/-- `parse_int` reads one sign: a second sign is not an integer. -/
+theorem convert_text_int_second_sign :
+    (∃ message, convert boundary family errors (.scalar (.string "--5")) (.primitive .integer) =
+      some (.err (errors.described "parse-int" message))) ∧
+    (∃ message, convert boundary family errors (.scalar (.string "+-5")) (.primitive .integer) =
+      some (.err (errors.described "parse-int" message))) := by
+  exact ⟨⟨"invalid integer `--5`", rfl⟩, ⟨"invalid integer `+-5`", rfl⟩⟩
 
 end Integers
 
