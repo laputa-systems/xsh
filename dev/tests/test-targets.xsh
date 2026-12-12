@@ -864,6 +864,106 @@ test test_gate_docker_mounts_mold_and_kache_with_the_pinned_abi_flags {
   assert "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol" in argv
 }
 
+test test_gate_docker_builds_with_forge_in_place_of_kache {
+  let ctx = fixtures.linux_context(p"/repo", "verification")?
+  let argv = docker_workflows.internal_argv(
+    ctx,
+    "docker",
+    "linux/amd64",
+    "gate-lane",
+    false,
+    1000,
+    1000,
+    "",
+    [],
+    host_link_tools: {
+      mold: p"/usr/local/bin/mold",
+      kache: p"/host/cargo/bin/kache",
+      kache_engine: p"/host/cargo/bin/kache-engine",
+    },
+    forge: {root: p"/host/cache/laputa-tools/forge/abc", settings: ["FORGE_NO_LLVM_FALLBACK=1"]},
+  )?
+  assert "/host/cache/laputa-tools/forge/abc:/opt/forge-install:ro" in argv
+  assert "XSH_FORGE=/opt/forge/bin/forge" in argv
+  assert "FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so" in argv
+  assert "FORGE_STORE=/work/target/forge-store" in argv
+  assert "FORGE_NO_LLVM_FALLBACK=1" in argv
+  assert "RUSTC_WRAPPER=/usr/local/bin/kache" not in argv
+  assert "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/xsh-mold-linker" in argv
+  assert argv[argv.len() - 9..] == [
+    "sh",
+    "-c",
+    "cp -R /opt/forge-install /opt/forge && exec \"$@\"",
+    "sh",
+    "/work/target/x86_64-unknown-linux-musl/verification/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "gate-lane",
+  ]
+}
+
+test test_docker_runs_the_dev_tool_from_a_forge_build {
+  let ctx = fixtures.linux_aarch64_context(p"/repo", "dev")?
+  let forge = {root: p"/forge", settings: []}
+  let argv = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "test-linux-ci", false, 501, 20, "", [], forge:)?
+  assert argv[argv.len() - 9..] == [
+    "sh",
+    "-c",
+    "cp -R /opt/forge-install /opt/forge && /opt/forge/bin/forge build --quiet --target aarch64-unknown-linux-musl -p xsh --bin xsh && exec \"$@\"",
+    "sh",
+    "/work/target/aarch64-unknown-linux-musl/debug/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci",
+  ]
+  let build = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "gate-lane", false, 501, 20, "", [], forge:, build_only: true)?
+  assert build[build.len() - 11..] == [
+    "/opt/forge/bin/forge",
+    "build",
+    "--quiet",
+    "--profile",
+    "dev",
+    "--target",
+    "aarch64-unknown-linux-musl",
+    "-p",
+    "xsh",
+    "--bin",
+    "xsh",
+  ]
+  let plain = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "test-linux-ci", false, 501, 20, "", [])?
+  assert "sh" not in plain and "XSH_FORGE=/opt/forge/bin/forge" not in plain
+}
+
+test test_container_forge_finds_the_locked_release_in_the_buildlib_cache { |ctx|
+  let root = test.temp_dir(ctx, name: "container-forge")?
+  fp"{root}/.github".mkdir()
+  let digest = "88555b3088555b3088555b3088555b3088555b3088555b3088555b3088555b30"
+  fp"{root}/.github/tools.lock.json".write(
+    f"{{\"schema\": 1, \"tools\": {{\"forge\": {{\"assets\": {{\"aarch64-unknown-linux-musl\": {{\"sha256\": \"{digest}\"}}}}}}}}}}",
+  )
+  fp"{root}/.github/forge.env".write("# comment\n\nFORGE_NO_LLVM_FALLBACK=1\n")
+  let lifecycle_ctx = fixtures.linux_aarch64_context(root, "dev")?
+  let install = fp"{root}/cache/laputa-tools/forge/{digest}"
+  env ({XDG_CACHE_HOME: fp"{root}/cache".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: ""}) {
+    assert docker_workflows.container_forge(lifecycle_ctx)? == null
+    fp"{install}/bin".mkdir()
+    fp"{install}/lib".mkdir()
+    fp"{install}/bin/forge".write("")
+    fp"{install}/lib/librustc_codegen_forge.so".write("")
+    let found = docker_workflows.container_forge(lifecycle_ctx)?.require(docker_workflows.ContainerForge)?
+    assert found.root == install
+    assert found.settings == ["FORGE_NO_LLVM_FALLBACK=1"]
+  }
+  env ({XDG_CACHE_HOME: fp"{root}/cache".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: "llvm"}) {
+    assert docker_workflows.container_forge(lifecycle_ctx)? == null
+  }
+  env ({XDG_CACHE_HOME: fp"{root}/elsewhere".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: "forge"}) {
+    assert docker_workflows.container_forge(lifecycle_ctx) is Err(_)
+  }
+}
+
 test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { |ctx|
   let root = test.temp_dir(ctx, name: "musl-linker-adapter")?
   let tools = fp"{root}/tools"

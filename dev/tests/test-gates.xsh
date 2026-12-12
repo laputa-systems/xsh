@@ -1281,6 +1281,44 @@ test test_batch_automatic_checks_use_retained_repository_gates {
   assert origin_data.native_files == ["dev/tests/test-repository-contracts.xsh", "dev/tests/test-repository-checks.xsh"]
 }
 
+pure cargo_flag_values(argv: List[Str], flag: Str) -> List[Str] {
+  var values: List[Str] = []
+  var expects_value = false
+  for word in argv {
+    break when word == "--"
+    if expects_value {
+      values += [word]
+    }
+    expects_value = word == flag
+  }
+  values
+}
+
+test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_library_tests {
+  for ctx in [fixtures.linux_context(p"/repo")?, fixtures.linux_aarch64_context(p"/repo")?] {
+    for privileged in [true, false] {
+      let plan = tests.rust_plan(ctx, tests.Verification, privileged:)?
+      let prebuilds = tests.rust_prebuilds(ctx, tests.Verification, privileged:)?
+      for spec in prebuilds {
+        assert spec.argv[..3] == ["cargo", "test", "--no-run"]
+        assert ctx.target.triple in spec.argv
+        assert ! spec.environment.keys().is_empty()
+      }
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"]]
+      for spec in plan |> where .argv[1] == "test" {
+        let package = cargo_flag_values(spec.argv, "-p")[0]
+        let target = cargo_flag_values(spec.argv, "--test")
+        let covering = if target.is_empty() {
+          [build for build in prebuilds |> where "--lib" in .argv and package in cargo_flag_values(.argv, "-p")]
+        } else {
+          [build for build in prebuilds |> where package in cargo_flag_values(.argv, "-p") and target[0] in cargo_flag_values(.argv, "--test")]
+        }
+        assert covering.len() == 1 or (package == "xsh-allocator" and target.is_empty())
+      }
+    }
+  }
+}
+
 test test_batch_preserves_rust_plan_and_bounds_native_case_admission { |ctx|
   let fixture_root = test.temp_dir(ctx, name: "batch-native-admission")?
   fixture_root.chmod(0o777)

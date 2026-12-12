@@ -1,5 +1,6 @@
 import argparse
 import json
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -375,6 +376,89 @@ def smoke_luna(args: argparse.Namespace) -> int:
     return 0 if failed == 0 else 1
 
 
+def run_luna(args: argparse.Namespace) -> int:
+    out = Path(args.out)
+    if args.resume:
+        try:
+            plan = json.loads((out / "luna-plan.json").read_text())
+            expected = manifest.luna_plan(tasks.load("dev", list(plan["tasks"])))
+        except (OSError, ValueError, KeyError, TypeError) as invalid:
+            print(f"Luna trials blocked: {invalid}", file=sys.stderr)
+            return 2
+        if plan != expected:
+            print("Luna trials blocked: the plan differs from the registered route, task, context, or budget",
+                  file=sys.stderr)
+            return 2
+    else:
+        if out.exists() and any(out.iterdir()):
+            print(f"{out} is not empty; use a fresh Luna output directory", file=sys.stderr)
+            return 2
+        selected = tasks.load("dev", args.task or list(manifest.LUNA_DEV_TASKS))
+        plan = manifest.luna_plan(selected)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "luna-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    keyed = subprocess.run(["vault", "ls"], capture_output=True, text=True, check=False)
+    if keyed.returncode != 0 or "CODEX_API_KEY" not in keyed.stdout.split():
+        print("Luna trials blocked: the vault holds no CODEX_API_KEY entry; run vault set CODEX_API_KEY first",
+              file=sys.stderr)
+        return 2
+    manifest.verify_toolchain()
+    manifest.verify_images()
+    agent_dir = model.luna_agent_dir(out / "luna-agent")
+    by_id = {t.id: t for t in tasks.load("dev", sorted(plan["tasks"]))}
+    for task_id, digest in plan["tasks"].items():
+        if by_id[task_id].digest() != digest:
+            raise RuntimeError(f"{task_id} changed since the plan was written")
+    pending = []
+    for item in plan["schedule"]:
+        if args.task is not None and item["task"] not in args.task:
+            continue
+        directory = trial.trial_directory(out, item["task"], item["condition"], item["sample"])
+        record = trial.load(directory / "trial.json")
+        if args.retry_infra and record is not None and record.state == "infra-error":
+            kept = out / "discarded" / item["task"] / f"{directory.name}-infra-{int(time.time())}"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            directory.rename(kept)
+            record = None
+        if record is not None and record.state == "done":
+            continue
+        pending.append(item)
+        if args.limit is not None and len(pending) >= args.limit:
+            break
+    provider, model_id, effort = model.LUNA_ROUTE
+    budget = plan["budget"]
+    print(f"Luna Medium live run in {out}: requested {provider}/{model_id} at {effort}; at most "
+          f"{budget['programs']} programs, {budget['output_tokens_per_call']} output tokens and "
+          f"{budget['author_seconds_per_call']} s per author call. Every author call is billable; "
+          "only complete attested pairs score in luna-report.", flush=True)
+    backoff = model.Backoff()
+
+    def author(prompt: str, room: Path, events_path: Path) -> tuple[model.Reply, str]:
+        return model.ask_luna_with_backoff(prompt, room, events_path, backoff, agent_dir)
+
+    manifest.log_event(out, {"event": "luna-start", "tasks": sorted(plan["tasks"]), "pending": len(pending)})
+    for item in pending:
+        try:
+            record = trial.run_trial(
+                by_id[item["task"]], prompts.LUNA_CONDITIONS[item["condition"]], item["sample"], out, backoff,
+                plan["contexts"][item["condition"]]["sha256"], luna_author=author, synthetic=False,
+            )
+        except model.ProviderUnavailable as unavailable:
+            manifest.log_event(out, {"event": "luna-stop", "provider_stop": str(unavailable), "backoff": backoff.log})
+            print(f"provider unavailable: {unavailable}", flush=True)
+            return 3
+        print(f"{item['order']:3} {item['cell']:44} {record.state:11} {[a.status for a in record.attempts]}",
+              flush=True)
+        if record.state != "done":
+            manifest.log_event(out, {"event": "luna-stop", "cell": item["cell"], "state": record.state,
+                                     "backoff": backoff.log})
+            print(f"stopping: {item['cell']} ended {record.state}; fix the cause, remove its trial directory to "
+                  "retry the cell, then resume", flush=True)
+            return 3
+    print(f"all {len(pending)} Luna cells done; score them with luna-report --out {out}", flush=True)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="XSH code mode authoring experiment")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -440,6 +524,14 @@ def main() -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--task", action="append", choices=manifest.LUNA_DEV_TASKS)
     p.set_defaults(func=smoke_luna)
+
+    p = sub.add_parser("luna-trials", help="run the Luna Medium development cells against the live provider (billable)")
+    p.add_argument("--out", required=True)
+    p.add_argument("--task", action="append", choices=manifest.LUNA_DEV_TASKS)
+    p.add_argument("--limit", type=int)
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--retry-infra", action="store_true")
+    p.set_defaults(func=run_luna)
 
     p = sub.add_parser("sessions", help="run or resume tool-enabled agent sessions (XSH conditions)")
     task_options(p)
