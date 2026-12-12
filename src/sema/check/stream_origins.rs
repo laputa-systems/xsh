@@ -551,6 +551,10 @@ impl StreamOrigins {
         self.0.iter().any(|(_, origin)| matches!(origin, StreamOrigin::Pending(_)))
     }
 
+    fn pending_targets(&self) -> impl Iterator<Item = EffectDeclarationId> + '_ {
+        self.0.iter().filter_map(|(_, origin)| match origin { StreamOrigin::Pending(target) => Some(*target), _ => None })
+    }
+
     fn settle_pending(&mut self, declarations: &BTreeSet<EffectDeclarationId>) {
         self.0.retain(|(_, origin)| !matches!(origin, StreamOrigin::Pending(target) if declarations.contains(target)));
     }
@@ -1165,6 +1169,10 @@ impl Checker {
         }
         let failures = self.stream_expr_origins.iter().filter_map(|(&span, origin)| {
             if origin.0.is_empty() || nonmaterial.contains(&span) || noncompleting.contains(&span) { return None; }
+            // A declaration whose inference failed with a reported error publishes no
+            // stream summary, so a call to it never settles. That error already
+            // explains the call; a provenance error here would only repeat it.
+            if origin.has_pending() && origin.pending_targets().all(|target| self.has_diagnosed_ungeneralized_declaration(target)) { return None; }
             let resource = self.expr_types.get(&span).map(Type::may_hold_resource)
                 .or_else(|| generalized.get(&span).copied());
             match resource {
