@@ -91,6 +91,20 @@ It exits 0 when every verdict agrees. The Cargo test
 differently; `XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib
 typing_corpus_is_current` rewrites the corpus.
 
+## Effect table
+
+[`Xsh/Effects/PrimitiveClassification.lean`](Xsh/Effects/PrimitiveClassification.lean)
+defines which effects a standard-library call and a method call require
+(`moduleCallRows`, `methodRows`). After changing it, build the module and run
+`scripts/ExportEffects.lean` from the repository root to write
+`src/syntax/effects/table.rs`; the Cargo test
+`syntax::effects::tests::rust_effect_table_is_generated_from_the_lean_definition`
+fails while the two differ.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportEffects.lean
+```
+
 ### Checking a candidate arithmetic translation
 
 After building the Lean project, run the private checker from the repository root.

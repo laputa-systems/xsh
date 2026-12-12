@@ -156,6 +156,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   prints anything else, and a digest of the Rust expansions makes CI flag a
   change. The spec snippets the blocks showed are deleted; their programs are
   inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
+- **Effect table** (was the effect table of 9.6 and its `bytes` and socket
+  rows). `Xsh/Effects/PrimitiveClassification.lean` defines which effects a
+  standard-library call and a method call require (`moduleCallRows`,
+  `methodRows`), including the Linux-only rows. `scripts/ExportEffects.lean`
+  writes `src/syntax/effects/table.rs`, which the checker reads, and a Cargo
+  test renders it back to Lean and fails CI when it differs. The effects of
+  language forms (`run`, `spawn`, `exit`, `cd`, delayed `retry`, `wait until`,
+  propagation) are still prose in 9.6.
 
 ## Proposed order
 
