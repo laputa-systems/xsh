@@ -87,12 +87,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The inventory check requires the frozen source commit in the history of HEAD.
+          fetch-depth: 0
           persist-credentials: false
 
-      # The audit script lists modules with rg and reads coverage.json with jaq.
+      # The audit script lists modules with rg and reads coverage.json with jaq;
+      # the inventory check and its tests run on cpython.
       - uses: laputa-systems/buildlib/setup@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
-          tools: rg jaq
+          tools: cpython rg jaq
           lock: .github/tools.lock.json
 
       # The release is pinned by checksum; bump it together with formal/lean-toolchain.
@@ -120,3 +123,9 @@ jobs:
 
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
+
+      - name: Check the formal coverage inventory
+        run: python3 formal/scripts/check-inventory.py
+
+      - name: Test the inventory checker
+        run: python3 -B -m unittest formal/tests/inventory/test_check_inventory.py

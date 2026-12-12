@@ -414,7 +414,9 @@ the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
 builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
-runs the axiom audit, and runs its self-test. A change to
+runs the axiom audit and its self-test, and then runs the inventory check and
+its tests on the full history, because the check requires the frozen source
+commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
 `formal/lean-toolchain` must update that job's version and checksum. Files under
 `.github/workflows/` select `verification/workflows`, which parses each workflow
 and checks that every `cargo dev` command, Makefile target, script and unittest
