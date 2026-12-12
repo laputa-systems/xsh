@@ -987,6 +987,22 @@ proc refused_lock(link: Path, eloop: Int) [fs, error] {
   if let Err(failure) = locked { assert failure.errno == eloop }
 }
 
+test test_fs_lock_identity_matches_open_directory { |ctx|
+  let dir = test.temp_dir(ctx, name: "locked-dir")?
+  let other = test.temp_dir(ctx, name: "other-dir")?
+  let root = fs.open_root(dir)?
+  let other_root = fs.open_root(other)?
+  let lock = fs.lock(dir)?
+  let held = fs.lock_identity(lock)?
+  let same = root.stat(p".")?
+  let different = other_root.stat(p".")?
+  assert held.dev == same.dev and held.ino == same.ino
+  assert held.dev != different.dev or held.ino != different.ino
+  let alias = lock
+  fs.unlock(lock)
+  test.error_kind(fs.lock_identity(alias), "fs-lock", message: "lock handle is not active")
+}
+
 test test_fs_lock_directory_contends_on_the_directory { |ctx|
   let dir = test.temp_dir(ctx, name: "lock-directory")?
   let exclusive = fs.lock(dir)?
