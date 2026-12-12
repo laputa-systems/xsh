@@ -1087,6 +1087,27 @@ test test_run_timeout_error { |ctx|
   )?
 }
 
+test test_value_position_status_forms_fail_on_timeout { |ctx|
+  for form in ["run", "run.status"] {
+    test.expect(
+      ctx,
+      f"""let status = {form} --timeout=10ms sh -c "sleep 1"
+print "after"
+""",
+      status: 3,
+      stderr: ["timeout"],
+    )?
+    test.expect(
+      ctx,
+      f"""let status = {form} --timeout=10ms sh -c "sleep 1" | run cat
+print "after"
+""",
+      status: 3,
+      stderr: ["timeout"],
+    )?
+  }
+}
+
 proc run_capture_match_assignments(ok_cmd: Str) [process] -> Str {
   var text = ""
   var size = 0

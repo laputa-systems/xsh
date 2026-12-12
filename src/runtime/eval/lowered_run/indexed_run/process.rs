@@ -237,11 +237,14 @@ impl Evaluator {
         {
             value = *inner;
         }
-        if (crate::runtime::run::RunErrorBoundary::Capture { kind, propagate }).propagates(invocation.accepted_exit_codes.is_some())
-            && matches!(value, LoweredValue::ResultErr(_))
-        {
-            let value = self.lowered_question_propagation_value(value, span)?;
-            return Ok(self.preserve_lexical_expression_flow(super::StmtFlow::Propagate(value)));
+        if matches!(value, LoweredValue::ResultErr(_)) {
+            if (crate::runtime::run::RunErrorBoundary::Capture { kind, propagate }).propagates(invocation.accepted_exit_codes.is_some()) {
+                let value = self.lowered_question_propagation_value(value, span)?;
+                return Ok(self.preserve_lexical_expression_flow(super::StmtFlow::Propagate(value)));
+            }
+            if matches!(kind, RunKind::Plain | RunKind::Status) && !assert_success {
+                return Err(raised_status_form_error(value, span));
+            }
         }
         Ok(ControlFlow::Continue(value))
     }
@@ -271,6 +274,13 @@ impl Evaluator {
                         error: Some(error.clone()),
                     },
                 );
+                if !propagate {
+                    if (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(invocations.iter().any(|invocation| invocation.accepted_exit_codes.is_some())) {
+                        let value = self.lowered_question_propagation_value(lowered_process_run_error(error.with_span(span)), span)?;
+                        return Ok(self.preserve_lexical_expression_flow(super::StmtFlow::Propagate(value)));
+                    }
+                    return Err(runtime_error_from_value(Value::RunError(Box::new(error.with_span(span))), span));
+                }
                 return Ok(ControlFlow::Continue(lowered_process_run_error(error)));
             }
         };
@@ -303,5 +313,15 @@ impl Evaluator {
         } else {
             Ok(ControlFlow::Continue(LoweredValue::Status(Box::new(status))))
         }
+    }
+}
+
+/// A value-position `run` or `run.status` yields its `Status` as data, but a
+/// run that never completed (a timeout, a cancellation, a failure to spawn) has
+/// no status to yield: the form fails, as it does in statement position.
+fn raised_status_form_error(value: LoweredValue, span: Span) -> RuntimeError {
+    match value {
+        LoweredValue::ResultErr(error) => runtime_error_from_value(*error, span),
+        _ => unreachable!("only a failed run is raised"),
     }
 }
