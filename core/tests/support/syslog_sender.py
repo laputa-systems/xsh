@@ -1,3 +1,6 @@
+# Sends datagrams that carry SCM_RIGHTS descriptors to the syslogd test socket.
+# XSH cannot send ancillary data yet (TODO.md XSH-406); syslog_sender.xsh sends
+# every other scenario.
 import array
 import errno
 import json
@@ -17,7 +20,7 @@ def connect(path):
     return sender
 
 
-def send(sender, data, descriptors=0):
+def send(sender, data, descriptors):
     opened = [os.open("/dev/null", os.O_RDONLY) for _ in range(descriptors)]
     ancillary = []
     if opened:
@@ -38,29 +41,14 @@ def send(sender, data, descriptors=0):
 
 def main():
     scenario, path = sys.argv[1], sys.argv[2]
+    if scenario != "rights":
+        raise SystemExit(f"unknown sender scenario: {scenario}")
     sender = connect(path)
     outcomes = {"sent": 0, "again": 0, "other": 0}
-
-    def note(outcome):
+    count, descriptors = int(sys.argv[3]), int(sys.argv[4])
+    for index in range(count):
+        outcome = send(sender, b"<13>rights: carrier %d" % index, descriptors)
         outcomes[outcome if outcome in outcomes else "other"] += 1
-
-    if scenario == "rights":
-        count, descriptors = int(sys.argv[3]), int(sys.argv[4])
-        for index in range(count):
-            note(send(sender, b"<13>rights: carrier %d" % index, descriptors))
-    elif scenario == "flood":
-        count, size = int(sys.argv[3]), int(sys.argv[4])
-        if len(sys.argv) > 5 and sys.argv[5] == "nonblocking":
-            sender.settimeout(0)
-        filler = b"x" * max(0, size - 40)
-        for index in range(count):
-            note(send(sender, b"<13>flood[%d]: %d " % (os.getpid(), index) + filler))
-    elif scenario == "numbered":
-        count = int(sys.argv[3])
-        for index in range(count):
-            note(send(sender, b"<13>numbered[%d]: n%d" % (os.getpid(), index)))
-    elif scenario == "datagram":
-        note(send(sender, sys.stdin.buffer.read()))
     print(json.dumps({"pid": os.getpid(), **outcomes}))
 
 

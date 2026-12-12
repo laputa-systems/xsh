@@ -5,7 +5,9 @@ export type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
 
 ## Starts a peer and verifies its certificate and response before returning it.
 ## A peer that exits before it is ready fails at once with its status and stderr.
-export proc start(ctx: TestContext) [fs, process, time, error] -> Result[TlsFixture, Error] {
+## The server stays in Python because XSH cannot accept TLS connections yet
+## (XSH-407); the readiness probe is XSH and trusts only the fixture's CA.
+export proc start(ctx: TestContext) [fs, process, net, time, error] -> Result[TlsFixture, Error] {
   let root = test.temp_dir(ctx, name: "http-tls")?
   let fixture = fp"{ctx.core_dir}/tests/fixtures/http-tls"
   let script = fp"{fixture}/server.py"
@@ -27,10 +29,13 @@ export proc start(ctx: TestContext) [fs, process, time, error] -> Result[TlsFixt
 
     if port_file.exists() {
       let url = f"https://127.0.0.1:{port_file.read_text()?.trim()}/"
-      let probe = run.capture --text python3.15 $script probe $url
-      if probe.status.ok {
-        ready = true
-        return Ok({url: url, ca: fp"{fixture}/ca.pem", handle: handle})
+      let ca = fp"{fixture}/ca.pem"
+      let probe = net.request({method: "GET", url: url, ca_certificate: ca, timeout: 1s})
+      if let Ok(response) = probe {
+        if response.status == 200 and response.body == b"http-tls fixture\n" {
+          ready = true
+          return Ok({url: url, ca: ca, handle: handle})
+        }
       }
     }
 

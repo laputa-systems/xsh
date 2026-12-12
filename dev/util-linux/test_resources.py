@@ -591,49 +591,6 @@ class CloseCommandDispatchTests(unittest.TestCase):
         self.assertTrue(calls[0][0].startswith("cd /work; "))
 
 
-class IdentityKeeperDeadlineTests(unittest.TestCase):
-    def test_outer_wait_leaves_the_deadline_to_its_container_owner(self):
-        path = ROOT / "core/tests/fixtures/util-linux/contexts/identity_keeper.py"
-        namespace = {"__name__": "identity_keeper_test"}
-        exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), namespace)
-
-        class Child:
-            pid = 123
-
-            def __init__(self):
-                self.returncode = None
-
-            def poll(self):
-                return self.returncode
-
-            def wait(self, *args, **kwargs):
-                timeout = kwargs.get("timeout", args[0] if args else None)
-                if timeout is not None and timeout < 300 and self.returncode is None:
-                    raise namespace["subprocess"].TimeoutExpired(["true"], timeout)
-                if self.returncode is None:
-                    self.returncode = 0
-                return self.returncode
-
-        child = Child()
-        file_info = type("FileInfo", (), {"st_dev": 1, "st_ino": 2})()
-
-        def terminate_group(_pid, number):
-            child.returncode = -number
-
-        with (
-            patch.object(namespace["tempfile"], "mkstemp", return_value=(11, "/t/keeper")),
-            patch.object(namespace["os"], "fstat", return_value=file_info),
-            patch.object(namespace["os"], "close"),
-            patch.object(namespace["os"], "unlink"),
-            patch.object(namespace["os"], "killpg", side_effect=terminate_group),
-            patch.object(namespace["fcntl"], "flock"),
-            patch.object(namespace["signal"], "pthread_sigmask", return_value=set()),
-            patch.object(namespace["signal"], "signal"),
-            patch.object(namespace["subprocess"], "Popen", return_value=child),
-        ):
-            self.assertEqual(namespace["outer"](["true"]), 0)
-
-
 class FullNativeProducerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=SCRATCH, prefix="full-native-producer-")

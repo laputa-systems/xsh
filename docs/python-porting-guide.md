@@ -307,6 +307,50 @@ outputs are committed, so the test is `git diff --exit-code` after a run.
 - **`xsht lint --fix` also formats the files that it fixes.** Review the
   result as a format change and run the generators again after it.
 
+## Port test fixtures and keepers
+
+The test fixtures of the repository's P4 slice (util-linux keepers, the syslog
+sender, the TLS probe) were ported with XSH 0.0.1 on Linux x86-64 and run in
+the pinned test image, the util-linux ones inside private namespaces.
+
+- **Flush a ready line.** A keeper prints one ready record and then waits on
+  stdin. `print` buffers when stdout is not a terminal, so the reader waits
+  until the script ends. Write the line, then call `io.flush_stdout()`, as
+  Python's `print(..., flush=True)` did (`identity_lock.xsh`).
+- **`start_new_session=True` is not `new_session: true`.** Python started a
+  child in a new session so that `os.killpg` could stop it. An XSH `spawn`
+  already leads its own process group, and cancelling the handle or leaving
+  its scope signals that group. `new_session: true` and `detach: true` detach
+  the child instead: `cancel` succeeds without signalling it, and it outlives
+  the script. `identity_keeper.xsh` spawns its command without either.
+- **Return 128 + N after cleanup.** To exit as a Python signal handler did,
+  call `unix.signal_setup(["TERM", "INT", "HUP"])`, poll the child with
+  `process.wait_timeout`, and return `128 + N` when `unix.take_signals()`
+  reports a signal; the `defer` that cancels the child and removes the lock
+  file still runs. `Status.shell_code()` gives the same number for a child
+  that a signal ended.
+- **Do not name a script proc `main`.** A plain `proc main(...)` in a script
+  is taken as its entry and fails with `compact-unsupported-main`. Use `cli
+  main(...)` for a parsed entry, or another name and the top-level `args`
+  list when the arguments include `--` and a command line to pass on.
+- **`json.decode` rejects repeated keys.** It fails with
+  `CodecError.DuplicateKey`, where Python keeps the last value or calls an
+  `object_pairs_hook`. util-linux JSON can repeat a column key, so
+  `test-lsipc.xsh` folds equal repeated keys with a small parser before it
+  decodes. Annotate the results of a recursive proc (`let item: JsonPiece =
+  fold_json_value(data, next)?`), or the checker reports "no settled Stream
+  return provenance".
+- **Run a fixture as another user the same way.** Where Python ran
+  `setpriv ... python3 script.py`, run `setpriv ... XSH script.xsh` with the
+  test's `ctx.xsh_bin`. `xsh` needed no writable home as UID 10002 with every
+  capability dropped. Choose the interpreter from the script's extension, as
+  `ul.start_keeper` does, while some keepers stay Python.
+- **Keep what must stay narrow.** When one scenario needs a host call that XSH
+  lacks, move the others to XSH and leave the Python with that scenario only,
+  naming its ticket: `syslog_sender.py` now only passes descriptors
+  (XSH-406). A kept TLS server is probed with `net.request` and
+  `ca_certificate:` instead of a second Python process (XSH-407).
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the

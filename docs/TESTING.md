@@ -1182,9 +1182,11 @@ as a limit.
 renderer and limiter files are pure native tests. `test-syslog-service.xsh`
 starts the real service the way a supervisor does (a readiness descriptor, one
 append-only log for stdout and stderr, signals to stop it) with the socket under
-a test directory, so it needs no namespace. Its senders are XSH and
-`core/tests/support/syslog_sender.py` (`python3`), which passes descriptors and
-floods. `test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
+a test directory, so it needs no namespace. Its senders are XSH, including
+`core/tests/support/syslog_sender.xsh` for floods and numbered or piped
+datagrams, and `core/tests/support/syslog_sender.py` (`python3`), which passes
+descriptors because XSH cannot send ancillary data yet (XSH-406).
+`test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
 the image's `clang-23` (`CC` overrides) and runs it against the service inside
 new user and mount namespaces whose `/dev` is a private tmpfs, because
 `syslog(3)` hard-codes `/dev/log` and the host already has one. The test

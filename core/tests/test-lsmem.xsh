@@ -1,6 +1,7 @@
 use support.fixture_links
 use support.requires
 use support.util_linux as ul
+use support.util_linux_contexts as contexts
 use support.uu
 
 proc install_lsmem_fixture(s: uu.Scene, name: Str) [fs, error] {
@@ -734,10 +735,9 @@ test test_lsmem_zero_terminal_columns { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("the util-linux lsmem reference requires Linux"); return }
   let s = uu.scene(ctx)?
   install_lsmem_fixture(s, "sparse")
-  let script = fp"{ctx.core_dir}/tests/data/lsmem-zero-columns.py"
-  let applet_script = fp"{ctx.core_dir}/lsmem.xsh"
-  let stderr = uu.at(s, "terminal-error")
-  let command = process.command_argv(p"/usr/bin/python3", [p"/usr/bin/python3", script, ctx.xsh_bin, applet_script, s.root], s.root, {LC_ALL: "C"}, b"", uu.at(s, "terminal-output"), stderr, timeout: 15s)
-  let result = process.run(command)?
-  assert result.exited_with(0), stderr.read_text()?
+  let args = [p"--sysroot", s.root, p"-o", p"RANGE,SIZE", p"--summary=never"]
+  let vars = {LC_ALL: "C"}
+  let reference = contexts.terminal_stdout_observe(s, "lsmem", args, ul.reference_argv(s, "lsmem", args, vars)?, 0, vars)?
+  let candidate = contexts.terminal_stdout_observe(s, "lsmem", args, uu.argv(s, "lsmem", args, vars)?, 0, vars)?
+  assert reference == candidate, f"reference={reference.stdout as Str} candidate={candidate.stdout as Str}"
 }

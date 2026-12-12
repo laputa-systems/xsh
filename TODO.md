@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 402
+Next: 408
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -943,4 +943,58 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** With `xsh` 0.0.1 on Linux, a loop of 200,000 iterations that only does `total += 1` takes 0.15 s. The same loop takes 1.45 s when it adds `data[index..index + 1].len()`, 2.5 s with `bytes.from_text("A").len()`, and 3.1 s with `(bytes.from_ints([65]) ?? b"").len()`. A per-byte escaper in the sed generator port took 85 s for the transcript until it copied runs of plain bytes as one slice (37 s).
 - **Recommendation:** Profile the three forms with `xsht profile` and remove the per-value cost (allocation, Result wrapping or list construction for `from_ints`). Add a benchmark row for a per-byte loop.
 - **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-402 · P4 · No byte-range or lease file locks: only whole-file `flock` through `fs.lock`
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** `fs.lock` (src/modules/fs.rs, `rfs::flock`); no `fcntl` lock or lease operation exists
+- **Problem:** `fs.lock(path, shared:, nonblocking:)` takes a whole-file `flock` on a descriptor that it opens itself. XSH has no POSIX record lock (`F_SETLK`/`F_SETLKW`), no open-file-description lock (`F_OFD_SETLK`/`F_OFD_SETLKW`) and no lease (`F_SETLEASE`), so it cannot lock a byte range or a range from an offset to EOF, and it cannot start a blocking wait whose kernel record another task observes before the lock is granted. The `lslocks` fixtures need all of these, so `core/tests/fixtures/util-linux/locks/keeper.py` (used by `test-lslocks.xsh`, `test-util-linux-support.xsh`, `test-util-linux-contexts.xsh` and `test-util-linux-race-boundaries.xsh`), `core/tests/data/lslocks-nondumpable.py` (which wraps it) and the `exited-acquirer.py` script that `test_lslocks_exited_flock_acquirer` writes stay Python after the Python-to-XSH slice P4. The keeper also creates its file exclusively with mode 0600 and holds the lock at descriptor 17, with a duplicate at 18; `unix.dup_fd` can place a descriptor, but `fs.lock` does not expose its own.
+- **Recommendation:** Add a lock handle over a descriptor the script owns: `F_SETLK`/`F_SETLKW` and the OFD variants with a type, start and length, and `F_SETLEASE`, all released with their owning scope like `FsLock`. Give the blocking forms a cancellable wait that a script can start and observe, for example a handle that `unix.poll_fds` or a task can wait on. Then port `locks/keeper.py` and drop the Python wrappers around it.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-403 · P4 · No prctl for the process name or the dumpable flag
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** src/modules/linux (the capability and securebits functions use prctl; `PR_SET_NAME` and `PR_SET_DUMPABLE` are not exposed)
+- **Problem:** A script cannot set its own `comm` (`PR_SET_NAME`) or make itself non-dumpable (`PR_SET_DUMPABLE` 0), which hides its `/proc/PID/fd` from other processes of the same user. The `lslocks` tests use both: `core/tests/data/lslocks-comm-keeper.py` names its holder with arbitrary bytes and spaces, and `core/tests/data/lslocks-nondumpable.py` and `core/tests/data/lslocks-mount-keeper.py` (fallback mode) make the holder non-dumpable before `lslocks` reads it. They stay Python after the Python-to-XSH slice P4. `lslocks-mount-keeper.py` needs nothing else that XSH lacks: `linux.mount`, `fs.lock` and `unix.dup_fd` cover its other steps.
+- **Recommendation:** Add `process.set_name(name: Bytes)` (at most 15 bytes) and `process.set_dumpable(Bool)` on the calling process, with tests that read `/proc/self/comm` and `/proc/self/status`. Then port the three files; `lslocks-nondumpable.py` also needs XSH-402.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-404 · P4 · System V and POSIX IPC objects can be read but not created or used
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** src/modules/linux/ipc.rs (`posix_semaphore_value`, `posix_message_queue_messages`, `system_v_semaphore_element` are read-only)
+- **Problem:** XSH can read a POSIX semaphore's value, a POSIX queue's message count and a System V semaphore element, but cannot create, change or remove any IPC object: no `msgget`/`msgsnd`/`msgrcv`/`msgctl`, `shmget`/`shmat`/`shmdt`/`shmctl`, `semget`/`semop`/`semctl` (including `IPC_STAT`/`IPC_SET`/`IPC_RMID`), `mq_open`/`mq_send`/`mq_receive`/`mq_unlink`, `shm_open`/`shm_unlink` or `sem_open`/`sem_post`/`sem_unlink`. `ipcmk` exits after it creates an object, so it cannot keep the creator PID alive or seed activity. The `lsipc` fixtures therefore stay Python after the Python-to-XSH slice P4: `core/tests/fixtures/util-linux/ipc/keeper.py` (six object classes, ownership changes and snapshots), `core/tests/fixtures/util-linux/waiters/keeper.py` (System V semaphore waiters blocked in `semop`) and `core/tests/fixtures/util-linux/contexts/identity_ipc.py` (one shared-memory segment created by UID 10002). The keepers also switch only the effective UID and GID around each call (`seteuid`/`setegid`).
+- **Recommendation:** Add owned IPC handles whose scope removes the object unless the script releases it, with create, send/receive, attach/detach, `semop` (including a blocking form a task can wait on) and `IPC_STAT`/`IPC_SET`. Check that `unix.set_resuid` and `unix.set_resgid` can change only the effective IDs and restore them. Then port the three keepers in the order identity_ipc, waiters, ipc.
+- **Fix with:** none
+- **Effort:** L
+
+### XSH-405 · P4 · No way to stop a child at a chosen system call
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** no ptrace operation exists (`linux.set_ptracer` only sets the Yama ptracer)
+- **Problem:** `core/tests/fixtures/util-linux/races/owner_disappearance.py` makes the lock owner exit between `lslocks` reading `/proc/locks` and reading the owner's `/proc/PID` entries. It forks each tracee with `PTRACE_TRACEME`, follows its threads with `PTRACE_SYSCALL` and `PTRACE_GET_SYSCALL_INFO`, reads the `read(2)` buffer with `PTRACE_PEEKDATA` and holds the tracee after the read that returned the holder's row. XSH has no ptrace operation, so the fixture stays Python after the Python-to-XSH slice P4. `test-util-linux-race-boundaries.xsh` is its only caller.
+- **Recommendation:** Decide whether a general ptrace binding belongs in the stdlib. A narrower host boundary would serve this test: spawn a traced child that stops after its Nth return from a named system call on a named path, and resume it on request. Otherwise keep the fixture and record it as a permanent exception in the roadmap.
+- **Fix with:** none
+- **Effort:** L
+
+### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
+
+- **Area:** stdlib, sockets
+- **Where:** `linux.sendto` (src/modules/linux/net_prims/sockets.rs); `linux.recvfrom` already returns `LinuxControlMessage` records
+- **Problem:** A script can receive descriptors and credentials with `linux.recvfrom`, but it cannot send a control message, so it cannot pass descriptors over a Unix socket. `test-syslog-service.xsh` checks that `syslogd` closes descriptors that clients send with their datagrams. After the Python-to-XSH slice P4, `core/tests/support/syslog_sender.xsh` sends every other scenario, and `core/tests/support/syslog_sender.py` stays only for the `rights` scenario.
+- **Recommendation:** Add a `control: List[LinuxControlMessage]` argument to `linux.sendto` (or a `linux.sendmsg`) for `SCM_RIGHTS` and `SCM_CREDENTIALS`, with the same limits as `recvfrom`. Then move the `rights` scenario into `syslog_sender.xsh` and delete the Python sender.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-407 · P4 · XSH can make TLS requests but cannot serve TLS
+
+- **Area:** stdlib, net
+- **Where:** `net` (crates/xsh-net); `linux.listen` and `linux.accept` give plain sockets only
+- **Problem:** `net.request` verifies a server against `ca_certificate`, and rustls is linked, but no function completes a server-side TLS handshake with a certificate chain and key. The curl and wget TLS tests need a local HTTPS peer, so `core/tests/fixtures/http-tls/server.py` stays Python (it needs a Python whose `ssl` is backed by Rustls). After the Python-to-XSH slice P4, `core/tests/support/http_tls.xsh` probes the server with `net.request` instead of a second Python process.
+- **Recommendation:** Add a minimal TLS listener, for example `net.tls_accept(fd, cert_chain: Path, key: Path)` returning a stream that `unix.read_fd`/`unix.write_fd` or a new stream type can use, enough for a one-route HTTP/1.1 fixture. Then port `server.py` to XSH.
+- **Fix with:** none
 - **Effort:** M
