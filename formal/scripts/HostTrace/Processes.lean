@@ -1,5 +1,6 @@
 import Xsh.Host.Argv
 import Xsh.Host.Process
+import Xsh.Host.ProcessCapture
 import Xsh.Host.ExitStatus
 import scripts.HostTrace.Decode
 
@@ -28,6 +29,33 @@ Section 11.1 to 11.3 cases. Each model names what it checks:
   does not take `try` is `check.try-result`.
 * `"check": "cpumax"`: `--cpumax` on segment `{"segment": 1}` of a pipeline:
   any segment but the first is `check.pipeline-cpumax`.
+
+Section 11.5 and 11.6 cases:
+
+* `"check": "decode"`: a form capturing what a child wrote, `{"form": "text",
+  "emits": "ff61"}` (hex). The case writes the captured value to stdout as it
+  is; `Form.decode` decides whether it fails with `InvalidUtf8` or which bytes
+  come back.
+* `"check": "limit"`: `{"form": "capture-text", "sizes": [0, 16777217]}`, the
+  bytes the child wrote to each captured stream. `limitFailure` decides
+  whether the form fails with `CaptureLimit`; otherwise the case prints the
+  byte length of each captured stream, one per line.
+* `"check": "stream"`: a `run.stream --text` loop, `{"rows": ["a", "b"],
+  "completion": "nonzero-exit", "take": 1}`. The case prints each row, and
+  `done` after the loop when it stops early. `consume` decides the rows
+  printed and whether the run ends canceled, with its completion error, or
+  finished.
+* `"check": "pipeline-form"`: `{"forms": ["text", "status"]}`:
+  `pipelineAccepted` decides `check.pipeline-capture`.
+* `"check": "redirect"`: `{"mode": "append", "before": "a", "written": "b"}`:
+  the case fills a file with `before`, redirects a child that writes
+  `written` into it, and prints the file; stdout must be `write`.
+* `"check": "stdin"`: `{"bytes": "hi"}`: the case sends `bytes` to `cat` on
+  stdin and writes what it captured; stdout must be `stdinOf`.
+* `"check": "env"`: `{"parent": {"N": "p"}, "words": {"N": "c"}}`: the case
+  runs a child with the words that prints `N`, then a child without them.
+  The first launch's overlay must be the words, and the children must print
+  `lookupEnv` of `overlay` and of the parent.
 -/
 
 namespace HostTrace.Processes
@@ -227,6 +255,104 @@ def checkCpuMax (case : Case) : Except String Unit := do
   else
     unless rejected do throw s!"--cpumax on segment {segment} was not rejected"
 
+def text (bytes : Bytes) : String := String.fromUTF8? ⟨bytes.toArray⟩ |>.getD ""
+
+/-- The error and exit status a failing case must show. -/
+def expectFailure (case : Case) (expected : ProcessError) : Except String Unit := do
+  let (_, error) := recorded case.observation.events
+  let some recordedError := error | throw s!"expected {repr expected}, but no error was recorded"
+  unless errorOf recordedError == expected do
+    throw s!"recorded error {recordedError}, expected {repr expected}"
+  unless case.observation.exitCode == Ending.runtimeFailure.code do
+    throw s!"exit status {case.observation.exitCode}, expected a runtime failure"
+
+def checkDecode (case : Case) : Except String Unit := do
+  let form ← formOf (← case.model.getObjValAs? String "form")
+  let emits ← hexBytes (← case.model.getObjValAs? String "emits")
+  match form.decode emits with
+  | .error _ => expectFailure case .invalidUtf8
+  | .ok output =>
+    unless case.observation.stdout == output do
+      throw s!"captured {repr case.observation.stdout}, expected {repr output}"
+
+def checkLimit (case : Case) : Except String Unit := do
+  let _ ← formOf (← case.model.getObjValAs? String "form")
+  let sizes := (← case.model.getObjValAs? (Array Nat) "sizes").toList
+  match limitFailure sizes with
+  | some _ => expectFailure case .captureLimit
+  | none =>
+    let expected := String.join (sizes.map fun size => s!"{size}\n")
+    unless text case.observation.stdout == expected do
+      throw s!"printed {text case.observation.stdout}, expected {expected}"
+
+def checkStream (case : Case) : Except String Unit := do
+  let rows := (← case.model.getObjValAs? (Array String) "rows").toList.map utf8
+  let completion := (case.model.getObjValAs? String "completion").toOption.map errorOf
+  let take := (case.model.getObjValAs? Nat "take").toOption
+  let pulls := consume rows completion take
+  let printed := String.join <| pulls.filterMap fun
+    | .row line => some s!"{text line}\n"
+    | .canceled => some "done\n"
+    | _ => none
+  unless text case.observation.stdout == printed do
+    throw s!"printed {text case.observation.stdout}, expected {printed}"
+  match pulls.getLast? with
+  | some .canceled =>
+    let (_, error) := recorded case.observation.events
+    unless error.map errorOf == some .canceled do
+      throw s!"the stream ended {error}, expected a cancel"
+    unless case.observation.exitCode == 0 do
+      throw s!"exit status {case.observation.exitCode}, expected 0"
+  | some (.failed expected) => expectFailure case expected
+  | _ =>
+    unless case.observation.exitCode == 0 do
+      throw s!"exit status {case.observation.exitCode}, expected 0"
+
+def checkPipelineForm (case : Case) : Except String Unit := do
+  let forms ← (← case.model.getObjValAs? (Array String) "forms").toList.mapM formOf
+  let rejected := case.observation.diagnostics.contains "check.pipeline-capture"
+  if pipelineAccepted forms then
+    if rejected then throw "check.pipeline-capture on an accepted pipeline"
+  else
+    unless rejected do throw "the pipeline breaks the form rule, but check.pipeline-capture was not reported"
+    unless case.observation.exitCode == Ending.rejected.code do
+      throw s!"exit status {case.observation.exitCode}, expected a rejection"
+
+def checkRedirect (case : Case) : Except String Unit := do
+  let mode ← match ← case.model.getObjValAs? String "mode" with
+    | "truncate" => pure Mode.truncate
+    | "append" => pure Mode.append
+    | other => throw s!"unknown mode {other}"
+  let before := utf8 (← case.model.getObjValAs? String "before")
+  let written := utf8 (← case.model.getObjValAs? String "written")
+  let expected := write mode before written
+  unless case.observation.stdout == expected do
+    throw s!"the file holds {text case.observation.stdout}, expected {text expected}"
+
+def checkStdin (case : Case) : Except String Unit := do
+  let data := utf8 (← case.model.getObjValAs? String "bytes")
+  let expected := stdinOf (fun _ => []) (.bytes data)
+  unless case.observation.stdout == expected do
+    throw s!"the child read {text case.observation.stdout}, expected {text expected}"
+
+def entries (json : Json) : Except String (List EnvEntry) := do
+  let fields ← json.getObj?
+  return fields.toList.map fun (name, value) =>
+    { name := utf8 name, value := utf8 (value.getStr?.toOption.getD "") }
+
+def checkEnv (case : Case) : Except String Unit := do
+  let parent ← entries (← case.model.getObjVal? "parent")
+  let words ← entries (← case.model.getObjVal? "words")
+  let some first := words.head? | throw "no words"
+  let launched := launches case.observation.events
+  let some child := launched.head? | throw "nothing started"
+  unless child.env == words do
+    throw s!"the overlay recorded {repr child.env}, expected the words {repr words}"
+  let seen := fun (env : List EnvEntry) => text ((lookupEnv env first.name).getD []) ++ "\n"
+  let expected := seen (overlay parent words) ++ seen parent
+  unless text case.observation.stdout == expected do
+    throw s!"the children printed {text case.observation.stdout}, expected {expected}"
+
 def check (case : Case) : Except String Unit := do
   match ← case.model.getObjValAs? String "check" with
   | "outcome" => checkOutcome case
@@ -234,6 +360,13 @@ def check (case : Case) : Except String Unit := do
   | "accept" => checkAccept case
   | "try" => checkTry case
   | "cpumax" => checkCpuMax case
+  | "decode" => checkDecode case
+  | "limit" => checkLimit case
+  | "stream" => checkStream case
+  | "pipeline-form" => checkPipelineForm case
+  | "redirect" => checkRedirect case
+  | "stdin" => checkStdin case
+  | "env" => checkEnv case
   | other => throw s!"unknown check {other}"
 
 end HostTrace.Processes

@@ -5773,15 +5773,20 @@ let plan = process.command_argv(tar, argv)
 
 ### 11.5 Capture
 
-`run.text`, `run.bytes`, and `run.stream` capture stdout and inherit stdin and
-stderr. `run.capture` captures stdout and stderr. Output is exact, with no
-trailing newline stripped. `--text` requires valid UTF-8, while `--bytes`
-decodes nothing. Each captured stream is limited to 16 MiB; exceeding the
-limit terminates the child and fails with `CaptureLimit`. Captures never
-deadlock on full pipes. A process stream yields lines as the child produces
-them. Its completion check (exit status, `--accept`, decoding) can fail after
-rows were consumed, and a consumer that stops early cancels and reaps the
-child.
+`Form.captures` in [ProcessCapture.lean](../formal/Xsh/Host/ProcessCapture.lean) is which of the child's streams each form captures;
+the child inherits the others. `decode` is what a capture does with the
+bytes: `--text` requires UTF-8 (`InvalidUtf8` otherwise) and `--bytes`
+decodes nothing, and neither changes a byte, so a trailing newline stays
+(`decode_keeps_bytes`). `limitFailure` is the 16 MiB limit on each captured
+stream (`captureLimit`): a longer stream terminates the child and fails with
+`CaptureLimit`. Captures never deadlock on full pipes.
+
+`consume` is what the consumer of a process stream sees: the rows as the
+child produces them, then the completion check (exit status, `--accept`,
+decoding), which can fail after every row was consumed
+(`completion_failure_follows_every_row`). A consumer that stops early cancels
+and reaps the child and never sees the completion check
+(`early_stop_never_checks_completion`).
 
 Starting a process stream propagates `ProcessError`. Pulling its items has the
 same checked error contract as any fallible `Stream[T]`: `Error`, because the
@@ -5791,51 +5796,38 @@ The runtime error keeps its concrete family and variant, so the captured value
 can still match `ProcessError.UnexpectedExit`, `ProcessError.Timeout`, or another
 process error.
 
-Timed `run.stream` needs the host to retain child exit status. Starting a timed
-stream while `SIGCHLD` is ignored or `SA_NOCLDWAIT` is set fails with `HostIo`
-before the child starts. Setting `SIGCHLD` to ignore or enabling `SA_NOCLDWAIT`
-while a timed stream is active invalidates its child identity, even if you later
-restore status collection. The stream reports `HostIo` when it next checks
-completion and does not signal or reap an unverified process ID.
+A timed `run.stream` needs the host to keep child exit statuses
+(`timedStreamStarts`): starting one while `SIGCHLD` is ignored or
+`SA_NOCLDWAIT` is set fails with `HostIo` before the child starts. Setting
+either while a timed stream is active invalidates its child identity, even if
+status collection is later restored; the stream reports `HostIo` when it next
+checks completion and does not signal or reap an unverified process ID.
 
 ### 11.6 Pipelines, redirections, and environment
 
-```xsh
-run tar cf - src | run gzip -9 > $tarball
-run make > $log 2> $errlog
-run sort < $input > $output
-run tool >& 2
-run patch -p1 < $patch_bytes
-run CC=cc CFLAGS="-O2 -pipe" ./configure --prefix=/usr
-```
+Byte pipelines connect stdout to stdin; each segment must be its own `run`,
+and the first segment's form is the form of the whole pipeline.
+`pipelineAccepted` in [ProcessCapture.lean](../formal/Xsh/Host/ProcessCapture.lean) is the form rule (`check.pipeline-capture`): only
+the first segment names a form other than plain `run` or `run.status`, a
+`run.text`, `run.bytes` or `run.capture` head takes plain `run` segments only
+(`capturing_head_takes_plain_run`), and `run.stream` heads no pipeline. A
+capturing pipeline captures the last segment's stdout (`stdoutSegment`).
+`run.text` and `run.bytes` inherit every segment's stderr; `run.capture`
+captures every segment's stderr into one buffer, interleaved in arrival
+order. Each buffer has the 11.5 limit, and exceeding it terminates the whole
+pipeline. Whether a pipeline fails, and which segment it names, is 11.2's.
 
-Byte pipelines connect stdout to stdin; each segment must be its own `run`.
-The first segment's form chooses the form of the whole pipeline. Only the first
-segment may name a form other than plain `run` or `run.status`. A
-`run.text`, `run.bytes`, or `run.capture` head captures the last segment's
-stdout, and every later segment must be plain `run`:
+`Redirect` is a redirection: `>`, `2>`, `>>` and `2>>` to a typed path or a
+non-negative descriptor (`>& 2`, `validTarget`), or stdin `<` from a path or
+from `Bytes`, sent exactly with no temporary file (`stdinOf`); empty bytes
+close stdin at once, and a `Str` is a path. `write` is what an output
+redirection leaves in its file. `NAME=value` words before the target set the
+child's environment only (`overlay`, `overlay_wins`). Traces record argv,
+environment overlays, cwd, segments, and redirections as structure, never as
+reconstructed shell strings.
 
-```xsh
-let head = run.text git log --oneline | run head -n 5
-let report = run.capture --text make check | run tee $log
-```
-
-A capturing pipeline fails under the same pipefail rule as a statement
-pipeline (§11.2), naming the failing segment, except that `run.capture` returns
-its record for a completed pipeline and reports the failure in `status`.
-`run.text` and `run.bytes` inherit stderr for every segment. `run.capture`
-captures every segment's stderr into one `stderr` buffer, interleaved in
-arrival order. Each captured buffer has the §11.5 limit, and exceeding it
-terminates the whole pipeline with `CaptureLimit`. `run.stream` cannot head a
-pipeline. A pipeline that breaks these form rules is a check-time error
-(`check.pipeline-capture`).
-Redirection targets are typed path values or non-negative file descriptors
-(`>& 2`). `>`/`2>` truncate and `>>`/`2>>` append. Stdin `<` also accepts
-`Bytes`, sent exactly with no temporary file (empty bytes closes stdin at
-once); a `Str` is a file path. `NAME=value` words before the target set the
-child's environment only. Traces record argv, environment overlays, cwd,
-segments, and redirections as structure, never as reconstructed shell
-strings.
+The cases are `formal/corpus/host/cases/processes/` with sections `11.5` and
+`11.6`.
 
 ### 11.7 `spawn`, `wait`, and `cancel`
 

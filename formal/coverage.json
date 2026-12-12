@@ -16353,6 +16353,15 @@
       "status": "fragment",
       "scope": "In the 11.2 pipefail model, a run is unsuccessful exactly when some segment is neither accepted nor a SIGPIPE death excused by an accepted later segment.",
       "boundary": "States the reference's pipefail rule over abstract segment endings; which endings a real pipeline reaches, and the error it reports, are checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Process.decode_keeps_bytes",
+      "module": "Xsh.Host.ProcessCapture",
+      "declaration": "Xsh.Host.Process.decode_keeps_bytes",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 11.5 capture model, decoding a captured stream never changes its bytes: text checks UTF-8 and bytes checks nothing.",
+      "boundary": "States the reference's capture rules over abstract bytes; what a real capture returns is checked on the host trace corpus, not proved."
     }
   ],
   "artifact_certificates": [

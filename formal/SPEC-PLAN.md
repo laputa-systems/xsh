@@ -71,6 +71,12 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   run fails exactly when some segment is neither accepted nor an excused
   `SIGPIPE` death. The host trace corpus checks the runtime against it with
   the cases in `formal/corpus/host/cases/processes/`.
+- **Capture, pipelines, redirections and environment** (was the prose of
+  11.5 and 11.6). `Xsh/Host/ProcessCapture.lean` defines which streams each
+  form captures, decoding, the 16 MiB capture limit, what the consumer of a
+  process stream sees, the form rule of byte pipelines
+  (`check.pipeline-capture`), redirection modes and targets, stdin from bytes
+  and environment overlays. The same corpus checks the runtime against it.
 
 ## Proposed order
 

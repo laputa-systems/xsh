@@ -267,3 +267,4 @@ import Xsh.Host.Trace
 import Xsh.Host.ExitStatus
 import Xsh.Host.Argv
 import Xsh.Host.Process
+import Xsh.Host.ProcessCapture
