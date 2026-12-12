@@ -6729,55 +6729,6 @@ every row. Per-value limits apply independently, with a cumulative maximum of
 1,000,000 values and 128 MiB of encoded output. Failure returns an error without
 publishing a partial result.
 
-## 16. Runtime errors and traces
-
-For command usage and configuration, see [XSHT](XSHT.md) and `xsh --help`, `xsht help`
-and `xsht help COMMAND`.
-
-### Traces and tracebacks
-
-Tracing records the runtime graph. Events have an id, a parent id, a depth, a
-kind, a source span when available, a name, and timing. Event kinds cover
-script, proc, and pure entry and exit, core and module calls, `run`
-start/end, spawn/wait/cancel (with handle ids), cwd and env scopes, stream
-stages and parallel jobs, retries, signal receipt, hooks, forwarding and
-escalation, result propagation, and runtime errors. Argv, environment
-overlays, and statuses are structured fields, never reconstructed shell
-strings. Network events carry only ids, timing, status, sizes, and error
-kinds, never bodies, headers, queries, or credentials. Trace output is
-separate from script stdout and goes to stderr unless `--trace-file` is given.
-Without `--raw`, `xsht trace` prints a summary of call counts, duration
-percentiles, and the slowest operations.
-`--syscalls` adds native syscall totals on Linux x86_64 and aarch64 only; with
-it, `--trace-top-syscalls N` sets how many syscall rows are shown (default 8).
-
-A runtime failure or top-level `Err` prints a traceback starting with `err:`.
-Process exit failures use a compact summary such as ``err: `tar` exited 1``;
-other failures retain their error variant and message. The traceback includes
-the failing span, context frames, the cause chain, the user call stack with call
-sites, and, for process failures, argv, working directory, and status. The runtime
-executable follows the error summary. Internal operation names remain available
-in structured traces. Child output keeps its normal streaming and redirection
-behavior.
-
-A traceback describes only the failure it reports. An `Err` that each caller
-re-propagates directly with `?` keeps the span and call path of the `?` that
-first propagated it. Once a caller handles the `Err` instead (matches, binds,
-tests, or replaces it with `??`), the next statement, call, or `?` operand
-discards that record, and a later failure reports its own span and call path.
-A record is kept only for the error it was made for: an `Err` that replaces a
-handled one inside the same operand or statement, as in
-`(f() ?? Err(other))?`, starts its traceback at the `?` that propagates it,
-whether or not the two errors have the same kind and message. Taking the
-fallback of `??` and matching an `Err` in a value `match` both handle it.
-
-The failing span is the form that propagates: the `?` with its operand, a
-propagating condition, an `as` conversion, a propagating statement, or the
-deferred call that failed. It lies in the function that holds the form, and
-the call that reached that function is the last frame of the call path. An
-error that a function returns with `return Err(...)` or `fail` has propagated
-nowhere yet, so its traceback starts at the caller's form.
-
 ## 17. Native tests
 
 [Testing](TESTING.md) covers test discovery, filters, and runner options. This

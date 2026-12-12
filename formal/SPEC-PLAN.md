@@ -70,6 +70,17 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   data, and `crates/xsh-registry/tests/standard_module_contracts.rs` fails
   when a contract loses one. The section's examples are API examples in
   `docs/snippets/api/`.
+- **Runtime errors and traces** (was section 16). `Xsh/Runtime/Codes.lean`
+  holds the codes as data: the trace event kinds, process status kinds,
+  traceback frame kinds and retry stop reasons of `src/trace.rs`, and the
+  error facets and built-in error families of
+  `crates/xsh-registry/src/errors.rs`. The Rust tables are the source; the
+  module is generated from them, and a Cargo test fails CI when it is stale.
+  `CodeFacts.lean` proves the code lists complete, their spellings distinct
+  and every facet backed by a built-in source. The wording of messages and
+  tracebacks is not a contract: what trace events carry and which span a
+  traceback reports are described on `TraceEvent` and `Traceback` in
+  `src/trace.rs`, and the `xsht trace` options are in `xsht help trace`.
 
 ## Proposed order
 
@@ -121,8 +132,9 @@ hold that kind of text, not to Lean:
 - 1 Design, 13.6 Guidance and 18 Not in XSH go to `docs/DESIGN.md`.
 - 15 Standard modules is deleted; its rules are the API data that `xsht api`
   prints (see [Done](#done)).
-- 16 Runtime errors and traces: the codes become Lean data; their wording is
-  not a contract.
+- 16 Runtime errors and traces is done (see [Done](#done)): the codes are
+  Lean data, and the trace and traceback rules are described on the Rust
+  types.
 - 17 Native tests goes to `docs/TESTING.md`.
 
 ## Other normative documents
