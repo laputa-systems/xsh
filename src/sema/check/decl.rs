@@ -2773,14 +2773,7 @@ impl Checker {
         &mut self, arena: &ArenaProgram, source: &str, id: TypeDefId,
         def: &ArenaTypeDef, span: Span,
     ) -> bool {
-        if crate::sema::constants::is_builtin_error_family(def.name) {
-            self.error(
-                span,
-                &format!("`{}` is a builtin error family, so a declaration of that name could never be named; choose another name", def.name),
-                DiagnosticCode::CheckDuplicateName,
-            );
-            return false;
-        }
+        if self.refuse_builtin_error_family_name(def.name, span) { return false; }
         // A nominal identity names one record type. Resolution rejects the
         // same declaration where the type is used; a declaration nothing
         // uses is reported here.
@@ -3016,6 +3009,18 @@ impl Checker {
         true
     }
 
+    /// A builtin error family takes precedence wherever its name resolves,
+    /// so a declaration under that name could never be named.
+    fn refuse_builtin_error_family_name(&mut self, name: Name, span: Span) -> bool {
+        if !crate::sema::constants::is_builtin_error_family(name) { return false; }
+        self.error(
+            span,
+            &format!("`{name}` is a builtin error family, so a declaration of that name could never be named; choose another name"),
+            DiagnosticCode::CheckDuplicateName,
+        );
+        true
+    }
+
     pub(super) fn check_error_def_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -3023,6 +3028,9 @@ impl Checker {
         id: ErrorDefId,
     ) {
         let def = arena.arena.error_def(id);
+        if let Some(variant) = arena.arena.error_variants(def.variants).first()
+            && self.refuse_builtin_error_family_name(def.name, arena.arena.span(variant.span))
+        { return; }
         let mut variants = FxHashSet::default();
         for variant in arena.arena.error_variants(def.variants) {
             if !variants.insert(variant.name) {

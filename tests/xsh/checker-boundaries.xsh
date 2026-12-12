@@ -259,7 +259,7 @@ test a_builtin_error_family_name_resolves_alike_inside_a_type_application { |ctx
 }
 
 test a_declaration_may_not_take_a_builtin_error_family_name { |ctx|
-  for declaration in ["type NetError = {code: Int}", "type ProcessError = Int", "type CodecError[T] = {item: T}", "nominal type SqliteError = {code: Int}"] {
+  for declaration in ["type NetError = {code: Int}", "type ProcessError = Int", "type CodecError[T] = {item: T}", "nominal type SqliteError = {code: Int}", "error NetError = Down(host: Str)"] {
     let output = test.expect(ctx, f"{declaration}\nprint 1\n", status: 2, stderr: ["check.duplicate-name"])?
     assert "is a builtin error family" in output.stderr, f"{declaration}: {output.stderr}"
   }
