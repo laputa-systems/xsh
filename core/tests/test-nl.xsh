@@ -95,3 +95,25 @@ test test_nl_reports_invalid_regular_expressions { |ctx|
     assert error.read_text()? == "nl: Invalid regular expression\n"
   }
 }
+
+test test_nl_utf8_locale_counts_characters_and_malformed_bytes_separately { |ctx|
+  # In a UTF-8 locale "ä" is one character, so `-dä` means "ä:".
+  let input = test.temp_file(ctx, name: "utf8-sections", contents: bytes.from_text("a\nä:ä:ä:\nä\nb"))?
+  let output = run.text env LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- "-dä" $input
+  assert output == "     1\ta\n\n       ä\n       b\n"
+
+  # A lead byte followed by a byte that cannot continue it is two units, so no
+  # colon is added and the pair itself is the delimiter.
+  let paired = test.temp_file(ctx, name: "malformed-sections", contents: b"a\n\xc3\xff\xc3\xff\xc3\xff\nb")?
+  let paired_output = test.temp_path(ctx, name: "malformed-numbered")
+  let command = "delimiter=$(printf '\\303\\377'); exec \"$1\" \"$2\" -- -d\"$delimiter\" \"$3\" > \"$4\""
+  let status = run.status env LC_ALL=C.UTF-8 sh -c $command sh ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" $paired $paired_output
+  assert status.exited_with(0)
+  assert paired_output.read_bytes()? == b"     1\ta\n\n       b\n"
+
+  let colon = test.temp_file(ctx, name: "malformed-colon", contents: b"a\n\xc3\xff:\xc3\xff:\xc3\xff:\nb")?
+  let colon_output = test.temp_path(ctx, name: "malformed-colon-numbered")
+  let colon_status = run.status env LC_ALL=C.UTF-8 sh -c $command sh ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" $colon $colon_output
+  assert colon_status.exited_with(0)
+  assert colon_output.read_bytes()? == b"     1\ta\n     2\t\xc3\xff:\xc3\xff:\xc3\xff:\n     3\tb\n"
+}

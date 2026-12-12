@@ -1,3 +1,9 @@
+//! POSIX regular expressions for sed and awk, compiled by musl's engine with
+//! C-locale character classes on every host: bytes above 0x7F belong to no
+//! class and have no case mapping, so a pattern matches the same bytes on Linux
+//! and macOS. A musl target calls its libc; every other target, including
+//! glibc Linux, links the musl 1.2.5 sources in third_party/musl-regex (see
+//! build.rs).
 #[cfg(not(target_env = "musl"))]
 mod engine {
     use libc::{c_char, c_int, c_void, size_t};

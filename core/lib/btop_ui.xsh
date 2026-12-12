@@ -566,7 +566,8 @@ export pure start(value: model.Model, visible_rows: Int) -> State {
   }
 }
 
-## Starts a CPU-sorted view and selects the first process lifetime.
+## Starts a flat process list sorted by lazy CPU (recent spikes rise ahead of
+## the lifetime average) and selects the first process lifetime.
 export pure initial(value: model.Model, visible_rows: Int) -> State {
   reconcile(start(value, visible_rows), value)
 }
@@ -697,6 +698,58 @@ pure browse_key(
     input.Delete => reconcile({...state, filter: "", filter_draft: ""}, value)
     else => state
   }
+}
+
+## Says when a key binding acts: while browsing the process list, while
+## editing the filter, or always.
+export enum KeyMode { Browsing, Editing, Always }
+
+## One key binding: the keys that trigger it, their names in `--help`, and
+## what they do. End of input has no key; its name is listed with quit.
+export type KeyBinding = {mode: KeyMode, keys: List[input.Key], names: Str, action: Str}
+
+## Every key binding of the monitor, in help order. `--help` prints this list,
+## and tests check that each listed key acts and that no other key does.
+## Typed text while editing the filter is not listed: it appends to the draft.
+export const KEY_BINDINGS: List[KeyBinding] = [
+  {mode: Always, keys: [input.Cancel], names: "Ctrl-C EOF", action: "quit, also while editing the filter; EOF is the end of input"},
+  {mode: Browsing, keys: [input.Text("q"), input.Text("Q")], names: "q Q", action: "quit"},
+  {mode: Browsing, keys: [input.Up, input.Down], names: "Up Down", action: "select the previous or next process"},
+  {mode: Browsing, keys: [input.PageUp, input.PageDown], names: "PageUp PageDown", action: "move the selection by one page of rows"},
+  {mode: Browsing, keys: [input.Home, input.End], names: "Home End", action: "select the first or last process"},
+  {mode: Browsing, keys: [input.Left, input.Right], names: "Left Right", action: "change the process sort"},
+  {mode: Browsing, keys: [input.Text("r")], names: "r", action: "reverse the sort direction"},
+  {mode: Browsing, keys: [input.Text("f"), input.Text("/")], names: "f /", action: "edit the process filter"},
+  {mode: Browsing, keys: [input.Delete], names: "Delete", action: "clear the process filter"},
+  {mode: Browsing, keys: [input.Text("c")], names: "c", action: "toggle process CPU between total and per-core percent"},
+  {mode: Browsing, keys: [input.Text("%")], names: "%", action: "toggle process memory between bytes and percent of total memory"},
+  {mode: Browsing, keys: [input.Text("e")], names: "e", action: "toggle the process tree"},
+  {mode: Browsing, keys: [input.Text("+"), input.Text("-"), input.Text(" ")], names: "+ - Space", action: "expand, collapse, or toggle the selected tree node"},
+  {mode: Browsing, keys: [input.Text("C")], names: "C", action: "toggle the children of the selected tree node"},
+  {mode: Browsing, keys: [input.Text("E")], names: "E", action: "toggle all non-root tree parents"},
+  {mode: Browsing, keys: [input.Text("b"), input.Text("n")], names: "b n", action: "select the previous or next network interface"},
+  {mode: Browsing, keys: [input.Text("z")], names: "z", action: "toggle network totals between source counters and values since now"},
+  {mode: Browsing, keys: [input.Text("a")], names: "a", action: "toggle automatic network graph scaling"},
+  {mode: Browsing, keys: [input.Text("y")], names: "y", action: "toggle synchronized receive and transmit scales"},
+  {mode: Browsing, keys: [input.Text("d")], names: "d", action: "hide or show disk details"},
+  {mode: Browsing, keys: [input.Text("i")], names: "i", action: "split the disk I/O graph into read and write"},
+  {mode: Editing, keys: [input.Enter, input.Escape], names: "Enter Escape", action: "accept or cancel the filter edit"},
+  {mode: Editing, keys: [input.Backspace], names: "Backspace", action: "remove the last filter character"},
+  {mode: Editing, keys: [input.Delete], names: "Delete", action: "clear the filter draft"},
+]
+
+## Formats `KEY_BINDINGS` for `--help`, one binding per line.
+export pure key_help() -> Str {
+  let browsing = [f"  {binding.names:<16} {binding.action}" for binding in KEY_BINDINGS if binding.mode != Editing]
+  let editing = [f"  {binding.names:<16} {binding.action}" for binding in KEY_BINDINGS if binding.mode == Editing]
+  "keys:\n" + browsing.join("\n") + "\nwhile editing the filter:\n" + editing.join("\n") + "\n"
+}
+
+## Reports whether an event ends the monitor: q or Q while not editing the
+## filter, Ctrl-C, or end of input. A paste never quits.
+export pure quits(state: State, event: input.Event) -> Bool {
+  return true when event == .Eof or event == input.Pressed(input.Cancel)
+  ! state.editing_filter and (event == input.Pressed(.Text("q")) or event == input.Pressed(.Text("Q")))
 }
 
 ## Applies one decoded key while treating paste as inert text.

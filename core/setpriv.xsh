@@ -81,6 +81,10 @@ Options:
  -h, --help                  display this help
  -V, --version               display version
 
+Settings are applied in this order: bounding set, securebits, no_new_privs,
+supplementary groups, GIDs, UIDs, inheritable capabilities, ambient
+capabilities, parent-death signal, then ptracer.
+
 This tool can be dangerous.  Read the manpage, and be careful.
 For more details see setpriv(1).
 """

@@ -1,6 +1,9 @@
 ##! Builds one complete semantic monitor frame without terminal side effects.
 ##!
 ##! G4a fixes the default panel geometry and buffers every row before output.
+##! Panels are drawn on `tui_surface` widgets: CPU, memory with mounted disk
+##! capacity and I/O, network, and processes. Temperature, CPU frequency, and
+##! battery readings appear when their sources are available.
 use btop_color as color
 use btop_defaults as defaults
 use btop_disks as disks
@@ -16,6 +19,13 @@ use sys_proc as processes
 use system_report as report
 use tui
 use tui_surface as surface
+
+## Smallest terminal width, in columns, that renders the panels. A smaller
+## terminal shows only a size message, and the screen dump marks it `too_small`.
+export const MIN_COLS = 80
+
+## Smallest terminal height, in rows, that renders the panels.
+export const MIN_ROWS = 24
 
 ## Holds the full visible row set and whether the terminal can show the panels.
 export type Screen = {
@@ -279,7 +289,7 @@ pure process_content(
 
 ## Returns the process rows that fit below the pinned default CPU panel.
 export pure process_capacity(height: Int) -> Int {
-  return 0 when height < 24
+  return 0 when height < MIN_ROWS
   let cpu_height = if (height * 32 + 99) / 100 < 8 { 8 } else { (height * 32 + 99) / 100 }
   let process_height = height - cpu_height
   if process_height <= 4 { 0 } else { process_height - 4 }
@@ -514,12 +524,12 @@ export pure render_view_with_graphs(
   histories: graph_series.Histories,
   capabilities: terminal.Capabilities,
 ) -> Result[Screen, Error] {
-  if width < 80 or height < 24 {
+  if width < MIN_COLS or height < MIN_ROWS {
     return Ok({
       width: width,
       height: height,
       too_small: true,
-      lines: [surface.fit("btop: terminal too small (minimum 80x24)", width)],
+      lines: [surface.fit(f"btop: terminal too small (minimum {MIN_COLS}x{MIN_ROWS})", width)],
       row_roles: [null],
     })
   }

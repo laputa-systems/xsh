@@ -1,4 +1,8 @@
 #!/bin/xsh
+##! stty: show and change terminal line settings. It uses the host terminal's
+##! vocabulary and control-character layout. A saved state (`-g`) on a host with
+##! 20 control characters (Darwin) ends with separate input and output speeds;
+##! elsewhere the speeds are part of the control flags.
 use lib.gnu
 
 const USAGE = r"""Usage: stty [-F DEVICE | --file=DEVICE] [SETTING]...
