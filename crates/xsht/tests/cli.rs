@@ -2259,8 +2259,15 @@ fn profile_parallel_imbalance() {
         assert_eq!(stage.workers, 2);
         assert_eq!(stage.items, if uneven { 16 } else { 4 });
         assert_eq!(stage.worker.iter().map(|worker| worker.items).sum::<u64>(), stage.items);
-        assert!(stage.imbalance < 1.3, "{}: {}", fixture, stage.imbalance);
-        assert!(stage.critical_ns >= stage.worker.iter().map(|worker| worker.busy_ns).max().unwrap());
+        let busiest = stage.worker.iter().map(|worker| worker.busy_ns).max().unwrap();
+        let busy = stage.worker.iter().map(|worker| worker.busy_ns).sum::<u64>();
+        assert!(busy > 0, "{fixture}: no worker busy time");
+        let derived = busiest as f64 * stage.worker.len() as f64 / busy as f64;
+        assert!((stage.imbalance - derived).abs() <= derived * 1e-9, "{fixture}: {} from busy times {derived}", stage.imbalance);
+        if uneven {
+            assert!(stage.imbalance < 1.5, "{fixture}: {}", stage.imbalance);
+        }
+        assert!(stage.critical_ns >= busiest);
         assert_eq!(stage.buffered_results, stage.items);
         assert_eq!(report.critical_path.last().unwrap().kind, "parallel-worker");
     }

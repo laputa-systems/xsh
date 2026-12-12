@@ -84,6 +84,17 @@ test nohup_full_advisory_output_prevents_command_execution { |ctx|
   }
 }
 
+proc read_terminal(fd: Int, expected: Str) [process, error] -> Result[Str] {
+  let deadline = time.monotonic()? + 5000000000
+  var text = ""
+  while text != expected and time.monotonic()? < deadline {
+    if "readable" in unix.poll_fd(fd, ["readable"], timeout_ms: 100)? {
+      text = (text + unix.read_fd(fd, 8192)?.utf8()?).replace("\r\n", with: "\n")
+    }
+  }
+  Ok(text)
+}
+
 test nohup_launch_diagnostic_uses_original_error_terminal { |ctx|
   let pty = unix.open_pty()?
   defer unix.close_fd(pty.master)
@@ -99,8 +110,8 @@ test nohup_launch_diagnostic_uses_original_error_terminal { |ctx|
       {LC_ALL: "C"}, b"", out, fp"{pty.name}", timeout: 5s)
     assert process.run(plan)?.shell_code()? == 127
     assert out.read_text()? == ""
-    assert unix.read_fd(pty.master, 8192)?.utf8()?.replace("\r\n", with: "\n") ==
-      f"nohup: redirecting standard error to standard output\nnohup: failed to run command '{command}': No such file or directory\n"
+    let expected = f"nohup: redirecting standard error to standard output\nnohup: failed to run command '{command}': No such file or directory\n"
+    assert read_terminal(pty.master, expected)? == expected
   }
 }
 

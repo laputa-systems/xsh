@@ -3,7 +3,6 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -47,45 +46,86 @@ fn read_named(parent: &Path, name: &str) -> Vec<u8> {
     bytes
 }
 
-fn verify_complete_copy(root: &Path) {
+fn source_names() -> Vec<String> {
+    std::iter::once(MARKER_NAME.to_owned())
+        .chain((0..FILES).map(|index| format!("payload-{index:03}")))
+        .collect()
+}
+
+fn source_bytes(name: &str) -> Vec<u8> {
+    if name == MARKER_NAME {
+        return MARKER_CONTENT.to_vec();
+    }
+    let index = name
+        .strip_prefix("payload-")
+        .and_then(|index| index.parse().ok())
+        .unwrap_or_else(|| panic!("unexpected source name {name:?}"));
+    payload(index)
+}
+
+fn assert_source_retained(root: &Path) {
     let source = root.join("source");
-    let destination = root.join("destination");
-    assert_eq!(read_named(&destination, MARKER_NAME), MARKER_CONTENT);
-    for index in 0..FILES {
-        let name = format!("payload-{index:03}");
-        assert_eq!(
-            read_named(&destination, &name),
-            read_named(&source, &name),
-            "{name}"
-        );
+    for name in source_names() {
+        assert_eq!(read_named(&source, &name), source_bytes(&name), "source {name} was not retained");
     }
 }
 
-fn staged_copy(root: &Path) -> Option<(PathBuf, PathBuf, Vec<u8>)> {
-    let prefix = ".fdu-quarantine-v2-";
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(prefix) {
-            continue;
-        }
-        let stage = entry.path().join("0.entry");
-        let Ok(children) = fs::read_dir(&stage) else {
-            continue;
-        };
-        for child in children.flatten() {
-            let Ok(metadata) = fs::symlink_metadata(child.path()) else {
-                continue;
-            };
-            if metadata.file_type().is_file() && metadata.len() > 0 {
-                let Ok(bytes) = fs::read(child.path()) else {
-                    continue;
-                };
-                if !bytes.is_empty() {
-                    return Some((stage, child.path(), bytes));
-                }
-            }
-        }
+fn assert_final_absent_or_complete(root: &Path) {
+    let destination = root.join("destination");
+    match fs::symlink_metadata(&destination) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("final destination metadata: {error}"),
+        Ok(metadata) => assert!(metadata.file_type().is_dir(), "final destination is not a directory"),
     }
-    None
+    let mut names = fs::read_dir(&destination)
+        .expect("read final destination")
+        .map(|entry| entry.expect("final destination entry").file_name().into_string().expect("final name"))
+        .collect::<Vec<_>>();
+    names.sort();
+    let mut expected = source_names();
+    expected.sort();
+    assert_eq!(names, expected, "final destination is missing entries");
+    for name in expected {
+        let bytes = fs::read(destination.join(&name)).expect("read final destination entry");
+        assert!(bytes == source_bytes(&name), "final destination {name} is partial: {} bytes", bytes.len());
+    }
+}
+
+fn staged_entry(root: &Path) -> Option<PathBuf> {
+    fs::read_dir(root)
+        .expect("read fixture root")
+        .map(|entry| entry.expect("fixture root entry"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".fdu-quarantine-v2-"))
+        .map(|entry| entry.path().join("0.entry"))
+        .find(|stage| fs::symlink_metadata(stage).is_ok())
+}
+
+fn staged_snapshot(stage: &Path) -> Vec<(String, Vec<u8>)> {
+    let euid = rustix::process::geteuid().as_raw();
+    let mut staged = fs::read_dir(stage)
+        .expect("read staged entries")
+        .map(|entry| {
+            let entry = entry.expect("staged entry");
+            let metadata = fs::symlink_metadata(entry.path()).expect("staged entry metadata");
+            let name = entry.file_name().into_string().expect("staged name");
+            assert!(metadata.file_type().is_file(), "unexpected staged object: {name:?}");
+            assert_eq!(metadata.uid(), euid, "staged {name} owner");
+            let bytes = fs::read(entry.path()).expect("read staged entry");
+            assert!(
+                source_bytes(&name).starts_with(&bytes),
+                "staged {name} is not a prefix of its source: {} bytes",
+                bytes.len()
+            );
+            (name, bytes)
+        })
+        .collect::<Vec<_>>();
+    staged.sort();
+    staged
+}
+
+fn in_flight(staged: &[(String, Vec<u8>)]) -> bool {
+    staged.len() < source_names().len()
+        || staged.iter().any(|(name, bytes)| bytes.len() < source_bytes(name).len())
 }
 
 fn start_child(root: &Path) -> Child {
@@ -102,82 +142,99 @@ fn start_child(root: &Path) -> Child {
         .expect("spawn copy child")
 }
 
+enum Frozen {
+    Stopped,
+    Exited(libc::c_int),
+}
+
+fn wait_untraced(pid: libc::pid_t) -> libc::c_int {
+    let mut status = 0;
+    loop {
+        if unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) } == pid {
+            return status;
+        }
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "wait for copy child: {error}");
+    }
+}
+
+fn freeze(pid: libc::pid_t) -> Frozen {
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0, "stop copy child");
+    let status = wait_untraced(pid);
+    if libc::WIFSTOPPED(status) {
+        Frozen::Stopped
+    } else {
+        Frozen::Exited(status)
+    }
+}
+
+fn kill_frozen(pid: libc::pid_t) {
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0, "kill copy child");
+    let status = wait_untraced(pid);
+    assert!(
+        libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL,
+        "copy child status {status:#x}"
+    );
+}
+
+enum Attempt {
+    Killed,
+    Completed,
+}
+
+fn kill_first_inflight_state(root: &Path, slice: Duration) -> Attempt {
+    let child = start_child(root);
+    let pid = libc::pid_t::try_from(child.id()).expect("copy child pid");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match freeze(pid) {
+            Frozen::Exited(status) => {
+                assert!(
+                    libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+                    "copy child status {status:#x}"
+                );
+                assert_final_absent_or_complete(root);
+                assert!(root.join("destination").exists(), "completed copy published nothing");
+                return Attempt::Completed;
+            }
+            Frozen::Stopped => {}
+        }
+        assert_final_absent_or_complete(root);
+        if let Some(stage) = staged_entry(root) {
+            let staged = staged_snapshot(&stage);
+            if in_flight(&staged) {
+                let metadata = fs::symlink_metadata(&stage).expect("staged metadata");
+                assert!(metadata.file_type().is_dir());
+                assert_eq!(metadata.uid(), rustix::process::geteuid().as_raw());
+                assert_eq!(metadata.mode() & 0o777, 0o700);
+                kill_frozen(pid);
+                assert_eq!(staged_snapshot(&stage), staged, "staged state changed after SIGKILL");
+                assert_source_retained(root);
+                assert_final_absent_or_complete(root);
+                return Attempt::Killed;
+            }
+        }
+        if Instant::now() >= deadline {
+            kill_frozen(pid);
+            panic!("copy child made no observable progress within 60 seconds");
+        }
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0, "continue copy child");
+        std::thread::sleep(slice);
+    }
+}
+
 #[test]
 fn killing_an_inflight_copy_never_exposes_a_partial_final_file() {
-    let fixture = Fixture::new();
-    let root = fixture.root();
-    build_source(root);
-    let mut child = start_child(root);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut readiness = None;
-    while Instant::now() < deadline {
-        if let Some(staged) = staged_copy(root) {
-            readiness = Some(staged);
-            break;
-        }
-        if let Some(status) = child.try_wait().expect("poll child") {
-            assert!(
-                status.success(),
-                "copy child exited before staging readiness: {status}"
-            );
-            verify_complete_copy(root);
-            panic!("copy completed before the parent observed an in-flight staged file");
-        }
-        std::thread::yield_now();
-    }
-    let Some((stage, staged_file, staged_bytes)) = readiness else {
-        if child.try_wait().expect("poll child").is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        panic!("no nonempty staged file appeared within 20 seconds");
-    };
-    assert!(
-        child.try_wait().expect("poll child").is_none(),
-        "copy exited after staging readiness and before SIGKILL"
-    );
-    let source_name = staged_file.file_name().expect("staged file name");
-    let source_bytes = fs::read(root.join("source").join(source_name)).expect("read source file");
-    assert!(
-        source_bytes.starts_with(&staged_bytes),
-        "staging bytes do not match the source prefix"
-    );
-
-    child.kill().expect("kill copy child");
-    let status = child.wait().expect("reap copy child");
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
-
-    let source = root.join("source");
-    assert_eq!(read_named(&source, MARKER_NAME), MARKER_CONTENT);
-    for index in 0..FILES {
-        let name = format!("payload-{index:03}");
-        assert_eq!(read_named(&source, &name), payload(index), "source {name} was not retained");
-    }
-    assert_eq!(read_named(&source, source_name.to_str().expect("staged name")), source_bytes);
-    if root.join("destination").exists() {
-        verify_complete_copy(root);
-    }
-
-    let metadata = fs::symlink_metadata(&stage).expect("staged metadata");
-    assert!(metadata.file_type().is_dir());
-    assert_eq!(metadata.uid(), rustix::process::geteuid().as_raw());
-    assert_eq!(metadata.mode() & 0o777, 0o700);
-    for entry in fs::read_dir(&stage).expect("read staged entries") {
-        let entry = entry.expect("staged entry");
-        let entry_metadata = fs::symlink_metadata(entry.path()).expect("staged entry metadata");
-        assert!(
-            entry_metadata.file_type().is_file(),
-            "unexpected staged object: {:?}",
-            entry.file_name()
-        );
-        assert_eq!(
-            entry_metadata.uid(),
-            rustix::process::geteuid().as_raw()
-        );
-        if entry.file_name() == MARKER_NAME {
-            assert_eq!(fs::read(entry.path()).expect("read staged marker"), MARKER_CONTENT);
+    let mut slice = Duration::from_millis(2);
+    for _ in 0..8 {
+        let fixture = Fixture::new();
+        build_source(fixture.root());
+        match kill_first_inflight_state(fixture.root(), slice) {
+            Attempt::Killed => return,
+            Attempt::Completed => slice /= 4,
         }
     }
+    panic!("every copy completed between two frozen observations");
 }
 
 fn tree_contains(root: &Path, needle: &[u8]) -> bool {
