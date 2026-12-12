@@ -181,6 +181,20 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-461 · P2 · `spawn` opens a FIFO redirect in the parent and ignores TERM while it waits
+- **Area:** Runtime, process launch and signals
+- **Where:** `spawn run ... > $fifo` (redirect targets opened before the fork)
+- **Problem:** `spawn run sh -c "printf data; sleep 5" > p"/tmp/fifo"` blocks the script until some process opens the FIFO for reading, because the parent opens the redirect target itself. While it is blocked, a TERM from `timeout 3` neither runs the script's cancellation nor stops it: the script stays in `futex_do_wait` until it is killed. The Bun cleanup tests in `dev/tests/test-compression-bun.xsh` open each FIFO inside the child shell (`sh -c 'exec > "$1"; ...'`) to avoid it.
+- **Recommendation:** Open redirect targets in the child after the fork (or open with `O_NONBLOCK` and clear it), and keep the parent's wait cancellable; add the program below as a native test with a deadline.
+- **Fix with:** root-cause, lifecycle-concurrency
+```xsh
+proc main() {
+  let writer = spawn run sh -c "printf data; sleep 5" > p"/tmp/xsh-461.fifo" ?
+  print "spawned"
+  writer.cancel(signal: "TERM", kill_after: 1s)
+}
+```
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -627,6 +641,45 @@ proc main() [io] {
   print $parsed
 }
 ```
+### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
+- **Area:** stdlib process
+- **Where:** `run.capture` (stdin only from a path redirect, `< $path`); `process.command_argv(..., stdin: Bytes)`, whose run needs a `Path` for stdout
+- **Problem:** A harness that pipes known bytes into a product and captures its stdout has no direct call. `dev/performance/compression/campaign.xsh` (`launch`) writes the input to a file, starts `dd` writing it into a FIFO and redirects the child's stdin from the FIFO, so the product still reads a pipe as it did under the Python driver. `<<<` is not a here-string, so there is no inline form either.
+- **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
+- **Effort:** S
+```xsh
+proc main() {
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
+}
+```
+### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
+- **Area:** checker, lint
+- **Where:** `try` blocks whose last expression is a `Result` value
+- **Problem:** `assert try { reference.headers("gzip", bad) } is Err(_)` failed although `headers` returned `Err`: without `?` the block's value is the `Result` itself, so `try` produces `Ok(Err(...))`. The checker accepts it silently; the test only showed the mistake because it failed. The compression tests write `try { f()? }`.
+- **Recommendation:** Warn when a `try` block's value is a `Result` that is never propagated with `?`, suggesting `try { f()? }` or dropping `try`.
+- **Effort:** S
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
+### XSH-463 · P4 · `Bytes` has no `hex` or `repeat`, and `Str` has no `repeat`
+- **Area:** stdlib bytes and strings
+- **Where:** `Bytes` and `Str` methods
+- **Problem:** `data.sha256().hex()` exists, but a plain `Bytes` value has no `hex()`, so `dev/performance/compression/reference.xsh` keeps a private `hex` helper for gzip CRC fields. Test fixtures that need `b"data" * 100` build the text in a loop (`repeated` in `dev/tests/test-compression-bun.xsh`), because neither `Bytes` nor `Str` has `repeat`.
+- **Recommendation:** Add `Bytes.hex()`, `Bytes.repeat(count)` and `Str.repeat(count)`, with native tests.
+- **Effort:** S
+### XSH-464 · P4 · A module cannot find files beside itself
+- **Area:** stdlib process, modules
+- **Where:** `process.script_path()` (the entry script, not the calling module)
+- **Problem:** `dev/performance/compression/corpus.xsh` needs a manifest that used to sit beside it as `corpus.json`. `process.script_path()` names the entry script, which differs for a test or another harness importing the module, so the manifest moved into the module as the `PINNED` constant.
+- **Recommendation:** Add a way to name the current module's own file (for example `module.path()`), so a module can read data files beside it; add a native test importing it from another directory.
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks

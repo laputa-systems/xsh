@@ -417,6 +417,45 @@ Linux x86_64.
   `xsht-config.ini`, and every `.xsh` file under that entry must be a test, so
   give tests their own directory beside fixture scripts.
 
+## Port a benchmark harness that pipes and times products
+The compression shootout and backend drivers
+(`dev/performance/compression/{shootout,backend}.xsh`, campaign slice P7d)
+launch products on one pinned CPU, pipe input through them and decode every
+output independently. They were ported with XSH 0.0.1 on Linux x86_64.
+- **Feed a pipe through a FIFO.** `subprocess.run(input=data)` gave the child
+  a pipe. `run.capture` takes stdin only from a path (XSH-460), so write the
+  bytes to a file, make a FIFO with `fs.mkfifo`, `spawn run dd if=$file
+  of=$fifo` and capture the product with `< $fifo`; the product still reads a
+  pipe. Never redirect a `spawn` into a FIFO from the script itself: the
+  parent opens the FIFO and blocks, deaf to TERM (XSH-461). Let the child
+  shell open it (`sh -c 'exec > "$1"; ...' sh $fifo`).
+- **Pin the thread, not the child.** `os.sched_setaffinity` in a `preexec_fn`
+  becomes `process.set_affinity(0, [cpu])` around the launch: children
+  inherit the calling thread's mask. Restore the previous mask after the
+  child, and leave readiness checks unpinned (`core_bench.pin_cpu` and
+  `unpin`).
+- **Replace the Python oracle with an independent tool, then show what
+  changed.** Python's `gzip` and `zlib` were both the decoder and the size
+  reference. GNU `gzip -d` decodes, and `gzip -6 -n` replaces the reference
+  stream; its sizes differ from zlib level 6 by up to one percent, which moves
+  the size budgets, so the README says so. Reproduce the recorded result on
+  something that does not depend on the change: here the per-file report was
+  byte-identical on both archived evidence sets, and 45 recorded compressed
+  streams and 98 of 106 recorded backend artifacts kept their SHA-256.
+- **Rebuild formats by hand when Python wrote them.** `tarfile` produced the
+  held-out package; the port writes each ustar header itself (mode `0000644`,
+  size `%011o`, a six-digit checksum, NUL and space, 512-byte padding and
+  10240-byte records) and checks the archive's SHA-256 against the pinned
+  manifest. A manifest beside the module cannot be found from the module
+  (XSH-464), so it became a constant.
+- **Keep a harness importable for its tests.** A signal hook makes a file an
+  entry script, so the shootout's campaign lives in `campaign.xsh` and
+  `shootout.xsh` holds only the INT, TERM, HUP and QUIT hooks (130, 143, 129,
+  131). A cancelled run still removes its `tempdir`.
+- **`try { f() }` does not propagate.** Without `?` the block's value is the
+  `Result`, so `try { f() } is Err(_)` is false even when `f` fails
+  (XSH-462). Write `try { f()? }`.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the
