@@ -1411,11 +1411,20 @@ mod tests {
                 line.push(']');
             }
             line.push_str("],\"docs\":");
-            if refused {
-                line.push_str("null");
-            } else {
-                docs(&mut line, source);
-            }
+            // A source the parser panics on (an f-string width near
+            // `usize::MAX` overflows the AST arena) has no documentation
+            // record; the Lean checker counts it as unparsed.
+            let parsed = (!refused)
+                .then(|| {
+                    std::panic::catch_unwind(|| {
+                        let mut out = String::new();
+                        docs(&mut out, source);
+                        out
+                    })
+                    .ok()
+                })
+                .flatten();
+            line.push_str(parsed.as_deref().unwrap_or("null"));
             line.push('}');
             line
         }

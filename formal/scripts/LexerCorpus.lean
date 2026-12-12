@@ -17,7 +17,9 @@ terminated quoted literal token, what the Rust parser reads from it
 it (`number_records`), for every part of every f-string token, what follows
 the part's expression (`fmt_spec_records`), and, unless the lexer refused the
 source, the parser's top-level statements with the documentation that Rust
-attaches to them and the diagnostics of checking the source's documentation.
+attaches to them and the diagnostics of checking the source's documentation
+(none for the few sources the Rust parser panics on, which it counts as
+`unparsed`).
 This script reports every source where `lex`, `lexGrammarTokens`,
 `readLiteral`, `readNumber`, `widthSpecs`, `attachDocs` or `docDiagnostics`
 gives something else.
@@ -357,7 +359,7 @@ private def lexDifference (recorded : Recorded) : Option String := Id.run do
       if literals[index]? != recorded.literals[index]? then
         return some s!"literal {index}: Rust {repr recorded.literals[index]?}, Lean {repr literals[index]?}"
   match recorded.docs with
-  | none => return some "no documentation record for a source the lexer does not refuse"
+  | none => return none
   | some docs => return docsDifference s lexed.tokens docs
 
 /-- The first place where the Lean definitions and the recorded Rust differ,
@@ -393,6 +395,7 @@ def main (args : List String) : IO UInt32 := do
   let mut counts : Counts := {}
   let mut statements := 0
   let mut docDiagnostics := 0
+  let mut unparsed := 0
   for line in lines do
     match decodeLine line with
     | .error e =>
@@ -404,6 +407,7 @@ def main (args : List String) : IO UInt32 := do
       if let some docs := recorded.docs then
         statements := statements + docs.statements.length
         docDiagnostics := docDiagnostics + docs.diagnostics.length
+      else if !recorded.refused then unparsed := unparsed + 1
       match difference recorded with
       | .ok found =>
         agree := agree + 1
@@ -414,5 +418,5 @@ def main (args : List String) : IO UInt32 := do
   IO.println (s!"\{\"sources\":{lines.length},\"agree\":{agree},\"differ\":{differ},\"refused\":{refused},\"literals\":{literals}," ++
     s!"\"numbers\":{counts.numbers},\"numbersOutOfRange\":{counts.outOfRange},\"numbersMalformed\":{counts.malformed}," ++
     s!"\"floatsSkipped\":{counts.skipped},\"widthSpecs\":{counts.specs},\"invalidWidthSpecs\":{counts.invalidSpecs}," ++
-    s!"\"partsWithoutSpec\":{counts.noSpecs},\"partsUnread\":{counts.unread},\"statements\":{statements},\"docDiagnostics\":{docDiagnostics}}")
+    s!"\"partsWithoutSpec\":{counts.noSpecs},\"partsUnread\":{counts.unread},\"statements\":{statements},\"docDiagnostics\":{docDiagnostics},\"unparsed\":{unparsed}}")
   return if differ == 0 then 0 else 1

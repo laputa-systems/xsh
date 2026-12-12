@@ -16362,6 +16362,24 @@
       "status": "fragment",
       "scope": "A module whose top-level statements include no export has no documentation diagnostics, whatever its documentation blocks.",
       "boundary": "The statements are inputs recorded from the Rust parser, not built by a Lean parser; the Rust parser and checker are compared with DocBlocks.lean on the lexer corpus and tied to it by a digest of their source."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.readFloat_meaning",
+      "module": "Xsh.Syntax.Grammar.NumberLiteral",
+      "declaration": "Xsh.Syntax.Grammar.readFloat_meaning",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When readNumber's float reading gives a value, that value is the rounding of the literal's exact decimal value that Values/FloatLiterals defines.",
+      "boundary": "A fact about the Lean reading of float tokens; the Rust parser is compared with it on the lexer corpus and tied to it by a digest of its source, not by a proof about Rust code."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.readDuration_value",
+      "module": "Xsh.Syntax.Grammar.NumberLiteral",
+      "declaration": "Xsh.Syntax.Grammar.readDuration_value",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When readNumber's duration reading gives a value, that value is the literal's count times its unit in milliseconds.",
+      "boundary": "A fact about the Lean reading of duration tokens; the Rust parser and checker are compared with it on the lexer corpus and tied to it by a digest of their source."
     }
   ],
   "artifact_certificates": [
