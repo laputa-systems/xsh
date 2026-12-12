@@ -269,6 +269,44 @@ showed these differences from Python's `re` and `json`:
   a test with a local `tree`, it changed the Git revision `"HEAD^{tree}"`
   into an interpolation. Write a literal brace in a string as `r"..."`.
 
+## Port generators that write committed files
+
+The test data generators of the repository's P3 slice (awk, sed, patch and
+checksum under `core/tests/data/`) were ported with XSH 0.0.1 on Linux. Their
+outputs are committed, so the test is `git diff --exit-code` after a run.
+
+- **Run the Python generator first.** Its output can differ from the committed
+  tree. The patch generator wrote real symbolic links, but the tree keeps them
+  in `in.links.tsv` files that the test reads. Port what the tree holds, not
+  what the old script wrote.
+- **Freeze values from Python libraries that have no XSH equivalent.** The
+  awk table drew subscripts from `random.Random(2024)`, and the patch table
+  built diffs with `difflib`. Keep their results as literal data in the case
+  module. Then dump both case tables in one canonical shape (for example,
+  sorted-key JSON with bytes as integer lists) and compare them before you run
+  any oracle.
+- **Assemble ordered JSON by hand.** `json.encode` sorts record keys, but
+  `json.dump` keeps insertion order. The string escapes and the compact list
+  form of `json.encode` match `json.dump(..., ensure_ascii=False,
+  separators=(",", ":"))`, so encode each field and join the fields in their
+  order. `ensure_ascii=True` output also needs `\uXXXX` escapes that you
+  write yourself.
+- **Copy runs of plain bytes as slices.** A loop that calls
+  `bytes.from_ints([code])` for each byte took 85 s to escape the sed
+  transcript; copying unescaped runs with `data[start..index]` took 37 s.
+- **Copy permission bits explicitly.** `shutil.copy` copies the mode, but
+  `Path.copy` does not. Call `chmod` after the copy when Git records the
+  executable bit of the result.
+- **When the pinned oracle cannot run, compare the generators.** Run the old
+  and the new generator under the same stand-in for the oracle, for example a
+  private mount namespace that binds the case directory at `/fixture`. Equal
+  results show that the generators agree, not that the stand-in agrees with
+  the pinned tool, so say which outputs were not checked against it. Results
+  that depend on the clock or on an unseeded random source differ between any
+  two runs.
+- **`xsht lint --fix` also formats the files that it fixes.** Review the
+  result as a format change and run the generators again after it.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the

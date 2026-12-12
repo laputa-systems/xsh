@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 400
+Next: 402
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -926,3 +926,21 @@ const space = rx"^\s$"
 print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
 ```
 
+
+### XSH-400 · P4 · json.encode sorts record keys and has no option to keep field order or escape non-ASCII text
+
+- **Area:** stdlib, JSON
+- **Where:** `json.encode`, `json.write`, `json.write_lines` and `codec.encode("json", ...)`
+- **Problem:** A port of a Python writer that must keep its bytes (`json.dump(rows, ensure_ascii=False, separators=(",", ":"))` in `core/tests/data/awk/regenerate.py`, `json.dumps(row)` in `core/tests/data/sed/regenerate.py`) cannot use these functions for records: they always sort record keys, and they have no ASCII-only mode. The P3 ports encode each field with `json.encode` and join the fields by hand (`encoded` in `core/tests/data/awk/regenerate.xsh`), and the sed port decodes UTF-8 by hand to write `\uXXXX` escapes (`ascii_json` in `core/tests/data/sed/regenerate.xsh`). Reproduction: with `type Row = {name: Str, args: List[Str], status: Int}`, `let row: Row = {name: "a", args: ["x"], status: 0}`, `let text = json.encode(row) ?? "err"` and `print $text`, the script prints `{"args":["x"],"name":"a","status":0}`; `codec.encode("json", row)` gives the same text.
+- **Recommendation:** Add named options to `json.encode` (and the writers that call it): one that keeps record fields in declaration order, and one that escapes every non-ASCII scalar as `\uXXXX` with surrogate pairs, as Python's `ensure_ascii=True` does. Test both against Python's output for the same values. Then replace the hand-written encoders in the two P3 generators.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-401 · P4 · Building a one-byte Bytes value costs 6 to 14 µs
+
+- **Area:** runtime performance
+- **Where:** `bytes.from_ints`, `bytes.from_text` and Bytes slicing in a loop
+- **Problem:** With `xsh` 0.0.1 on Linux, a loop of 200,000 iterations that only does `total += 1` takes 0.15 s. The same loop takes 1.45 s when it adds `data[index..index + 1].len()`, 2.5 s with `bytes.from_text("A").len()`, and 3.1 s with `(bytes.from_ints([65]) ?? b"").len()`. A per-byte escaper in the sed generator port took 85 s for the transcript until it copied runs of plain bytes as one slice (37 s).
+- **Recommendation:** Profile the three forms with `xsht profile` and remove the per-value cost (allocation, Result wrapping or list construction for `from_ints`). Add a benchmark row for a per-byte loop.
+- **Fix with:** make-it-fast
+- **Effort:** M
