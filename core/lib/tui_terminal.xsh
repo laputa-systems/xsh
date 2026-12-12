@@ -4,7 +4,8 @@
 ##! alternate screen. The restore contract has two callers: `leave` for normal
 ##! scope cleanup and `restore` for a signal hook, where a deferred call is not
 ##! guaranteed. Unconsumed input can be handed to a parent through an inherited
-##! descriptor named by `XSH_TUI_INPUT_FD`.
+##! descriptor named by `XSH_TUI_INPUT_FD`, so a parent shell can reuse
+##! type-ahead that arrived while the application ran.
 use lib.gnu
 
 const ENTER_SCREEN = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h\u{1b}[2J\u{1b}[H"
