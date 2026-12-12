@@ -123,6 +123,41 @@ Forge store in `target/forge-store`. Run the dev tool as `cargo dev`, not under 
 a program `forge run` starts inherits its wrapper settings, and the Cargo steps
 that stay on LLVM would pick them up.
 
+### Forge status and open work
+
+Measured on 2026-12-12 with the fork's release `release-aaf861b4` (Forge
+0.2.0.nightly20261109) against plain Cargo, same toolchain, profile
+`verification`, target `x86_64-unknown-linux-musl`, on a shared 4-core cloud VM:
+
+| | LLVM | Forge, no fallback |
+| --- | --- | --- |
+| Cold build wall time | 6:32 | 3:11 |
+| Cold build CPU time | 1,187 s | 501 s |
+| Cold build peak memory | 5.18 GB | 6.69 GB |
+| `xsh` size | 56.67 MB | 42.79 MB |
+| `xsht` size | 67.39 MB | 49.75 MB |
+
+- Rebuilds with Forge give byte-identical binaries.
+- `dev/performance/core_bench` (15 workloads, 7 interleaved runs): geometric
+  mean of Forge over LLVM run time is 0.98, inside this VM's noise. awk is 3 to
+  6% slower with Forge at every size. Memory in use is 2 to 3 MB lower.
+- The native suite fails the same tests under both backends on that VM (152
+  need root, namespaces, network or missing tools), with one exception:
+  `test_gnu_dd_bytes_log` runs `dd` under `ulimit -s 256`. It needed 368 KB of
+  stack with Forge at first, 288 KB after the fork's stack slot sharing fix,
+  and 240 KB after the rebase onto upstream Forge; LLVM needs 256 KB.
+- Platforms: CI builds strictly with Forge on Linux arm64 musl. A strict
+  `x86_64-unknown-linux-musl` build of `xsh` ran in an Alpine chroot. macOS
+  arm64 is in the release but has not built XSH yet. There is no x86_64 macOS
+  release and no glibc host release; a backend built against a glibc rustc
+  works, so glibc support needs only more release archives in the fork.
+
+Before `dist` and the Release workflow move to Forge: measure run time and the
+dd stack on quiet native hardware (arm64 and x86_64), build and test XSH with
+Forge on macOS arm64, and check that a Forge release build is reproducible
+across hosts. Each toolchain move needs a fork release built for the new
+nightly.
+
 ## Cold capsule costs
 
 A cold `ubuntu:24.04` x86-64 container with eight CPUs, an inner Docker daemon
