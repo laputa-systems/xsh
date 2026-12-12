@@ -14189,8 +14189,9 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn checked_imported_callable_relationship(&self, instruction: usize, registered: &Type, checked: &Type) -> Result<bool, IrVerifyError> {
-        if let (Type::Function(kind), Type::Callable(callable)) = (registered, checked) {
+        if let Type::Callable(callable) = checked {
             if let schema::ExprView::Index { base, index, .. } = self.expression_view(instruction)? {
+                let Type::Function(kind) = registered else { return Ok(false); };
                 let Some(index) = index.ordinary() else { return Ok(false); };
                 let Some(key) = self.checked_literal_string(index.raw() as usize)? else { return Ok(false); };
                 return Ok(*kind == callable.kind
@@ -14207,7 +14208,13 @@ impl<'a> FullDecoder<'a> {
                 && export.kind == callable.kind
                 && export.sig.params == callable.sig.params
                 && export.sig.return_ty == callable.sig.return_ty;
-            return Ok(*kind == callable.kind && (export == *callable || contextual_proc));
+            return Ok(match registered {
+                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual_proc),
+                // An interned export signature gives the field a full callable
+                // type. Verify that signature against the same module export.
+                Type::Callable(source) => contextual_proc && *source == export,
+                _ => false,
+            });
         }
         let (Type::Function(kind), Type::SchemeCallable(id)) = (registered, checked) else { return Ok(false); };
         let Some(prefix) = &self.producer_prefix else { return Ok(false); };
