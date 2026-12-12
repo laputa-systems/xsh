@@ -150,6 +150,13 @@ jobs:
       - name: Regenerate and compare the committed Lean corpora
         run: formal/scripts/check-corpora.sh
 
+      # The host trace corpus is recorded from the runtime by formal/corpus/host/record.xsh
+      # (a native test fails when it is stale); this checks it against the Lean definitions.
+      - name: Check the host trace corpus against the Lean definitions
+        run: |
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
+          .work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
+
       # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-inventory.xsh
