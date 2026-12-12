@@ -54,7 +54,7 @@ test test_docs_check_names_stale_output_until_generate_rewrites_it { |ctx|
 {{.tour.greet.output}}
 ```
 
-{{.project.tests_test_unit.path}} ({{len .lints}} lints)
+{{.project.tests_test_unit.path}} ({{len .facets}} facets)
 """,
   )?
 

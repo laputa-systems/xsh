@@ -116,9 +116,9 @@ now, what its codified source is or should be, and when it can be deleted.
 | --- | --- | --- | --- |
 | `docs/SPEC.md` | Yes, from prose in `docs/templates/SPEC.md` | Lean, section by section (this plan) | The last section has moved |
 | `docs/reference/grammar.md` | Deleted | `formal/Xsh/Syntax/Grammar/Productions.lean` | Done |
-| `docs/reference/stdlib.md` | Yes, from the API registry through `xsht api` | `crates/xsh-registry` signatures; `xsht api` answers queries | Now, once `docs/agent-context.md` points at `xsht api`. Types of the signatures become Lean data with step 4 |
-| `docs/reference/cli.md` | Yes, from the command definitions through `--help` | The Rust command definitions; `xsht help` | Now, with links pointed at `xsht help` |
-| `docs/reference/lints.md` | Yes, from `xsht lint --list` | The lint catalogue in `crates/xsht`; `xsht lint --list` | Now, with links pointed at `xsht lint --list` |
+| `docs/reference/stdlib.md` | Deleted | `crates/xsh-registry` signatures; `xsht api` answers queries | Done. Types of the signatures become Lean data with step 4 |
+| `docs/reference/cli.md` | Deleted | The Rust command definitions; `xsht help` | Done |
+| `docs/reference/lints.md` | Deleted | The lint catalogue in `crates/xsht`; `xsht lint --list` | Done |
 | `docs/SPEC-INTERACTIVE.md` | No, hand prose | Lean over an abstract terminal trace: the `xshi` line language reuses the Lean lexer and grammar; editing and history become a state machine | After steps 1 to 3, when its sections have moved |
 | `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 3 gives Lean syntax trees |
 | `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |

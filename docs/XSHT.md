@@ -213,8 +213,7 @@ returns. A scoped fix edits only the selected spans and does not format other
 bytes. Unscoped fixes format rewritten files. Fix candidates are reparsed and
 rechecked; a fix is declined if it adds checker diagnostics or drops comments.
 `--runless` reports external-command use unless `[lint] runless-except` permits
-that command. `xsht lint --list` prints the catalog used by the generated
-[lint reference](reference/lints.md).
+that command. `xsht lint --list` prints the lint catalog, with `--format jsonl` for tools.
 
 `lint.unused-callable` reports an unexported callable that no bundle entry
 reaches. A `proc main` or `cli main` is an entry in every module, including one
