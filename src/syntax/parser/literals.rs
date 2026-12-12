@@ -2,7 +2,7 @@
 
 use super::{Diagnostic, EscapeIssueKind, InterpolationChunk, Label, Lexer, Parser, Span, literal};
 use crate::diagnostic::{DiagnosticCode, FixHint};
-use crate::syntax::arena::{ArenaProgramBuilder, ArenaRange, ExprId};
+use crate::syntax::arena::{ArenaProgramBuilder, ArenaRange, ExprId, MAX_FORMAT_WIDTH};
 use crate::syntax::lexer;
 use crate::syntax::literal::EscapeIssue;
 use crate::syntax::literal::FmtIssueKind;
@@ -450,7 +450,9 @@ fn split_fmt_interpolation_for(
                                         expression_end,
                                         expression_end + 1 + text.len(),
                                     ),
-                                    "expected `:>N`, `:<N`, or `:0N` with a width of at least 1",
+                                    format!(
+                                        "expected `:>N`, `:<N`, or `:0N` with a width from 1 to {MAX_FORMAT_WIDTH}"
+                                    ),
                                 )),
                         );
                     }
@@ -492,7 +494,7 @@ fn split_fmt_interpolation_for(
     })
 }
 
-/// Parses `>N`, `<N`, or `0N` with `N >= 1`.
+/// Parses `>N`, `<N`, or `0N` with `1 <= N <= MAX_FORMAT_WIDTH`.
 fn parse_format_spec(text: &str) -> Option<FormatSpec> {
     let (kind, digits) = if let Some(digits) = text.strip_prefix('>') {
         (FormatSpecKind::RightAlign, digits)
@@ -504,7 +506,10 @@ fn parse_format_spec(text: &str) -> Option<FormatSpec> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let width = digits.parse::<usize>().ok().filter(|width| *width > 0)?;
+    let width = digits
+        .parse::<usize>()
+        .ok()
+        .filter(|width| (1..=MAX_FORMAT_WIDTH).contains(width))?;
     Some(FormatSpec { kind, width })
 }
 

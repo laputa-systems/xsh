@@ -1407,6 +1407,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_format_width_the_arena_cannot_hold() {
+        for source in [
+            "f\"{x:>18446744073709551615}\"\n",
+            "f\"{x:<4294967295}\"\n",
+            "f\"{x:01073741824}\"\n",
+        ] {
+            let output = Parser::parse_source_arena_only(SourceId::new(0), source);
+            assert!(
+                output
+                    .diagnostics
+                    .iter()
+                    .any(|diag| diag.code == Some(DiagnosticCode::ParseFmtSpec)),
+                "{source:?}: {:?}",
+                output.diagnostics
+            );
+        }
+        let widest = format!("f\"{{x:>{}}}\"\n", crate::syntax::arena::MAX_FORMAT_WIDTH);
+        let output = Parser::parse_source_arena_only(SourceId::new(0), &widest);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    }
+
+    #[test]
     fn parses_declarations_control_flow_and_records() {
         let source = r#"
 use fs

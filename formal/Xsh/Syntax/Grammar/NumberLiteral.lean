@@ -30,7 +30,7 @@ here gives the value of the token it lexes:
 ends at its first `:` token outside brackets, and the text after that `:`,
 without the whitespace at its end, is the width spec. `parseWidthSpec` reads
 it: `>N` aligns right, `<N` aligns left and `0N` pads with zeros, where `N` is
-ASCII digits for a width from 1 to `2 ^ 64 - 1`; any other spec is
+ASCII digits for a width from 1 to `2 ^ 30 - 1`; any other spec is
 `parse.fmt-spec`. That the expression ends at that `:` is a fact about the
 grammar, whose expressions hold a `:` only inside brackets; the corpus checks
 it wherever the Rust parser reads the expression without a diagnostic. What
@@ -39,7 +39,8 @@ the width does to the text is a matter of display, not of this module.
 The Rust parser and checker implement these rules by hand: `IntLiteral`,
 `FloatLiteral` and `DurationLiteral` in `src/syntax/node.rs`, `SIZE_SUFFIXES`
 in `src/syntax/grammar.rs`, `parse_fmt_interpolation_for` and
-`parse_format_spec` in `src/syntax/parser/literals.rs`, and the literal arms
+`parse_format_spec` in `src/syntax/parser/literals.rs`, `MAX_FORMAT_WIDTH`
+in `src/syntax/arena.rs`, and the literal arms
 of `src/sema/check/expr.rs`. Two checks keep the two in step:
 
 - The lexer corpus (`formal/scripts/LexerCorpus.lean`) records, for every
@@ -57,7 +58,7 @@ open Xsh.Values
 
 /-- The BLAKE3 digest of the Rust text that implements this module. -/
 def numberLiteralRustDigest : String :=
-  "8f9241b5e1bf34c233779e91c5809b11cf18626dfc67aebbcfdcb7530d90b05a"
+  "a4889b65fd6805c54addfdc8ca790162e343b0cada7dc10354a61eaf89fab823"
 
 /-! ## Units -/
 
@@ -275,8 +276,9 @@ structure WidthSpec where
   width : Nat
   deriving DecidableEq, Repr
 
-/-- A width is a Rust `usize` on a 64-bit target. -/
-def widthLimit : Nat := 2 ^ 64
+/-- One more than the widest width (`MAX_FORMAT_WIDTH`): the AST arena packs
+a width spec into one `u32`, two bits of it for the alignment. -/
+def widthLimit : Nat := 2 ^ 30
 
 /-- Reads the text after an f-string part's `:` (`parse_format_spec`): `>`,
 `<` or `0`, then ASCII digits for a width from 1 to below `widthLimit`.
@@ -354,8 +356,9 @@ theorem width_spec_witnesses :
     parseWidthSpec (utf8 "0") = none ∧ parseWidthSpec (utf8 "00") = none ∧
     parseWidthSpec (utf8 ">0") = none ∧ parseWidthSpec (utf8 " >4") = none ∧
     parseWidthSpec (utf8 "^4") = none ∧ parseWidthSpec (utf8 ">+4") = none ∧
-    parseWidthSpec (utf8 ">18446744073709551615") = some ⟨.right, 18446744073709551615⟩ ∧
-    parseWidthSpec (utf8 ">18446744073709551616") = none ∧
+    parseWidthSpec (utf8 ">1073741823") = some ⟨.right, 1073741823⟩ ∧
+    parseWidthSpec (utf8 "<1073741824") = none ∧
+    parseWidthSpec (utf8 ">18446744073709551615") = none ∧
     trimEnd (utf8 ">4 \t　") = utf8 ">4" := by
   decide +kernel
 

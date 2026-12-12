@@ -111,6 +111,14 @@ print f"{x:4}"
   assert_rejected(
     ctx,
     """let x = 1
+print f"{x:>18446744073709551615}"
+""",
+    "parse.fmt-spec",
+    ":2:11",
+  )
+  assert_rejected(
+    ctx,
+    """let x = 1
 print f"{x y}"
 """,
     "parse.fmt-interpolation-trailing",

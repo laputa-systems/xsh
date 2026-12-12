@@ -146,7 +146,9 @@ pub fn literal_digest(root: &std::path::Path) -> String {
 /// read from the repository at `root`, in hex.
 #[cfg(test)]
 pub fn number_literal_digest(root: &std::path::Path) -> String {
-    spans_digest(root, &NUMBER_LITERAL_SPANS)
+    let mut spans = NUMBER_LITERAL_SPANS.to_vec();
+    spans.push(("src/syntax/arena.rs", "pub const MAX_FORMAT_WIDTH", ";"));
+    spans_digest(root, &spans)
 }
 
 /// The BLAKE3 digest of the Rust text that implements `Render.lean`, read
@@ -1138,10 +1140,11 @@ mod tests {
         ];
 
         /// Hand-written sources for the width spec of an f-string part.
-        pub const FMT_SPEC_EDGES: [&str; 12] = [
+        pub const FMT_SPEC_EDGES: [&str; 13] = [
             r#"f"{x:>4} {x:<4} {x:04} {x:>0004} {x:>1} {x:<007} {x:0001}""#,
             r#"f"{x:>0} {x:00} {x:0} {x:} {x: >4} {x:>4 } {x:^4} {x:>+4} {x:4}""#,
             r#"f"{x:>18446744073709551615} {x:>18446744073709551616} {x:099999999999999999999}""#,
+            r#"f"{x:>1073741823} {x:<1073741824} {x:01073741823} {x:04294967295} {x:>4294967296}""#,
             r#"f"{x::4}" f"{x:>4:5}" f"{x:>4x}" f"{x:0o7}" f"{x:1e3}" f"{x:>-1}""#,
             r#"f"{a.b(c: 1):>3} {m["k"]:<2} {[1, 2]:>9} { {a: 1}.a :>3} {f"{y:>2}":>5}""#,
             r#"f"{x y:>3} {x,:>3} {x ?? 1:>3} {(x):>3} {x[1..2]:<3}""#,
@@ -1411,20 +1414,11 @@ mod tests {
                 line.push(']');
             }
             line.push_str("],\"docs\":");
-            // A source the parser panics on (an f-string width near
-            // `usize::MAX` overflows the AST arena) has no documentation
-            // record; the Lean checker counts it as unparsed.
-            let parsed = (!refused)
-                .then(|| {
-                    std::panic::catch_unwind(|| {
-                        let mut out = String::new();
-                        docs(&mut out, source);
-                        out
-                    })
-                    .ok()
-                })
-                .flatten();
-            line.push_str(parsed.as_deref().unwrap_or("null"));
+            if refused {
+                line.push_str("null");
+            } else {
+                docs(&mut line, source);
+            }
             line.push('}');
             line
         }
