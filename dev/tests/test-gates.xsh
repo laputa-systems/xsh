@@ -655,10 +655,17 @@ test test_every_formal_path_has_the_formal_owner {
   }
 }
 
-# Workflow files and the checker that reads them select one Python case.
+# Workflow files, the CI settings they read and the checker select one Python case.
 test test_workflow_files_select_the_workflow_checker {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in [".github/workflows/release.yml", ".github/workflows/ci.yml", "dev/check_workflows.py", "dev/test_check_workflows.py"] {
+  for changed_path in [
+    ".github/workflows/release.yml",
+    ".github/workflows/ci.yml",
+    ".github/forge.env",
+    ".github/tools.lock.json",
+    "dev/check_workflows.py",
+    "dev/test_check_workflows.py",
+  ] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert plan.unresolved.is_empty()
     assert [entry.id for entry in plan.cases] == ["verification/workflows"]
