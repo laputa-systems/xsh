@@ -62,6 +62,23 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Assignability** (was 5.2). `Xsh/Typing/Assignability.lean` defines
+  `fits`, `stored`, `invariant`, `returnFits`, `signatureFits` and the module
+  contract rules `contractReturnFits`, `contractParameterFits`,
+  `contractSignatureFits` and `exportFits`, transcribed from the checker in
+  `src/sema/types.rs`, and proves that `fits` is reflexive and that each
+  validated type fits its base. The typing corpus `corpus/typing.json` holds
+  the checker's verdict on every pair of types it compares while it checks
+  the repository's sources, and on every pair of a set of generated types; the
+  `typing-corpus` executable checks `fits` against it in CI, and a Cargo test
+  (`typing_corpus_is_current`) fails when the checker answers a committed pair
+  differently. Left out of the corpus until the Lean types can express them:
+  `SqliteDb`, which `PrimitiveType` lacks (4.1), and a statically imported
+  module held to a module contract, where the checker instantiates
+  generalized exports by the module's origin, which the Lean module type does
+  not carry (4.9). A pure callable's effects are not part of the Lean type;
+  the corpus has pure callables whose recorded effects are unknown, and none
+  of their verdicts depends on them.
 
 ## Proposed order
 
@@ -86,7 +103,8 @@ Each step depends on the steps before it.
 3. **Types (4.1, 4.6 to 4.13, 5).** `Typing/Core`, `Typing/Connected` and
    `Validation/Core` hold judgments for fragments. Make one judgment the
    definition per section, starting with the sections that have none:
-   assignability (5.2), narrowing (5.4) and union types (4.12).
+   narrowing (5.4) and union types (4.12). Assignability (5.2) is done, and
+   its typing corpus is where the other sections' checker verdicts go.
    Needs: a checker corpus that records the Rust checker's verdicts.
 4. **Values and expressions (4.2 to 4.5, 6.2 to 6.11).** `Semantics/CoreEval`,
    `Values/` and `Proofs/Core` already cite most of these. Fill the gaps:
