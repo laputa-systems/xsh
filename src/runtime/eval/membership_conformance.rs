@@ -16,7 +16,6 @@ use crate::sema::types::{
 };
 use crate::symbol::{Name, SymbolOwner};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 
 /// Types a map key or set element may have (SPEC 4.5), plus `Any`; a key view
@@ -302,13 +301,8 @@ fn lowered_values(values: &[(&'static str, Value)]) -> Vec<LoweredValue> {
         .collect()
 }
 
-fn corpus_rows(variable: &str, header: &str, expected: usize) -> Vec<(String, String, bool)> {
-    let path = std::env::var_os(variable)
-        .unwrap_or_else(|| panic!("{variable} is required"));
-    let mut lines = BufReader::new(
-        std::fs::File::open(path).expect("cannot open membership corpus"),
-    )
-    .lines();
+fn corpus_rows(name: &str, variable: &str, header: &str, expected: usize) -> Vec<(String, String, bool)> {
+    let mut lines = crate::lean_corpus::lines(name, variable);
     assert_eq!(
         lines.next().expect("missing header").expect("invalid header"),
         header
@@ -336,7 +330,6 @@ fn corpus_rows(variable: &str, header: &str, expected: usize) -> Vec<(String, St
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_membership() {
     SymbolOwner::new().with_current(|| {
         let x = Name::intern("x");
@@ -347,7 +340,7 @@ fn production_matches_lean_membership() {
         assert_eq!((types.len(), values.len()), (STATIC_TYPES, STATIC_VALUES));
         let mut key_rows = 0;
         for (row, (type_name, value_name, expected)) in
-            corpus_rows("XSH_MEMBERSHIP_CASES", "membership-v1", STATIC_TYPES * STATIC_VALUES)
+            corpus_rows("MembershipCases", "XSH_MEMBERSHIP_CASES", "membership-v1", STATIC_TYPES * STATIC_VALUES)
                 .into_iter()
                 .enumerate()
         {
@@ -383,7 +376,6 @@ fn production_matches_lean_membership() {
 }
 
 #[test]
-#[ignore = "manual Lean-generated prepared-route differential check"]
 fn production_matches_lean_prepared_membership() {
     let (evaluator, span, stream) = prepared_fixture();
     let program = evaluator.indexed_program.as_ref().unwrap();
@@ -396,6 +388,7 @@ fn production_matches_lean_prepared_membership() {
         let mut callback = prepared_contract;
         let mut real_rows = 0;
         for (row, (type_name, value_name, expected)) in corpus_rows(
+            "MembershipPreparedCases",
             "XSH_MEMBERSHIP_PREPARED_CASES",
             "membership-prepared-v1",
             PREPARED_TYPES * PREPARED_VALUES,
