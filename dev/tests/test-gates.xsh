@@ -58,8 +58,7 @@ proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error
   let dev = fp"{root}/dev"
   dev.mkdir()
   fp"{dev}/gate_source.xsh".write(fp"{repository}/dev/gate_source.xsh".read_bytes()?)
-  fp"{dev}/performance".mkdir()
-  fp"{dev}/performance/cli".mkdir()
+  fp"{dev}/performance/cli".mkdir(parents: true)
   fp"{dev}/performance/cli/results.xsh".write(fp"{repository}/dev/performance/cli/results.xsh".read_bytes()?)
   fp"{root}/.gitignore".write(".work/\ntarget/\ntools/\nstdout\nstderr\nready\nchild\ncargo-calls\nharness-calls\n")
   let _ = run.capture --text git -C $root init --quiet
@@ -500,7 +499,7 @@ test test_native_gate_rejects_source_changes_during_execution { |ctx|
   fp"{root}/dev".mkdir()
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   fp"{root}/dev/gate_source.xsh".write(fp"{repository}/dev/gate_source.xsh".read_bytes()?)
-  fp"{root}/dev/performance".mkdir()
+  fp"{root}/dev/performance/cli".mkdir(parents: true)
   fp"{root}/dev/performance/cli/results.xsh".write(fp"{repository}/dev/performance/cli/results.xsh".read_bytes()?)
   fp"{root}/tests".mkdir()
   fp"{root}/tests/xsh".mkdir()
