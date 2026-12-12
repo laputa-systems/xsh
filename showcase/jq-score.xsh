@@ -15,8 +15,8 @@
 # Defaults: TESTFILE=~/d/jq/tests/jq.test, --bin target/debug/xsh. Only cases whose
 # program line lies in [--start, --end] run. --list-fails prints `L<line>: PROGRAM`
 # for each failure; --show-fails N prints details of the first N. The arguments
-# and every output line are those of the Python scoreboard it replaced
-# (jq-score.py), argparse's usage errors included.
+# and every output line are those of the Python scoreboard it replaced (P9),
+# argparse's usage errors included.
 use jq_score
 
 type Options = {testfile: Str, bin: Str, start: Int, end: Int, show_fails: Int, list_fails: Bool}

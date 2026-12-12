@@ -4,7 +4,7 @@
 ##! way jq's own `--run-tests` (src/jq_test.c) does: outputs are compared by value
 ##! (`jv_equal`), so `19.0` equals `19` and object key order is ignored. This
 ##! module holds the pure parts so native tests can call them. It reproduces the
-##! Python scoreboard it replaced (showcase/tests/jq-score.py), including Python's
+##! Python scoreboard it replaced (roadmap P9), including Python's
 ##! `str.splitlines`, `str.strip`, `json.loads` (NaN, Infinity and integers past
 ##! 64 bits are values, a repeated key keeps its last value) and `repr` of a list
 ##! of strings, because those decide which cases pass and what the report prints.
