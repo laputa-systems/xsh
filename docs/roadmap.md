@@ -294,7 +294,7 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | P2 | Repository contract checks: `dev/checks/*`, `core/tests/origins/*` | 7 / 845 | Called from `dev/tests/test-repository-contracts.xsh`; they become XSH modules that the test calls directly. |
 | P3 | Test data generators: `core/tests/data/{awk,sed,patch,checksum}/*` | 11 / 4,724 | Generated outputs are committed; the port must regenerate byte-identical files (`git diff --exit-code` after regeneration). |
 | P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 13 / 2,127 | Apply the keep-or-port rules above. |
-| P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830 | `check.py` is a gate lane (`dev/gate_lane.xsh`). |
+| P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830 | `dev/util-linux/check.py` is a gate lane (`dev/gate_lane.xsh`). |
 | P6 | Formal inventory: `formal/scripts/*`, `formal/tests/*` | 5 / 5,348 | `check-inventory.py` parses `xsh-lean.md` and `formal/coverage.json` and is the inventory's verification owner. Keep its output and exit codes identical, and compare old and new on the current tree before deleting. |
 | P7 | Performance harnesses: `dev/performance/**` | 85 / 19,785 | The largest group; split it by harness (`check`, `focused`, `results`/`resources`, `closure_rows`/`worker_dag`, corpus, compression, the rest). Commands quoted in this roadmap and `TESTING.md` (for example `python3 -B -m dev.performance.stats_shape`) change with each harness. Each must reproduce a recorded result before its Python goes. |
 | P8 | Bench drivers: `bench/consolidation`, `bench/stdlib-port`, the `bench/codemode` harness | 58 / 9,037 | Baselines stay (see above). |
