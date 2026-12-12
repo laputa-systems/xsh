@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 351
+Next: 354
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -217,24 +217,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-224 · P3 · A body limit hides a failing HTTP status
-
-- **Area:** Network
-- **Where:** `crates/xsh-net/src/lib.rs` `h12_collect_response` (body-limit check) before the `fail_status` check in the request path (around line 1283), and the matching path near line 1383
-- **Problem:** `net.request({url, method: "GET", max_body_bytes: 2, fail_status: true})` against a URL that answers 404 with a larger body fails with `net-body-limit` ("response body exceeds 2 bytes") instead of `net-status` ("HTTP status 404"). The status is known from the headers before any body is read, so a caller that bounds the body to a pinned asset size reports a misleading cause for a missing release. Found while porting usr sync's usr-hook download (2026-12-04).
-- **Recommendation:** When `fail_status` is set and the final status is outside 2xx, discard the body and return `NetError::http_status` before collecting it; add a regression test with a small `max_body_bytes` and a 404 body larger than it.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-227 · P3 · No way to read a bounded prefix of a file
-
-- **Area:** Standard library, filesystem
-- **Where:** `Path.read_bytes()`, `Path.bytes_lines()`
-- **Problem:** A script that needs the first few bytes of a file, such as a format's magic number, can only read the whole file (`Path.read_bytes()`) or the first line-delimited chunk (`Path.bytes_lines()`), and a binary file's first "line" has no bound. usr sync's archive installers (2026-12-04) detect zip by its `PK\x03\x04` prefix on a downloaded body. Streaming that body to disk to cap memory brings the whole file back into memory just for those four bytes.
-- **Recommendation:** Add a bounded read, for example `Path.read_bytes(limit: Int)` or `Path.read_prefix(count: Int) -> Result[Bytes, Error]`, that opens with the same follow rules as `read_bytes` and returns at most `count` bytes. Test it on a short file, an exact-length file, a FIFO and a directory.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-234 · P3 · Coverage still sends four route families to frames
 
 - **Area:** Profiler, runtime
@@ -251,15 +233,6 @@ match total() {
 - **Problem:** `301d3c28a` caches, per shared module record, the arena rows each imported module's body facts name, and replays them on later loads. Its safety argument is that the workspace arena only grows. The test parses both entries and both modules into one `ArenaProgram` up front, so the cache is never replayed against a later, larger arena; its reuse assertion cannot fail because a `OnceLock` cannot be set twice; and the two modules never write the same row, so later-import-wins and collect-yield removal go untested. The cache is also valid only if a module's checked output names spans in module sources alone, and nothing checks that. An independent review (2026-12-05) found no defect in the code itself.
 - **Recommendation:** Replay the second load against an arena grown by a newly parsed entry and module, include two imports that publish facts for the same row, and compare with full publication fact by fact. Pass the module's source to `body_fact_rows` and assert that cached rows name only module sources.
 - **Fix with:** test-audit
-- **Effort:** S
-
-### XSH-237 · P3 · net.request cannot return the headers of a response whose body exceeds the limit
-
-- **Area:** Standard library, net
-- **Where:** `max_body_bytes` handling in `src/modules/net.rs` and `src/runtime/eval/modules/net.rs`
-- **Problem:** A response whose body exceeds `max_body_bytes` fails as `NetError.Other` and its status and headers are discarded; neither `net.request` nor `net.download` can keep the headers and a truncated body. usr's `sync` asset-identity probe (2026-12-05) asks for `Range: bytes=0-0` to read an ETag; a server that ignores `Range` and sends a large body makes the probe fail, so the XSH executor repeats the request as HEAD, while the Python reference reads the headers and the first 64 KiB of the body. A host that rejects HEAD on signed URLs would give the two executors different identities.
-- **Recommendation:** Add an option, such as `truncate_body: true`, under which a body over `max_body_bytes` is cut at the limit and the response reports the truncation, with its status and headers kept. Add a loopback test against a server that ignores `Range`.
-- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
 ### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
@@ -451,15 +424,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-339 · P3 · The process group test races its child's exec and then waits 30 seconds
-
-- **Area:** Tests, runtime processes
-- **Where:** `test_children_lead_their_own_process_group_and_can_be_signaled_as_a_group` in `tests/xsh/stdlib/process_prims.xsh`; `set_group_id` in `src/modules/process/prims.rs`
-- **Problem:** The test expects `process.set_group_id(handle.pid, process.group_id()?)` to fail with EACCES because the child has exec'd. When `setpgid` runs before the child's exec it succeeds, the test reports `expected error kind process-set-group-id, found none`, and the child, moved out of its own group, is not signaled by `kill_group(handle.pid)`, so `wait handle` blocks for the 30 seconds of `sleep 30`. Alternating native runs of the file: master 1 of 20 failed, lane 90 4 of 20; earlier runs gave lane 90 1 of 8 and 2 of 5 on the default route, master and the base binary 0 of 8. The race is in the test and is older than lane 90; timing changes make it more or less frequent.
-- **Recommendation:** Make the test wait until the child has exec'd before calling `set_group_id` (for example spawn a child that writes a byte after exec and read it first, or poll `/proc/PID/exe` on Linux), and kill the child by pid on failure so a lost race cannot wait 30 seconds. Run the file 50 times under load to accept.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-343 · P3 · No route-comparison test covers handed-off statements and call rows under coverage
 
 - **Area:** Tests, profiler, runtime
@@ -487,12 +451,21 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-348 · P3 · FsRoot.exists errors on a link with an absolute target even when the target is inside the root
+### XSH-351 · P3 · xshi parity: completion_replaces_the_whole_word_around_the_cursor fails in the pinned test container
+
+- **Area:** Tests, xshi
+- **Where:** `completion_replaces_the_whole_word_around_the_cursor` in crates/xshi/tests/parity/editor.rs; tests/fixtures/interactive-parity/linux/completion_replaces_the_whole_word_around_the_cursor.txt
+- **Problem:** Gate case `test-xshi-parity` fails in the pinned Linux container on c5adca9e7 and every later head (first selected by a batch gate in batch 20, when crates/xshi/src/app.rs changed). The golden, recorded in c6c638157, holds `cat: can't open 'next': No such file or directory` at line 49 of frame `later_argument_submitted`; the container's `cat` prints `cat: next: No such file or directory`. The scenario runs the external `cat` from /usr/bin:/bin, so the golden depends on which `cat` the recording machine had. Evidence: `.work/tmp/gate-b20.4.log` (head) and `.work/tmp/gate-b20-base-parity.log` (c5adca9e7, same failure).
+- **Recommendation:** Make the scenario print no external program's diagnostic (give `cat` two existing files, or run a fixture executable), or record the Linux goldens inside the pinned container. Then run `cargo dev gate --case test-xshi-parity`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-352 · P3 · FsRoot.exists blocks on a FIFO that has no writer
 
 - **Area:** Standard library, filesystem, rooted capability
-- **Where:** rooted_exists in src/modules/fs.rs (root.open_file); pinned by fs_root_exists_follows_links_only_inside_its_root in tests/xsh/stdlib/fs_root_methods.xsh
-- **Problem:** FsRoot.exists follows a relative link that stays below the root, but a link with an absolute target (even one naming a place inside the root), one that leaves the root, and a link loop all return an error (EXDEV, ELOOP), so a caller testing rootfs entries cannot tell 'present' from 'refused'. There is no way to ask about the entry itself, which Path.exists(follow_symlinks: false) now gives for host paths.
-- **Recommendation:** Decide the contract: add follow_symlinks to FsRoot.exists with false meaning the entry itself (true for any link), and make true return false for a refused link or keep it an error; state the choice in the reference.
+- **Where:** rooted_exists in src/modules/fs.rs (root.open_file with follow_symlinks: true)
+- **Problem:** FsRoot.exists(path) opens the entry for reading to test it, so a FIFO with no writer blocks the call forever (reproduced on the base binary 505fa50b6 and on this lane's build with a FIFO made by fs.mkfifo and fs.open_root(dir).exists(p"fifo")). A device that blocks on open does the same. FsRoot.exists(path, follow_symlinks: false) uses the rooted stat and does not block.
+- **Recommendation:** Make the following lookup open without waiting (O_NONBLOCK or O_PATH through the existing open_stat_target) so an existing FIFO is true, keeping the ELOOP, EXDEV and absence results; add a native test with a FIFO.
 - **Fix with:** none
 - **Effort:** S
 
@@ -710,5 +683,14 @@ match total() {
 - **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled', so no host build of the shipped xshi prints its version; the revision-bearing -V line was checked with cargo check --features laputa-asterinas only.
 - **Recommendation:** Run xshi -V in the Asterinas guest proof, or let the stub print the version line too.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
+
+- **Area:** Standard library, net
+- **Where:** truncate_body in crates/xsh-net/src/lib.rs (h12_collect_response, h12_write_download_response) and net_download_from_record, net_upload_from_record in src/runtime/eval/modules/net.rs
+- **Problem:** XSH-237 gave net.request, net.request_many and net.start truncate_body, as the owner ruled for the request calls. net.download still fails an over-limit body as net-body-limit and keeps neither status nor headers, and net.upload fails the same way though it returns no body. The download response has no body field to hold a cut body and no truncated field.
+- **Recommendation:** Decide whether net.download should write the first max_body_bytes to the destination and report truncated: true (a partial file under an atomic rename needs a ruling), and whether net.upload needs it at all; add the field to those responses only with the option.
+- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
