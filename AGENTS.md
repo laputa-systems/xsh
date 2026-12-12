@@ -21,14 +21,17 @@ and add any reusable lessons from your port.
 - Process tests use verification or release binaries; reserve release for final and performance checks.
 - Run one full native suite at a time; bound ad-hoc probes and clean up owned processes.
 - Linux verification uses the pinned container and target flags.
-- Edit generated-doc sources before `make docs`; update the SPEC when language behavior changes.
+- Edit generated-doc sources before `make docs`.
+- Nothing in XSH is defined in prose. A language or tool rule lives in Lean (`formal/Xsh/`) or in code with a test that ties it to the implementation; when behavior changes, change that definition. Read the definition, not a summary of it. Until its section moves ([plan](formal/SPEC-PLAN.md)), a `docs/SPEC.md` section still describes current behavior: correct it in place, but do not add rules to it or to any other document. `dev/prose.xsh` lists the markdown files that may exist and fails the Lint job on a new one, on rule language in a prose page, or on a normative document that grows.
 - Do not run formatters. `xsht lint --fix` may apply lint migrations; review each rule's fixes and commit them on their own.
 
 ## Topic owners
 
 | Topic | Owner |
 |---|---|
-| language, OS, streams, JSON, interactive behavior | [SPEC](docs/SPEC.md), [interactive SPEC](docs/SPEC-INTERACTIVE.md) |
+| language definition | Lean in [formal/Xsh](formal/Xsh): grammar and lexer in [Syntax/Grammar](formal/Xsh/Syntax/Grammar) ([guide](formal/README.md#grammar)); what has moved and what has not is in [SPEC-PLAN](formal/SPEC-PLAN.md) |
+| language, OS, streams, JSON, interactive behavior not yet in Lean | [SPEC](docs/SPEC.md), [interactive SPEC](docs/SPEC-INTERACTIVE.md), shrinking section by section |
+| which documents may hold prose, and which are on their way out | `dev/prose.xsh` |
 | native SSH and remote execution | [SSH](docs/ssh.md) |
 | API signatures, commands, grammar and lints | `xsht api`, `xsht help COMMAND`, [grammar](formal/Xsh/Syntax/Grammar/Productions.lean), `xsht lint --list` |
 | architecture, invariants, contribution and content tiers | [Architecture](docs/ARCHITECTURE.md) |

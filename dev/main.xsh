@@ -224,7 +224,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       return Err(usage("docs accepts only the optional check action")) unless args == [] or args == ["check"]
 
       documentation.build_release(ctx)
-      return documentation.check(ctx.root, tools) when args == ["check"]
+      return documentation.check_repository(ctx.root, tools) when args == ["check"]
 
       return documentation.generate(ctx.root, tools)
     }
