@@ -1,18 +1,72 @@
 import Xsh.Syntax.Grammar.Basic
 
-/-! Generated from `src/syntax/token.rs` and `src/syntax/grammar.rs`.
-Do not edit: change the Rust definition and run the ignored test
-`syntax::grammar::lean::tests::write_lean_grammar_modules`. -/
+/-! # The XSH grammar
+
+This module defines XSH's productions and binary-operator table. It is the
+definition: the Rust copies that the implementation reads,
+`src/syntax/grammar/productions.rs` and `src/syntax/grammar/operators.rs`, are
+written from it by `formal/scripts/ExportGrammar.lean`, and a Cargo test
+(`syntax::grammar::lean::`) fails when they differ from it. To change the
+grammar, edit this file, then from the repository root:
+
+```sh
+lake --dir=.work --file=formal/lakefile.toml build Xsh.Syntax.Grammar.Productions
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportGrammar.lean
+```
+
+The test compares the terms only, so comments and layout are free, but keep
+each definition in the constructor form used here: the test renders the Rust
+copies back into this form. `Basic.lean` and `Language.lean` give the
+notation its meaning, and `Lookahead.lean` defines the zero-width items
+(`nameStatement`, `wordStart`, `notContextScope`) and the operator lookahead.
+The parser itself is hand-written Rust; `docs/TESTING.md` (Grammar proofs)
+describes how it is checked against this grammar.
+
+## Rules not yet in these definitions
+
+These rules hold for the token stream and the parser but are not yet Lean
+definitions (`formal/SPEC-PLAN.md`, step 2):
+
+- The productions read the lexer's tokens after these adjustments: comments
+  are dropped; a line break followed (after any blank or comment lines) by a
+  continuation token is removed, joining the two lines; a `\` that follows
+  whitespace and ends its line is whitespace together with its line break,
+  accepted only between the parts of a command; every other run of line breaks
+  is one `NEWLINE`. A continuation token is a binary operator whose row has
+  `continuesLine`, or one of the tokens `line_continuation` in
+  `src/syntax/grammar.rs` names; a line that starts with `-` starts a new
+  statement.
+- An ordering chain such as `0 <= i < n` is rejected (`parse.comparison-chain`).
+- A value pipeline stage that is a call uses exactly one `_` placeholder as a
+  whole argument, or none (`parse.pipeline-hole`).
+- Inside a `match` statement arm or a `with` binding, a `,` ends the statement,
+  so a bare command word there cannot contain `,`.
+-/
 
 namespace Xsh.Syntax.Grammar
 
+/-- Binding power of `!` and unary `-`: their operand is parsed at
+`prefixOperandPrecedence`, so prefix forms bind tighter than every binary
+operator. -/
 def prefixPrecedence : Nat := 8
+/-- Minimum binding power of a prefix operand. -/
 def prefixOperandPrecedence : Nat := 9
+/-- Binding power of the conversion `value as TYPE`: tighter than every binary
+operator and looser than a prefix, so `-n as UInt` converts `-n` and
+`a * b as Int` converts `b`. A conversion chains to the left. -/
 def conversionPrecedence : Nat := 7
+/-- `is` applies to an operand built at this precedence or tighter: it shares
+the equality level. -/
 def patternTestPrecedence : Nat := 3
+/-- The rule every program derives from. -/
 def startRule : String := "program"
 
-/-- Every binary operator, loosest first. -/
+/-- Every binary operator, loosest first. A higher precedence binds tighter.
+Operators of one family chain without grouping, except ordering
+(`parse.comparison-chain`); ordering never mixes with equality, membership or
+pattern tests (`parse.mixed-comparison`). `continuesLine` says whether a line
+that begins with the operator continues the previous line's expression: `-`
+can begin a statement, and `/` never continues a line. -/
 def binaryOperators : List BinaryOperator := [
   { op := .resultFallback, spelling := "??", first := .tag .questionQuestion, second := none,
     precedence := 1, associativity := .right, family := .fallback, continuesLine := true },
@@ -52,8 +106,10 @@ def binaryOperators : List BinaryOperator := [
     precedence := 6, associativity := .left, family := .multiplicative, continuesLine := false }
 ]
 
-/-- `program` -/
-def production0 : Rule where
+-- One definition per rule, named after it.
+namespace Production
+
+def «program» : Rule where
   section_ := .programs
   name := "program"
   body :=
@@ -72,8 +128,7 @@ def production0 : Rule where
         .rule "simple_statement")
     ]
 
-/-- `statements` -/
-def production1 : Rule where
+def «statements» : Rule where
   section_ := .programs
   name := "statements"
   body :=
@@ -91,8 +146,7 @@ def production1 : Rule where
         .rule "simple_statement")
     ]
 
-/-- `separator` -/
-def production2 : Rule where
+def «separator» : Rule where
   section_ := .programs
   name := "separator"
   body :=
@@ -101,8 +155,7 @@ def production2 : Rule where
       .term ⟨.tag .semicolon, false⟩
     ]
 
-/-- `block` -/
-def production3 : Rule where
+def «block» : Rule where
   section_ := .programs
   name := "block"
   body :=
@@ -116,8 +169,7 @@ def production3 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `block_parameters` -/
-def production4 : Rule where
+def «block_parameters» : Rule where
   section_ := .programs
   name := "block_parameters"
   body :=
@@ -128,8 +180,7 @@ def production4 : Rule where
       .term ⟨.tag .pipe, false⟩
     ]
 
-/-- `top_level_declaration` -/
-def production5 : Rule where
+def «top_level_declaration» : Rule where
   section_ := .programs
   name := "top_level_declaration"
   body :=
@@ -138,8 +189,7 @@ def production5 : Rule where
       .rule "cli_entry"
     ]
 
-/-- `compound_statement` -/
-def production6 : Rule where
+def «compound_statement» : Rule where
   section_ := .programs
   name := "compound_statement"
   body :=
@@ -167,8 +217,7 @@ def production6 : Rule where
       .rule "atomically_statement"
     ]
 
-/-- `simple_statement` -/
-def production7 : Rule where
+def «simple_statement» : Rule where
   section_ := .programs
   name := "simple_statement"
   body :=
@@ -236,8 +285,7 @@ def production7 : Rule where
       .rule "wait_until_statement"
     ]
 
-/-- `use_statement` -/
-def production8 : Rule where
+def «use_statement» : Rule where
   section_ := .declarations
   name := "use_statement"
   body :=
@@ -256,8 +304,7 @@ def production8 : Rule where
         ])
     ]
 
-/-- `binding` -/
-def production9 : Rule where
+def «binding» : Rule where
   section_ := .declarations
   name := "binding"
   body :=
@@ -270,8 +317,7 @@ def production9 : Rule where
       .rule "binding_rest"
     ]
 
-/-- `binding_rest` -/
-def production10 : Rule where
+def «binding_rest» : Rule where
   section_ := .declarations
   name := "binding_rest"
   body :=
@@ -286,8 +332,7 @@ def production10 : Rule where
       .rule "expression_or_run"
     ]
 
-/-- `binding_target` -/
-def production11 : Rule where
+def «binding_target» : Rule where
   section_ := .declarations
   name := "binding_target"
   body :=
@@ -301,8 +346,7 @@ def production11 : Rule where
       ]
     ]
 
-/-- `destructure_field` -/
-def production12 : Rule where
+def «destructure_field» : Rule where
   section_ := .declarations
   name := "destructure_field"
   body :=
@@ -321,8 +365,7 @@ def production12 : Rule where
       ]
     ]
 
-/-- `type_declaration` -/
-def production13 : Rule where
+def «type_declaration» : Rule where
   section_ := .declarations
   name := "type_declaration"
   body :=
@@ -357,8 +400,7 @@ def production13 : Rule where
       ]
     ]
 
-/-- `int_bounds` -/
-def production14 : Rule where
+def «int_bounds» : Rule where
   section_ := .declarations
   name := "int_bounds"
   body :=
@@ -372,8 +414,7 @@ def production14 : Rule where
       .rule "int_bound"
     ]
 
-/-- `int_bound` -/
-def production15 : Rule where
+def «int_bound» : Rule where
   section_ := .declarations
   name := "int_bound"
   body :=
@@ -383,8 +424,7 @@ def production15 : Rule where
       .term ⟨.tag .int, false⟩
     ]
 
-/-- `nominal_type_declaration` -/
-def production16 : Rule where
+def «nominal_type_declaration» : Rule where
   section_ := .declarations
   name := "nominal_type_declaration"
   body :=
@@ -393,8 +433,7 @@ def production16 : Rule where
       .rule "type_declaration"
     ]
 
-/-- `record_schema` -/
-def production17 : Rule where
+def «record_schema» : Rule where
   section_ := .declarations
   name := "record_schema"
   body :=
@@ -405,8 +444,7 @@ def production17 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `schema_field` -/
-def production18 : Rule where
+def «schema_field» : Rule where
   section_ := .declarations
   name := "schema_field"
   body :=
@@ -421,8 +459,7 @@ def production18 : Rule where
         ])
     ]
 
-/-- `module_contract` -/
-def production19 : Rule where
+def «module_contract» : Rule where
   section_ := .declarations
   name := "module_contract"
   body :=
@@ -445,8 +482,7 @@ def production19 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `contract_entry` -/
-def production20 : Rule where
+def «contract_entry» : Rule where
   section_ := .declarations
   name := "contract_entry"
   body :=
@@ -496,8 +532,7 @@ def production20 : Rule where
       ]
     ]
 
-/-- `enum_declaration` -/
-def production21 : Rule where
+def «enum_declaration» : Rule where
   section_ := .declarations
   name := "enum_declaration"
   body :=
@@ -535,8 +570,7 @@ def production21 : Rule where
       ]
     ]
 
-/-- `error_declaration` -/
-def production22 : Rule where
+def «error_declaration» : Rule where
   section_ := .declarations
   name := "error_declaration"
   body :=
@@ -562,8 +596,7 @@ def production22 : Rule where
         ])
     ]
 
-/-- `error_variant` -/
-def production23 : Rule where
+def «error_variant» : Rule where
   section_ := .declarations
   name := "error_variant"
   body :=
@@ -594,8 +627,7 @@ def production23 : Rule where
         ])
     ]
 
-/-- `proc_declaration` -/
-def production24 : Rule where
+def «proc_declaration» : Rule where
   section_ := .declarations
   name := "proc_declaration"
   body :=
@@ -617,8 +649,7 @@ def production24 : Rule where
       .rule "block"
     ]
 
-/-- `pure_declaration` -/
-def production25 : Rule where
+def «pure_declaration» : Rule where
   section_ := .declarations
   name := "pure_declaration"
   body :=
@@ -638,8 +669,7 @@ def production25 : Rule where
       .rule "block"
     ]
 
-/-- `stream_declaration` -/
-def production26 : Rule where
+def «stream_declaration» : Rule where
   section_ := .declarations
   name := "stream_declaration"
   body :=
@@ -661,8 +691,7 @@ def production26 : Rule where
       .rule "block"
     ]
 
-/-- `cli_entry` -/
-def production27 : Rule where
+def «cli_entry» : Rule where
   section_ := .declarations
   name := "cli_entry"
   body :=
@@ -691,8 +720,7 @@ def production27 : Rule where
       .rule "block"
     ]
 
-/-- `test_declaration` -/
-def production28 : Rule where
+def «test_declaration» : Rule where
   section_ := .declarations
   name := "test_declaration"
   body :=
@@ -718,8 +746,7 @@ def production28 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `inferred_parameters` -/
-def production29 : Rule where
+def «inferred_parameters» : Rule where
   section_ := .declarations
   name := "inferred_parameters"
   body :=
@@ -738,16 +765,14 @@ def production29 : Rule where
         ]
       ])
 
-/-- `parameters` -/
-def production30 : Rule where
+def «parameters» : Rule where
   section_ := .declarations
   name := "parameters"
   body :=
     .list true false (
       .rule "parameter")
 
-/-- `parameter` -/
-def production31 : Rule where
+def «parameter» : Rule where
   section_ := .declarations
   name := "parameter"
   body :=
@@ -783,8 +808,7 @@ def production31 : Rule where
       ]
     ]
 
-/-- `effects` -/
-def production32 : Rule where
+def «effects» : Rule where
   section_ := .declarations
   name := "effects"
   body :=
@@ -803,8 +827,7 @@ def production32 : Rule where
       .term ⟨.tag .rBracket, false⟩
     ]
 
-/-- `signal_hook` -/
-def production33 : Rule where
+def «signal_hook» : Rule where
   section_ := .declarations
   name := "signal_hook"
   body :=
@@ -828,8 +851,7 @@ def production33 : Rule where
       .rule "block"
     ]
 
-/-- `assignment` -/
-def production34 : Rule where
+def «assignment» : Rule where
   section_ := .statements
   name := "assignment"
   body :=
@@ -870,8 +892,7 @@ def production34 : Rule where
       ]
     ]
 
-/-- `postfix_guard` -/
-def production35 : Rule where
+def «postfix_guard» : Rule where
   section_ := .statements
   name := "postfix_guard"
   body :=
@@ -883,8 +904,7 @@ def production35 : Rule where
       .rule "expression"
     ]
 
-/-- `guarded_value` -/
-def production36 : Rule where
+def «guarded_value» : Rule where
   section_ := .statements
   name := "guarded_value"
   body :=
@@ -905,8 +925,7 @@ def production36 : Rule where
       ]
     ]
 
-/-- `return_statement` -/
-def production37 : Rule where
+def «return_statement» : Rule where
   section_ := .statements
   name := "return_statement"
   body :=
@@ -919,8 +938,7 @@ def production37 : Rule where
         ])
     ]
 
-/-- `yield_statement` -/
-def production38 : Rule where
+def «yield_statement» : Rule where
   section_ := .statements
   name := "yield_statement"
   body :=
@@ -937,8 +955,7 @@ def production38 : Rule where
       ]
     ]
 
-/-- `break_statement` -/
-def production39 : Rule where
+def «break_statement» : Rule where
   section_ := .statements
   name := "break_statement"
   body :=
@@ -955,8 +972,7 @@ def production39 : Rule where
         ])
     ]
 
-/-- `exit_statement` -/
-def production40 : Rule where
+def «exit_statement» : Rule where
   section_ := .statements
   name := "exit_statement"
   body :=
@@ -971,8 +987,7 @@ def production40 : Rule where
       ]
     ]
 
-/-- `fail_statement` -/
-def production41 : Rule where
+def «fail_statement» : Rule where
   section_ := .statements
   name := "fail_statement"
   body :=
@@ -987,8 +1002,7 @@ def production41 : Rule where
       ]
     ]
 
-/-- `wait_until_statement` -/
-def production42 : Rule where
+def «wait_until_statement» : Rule where
   section_ := .statements
   name := "wait_until_statement"
   body :=
@@ -1011,8 +1025,7 @@ def production42 : Rule where
         ])
     ]
 
-/-- `continue_statement` -/
-def production43 : Rule where
+def «continue_statement» : Rule where
   section_ := .statements
   name := "continue_statement"
   body :=
@@ -1022,8 +1035,7 @@ def production43 : Rule where
         .rule "postfix_guard")
     ]
 
-/-- `defer_statement` -/
-def production44 : Rule where
+def «defer_statement» : Rule where
   section_ := .statements
   name := "defer_statement"
   body :=
@@ -1041,8 +1053,7 @@ def production44 : Rule where
       ]
     ]
 
-/-- `assert_statement` -/
-def production45 : Rule where
+def «assert_statement» : Rule where
   section_ := .statements
   name := "assert_statement"
   body :=
@@ -1056,8 +1067,7 @@ def production45 : Rule where
         ])
     ]
 
-/-- `expression_statement` -/
-def production46 : Rule where
+def «expression_statement» : Rule where
   section_ := .statements
   name := "expression_statement"
   body :=
@@ -1069,8 +1079,7 @@ def production46 : Rule where
         .term ⟨.tag .question, false⟩)
     ]
 
-/-- `guarded_expression_statement` -/
-def production47 : Rule where
+def «guarded_expression_statement» : Rule where
   section_ := .statements
   name := "guarded_expression_statement"
   body :=
@@ -1081,8 +1090,7 @@ def production47 : Rule where
       .rule "postfix_guard"
     ]
 
-/-- `if_statement` -/
-def production48 : Rule where
+def «if_statement» : Rule where
   section_ := .statements
   name := "if_statement"
   body :=
@@ -1104,8 +1112,7 @@ def production48 : Rule where
         ])
     ]
 
-/-- `condition` -/
-def production49 : Rule where
+def «condition» : Rule where
   section_ := .statements
   name := "condition"
   body :=
@@ -1128,8 +1135,7 @@ def production49 : Rule where
       ]
     ]
 
-/-- `while_statement` -/
-def production50 : Rule where
+def «while_statement» : Rule where
   section_ := .statements
   name := "while_statement"
   body :=
@@ -1139,8 +1145,7 @@ def production50 : Rule where
       .rule "block"
     ]
 
-/-- `for_statement` -/
-def production51 : Rule where
+def «for_statement» : Rule where
   section_ := .statements
   name := "for_statement"
   body :=
@@ -1157,8 +1162,7 @@ def production51 : Rule where
       .rule "block"
     ]
 
-/-- `loop_statement` -/
-def production52 : Rule where
+def «loop_statement» : Rule where
   section_ := .statements
   name := "loop_statement"
   body :=
@@ -1167,8 +1171,7 @@ def production52 : Rule where
       .rule "block"
     ]
 
-/-- `without_statement` -/
-def production53 : Rule where
+def «without_statement» : Rule where
   section_ := .statements
   name := "without_statement"
   body :=
@@ -1202,8 +1205,7 @@ def production53 : Rule where
       .rule "block"
     ]
 
-/-- `atomically_statement` -/
-def production54 : Rule where
+def «atomically_statement» : Rule where
   section_ := .statements
   name := "atomically_statement"
   body :=
@@ -1216,8 +1218,7 @@ def production54 : Rule where
       .rule "block"
     ]
 
-/-- `match_statement` -/
-def production55 : Rule where
+def «match_statement» : Rule where
   section_ := .statements
   name := "match_statement"
   body :=
@@ -1252,8 +1253,7 @@ def production55 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `arm_head` -/
-def production56 : Rule where
+def «arm_head» : Rule where
   section_ := .statements
   name := "arm_head"
   body :=
@@ -1269,8 +1269,7 @@ def production56 : Rule where
       .term ⟨.tag .fatArrow, false⟩
     ]
 
-/-- `else_arm_head` -/
-def production57 : Rule where
+def «else_arm_head» : Rule where
   section_ := .statements
   name := "else_arm_head"
   body :=
@@ -1279,8 +1278,7 @@ def production57 : Rule where
       .term ⟨.tag .fatArrow, false⟩
     ]
 
-/-- `arm_body` -/
-def production58 : Rule where
+def «arm_body» : Rule where
   section_ := .statements
   name := "arm_body"
   body :=
@@ -1304,8 +1302,7 @@ def production58 : Rule where
       ]
     ]
 
-/-- `arm_statement` -/
-def production59 : Rule where
+def «arm_statement» : Rule where
   section_ := .statements
   name := "arm_statement"
   body :=
@@ -1322,8 +1319,7 @@ def production59 : Rule where
       ]
     ]
 
-/-- `guard_statement` -/
-def production60 : Rule where
+def «guard_statement» : Rule where
   section_ := .statements
   name := "guard_statement"
   body :=
@@ -1360,8 +1356,7 @@ def production60 : Rule where
       ]
     ]
 
-/-- `guard_condition` -/
-def production61 : Rule where
+def «guard_condition» : Rule where
   section_ := .statements
   name := "guard_condition"
   body :=
@@ -1370,8 +1365,7 @@ def production61 : Rule where
       .rule "expression"
     ]
 
-/-- `expression_or_run` -/
-def production62 : Rule where
+def «expression_or_run» : Rule where
   section_ := .expressions
   name := "expression_or_run"
   body :=
@@ -1402,8 +1396,7 @@ def production62 : Rule where
       ]
     ]
 
-/-- `expression` -/
-def production63 : Rule where
+def «expression» : Rule where
   section_ := .expressions
   name := "expression"
   body :=
@@ -1416,8 +1409,7 @@ def production63 : Rule where
         ])
     ]
 
-/-- `logical` -/
-def production64 : Rule where
+def «logical» : Rule where
   section_ := .expressions
   name := "logical"
   body :=
@@ -1437,8 +1429,7 @@ def production64 : Rule where
         ])
     ]
 
-/-- `conjunction` -/
-def production65 : Rule where
+def «conjunction» : Rule where
   section_ := .expressions
   name := "conjunction"
   body :=
@@ -1453,8 +1444,7 @@ def production65 : Rule where
         ])
     ]
 
-/-- `equality` -/
-def production66 : Rule where
+def «equality» : Rule where
   section_ := .expressions
   name := "equality"
   body :=
@@ -1483,8 +1473,7 @@ def production66 : Rule where
       ]
     ]
 
-/-- `pipe_stage` -/
-def production67 : Rule where
+def «pipe_stage» : Rule where
   section_ := .expressions
   name := "pipe_stage"
   body :=
@@ -1493,8 +1482,7 @@ def production67 : Rule where
       .rule "value_stage"
     ]
 
-/-- `value_stage` -/
-def production68 : Rule where
+def «value_stage» : Rule where
   section_ := .expressions
   name := "value_stage"
   body :=
@@ -1503,15 +1491,13 @@ def production68 : Rule where
       .rule "stage_expression"
     ]
 
-/-- `stage_expression` -/
-def production69 : Rule where
+def «stage_expression» : Rule where
   section_ := .expressions
   name := "stage_expression"
   body :=
     .rule "logical"
 
-/-- `stream_stage` -/
-def production70 : Rule where
+def «stream_stage» : Rule where
   section_ := .expressions
   name := "stream_stage"
   body :=
@@ -1647,8 +1633,7 @@ def production70 : Rule where
       ]
     ]
 
-/-- `equality_tail` -/
-def production71 : Rule where
+def «equality_tail» : Rule where
   section_ := .expressions
   name := "equality_tail"
   body :=
@@ -1701,8 +1686,7 @@ def production71 : Rule where
       ]
     ]
 
-/-- `conjunction_tail` -/
-def production72 : Rule where
+def «conjunction_tail» : Rule where
   section_ := .expressions
   name := "conjunction_tail"
   body :=
@@ -1717,8 +1701,7 @@ def production72 : Rule where
         ])
     ]
 
-/-- `logical_tail` -/
-def production73 : Rule where
+def «logical_tail» : Rule where
   section_ := .expressions
   name := "logical_tail"
   body :=
@@ -1738,8 +1721,7 @@ def production73 : Rule where
         ])
     ]
 
-/-- `equality_operand` -/
-def production74 : Rule where
+def «equality_operand» : Rule where
   section_ := .expressions
   name := "equality_operand"
   body :=
@@ -1748,8 +1730,7 @@ def production74 : Rule where
       .rule "additive"
     ]
 
-/-- `ordering` -/
-def production75 : Rule where
+def «ordering» : Rule where
   section_ := .expressions
   name := "ordering"
   body :=
@@ -1766,8 +1747,7 @@ def production75 : Rule where
       .rule "additive"
     ]
 
-/-- `membership` -/
-def production76 : Rule where
+def «membership» : Rule where
   section_ := .expressions
   name := "membership"
   body :=
@@ -1788,8 +1768,7 @@ def production76 : Rule where
         ])
     ]
 
-/-- `additive` -/
-def production77 : Rule where
+def «additive» : Rule where
   section_ := .expressions
   name := "additive"
   body :=
@@ -1808,8 +1787,7 @@ def production77 : Rule where
         ])
     ]
 
-/-- `multiplicative` -/
-def production78 : Rule where
+def «multiplicative» : Rule where
   section_ := .expressions
   name := "multiplicative"
   body :=
@@ -1829,8 +1807,7 @@ def production78 : Rule where
         ])
     ]
 
-/-- `conversion` -/
-def production79 : Rule where
+def «conversion» : Rule where
   section_ := .expressions
   name := "conversion"
   body :=
@@ -1839,8 +1816,7 @@ def production79 : Rule where
       .rule "conversion_tail"
     ]
 
-/-- `conversion_tail` -/
-def production80 : Rule where
+def «conversion_tail» : Rule where
   section_ := .expressions
   name := "conversion_tail"
   body :=
@@ -1850,8 +1826,7 @@ def production80 : Rule where
         .rule "type_expr"
       ])
 
-/-- `unary` -/
-def production81 : Rule where
+def «unary» : Rule where
   section_ := .expressions
   name := "unary"
   body :=
@@ -1870,8 +1845,7 @@ def production81 : Rule where
       ]
     ]
 
-/-- `postfix` -/
-def production82 : Rule where
+def «postfix» : Rule where
   section_ := .expressions
   name := "postfix"
   body :=
@@ -1906,8 +1880,7 @@ def production82 : Rule where
       ]
     ]
 
-/-- `member_access` -/
-def production83 : Rule where
+def «member_access» : Rule where
   section_ := .expressions
   name := "member_access"
   body :=
@@ -1930,8 +1903,7 @@ def production83 : Rule where
       .term ⟨.member, false⟩
     ]
 
-/-- `index` -/
-def production84 : Rule where
+def «index» : Rule where
   section_ := .expressions
   name := "index"
   body :=
@@ -1958,16 +1930,14 @@ def production84 : Rule where
       ]
     ]
 
-/-- `call_arguments` -/
-def production85 : Rule where
+def «call_arguments» : Rule where
   section_ := .expressions
   name := "call_arguments"
   body :=
     .list true false (
       .rule "argument")
 
-/-- `argument` -/
-def production86 : Rule where
+def «argument» : Rule where
   section_ := .expressions
   name := "argument"
   body :=
@@ -2000,8 +1970,7 @@ def production86 : Rule where
       .rule "expression_item"
     ]
 
-/-- `expression_item` -/
-def production87 : Rule where
+def «expression_item» : Rule where
   section_ := .expressions
   name := "expression_item"
   body :=
@@ -2014,8 +1983,7 @@ def production87 : Rule where
         ])
     ]
 
-/-- `primary` -/
-def production88 : Rule where
+def «primary» : Rule where
   section_ := .expressions
   name := "primary"
   body :=
@@ -2104,8 +2072,7 @@ def production88 : Rule where
       .rule "item_expression"
     ]
 
-/-- `codec_schema_call` -/
-def production89 : Rule where
+def «codec_schema_call» : Rule where
   section_ := .expressions
   name := "codec_schema_call"
   body :=
@@ -2198,8 +2165,7 @@ def production89 : Rule where
       ]
     ]
 
-/-- `literal` -/
-def production90 : Rule where
+def «literal» : Rule where
   section_ := .expressions
   name := "literal"
   body :=
@@ -2220,8 +2186,7 @@ def production90 : Rule where
       .term ⟨.tag .envString, false⟩
     ]
 
-/-- `list_literal` -/
-def production91 : Rule where
+def «list_literal» : Rule where
   section_ := .expressions
   name := "list_literal"
   body :=
@@ -2252,8 +2217,7 @@ def production91 : Rule where
       ]
     ]
 
-/-- `comprehension` -/
-def production92 : Rule where
+def «comprehension» : Rule where
   section_ := .expressions
   name := "comprehension"
   body :=
@@ -2283,8 +2247,7 @@ def production92 : Rule where
         .term ⟨.tag .newline, false⟩)
     ]
 
-/-- `record_literal` -/
-def production93 : Rule where
+def «record_literal» : Rule where
   section_ := .expressions
   name := "record_literal"
   body :=
@@ -2295,8 +2258,7 @@ def production93 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `record_field` -/
-def production94 : Rule where
+def «record_field» : Rule where
   section_ := .expressions
   name := "record_field"
   body :=
@@ -2336,8 +2298,7 @@ def production94 : Rule where
       .term ⟨.tag .ident, false⟩
     ]
 
-/-- `map_comprehension` -/
-def production95 : Rule where
+def «map_comprehension» : Rule where
   section_ := .expressions
   name := "map_comprehension"
   body :=
@@ -2375,8 +2336,7 @@ def production95 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `if_expression` -/
-def production96 : Rule where
+def «if_expression» : Rule where
   section_ := .expressions
   name := "if_expression"
   body :=
@@ -2395,8 +2355,7 @@ def production96 : Rule where
       .rule "block"
     ]
 
-/-- `match_expression` -/
-def production97 : Rule where
+def «match_expression» : Rule where
   section_ := .expressions
   name := "match_expression"
   body :=
@@ -2430,8 +2389,7 @@ def production97 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `match_expression_arm` -/
-def production98 : Rule where
+def «match_expression_arm» : Rule where
   section_ := .expressions
   name := "match_expression_arm"
   body :=
@@ -2440,8 +2398,7 @@ def production98 : Rule where
       .rule "arm_value"
     ]
 
-/-- `arm_value` -/
-def production99 : Rule where
+def «arm_value» : Rule where
   section_ := .expressions
   name := "arm_value"
   body :=
@@ -2458,8 +2415,7 @@ def production99 : Rule where
       ]
     ]
 
-/-- `record_expression` -/
-def production100 : Rule where
+def «record_expression» : Rule where
   section_ := .expressions
   name := "record_expression"
   body :=
@@ -2478,8 +2434,7 @@ def production100 : Rule where
         ])
     ]
 
-/-- `retry_expression` -/
-def production101 : Rule where
+def «retry_expression» : Rule where
   section_ := .expressions
   name := "retry_expression"
   body :=
@@ -2518,8 +2473,7 @@ def production101 : Rule where
       .rule "block"
     ]
 
-/-- `operand` -/
-def production102 : Rule where
+def «operand» : Rule where
   section_ := .expressions
   name := "operand"
   body :=
@@ -2556,8 +2510,7 @@ def production102 : Rule where
       .not [[⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .lBracket, false⟩], [⟨.tag .lParen, false⟩]]
     ]
 
-/-- `context_scope` -/
-def production103 : Rule where
+def «context_scope» : Rule where
   section_ := .expressions
   name := "context_scope"
   body :=
@@ -2574,8 +2527,7 @@ def production103 : Rule where
       .rule "block"
     ]
 
-/-- `within_scope` -/
-def production104 : Rule where
+def «within_scope» : Rule where
   section_ := .expressions
   name := "within_scope"
   body :=
@@ -2595,8 +2547,7 @@ def production104 : Rule where
       .rule "block"
     ]
 
-/-- `collect_expression` -/
-def production105 : Rule where
+def «collect_expression» : Rule where
   section_ := .expressions
   name := "collect_expression"
   body :=
@@ -2605,8 +2556,7 @@ def production105 : Rule where
       .rule "block"
     ]
 
-/-- `head_duration` -/
-def production106 : Rule where
+def «head_duration» : Rule where
   section_ := .expressions
   name := "head_duration"
   body :=
@@ -2622,8 +2572,7 @@ def production106 : Rule where
       ]
     ]
 
-/-- `backoff_range` -/
-def production107 : Rule where
+def «backoff_range» : Rule where
   section_ := .expressions
   name := "backoff_range"
   body :=
@@ -2634,8 +2583,7 @@ def production107 : Rule where
       .rule "head_duration"
     ]
 
-/-- `tempdir_scope` -/
-def production108 : Rule where
+def «tempdir_scope» : Rule where
   section_ := .expressions
   name := "tempdir_scope"
   body :=
@@ -2654,8 +2602,7 @@ def production108 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `resource_scope` -/
-def production109 : Rule where
+def «resource_scope» : Rule where
   section_ := .expressions
   name := "resource_scope"
   body :=
@@ -2670,8 +2617,7 @@ def production109 : Rule where
       .rule "block"
     ]
 
-/-- `item_expression` -/
-def production110 : Rule where
+def «item_expression» : Rule where
   section_ := .expressions
   name := "item_expression"
   body :=
@@ -2683,8 +2629,7 @@ def production110 : Rule where
       ]
     ]
 
-/-- `multiplicative_tail` -/
-def production111 : Rule where
+def «multiplicative_tail» : Rule where
   section_ := .expressions
   name := "multiplicative_tail"
   body :=
@@ -2704,8 +2649,7 @@ def production111 : Rule where
         ])
     ]
 
-/-- `additive_tail` -/
-def production112 : Rule where
+def «additive_tail» : Rule where
   section_ := .expressions
   name := "additive_tail"
   body :=
@@ -2724,15 +2668,13 @@ def production112 : Rule where
         ])
     ]
 
-/-- `stage_end` -/
-def production113 : Rule where
+def «stage_end» : Rule where
   section_ := .expressions
   name := "stage_end"
   body :=
     .peek [[⟨.tag .newline, false⟩], [⟨.tag .semicolon, false⟩], [⟨.tag .rBrace, false⟩], [⟨.tag .pipeGt, false⟩], [⟨.tag .rParen, false⟩], [⟨.tag .rBracket, false⟩], [⟨.tag .comma, false⟩]]
 
-/-- `condition_expression` -/
-def production114 : Rule where
+def «condition_expression» : Rule where
   section_ := .expressions
   name := "condition_expression"
   body :=
@@ -2745,8 +2687,7 @@ def production114 : Rule where
         ])
     ]
 
-/-- `condition_logical` -/
-def production115 : Rule where
+def «condition_logical» : Rule where
   section_ := .expressions
   name := "condition_logical"
   body :=
@@ -2766,8 +2707,7 @@ def production115 : Rule where
         ])
     ]
 
-/-- `condition_conjunction` -/
-def production116 : Rule where
+def «condition_conjunction» : Rule where
   section_ := .expressions
   name := "condition_conjunction"
   body :=
@@ -2782,8 +2722,7 @@ def production116 : Rule where
         ])
     ]
 
-/-- `condition_equality` -/
-def production117 : Rule where
+def «condition_equality» : Rule where
   section_ := .expressions
   name := "condition_equality"
   body :=
@@ -2812,8 +2751,7 @@ def production117 : Rule where
       ]
     ]
 
-/-- `condition_pipe_stage` -/
-def production118 : Rule where
+def «condition_pipe_stage» : Rule where
   section_ := .expressions
   name := "condition_pipe_stage"
   body :=
@@ -2822,8 +2760,7 @@ def production118 : Rule where
       .rule "condition_value_stage"
     ]
 
-/-- `condition_value_stage` -/
-def production119 : Rule where
+def «condition_value_stage» : Rule where
   section_ := .expressions
   name := "condition_value_stage"
   body :=
@@ -2832,15 +2769,13 @@ def production119 : Rule where
       .rule "condition_stage_expression"
     ]
 
-/-- `condition_stage_expression` -/
-def production120 : Rule where
+def «condition_stage_expression» : Rule where
   section_ := .expressions
   name := "condition_stage_expression"
   body :=
     .rule "condition_logical"
 
-/-- `condition_stream_stage` -/
-def production121 : Rule where
+def «condition_stream_stage» : Rule where
   section_ := .expressions
   name := "condition_stream_stage"
   body :=
@@ -3019,8 +2954,7 @@ def production121 : Rule where
       ]
     ]
 
-/-- `condition_equality_tail` -/
-def production122 : Rule where
+def «condition_equality_tail» : Rule where
   section_ := .expressions
   name := "condition_equality_tail"
   body :=
@@ -3073,8 +3007,7 @@ def production122 : Rule where
       ]
     ]
 
-/-- `condition_conjunction_tail` -/
-def production123 : Rule where
+def «condition_conjunction_tail» : Rule where
   section_ := .expressions
   name := "condition_conjunction_tail"
   body :=
@@ -3089,8 +3022,7 @@ def production123 : Rule where
         ])
     ]
 
-/-- `condition_logical_tail` -/
-def production124 : Rule where
+def «condition_logical_tail» : Rule where
   section_ := .expressions
   name := "condition_logical_tail"
   body :=
@@ -3110,8 +3042,7 @@ def production124 : Rule where
         ])
     ]
 
-/-- `test_pattern` -/
-def production125 : Rule where
+def «test_pattern» : Rule where
   section_ := .patterns
   name := "test_pattern"
   body :=
@@ -3158,8 +3089,7 @@ def production125 : Rule where
       ]
     ]
 
-/-- `pattern` -/
-def production126 : Rule where
+def «pattern» : Rule where
   section_ := .patterns
   name := "pattern"
   body :=
@@ -3172,8 +3102,7 @@ def production126 : Rule where
         ])
     ]
 
-/-- `alias_pattern` -/
-def production127 : Rule where
+def «alias_pattern» : Rule where
   section_ := .patterns
   name := "alias_pattern"
   body :=
@@ -3187,8 +3116,7 @@ def production127 : Rule where
         ])
     ]
 
-/-- `typed_pattern` -/
-def production128 : Rule where
+def «typed_pattern» : Rule where
   section_ := .patterns
   name := "typed_pattern"
   body :=
@@ -3207,8 +3135,7 @@ def production128 : Rule where
       .rule "primary_pattern"
     ]
 
-/-- `primary_pattern` -/
-def production129 : Rule where
+def «primary_pattern» : Rule where
   section_ := .patterns
   name := "primary_pattern"
   body :=
@@ -3326,8 +3253,7 @@ def production129 : Rule where
       .rule "record_pattern"
     ]
 
-/-- `list_pattern` -/
-def production130 : Rule where
+def «list_pattern» : Rule where
   section_ := .patterns
   name := "list_pattern"
   body :=
@@ -3373,8 +3299,7 @@ def production130 : Rule where
       .term ⟨.tag .rBracket, false⟩
     ]
 
-/-- `list_rest` -/
-def production131 : Rule where
+def «list_rest» : Rule where
   section_ := .patterns
   name := "list_rest"
   body :=
@@ -3387,8 +3312,7 @@ def production131 : Rule where
         .term ⟨.tag .ident, false⟩)
     ]
 
-/-- `record_pattern` -/
-def production132 : Rule where
+def «record_pattern» : Rule where
   section_ := .patterns
   name := "record_pattern"
   body :=
@@ -3399,8 +3323,7 @@ def production132 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `record_pattern_field` -/
-def production133 : Rule where
+def «record_pattern_field» : Rule where
   section_ := .patterns
   name := "record_pattern_field"
   body :=
@@ -3417,8 +3340,7 @@ def production133 : Rule where
       .term ⟨.tag .ident, false⟩
     ]
 
-/-- `condition_primary_pattern` -/
-def production134 : Rule where
+def «condition_primary_pattern» : Rule where
   section_ := .patterns
   name := "condition_primary_pattern"
   body :=
@@ -3536,8 +3458,7 @@ def production134 : Rule where
       .rule "record_pattern"
     ]
 
-/-- `condition_payload` -/
-def production135 : Rule where
+def «condition_payload» : Rule where
   section_ := .patterns
   name := "condition_payload"
   body :=
@@ -3576,8 +3497,7 @@ def production135 : Rule where
       .term ⟨.tag .rBrace, false⟩
     ]
 
-/-- `condition_test_pattern` -/
-def production136 : Rule where
+def «condition_test_pattern» : Rule where
   section_ := .patterns
   name := "condition_test_pattern"
   body :=
@@ -3624,8 +3544,7 @@ def production136 : Rule where
       ]
     ]
 
-/-- `type_expr` -/
-def production137 : Rule where
+def «type_expr» : Rule where
   section_ := .types
   name := "type_expr"
   body :=
@@ -3643,8 +3562,7 @@ def production137 : Rule where
       ]
     ]
 
-/-- `callable_type` -/
-def production138 : Rule where
+def «callable_type» : Rule where
   section_ := .types
   name := "callable_type"
   body :=
@@ -3677,8 +3595,7 @@ def production138 : Rule where
       ]
     ]
 
-/-- `builtin_type` -/
-def production139 : Rule where
+def «builtin_type» : Rule where
   section_ := .types
   name := "builtin_type"
   body :=
@@ -3748,8 +3665,7 @@ def production139 : Rule where
       ]
     ]
 
-/-- `named_type` -/
-def production140 : Rule where
+def «named_type» : Rule where
   section_ := .types
   name := "named_type"
   body :=
@@ -3763,8 +3679,7 @@ def production140 : Rule where
         ])
     ]
 
-/-- `type_arguments` -/
-def production141 : Rule where
+def «type_arguments» : Rule where
   section_ := .types
   name := "type_arguments"
   body :=
@@ -3782,8 +3697,7 @@ def production141 : Rule where
       .term ⟨.tag .rBracket, false⟩
     ]
 
-/-- `run_statement` -/
-def production142 : Rule where
+def «run_statement» : Rule where
   section_ := .commands
   name := "run_statement"
   body :=
@@ -3798,8 +3712,7 @@ def production142 : Rule where
         ])
     ]
 
-/-- `named_command` -/
-def production143 : Rule where
+def «named_command» : Rule where
   section_ := .commands
   name := "named_command"
   body :=
@@ -3833,8 +3746,7 @@ def production143 : Rule where
       ]
     ]
 
-/-- `print_statement` -/
-def production144 : Rule where
+def «print_statement» : Rule where
   section_ := .commands
   name := "print_statement"
   body :=
@@ -3863,8 +3775,7 @@ def production144 : Rule where
       ]
     ]
 
-/-- `env_assignment` -/
-def production145 : Rule where
+def «env_assignment» : Rule where
   section_ := .commands
   name := "env_assignment"
   body :=
@@ -3874,8 +3785,7 @@ def production145 : Rule where
       .rule "command_argument"
     ]
 
-/-- `command_argument` -/
-def production146 : Rule where
+def «command_argument» : Rule where
   section_ := .commands
   name := "command_argument"
   body :=
@@ -3913,8 +3823,7 @@ def production146 : Rule where
       .rule "word"
     ]
 
-/-- `call_argument_chain` -/
-def production147 : Rule where
+def «call_argument_chain» : Rule where
   section_ := .commands
   name := "call_argument_chain"
   body :=
@@ -3953,8 +3862,7 @@ def production147 : Rule where
       ]
     ]
 
-/-- `codec_schema_argument` -/
-def production148 : Rule where
+def «codec_schema_argument» : Rule where
   section_ := .commands
   name := "codec_schema_argument"
   body :=
@@ -4052,8 +3960,7 @@ def production148 : Rule where
       .not [[⟨.tag .dot, true⟩, ⟨.member, false⟩], [⟨.tag .question, true⟩, ⟨.tag .dot, true⟩, ⟨.member, false⟩], [⟨.tag .lBracket, true⟩], [⟨.tag .question, true⟩, ⟨.tag .lBracket, true⟩], [⟨.tag .lParen, true⟩], [⟨.tag .question, true⟩]]
     ]
 
-/-- `glued_postfix` -/
-def production149 : Rule where
+def «glued_postfix» : Rule where
   section_ := .commands
   name := "glued_postfix"
   body :=
@@ -4088,8 +3995,7 @@ def production149 : Rule where
       ]
     ]
 
-/-- `word` -/
-def production150 : Rule where
+def «word» : Rule where
   section_ := .commands
   name := "word"
   body :=
@@ -4128,8 +4034,7 @@ def production150 : Rule where
       ]
     ]
 
-/-- `dollar_name` -/
-def production151 : Rule where
+def «dollar_name» : Rule where
   section_ := .commands
   name := "dollar_name"
   body :=
@@ -4139,8 +4044,7 @@ def production151 : Rule where
         .rule "dollar_suffix")
     ]
 
-/-- `dollar_suffix` -/
-def production152 : Rule where
+def «dollar_suffix» : Rule where
   section_ := .commands
   name := "dollar_suffix"
   body :=
@@ -4156,8 +4060,7 @@ def production152 : Rule where
       ]
     ]
 
-/-- `run_form` -/
-def production153 : Rule where
+def «run_form» : Rule where
   section_ := .commands
   name := "run_form"
   body :=
@@ -4170,15 +4073,13 @@ def production153 : Rule where
         ])
     ]
 
-/-- `run_end` -/
-def production154 : Rule where
+def «run_end» : Rule where
   section_ := .commands
   name := "run_end"
   body :=
     .peek [[⟨.tag .newline, false⟩], [⟨.tag .semicolon, false⟩], [⟨.tag .rBrace, false⟩], [⟨.tag .question, false⟩], [⟨.tag .lBrace, false⟩], [⟨.tag .pipeGt, false⟩], [⟨.groupedEnd false, false⟩]]
 
-/-- `run_segment` -/
-def production155 : Rule where
+def «run_segment» : Rule where
   section_ := .commands
   name := "run_segment"
   body :=
@@ -4227,8 +4128,7 @@ def production155 : Rule where
       ]
     ]
 
-/-- `run_options` -/
-def production156 : Rule where
+def «run_options» : Rule where
   section_ := .commands
   name := "run_options"
   body :=
@@ -4298,8 +4198,7 @@ def production156 : Rule where
       ]
     ]
 
-/-- `timeout_option` -/
-def production157 : Rule where
+def «timeout_option» : Rule where
   section_ := .commands
   name := "timeout_option"
   body :=
@@ -4311,8 +4210,7 @@ def production157 : Rule where
       .rule "run_option_value"
     ]
 
-/-- `cpumax_option` -/
-def production158 : Rule where
+def «cpumax_option» : Rule where
   section_ := .commands
   name := "cpumax_option"
   body :=
@@ -4324,8 +4222,7 @@ def production158 : Rule where
       .rule "run_option_value"
     ]
 
-/-- `accept_option` -/
-def production159 : Rule where
+def «accept_option» : Rule where
   section_ := .commands
   name := "accept_option"
   body :=
@@ -4337,8 +4234,7 @@ def production159 : Rule where
       .rule "run_option_value"
     ]
 
-/-- `run_member` -/
-def production160 : Rule where
+def «run_member» : Rule where
   section_ := .commands
   name := "run_member"
   body :=
@@ -4372,8 +4268,7 @@ def production160 : Rule where
       ]
     ]
 
-/-- `run_option_value` -/
-def production161 : Rule where
+def «run_option_value» : Rule where
   section_ := .commands
   name := "run_option_value"
   body :=
@@ -4402,8 +4297,7 @@ def production161 : Rule where
       ]
     ]
 
-/-- `run_argument` -/
-def production162 : Rule where
+def «run_argument» : Rule where
   section_ := .commands
   name := "run_argument"
   body :=
@@ -4412,8 +4306,7 @@ def production162 : Rule where
       .rule "command_argument"
     ]
 
-/-- `redirection` -/
-def production163 : Rule where
+def «redirection» : Rule where
   section_ := .commands
   name := "redirection"
   body :=
@@ -4453,29 +4346,51 @@ def production163 : Rule where
       ]
     ]
 
-/-- The productions, in the order of `src/syntax/grammar/productions.rs`. -/
+end Production
+
+/-- The productions, in the order the Rust copy keeps. -/
 def productions : List Rule := [
-  production0, production1, production2, production3, production4, production5, production6, production7,
-  production8, production9, production10, production11, production12, production13, production14, production15,
-  production16, production17, production18, production19, production20, production21, production22, production23,
-  production24, production25, production26, production27, production28, production29, production30, production31,
-  production32, production33, production34, production35, production36, production37, production38, production39,
-  production40, production41, production42, production43, production44, production45, production46, production47,
-  production48, production49, production50, production51, production52, production53, production54, production55,
-  production56, production57, production58, production59, production60, production61, production62, production63,
-  production64, production65, production66, production67, production68, production69, production70, production71,
-  production72, production73, production74, production75, production76, production77, production78, production79,
-  production80, production81, production82, production83, production84, production85, production86, production87,
-  production88, production89, production90, production91, production92, production93, production94, production95,
-  production96, production97, production98, production99, production100, production101, production102, production103,
-  production104, production105, production106, production107, production108, production109, production110, production111,
-  production112, production113, production114, production115, production116, production117, production118, production119,
-  production120, production121, production122, production123, production124, production125, production126, production127,
-  production128, production129, production130, production131, production132, production133, production134, production135,
-  production136, production137, production138, production139, production140, production141, production142, production143,
-  production144, production145, production146, production147, production148, production149, production150, production151,
-  production152, production153, production154, production155, production156, production157, production158, production159,
-  production160, production161, production162, production163
+  Production.«program», Production.«statements», Production.«separator», Production.«block»,
+  Production.«block_parameters», Production.«top_level_declaration», Production.«compound_statement», Production.«simple_statement»,
+  Production.«use_statement», Production.«binding», Production.«binding_rest», Production.«binding_target»,
+  Production.«destructure_field», Production.«type_declaration», Production.«int_bounds», Production.«int_bound»,
+  Production.«nominal_type_declaration», Production.«record_schema», Production.«schema_field», Production.«module_contract»,
+  Production.«contract_entry», Production.«enum_declaration», Production.«error_declaration», Production.«error_variant»,
+  Production.«proc_declaration», Production.«pure_declaration», Production.«stream_declaration», Production.«cli_entry»,
+  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter»,
+  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard»,
+  Production.«guarded_value», Production.«return_statement», Production.«yield_statement», Production.«break_statement»,
+  Production.«exit_statement», Production.«fail_statement», Production.«wait_until_statement», Production.«continue_statement»,
+  Production.«defer_statement», Production.«assert_statement», Production.«expression_statement», Production.«guarded_expression_statement»,
+  Production.«if_statement», Production.«condition», Production.«while_statement», Production.«for_statement»,
+  Production.«loop_statement», Production.«without_statement», Production.«atomically_statement», Production.«match_statement»,
+  Production.«arm_head», Production.«else_arm_head», Production.«arm_body», Production.«arm_statement»,
+  Production.«guard_statement», Production.«guard_condition», Production.«expression_or_run», Production.«expression»,
+  Production.«logical», Production.«conjunction», Production.«equality», Production.«pipe_stage»,
+  Production.«value_stage», Production.«stage_expression», Production.«stream_stage», Production.«equality_tail»,
+  Production.«conjunction_tail», Production.«logical_tail», Production.«equality_operand», Production.«ordering»,
+  Production.«membership», Production.«additive», Production.«multiplicative», Production.«conversion»,
+  Production.«conversion_tail», Production.«unary», Production.«postfix», Production.«member_access»,
+  Production.«index», Production.«call_arguments», Production.«argument», Production.«expression_item»,
+  Production.«primary», Production.«codec_schema_call», Production.«literal», Production.«list_literal»,
+  Production.«comprehension», Production.«record_literal», Production.«record_field», Production.«map_comprehension»,
+  Production.«if_expression», Production.«match_expression», Production.«match_expression_arm», Production.«arm_value»,
+  Production.«record_expression», Production.«retry_expression», Production.«operand», Production.«context_scope»,
+  Production.«within_scope», Production.«collect_expression», Production.«head_duration», Production.«backoff_range»,
+  Production.«tempdir_scope», Production.«resource_scope», Production.«item_expression», Production.«multiplicative_tail»,
+  Production.«additive_tail», Production.«stage_end», Production.«condition_expression», Production.«condition_logical»,
+  Production.«condition_conjunction», Production.«condition_equality», Production.«condition_pipe_stage», Production.«condition_value_stage»,
+  Production.«condition_stage_expression», Production.«condition_stream_stage», Production.«condition_equality_tail», Production.«condition_conjunction_tail»,
+  Production.«condition_logical_tail», Production.«test_pattern», Production.«pattern», Production.«alias_pattern»,
+  Production.«typed_pattern», Production.«primary_pattern», Production.«list_pattern», Production.«list_rest»,
+  Production.«record_pattern», Production.«record_pattern_field», Production.«condition_primary_pattern», Production.«condition_payload»,
+  Production.«condition_test_pattern», Production.«type_expr», Production.«callable_type», Production.«builtin_type»,
+  Production.«named_type», Production.«type_arguments», Production.«run_statement», Production.«named_command»,
+  Production.«print_statement», Production.«env_assignment», Production.«command_argument», Production.«call_argument_chain»,
+  Production.«codec_schema_argument», Production.«glued_postfix», Production.«word», Production.«dollar_name»,
+  Production.«dollar_suffix», Production.«run_form», Production.«run_end», Production.«run_segment»,
+  Production.«run_options», Production.«timeout_option», Production.«cpumax_option», Production.«accept_option»,
+  Production.«run_member», Production.«run_option_value», Production.«run_argument», Production.«redirection»
 ]
 
 /-- The XSH grammar. -/

@@ -1,4 +1,5 @@
-//! The grammar in `src/syntax/grammar.rs` and the parser accept the same
+//! The grammar (defined in `formal/Xsh/Syntax/Grammar/Productions.lean`, with
+//! its Rust copy in `src/syntax/grammar/productions.rs`) and the parser accept the same
 //! language: sentences generated from the productions parse without
 //! diagnostics, and every checked-in source the parser accepts is a sentence
 //! of the productions.
@@ -14,7 +15,8 @@ use xsh::frontend::source::SourceId;
 use xsh::frontend::syntax::grammar::earley::{Recognizer, top_level_parts};
 use xsh::frontend::syntax::grammar::generate::{Generator, NAMES};
 use xsh::frontend::syntax::grammar::{
-    Class, Grammar, Item, STATEMENT_KEYWORDS, STREAM_STAGES, grammar, lex_grammar_tokens,
+    BINARY_OPERATORS, Class, EXPORTABLE_KEYWORDS, Grammar, Item, OperatorToken, RUN_FORMS, RunOption,
+    STATEMENT_KEYWORDS, STREAM_STAGES, SignalHookOption, effect_names, grammar, lex_grammar_tokens,
     line_continuation_spellings, stream_stage,
 };
 use xsh::frontend::syntax::parser::Parser;
@@ -143,6 +145,49 @@ fn grammar_rules_are_defined_reachable_and_derivable() {
             "the stage table is out of `StreamStageKind` order"
         );
     }
+}
+
+fn spelled_terms(item: &Item, out: &mut Vec<&'static str>) {
+    let mut terms = Vec::new();
+    match item {
+        Item::Term(term) => terms.push(*term),
+        Item::Not(sequences) | Item::Peek(sequences) => terms.extend(sequences.iter().flatten().copied()),
+        Item::Seq(items) | Item::Alt(items) => items.iter().for_each(|item| spelled_terms(item, out)),
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+            spelled_terms(inner, out)
+        }
+        Item::List { item, .. } => spelled_terms(item, out),
+        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+    }
+    out.extend(terms.into_iter().filter_map(|term| match term.class {
+        Class::Word(word) => Some(word),
+        Class::Keyword(keyword) => Some(keyword.as_str()),
+        _ => None,
+    }));
+}
+
+/// The productions are defined in Lean and the parser reads its own tables, so
+/// every word those tables name must be spelled somewhere in the productions.
+#[test]
+fn grammar_spells_every_word_of_the_parser_tables() {
+    let mut spelled = Vec::new();
+    for rule in &grammar().rules {
+        spelled_terms(&rule.body, &mut spelled);
+    }
+    let mut expected: Vec<(&str, &str)> = Vec::new();
+    expected.extend(STREAM_STAGES.iter().flat_map(|stage| stage.name.split('.').map(|part| ("stream stage", part))));
+    expected.extend(RunOption::ALL.iter().map(|option| ("run option", option.name())));
+    expected.extend(SignalHookOption::ALL.iter().map(|option| ("signal hook option", option.name())));
+    expected.extend(effect_names().into_iter().map(|effect| ("effect", effect)));
+    expected.extend(STATEMENT_KEYWORDS.iter().map(|(keyword, _)| ("statement keyword", keyword.as_str())));
+    expected.extend(EXPORTABLE_KEYWORDS.iter().map(|keyword| ("exportable keyword", keyword.as_str())));
+    expected.extend(RUN_FORMS.iter().filter_map(|form| form.member).map(|member| ("run form", member)));
+    expected.extend(BINARY_OPERATORS.iter().filter_map(|operator| match operator.first {
+        OperatorToken::Keyword(keyword) => Some(("binary operator", keyword.as_str())),
+        OperatorToken::Tag(_) => None,
+    }));
+    let missing: Vec<_> = expected.into_iter().filter(|(_, word)| !spelled.contains(word)).collect();
+    assert!(missing.is_empty(), "words the parser tables name but the Lean productions never spell: {missing:?}");
 }
 
 /// The parser dispatches statements on the grammar's keyword table, and each

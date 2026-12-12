@@ -1,9 +1,9 @@
-//! The Lean rendering of the grammar: `formal/Xsh/Syntax/Grammar/Tokens.lean`
-//! and `formal/Xsh/Syntax/Grammar/Productions.lean` are generated from the
-//! token vocabulary, the binary operator table and the productions here, and
-//! a test requires the checked-in files to match. The Lean modules state the
-//! language that these productions define; `Basic.lean` and `Language.lean`
-//! give the notation its meaning.
+//! The XSH grammar is defined in Lean, in
+//! `formal/Xsh/Syntax/Grammar/Productions.lean`. `formal/scripts/ExportGrammar.lean`
+//! writes the Rust copies (`productions.rs` and `operators.rs`), and the test here
+//! renders those copies back into Lean and requires the result to match the
+//! definition, apart from layout and comments. `Tokens.lean` is still generated
+//! from the lexer's token vocabulary in `src/syntax/token.rs`.
 
 use super::{
     Associativity, BINARY_OPERATORS, CONVERSION, Class, Grammar, Item, NameStatementForm,
@@ -37,14 +37,76 @@ pub fn transcribed_digest(source: &str) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-const HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/grammar.rs`.\n\
+pub const TOKENS_HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/node.rs`.\n\
 Do not edit: change the Rust definition and run the ignored test\n\
-`syntax::grammar::lean::tests::write_lean_grammar_modules`. -/\n";
+`syntax::grammar::lean::tests::write_lean_token_module`. -/\n";
 
-/// The Lean modules generated from the Rust grammar, with their paths
-/// relative to the repository root.
-pub fn modules(grammar: &Grammar) -> Vec<(&'static str, String)> {
-    vec![(TOKENS_MODULE, tokens_module()), (PRODUCTIONS_MODULE, productions_module(grammar))]
+/// Drops comments and the whitespace that does not separate two words, so
+/// that two renderings of the same Lean terms compare equal whatever their
+/// layout. String literals are kept as written.
+pub fn normalized(lean: &str) -> String {
+    fn word(c: char) -> bool {
+        c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '«' | '»' | '?' | '!')
+    }
+    let chars = lean.chars().collect::<Vec<_>>();
+    let mut out = String::new();
+    let mut index = 0;
+    let mut pending_space = false;
+    while index < chars.len() {
+        let c = chars[index];
+        if c == '"' {
+            if pending_space && out.chars().last().is_some_and(word) {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(c);
+            index += 1;
+            while index < chars.len() {
+                let d = chars[index];
+                out.push(d);
+                index += 1;
+                if d == '\\' && index < chars.len() {
+                    out.push(chars[index]);
+                    index += 1;
+                } else if d == '"' {
+                    break;
+                }
+            }
+        } else if c == '/' && chars.get(index + 1) == Some(&'-') {
+            let mut depth = 0usize;
+            while index < chars.len() {
+                if chars[index] == '/' && chars.get(index + 1) == Some(&'-') {
+                    depth += 1;
+                    index += 2;
+                } else if chars[index] == '-' && chars.get(index + 1) == Some(&'/') {
+                    depth -= 1;
+                    index += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+            pending_space = true;
+        } else if c == '-' && chars.get(index + 1) == Some(&'-') {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            pending_space = true;
+        } else if c.is_whitespace() {
+            pending_space = true;
+            index += 1;
+        } else {
+            if pending_space && word(c) && out.chars().last().is_some_and(word) {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(c);
+            index += 1;
+        }
+    }
+    out
 }
 
 /// `ProcIdent` becomes `procIdent`.
@@ -80,8 +142,9 @@ fn string_literal(text: &str) -> String {
     out
 }
 
-fn tokens_module() -> String {
-    let mut out = String::from(HEADER);
+/// `Tokens.lean`, rendered from the lexer's token vocabulary.
+pub fn tokens_module() -> String {
+    let mut out = String::from(TOKENS_HEADER);
     out.push_str("\nnamespace Xsh.Syntax.Grammar\n\n");
     out.push_str("/-- The lexer's token kinds (`TokenTag`). -/\ninductive TokenTag where\n");
     for tag in TokenTag::ALL {
@@ -109,6 +172,14 @@ fn tokens_module() -> String {
     out.push_str("def Keyword.spelling : Keyword → String\n");
     for keyword in Keyword::ALL {
         let _ = writeln!(out, "  | .{} => {}", keyword_name(keyword), string_literal(keyword.as_str()));
+    }
+    out.push_str("\n/-- The Rust variant of a token kind. -/\ndef TokenTag.rustName : TokenTag → String\n");
+    for tag in TokenTag::ALL {
+        let _ = writeln!(out, "  | .{} => {}", tag_name(tag), string_literal(&format!("{tag:?}")));
+    }
+    out.push_str("\n/-- The Rust variant of a reserved word. -/\ndef Keyword.rustName : Keyword → String\n");
+    for keyword in Keyword::ALL {
+        let _ = writeln!(out, "  | .{} => {}", keyword_name(keyword), string_literal(&format!("{keyword:?}")));
     }
     out.push_str("\n/-- Core command names (`CoreCommand`). -/\ndef coreCommandNames : List String :=\n  [");
     out.push_str(&CoreCommand::ALL.map(|command| string_literal(command.as_str())).join(", "));
@@ -244,16 +315,17 @@ fn item_text(item: &Item, depth: usize, out: &mut String) {
     }
 }
 
-fn productions_module(grammar: &Grammar) -> String {
-    let mut out = String::from("import Xsh.Syntax.Grammar.Basic\n\n");
-    out.push_str(HEADER);
-    out.push_str("\nnamespace Xsh.Syntax.Grammar\n\n");
+/// The Lean terms of the productions and the operator table, in the form that
+/// `Productions.lean` writes them. Only [`normalized`] text is compared, so the
+/// definition may add comments and choose its own layout.
+pub fn productions_terms(grammar: &Grammar) -> String {
+    let mut out = String::from("import Xsh.Syntax.Grammar.Basic\n\nnamespace Xsh.Syntax.Grammar\n\n");
     let _ = writeln!(out, "def prefixPrecedence : Nat := {PREFIX}");
     let _ = writeln!(out, "def prefixOperandPrecedence : Nat := {PREFIX_OPERAND}");
     let _ = writeln!(out, "def conversionPrecedence : Nat := {CONVERSION}");
     let _ = writeln!(out, "def patternTestPrecedence : Nat := {PATTERN_TEST}");
     let _ = writeln!(out, "def startRule : String := {}\n", string_literal(Grammar::START));
-    out.push_str("/-- Every binary operator, loosest first. -/\ndef binaryOperators : List BinaryOperator := [\n");
+    out.push_str("def binaryOperators : List BinaryOperator := [\n");
     for (index, operator) in BINARY_OPERATORS.iter().enumerate() {
         let second = match operator.second {
             Some(keyword) => format!("some .{}", keyword_name(keyword)),
@@ -275,29 +347,31 @@ fn productions_module(grammar: &Grammar) -> String {
         );
         out.push_str(if index + 1 == BINARY_OPERATORS.len() { "\n" } else { ",\n" });
     }
-    out.push_str("]\n\n");
-    for (index, rule) in grammar.rules.iter().enumerate() {
-        let _ = writeln!(out, "/-- `{}` -/\ndef production{index} : Rule where", rule.name);
+    out.push_str("]\n\nnamespace Production\n\n");
+    for rule in &grammar.rules {
+        let _ = writeln!(out, "def «{}» : Rule where", rule.name);
         let _ = writeln!(out, "  section_ := .{}", section_name(rule.section));
         let _ = writeln!(out, "  name := {}", string_literal(rule.name));
         out.push_str("  body :=\n");
         item_text(&rule.body, 2, &mut out);
         out.push_str("\n\n");
     }
-    out.push_str("/-- The productions, in the order of `src/syntax/grammar/productions.rs`. -/\ndef productions : List Rule := [\n");
-    let names = (0..grammar.rules.len()).map(|index| format!("production{index}")).collect::<Vec<_>>();
-    for chunk in names.chunks(8) {
+    out.push_str("end Production\n\ndef productions : List Rule := [\n");
+    let names = grammar.rules.iter().map(|rule| format!("Production.«{}»", rule.name)).collect::<Vec<_>>();
+    for chunk in names.chunks(4) {
         let _ = writeln!(out, "  {},", chunk.join(", "));
     }
     out.truncate(out.len() - 2);
-    out.push_str("\n]\n\n");
-    out.push_str("/-- The XSH grammar. -/\ndef grammar : Grammar where\n  rules := productions\n  start := startRule\n\nend Xsh.Syntax.Grammar\n");
+    out.push_str("\n]\n\ndef grammar : Grammar where\n  rules := productions\n  start := startRule\n\nend Xsh.Syntax.Grammar\n");
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LOOKAHEAD_MODULE, modules, transcribed_digest};
+    use super::{
+        LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, normalized, productions_terms, tokens_module,
+        transcribed_digest,
+    };
     use crate::syntax::grammar::grammar;
 
     fn path(relative: &str) -> std::path::PathBuf {
@@ -305,16 +379,40 @@ mod tests {
     }
 
     #[test]
-    fn lean_grammar_modules_are_generated_from_the_rust_grammar() {
-        let stale = modules(grammar())
-            .into_iter()
-            .filter(|(relative, text)| std::fs::read_to_string(path(relative)).ok().as_deref() != Some(text.as_str()))
-            .map(|(relative, _)| relative)
-            .collect::<Vec<_>>();
+    fn lean_token_module_is_generated_from_the_lexer() {
+        let current = std::fs::read_to_string(path(TOKENS_MODULE)).unwrap_or_default();
         assert!(
-            stale.is_empty(),
-            "the generated Lean grammar modules {stale:?} are stale; run the ignored test syntax::grammar::lean::tests::write_lean_grammar_modules"
+            current == tokens_module(),
+            "{TOKENS_MODULE} is stale; run the ignored test syntax::grammar::lean::tests::write_lean_token_module"
         );
+    }
+
+    /// The Rust productions and operator table are generated from
+    /// `Productions.lean`; rendered back into Lean they must give the same terms.
+    #[test]
+    fn rust_grammar_is_generated_from_the_lean_definition() {
+        let definition = std::fs::read_to_string(path(PRODUCTIONS_MODULE)).unwrap();
+        let rendered = normalized(&productions_terms(grammar()));
+        let written = normalized(&definition);
+        if rendered != written {
+            let at = rendered.bytes().zip(written.bytes()).take_while(|(a, b)| a == b).count();
+            let from = rendered.floor_char_boundary(at.saturating_sub(80));
+            let rust = &rendered[from..rendered.ceil_char_boundary((at + 80).min(rendered.len()))];
+            let lean = &written[written.floor_char_boundary(from.min(written.len()))..written.ceil_char_boundary((at + 80).min(written.len()))];
+            panic!(
+                "src/syntax/grammar/productions.rs or operators.rs differs from {PRODUCTIONS_MODULE}; after `lake build Xsh.Syntax.Grammar.Productions`, run `lean --run formal/scripts/ExportGrammar.lean`. Keep the definition in the constructor form it uses.\nRust: {rust}\nLean: {lean}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalized_lean_ignores_layout_and_comments() {
+        assert_eq!(
+            normalized("/-- doc -/ def a : Nat := -- note\n  f [ x,\n y ] \"a  b\""),
+            normalized("def a : Nat := f [x, y] \"a  b\""),
+        );
+        assert_ne!(normalized("f \"a  b\""), normalized("f \"a b\""));
+        assert_ne!(normalized("true false"), normalized("truefalse"));
     }
 
     /// `Lookahead.lean` records the digest of the Rust text it transcribes, so
@@ -331,10 +429,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes the generated Lean grammar modules"]
-    fn write_lean_grammar_modules() {
-        for (relative, text) in modules(grammar()) {
-            std::fs::write(path(relative), text).unwrap();
-        }
+    #[ignore = "writes the generated Lean token module"]
+    fn write_lean_token_module() {
+        std::fs::write(path(TOKENS_MODULE), tokens_module()).unwrap();
     }
 }
