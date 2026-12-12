@@ -58,17 +58,12 @@ composition model and replaces its semantics.
 ### 2.1 Source files and diagnostics
 
 Source files are UTF-8; invalid UTF-8 is a source-loading error.
-[Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) defines how a source becomes tokens. Spans are byte ranges; diagnostics render one-based
-line and column numbers, with columns counted in Unicode scalar values.
+[Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) defines how a source becomes tokens.
 Every diagnostic from loading, parsing, checking, linting, or evaluation
 carries a source span when one exists, and human and machine output render the
-same diagnostic value.
-
-Human source excerpts and their marker columns occupy at most 160 Unicode
-scalar values, including indentation and clipping ellipses. The window stays
-near the label; an ellipsis marks omitted source or an extended marker.
-Diagnostic messages, absolute line/column locations, machine spans, and fix
-spans retain their full values. Plain and colored output use the same window.
+same diagnostic value. [Render.lean](../formal/Xsh/Syntax/Diagnostic/Render.lean)
+defines spans and their lines and columns (`location`, `machineSpan`) and the
+human rendering with its source excerpts (`excerpt`, `renderDiagnostic`).
 
 A source file may nest constructs at most 128 levels deep, counting every
 expression, statement, block, pattern, type, and destructuring target that
@@ -82,13 +77,9 @@ inner part with `let` or move it into a function.
 
 ### 2.2 Comments and documentation
 
-`##!` starts a module documentation block and `##` starts a declaration
-documentation block; consecutive lines with the same prefix form one block. A
-module that exports anything must begin with one `##!` block, and every
-`export` must be immediately preceded by a `##` block. Ordinary `#` comment
-lines may sit between the block and its declaration; a blank line may not. A
-`##` block that does not attach to an export, or a second `##!` block, is an
-error.
+[DocBlocks.lean](../formal/Xsh/Syntax/Grammar/DocBlocks.lean) defines the
+`##!` and `##` documentation blocks (`docBlocks`), what they document
+(`attachDocs`) and their diagnostics (`docDiagnostics`).
 
 ### 2.3 Keywords
 
@@ -195,35 +186,32 @@ typed argument), or after anything that is not a command is
 
 ### 2.6 Literals
 
-**Strings.** `lexQuoted` and `decodeEscape` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) define the
-quoted literals, their escapes and the bytes each escape stands for.
+**Strings.** `lexQuoted` and `decodeEscape` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) define where a
+quoted literal ends and which escapes the lexer accepts. `readLiteral` in
+[Literal.lean](../formal/Xsh/Syntax/Grammar/Literal.lean) defines what a quoted literal in
+expression position stands for, with its diagnostics: the text of a string,
+regex, path or glob literal, the bytes of `b"..."`, the variable that
+`e"..."` names, and the text and `{...}` parts of an f-string. That covers
+the escapes, the brace escapes of f-strings and their rules for braces, `${`,
+comments and line breaks, the rule that `p"..."` does not interpolate, the
+names `e"..."` may hold, and the block layout of triple-quoted strings.
 Expression strings never interpolate: `"$name"` is literal text
 (`lint.dollar-in-expression-string` warns when it names a binding).
 
 **Display strings.** `f"..."`, `f"""..."""`, and `fp"..."` interpolate
-`{expr}` using display conversion. The ordinary expression parser reads each
-interpolation up to its matching `}`, so nested strings and f-strings (even
-with the same quote), record and map literals, blocks, named arguments, and
-slices all work inside: `f"{if ok { "yes" } else { "no" {{"}}"}}"`,
-`f"{m["k"]}"`, `f"{f(width: 4)}"`. Command words keep `${expr}` and `$name`.
+`{expr}` using display conversion. Each `{...}` part is an expression of the
+grammar, so nested strings and f-strings (even with the same quote), record and
+map literals, blocks, named arguments, and slices all work inside. Because
+`{{"{{"}}` is always an escape, an expression that begins with `{` is set off by
+a space: `f"{ {a: 1}.a }"`. Command words keep `${expr}` and `$name`.
 
-- **Braces.** `{{"{{"}}` and `{{"}}"}}` write literal braces; `\{` is not an escape. A
-  lone `}` in text, an unclosed `{`, and an empty or whitespace-only `{}` are
-  errors. Because `{{"{{"}}` is always an escape, an expression that begins with
-  `{` is set off by a space: `f"{ {a: 1}.a }"`. Inside an expression `{{"}}"}}` is
-  just two closing braces.
 - **Width.** `{expr:>N}` right-aligns, `{expr:<N}` left-aligns, and
-  `{expr:0N}` zero-pads to at least `N` characters (`N >= 1`). An expression
-  never contains a bare top-level `:` (named arguments and entries are
-  bracketed, slices use `..`), so the spec starts exactly where the
-  expression ends; anything else after that `:` is an error. There are no
-  other format specs, conversions, or debug forms.
-- **Dollar signs.** `$` is ordinary text: `f"costs $5"`. `${` is an error
-  (write `{expr}`, or `${{"{{"}}` for a literal `${`), and so is `$name` when `name`
-  is a binding in scope (write `{name}`, or `\$` for a literal dollar sign).
-- **Restrictions.** An interpolation contains no comments, and in a
-  single-line `f"..."` no line breaks; a block `f"""..."""` may break lines
-  inside braces.
+  `{expr:0N}` zero-pads to at least `N` characters. `splitWidthSpec` and
+  `parseWidthSpec` in [NumberLiteral.lean](../formal/Xsh/Syntax/Grammar/NumberLiteral.lean)
+  define where a part's width spec starts and which specs there are.
+- **Dollar signs.** `$name` in an f-string's text is
+  `check.fmt-dollar-name` when `name` is a binding in scope (write `{name}`,
+  or `\$` for a literal dollar sign).
 - **Enums.** A Str-backed enum value displays as its wire string (4.8), so
   `f"{level}"` is the text JSON encoding writes for it, and `{level:>6}` pads
   that text. An enum without wire strings is not displayable
@@ -236,15 +224,9 @@ scope is probably missing its prefix; `lint.missing-f-prefix` warns and adds
 `f` or `fp`.
 
 **Triple-quoted strings.** `"""..."""`, `r"""..."""`, and `f"""..."""` may
-span lines. When the opening delimiter is immediately followed by a line break
-and the closing delimiter stands alone on its line, the literal uses block
-layout: the opening and closing line breaks are removed, and the closing
-delimiter's exact indentation is removed from every nonblank content line. A
-content line without that indentation is an error. Whitespace-only lines lose
-as much of the margin as they have. Internal line endings are kept exactly;
-there is no implicit trailing newline. Layout is removed before escapes and
-interpolation, and inserted values are never reindented. Any other triple
-literal keeps its text exactly.
+span lines; `blockChunks` in [Literal.lean](../formal/Xsh/Syntax/Grammar/Literal.lean) defines
+their block layout. Layout is removed before escapes and interpolation, and
+inserted values are never reindented.
 
 ```xsh
 {{.spec.multiline_fstring.source}}
@@ -252,16 +234,14 @@ literal keeps its text exactly.
 
 **Bytes.** `b"..."` produces `Bytes`.
 
-**Regex.** `rx"..."` and `rx"""..."""` produce a compiled `Regex`. Contents are
-passed to the regex engine unchanged (no escapes, no interpolation). Each
-literal is validated when the program is prepared, including unreachable ones,
-so an invalid pattern is a check-time error. Use `regex.compile(text)` for
-patterns built at runtime.
+**Regex.** `rx"..."` and `rx"""..."""` produce a compiled `Regex` from their
+text. Each literal is validated when the program is prepared, including
+unreachable ones, so an invalid pattern is a check-time error. Use
+`regex.compile(text)` for patterns built at runtime.
 
-**Paths.** `p"..."` produces a `Path` and supports string escapes but no
-interpolation; an unescaped `${` in a `p` literal is an error. `fp"..."`
-interpolates `{expr}` like `f"..."`: `Path` fragments contribute their native
-bytes and other values their UTF-8 display text. `p"..."` is the only path
+**Paths.** `p"..."` produces a `Path`. `fp"..."` interpolates `{expr}` like
+`f"..."`: `Path` fragments contribute their native bytes and other values their
+UTF-8 display text. `p"..."` is the only path
 literal:
 
 ```xsh
@@ -286,17 +266,17 @@ are the only things that glob; every other string, word, and path is taken
 literally.
 
 **Environment strings.** `e"NAME"` reads the environment variable `NAME` as
-`Result[Str]` (10.5), and `e"NAME" = value` sets it. The contents are one
-identifier, `[A-Za-z_][A-Za-z0-9_]*`, written on one line: there are no escapes,
-no interpolation, and no triple-quoted form (`parse.env-string-name`). A brace
-is reported as attempted interpolation; read a computed name with
-`env.get(name)`. Identifiers are the names `env ({NAME: value}) { ... }` can set, so
-one spelling both reads and sets a variable.
+`Result[Str]` (10.5), and `e"NAME" = value` sets it. The names it may hold
+(`isEnvName`) are the names `env ({NAME: value}) { ... }` can set, so one
+spelling both reads and sets a variable; read a computed name with
+`env.get(name)`.
 
 **Numbers, durations and sizes.** `lexNumber` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean)
-defines how they are written. A size literal is an integer that counts bytes:
-`4KiB` is `4096` and `64MB` is `64000000`. Binary units are powers of 1024 and
-decimal units powers of 1000. The literal has type `UInt` (4.2).
+defines how they are written, and `readNumber` in
+[NumberLiteral.lean](../formal/Xsh/Syntax/Grammar/NumberLiteral.lean) what each
+stands for, with the check diagnostic of one out of range: an integer's `Int`,
+a size's count of bytes, a float's rounded binary64 and a duration's
+milliseconds. A size literal has type `UInt` (4.2).
 
 ## 3. Programs And Modules
 
@@ -719,9 +699,7 @@ Use `value.require(UInt)?` to validate untrusted integers recoverably.
 
 A size literal (2.6) is a `UInt` number of bytes, not a separate type: it
 displays, compares, and computes as the integer it stands for, so
-`f"{64MiB}"` is `67108864` and `limit / 1MiB` is an `Int`. A size literal
-whose byte count exceeds `9223372036854775807` is a check error
-(`check.size-literal`).
+`f"{64MiB}"` is `67108864` and `limit / 1MiB` is an `Int`.
 
 ```xsh
 {{.spec.size_literals.source}}
@@ -1693,71 +1671,17 @@ invents a union.
 
 ### 5.2 Assignability
 
-- Identical types match. Every concrete value fits `Any`.
-- `List`, `Map`, `Stream`, and `Set` are invariant in their parameters:
-  `List[Str]` is not `List[Any]`, `Stream[Int]` is not `Stream[UInt]`, and
-  `Set[Int]` is not `Set[UInt]`. A validated type in a parameter is the
-  exception (below). A set is never a list or a map of the same elements;
-  `.to_list()` and `list.to_set()` convert.
-- `null` and `T` both fit `T?`.
-- A value fits `Union[A, B, ...]` when it fits a member. A union fits another
-  union when each of its members fits one of the other's, whatever the order.
-  A union never fits one of its own members; narrow it first (5.4).
-  Invariance is unchanged: `List[Str]` is not `List[Union[Str, Path]]`. A list
-  literal or comprehension written where the union list is expected has that
-  element type.
-- A validated type (4.13) fits its base and whatever its base fits:
-  `NonEmpty[T]` fits `List[T]`, and a bounded integer (4.2) fits `Int`, or
-  `UInt` when that is its base. Two bounded types with different bounds are
-  different types, and neither fits the other. The base never fits the validated type; only a
-  judged literal, `.require`, a type test, or a preserving operation produces
-  it. The element type stays invariant (`NonEmpty[Str]` is not
-  `NonEmpty[Any]`). In a `Union`, a validated
-  type and its base cannot both be members. `RelPath` fits `Path`, so every
-  parameter that takes a path takes a `RelPath`; a `Path` fits `RelPath`
-  only through a judged literal, `.require(RelPath)`, or a type test. A
-  `nominal type` (4.7) fits its record schema; a record fits it only through
-  the constructor or `.require`.
-- That rule is general: it holds at any depth inside another type. A type
-  fits an expected type that differs from it only by having the base where it
-  has a validated type, so `List[RelPath]` fits `List[Path]`, `RelPath?` fits
-  `Path?`, `Map[RelPath]` fits `Map[Path]`, `Stream[RelPath]` fits
-  `Stream[Path]`, `Result[RelPath, E]` fits `Result[Path, E]`,
-  `List[NonEmpty[Str]]` fits `List[List[Str]]`, and the same holds for a
-  record field and for a union member inside a collection. This is the one
-  exception to the invariance of `List`, `Map`, and `Stream`, and it needs no
-  conversion: a validated value is stored as a value of its base, and a
-  collection is a value, so nothing added through the wider type reaches the
-  holder of the narrower one. It never runs the other way: `List[Path]` does
-  not fit `List[RelPath]`; validate the elements. Because the two are one
-  shape at run time, a `Union` cannot list `List[RelPath]` beside
-  `List[Path]`.
-
-  ```xsh
-  {{.spec.validated_widening.source}}
-  ```
-
-- A record fits a schema when it has at least the schema's fields with fitting
-  types. Erased `Record` accepts any record but cannot satisfy a named schema;
-  `{}` is an exact empty record.
-- Enums, error families, and other nominal types match only themselves (or,
-  for errors, `Error` and the facets they implement).
-- `Result[T, E]` fits `Result[T, F]` when `E` fits `F`.
-- A callable type (9.4) accepts a function, or a value of another callable
-  type, of the same kind (`pure` or `proc`) with the same parameter labels and
-  types in order and the same return type. Only effects may differ: the
-  function may need fewer effects than the type's clause allows. Of the
-  return type, two things may differ, neither of which needs a conversion
-  where the call returns: a validated type may stand where its base is
-  written, at any depth, and the error of a `Result` may be narrower, so a
-  function returning `Result[T, BuildError]` fits a type that returns
-  `Result[T]`. The value position does not otherwise vary (`Int` is not
-  `UInt`, and a wider record is not a narrower one), and parameter types do
-  not vary at all. A value of a
-  callable type fits `Proc` or `Pure` of its kind; a `Proc`, a `Pure`, or an
-  `Any` never fits a callable type.
-- Equality may compare `T` with `T?` in either order; it yields `Bool` and does
-  not narrow or validate.
+[Assignability.lean](../formal/Xsh/Typing/Assignability.lean) defines which
+type a value may stand where another is expected. `fits` is the relation at
+every binding, argument, return and field. `stored` is the relation inside a
+structure, where a validated type may stand for its base at any depth, and
+`invariant` is the relation of a map key. `returnFits` and `signatureFits`
+are the rules for callable types (9.4), and `contractReturnFits`,
+`contractParameterFits`, `contractSignatureFits` and `exportFits` the rules
+for module contracts (4.9). The `typing-corpus` check compares `fits` with
+the checker's verdict on every pair of types the checker compares in the
+repository's sources and on a set of generated pairs
+([typing.json](../formal/corpus/typing.json)).
 
 ### 5.3 `Any` and dynamic boundaries
 
@@ -1944,6 +1868,9 @@ join for an Optional source; local branch binders remain inside the guard.
 ```xsh
 {{.spec.inferred_variants.source}}
 ```
+
+A list literal or comprehension written where a list of a union is expected
+has that element type.
 
 Where the expected type of an expression is known, a leading-dot name selects
 a variant of that type: `.Symlink` is a payload-free variant and
@@ -4798,38 +4725,14 @@ evaluation.
 
 ### 11.4 Argv conversion
 
-Every argv item is a byte string without NUL. Conversions:
-
-| Value | Argv bytes |
-|---|---|
-| `Str` | UTF-8 |
-| `Path` | native bytes |
-| `Int`, `UInt` | decimal |
-| `Bool` | `true` / `false` |
-| `List[T]` | only via `@` or a standalone interpolation, one item per element |
-| `Union[...]` of the scalar types above | as the member the value is |
-
-`Null`, `Bytes`, records, maps, `Result`, `Status`, errors, handles, callables,
-and `Unit` are rejected at check time where the type is known and at runtime
-otherwise. Convert explicitly (`.utf8()?`, `.pid`); a `Path` needs no
-`.display()`, which would only replace its non-UTF-8 bytes. There is no
-word splitting at any point: `run rm $file` passes exactly one argument
-whatever `file` contains.
-
-Every place that hands bytes to the operating system converts this way, so a
-`Path` goes there as itself: an item of `process.command_argv`'s `argv` and
-its `target`, the name given to `process.which`, an item of the `args` of
-`test.run_script` and `test.expect`, a value of an `env` scope overlay, and a
-value of the `env` of a command plan (`process.command_argv`) or of a native test run (`test.run_script`,
-`test.run_xsh`, `test.run_xsht_trace`). `.display()` before such a sink only
-replaces the bytes that are not UTF-8.
-
-An argument list may be written in the call or built first. Its type is then
-`List[Str]`, `List[Path]`, or `List[Union[Str, Path]]` when it holds both:
-
-```xsh
-{{.spec.argv_union.source}}
-```
+[Argv.lean](../formal/Xsh/Host/Argv.lean) defines how values become argv
+items: `item` converts one scalar, `standalone` and `splice` convert a list
+one item per element, and `command` builds the target and vector of a run
+form (11.1). Its module comment lists every place that converts this way. A
+`Kind` that never converts is `check.argv-conversion`, and an unchecked `Any`
+is `check.dynamic-boundary` (5.3); a NUL byte and an empty spliced vector fail
+at run time. The [host trace corpus](../formal/corpus/host/cases/argv/) holds
+the cases, and `docs/TESTING.md` (Host trace corpus) says how they are checked.
 
 ### 11.5 Capture
 
@@ -5157,18 +5060,12 @@ primary error.
 
 ### 12.3 Exit statuses
 
-| Status | Meaning |
-|---|---|
-| `0` | success |
-| script-chosen `0..=255` | a final top-level `Int`/`UInt`, or `exit status` |
-| `1` | `xsht lint` findings, `xsht fmt --check` mismatch, or `xsht test` failure |
-| `2` | usage error, or a source, parse, or check failure (including invalid arguments to `cli main`) |
-| `3` | runtime failure, top-level propagated `Err`, cancellation, or a failed hook |
-| `4` | internal implementation error |
-| `128 + signal` | tooling interrupted by a signal, or a non-`INT`/`TERM` hook that finished normally before the script's outcome was decided as success |
-
-Tool and runtime failures take precedence over script-chosen statuses.
-`xshi` statuses are defined in `docs/SPEC-INTERACTIVE.md`.
+[ExitStatus.lean](../formal/Xsh/Host/ExitStatus.lean) defines the exit status
+of `xsh` and `xsht`: `Ending` is how a run ends, `Ending.code` its status, and
+`settle` states that a tool or runtime failure takes precedence over a status
+the script chose. `xshi` statuses are defined in `docs/SPEC-INTERACTIVE.md`.
+The [host trace corpus](../formal/corpus/host/cases/exit-status/) holds the
+cases.
 
 ## 13. Structured Streams
 
@@ -6249,9 +6146,12 @@ Contracts worth knowing without consulting the reference:
 - Civil formatting uses the host calendar and locale through `time.format`;
   date input grammar is implemented in XSH.
 - Regex syntax is the common Rust regex surface without Unicode property
-  classes. Match offsets are byte offsets. `^` and `$` anchor to the start and
-  end of the whole text, so `rx"(\d+)$"` does not match `"42\n"`: trim
-  line-oriented input (`.trim()`) or use `(?m)` to anchor at line breaks.
+  classes, lookaround or backreferences. `\w`, `\d`, `\s` and `\b` are ASCII
+  classes, and `(?i)` folds ASCII case only: `rx"\bfoo"` matches in
+  `"éfoo"`. `.` and negated classes match any character. Match offsets are
+  byte offsets. `^` and `$` anchor to the start and end of the whole text, so
+  `rx"(\d+)$"` does not match `"42\n"`: trim line-oriented input (`.trim()`)
+  or use `(?m)` to anchor at line breaks.
 - `linux` entries act on the host as soon as they are called, including
   destructive ones (`halt`, `reboot`, `mount`, `insmod`, link and address
   changes, `write_partition_table`). There is no environment gate or dry-run

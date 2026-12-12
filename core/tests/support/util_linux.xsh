@@ -8,7 +8,7 @@ export enum Termination { Exited(Int), Signaled(Int) }
 ## A complete process observation retains signal identity without shell-code conversion.
 export type Observed = {util: Str, args: List[Str], termination: Termination, stdout: Bytes, stderr: Bytes}
 
-## An owned Python fixture process with bounded FIFO control and its exact ready record.
+## An owned fixture process with bounded FIFO control and its exact ready record.
 export type Keeper = {child: ProcessHandle, input_fd: Int, output_fd: Int, ready: Str, stderr: Path}
 
 ## Reads one fixture reply, capped at 64 KiB and a thirty-second readiness deadline.
@@ -59,8 +59,10 @@ export proc finish_keeper(keeper: Keeper) [fs, process, error] -> Result[Unit, E
   }
 }
 
-## Starts a test-only Python keeper and returns after its first complete ready record.
-export proc start_keeper(s: uu.Scene, script: Path, args: List[Str]) [fs, process, env, net, time, error] -> Result[Keeper, Error] {
+## Starts a test-only keeper and returns after its first complete ready record.
+## An XSH script runs under the test's xsh, any other script under python3;
+## a launcher, such as a setpriv command, runs that interpreter.
+export proc start_keeper(s: uu.Scene, script: Path, args: List[Str], launcher: List[Path] = []) [fs, process, env, net, time, error] -> Result[Keeper, Error] {
   require_private_namespace()
   let root = test.temp_dir(s.ctx, name: "util-linux-keeper")?
   let input = fp"{root}/input"
@@ -74,8 +76,9 @@ export proc start_keeper(s: uu.Scene, script: Path, args: List[Str]) [fs, proces
   let output_fd = unix.open_fd(output, nonblock: true)?
   var output_open = true
   defer { if output_open { unix.close_fd(output_fd) } }
-  let words = [p"/usr/bin/python3", script].extend([fp"{word}" for word in args])
-  let plan = process.command_argv(p"/usr/bin/python3", words, s.root,
+  let interpreter = if script.display().ends_with(".xsh") { s.ctx.xsh_bin } else { p"/usr/bin/python3" }
+  let words = [@launcher, interpreter, script, @[fp"{word}" for word in args]]
+  let plan = process.command_argv(words[0], words, s.root,
     {PYTHONDONTWRITEBYTECODE: "1", LC_ALL: "C", TZ: "UTC"}, input, output, stderr, timeout: 120s)
   let child = spawn plan?
   var started = false

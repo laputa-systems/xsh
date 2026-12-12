@@ -1,0 +1,39 @@
+{
+  "name": "float-equality-source-witnesses",
+  "test_id": "runtime::eval::indexed::full::tests::rejects_bad_tag",
+  "evidence_class": "RUST_CONFORMANCE",
+  "binary_sha256s": {
+    "cargo": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "cargo-test:xsh:lib": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "profile": "verification",
+  "target": "x86_64-unknown-linux-musl",
+  "command": [
+    "cargo",
+    "test",
+    "--profile",
+    "verification",
+    "--target",
+    "x86_64-unknown-linux-musl",
+    "-p",
+    "xsh",
+    "--lib",
+    "runtime::eval::indexed::full::tests::rejects_bad_tag",
+    "--",
+    "--exact"
+  ],
+  "expected_result": {
+    "test_id": "runtime::eval::indexed::full::tests::rejects_bad_tag",
+    "exit_code": 0,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "filtered": 12
+  },
+  "actual_result": {
+    "exit_code": 0,
+    "stdout": "running 1 test\ntest runtime::eval::indexed::full::tests::rejects_bad_tag ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.01s\n",
+    "stderr": ""
+  },
+  "status": "passed"
+}

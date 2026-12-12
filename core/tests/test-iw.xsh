@@ -372,6 +372,16 @@ test test_dev_info_resolves_the_name_and_unknown_names_fail_like_iw { |ctx|
   assert implicit.success and implicit.stdout == info.stdout, implicit.stderr
   let bad_word = run_iw(ctx, "dev-bad-word", lines, ["dev", "wlan0", "bogus"])?
   assert bad_word.status == 1 and bad_word.stdout.starts_with("Usage:\tiw [options] command\n")
+  # Association, authentication, mesh, AP and interface management are outside
+  # the supported subset: they fail like an unknown word and send no request
+  # beyond resolving the device.
+  let absent = [["connect", "x"], ["auth", "x"], ["mesh", "join", "m"], ["ap", "start"], ["ibss", "join", "x", "2412"], ["interface", "add", "x", "type", "managed"]]
+  for words in absent {
+    let ran = run_iw(ctx, f"dev-absent-{words[0]}", lines, ["dev", "wlan0"].extend(words))?
+    assert ran.status == 1 and ran.stdout.starts_with("Usage:\tiw [options] command\n"), words.join(" ")
+    assert ran.stderr == "", ran.stderr
+    assert ran.calls == bad_word.calls, words.join(" ")
+  }
   let unresolved = run_iw(ctx, "implicit-unknown", lines, ["wlan9", "info"])?
   assert unresolved.status == 1 and unresolved.stdout.starts_with("Usage:\tiw [options] command\n") and unresolved.stderr == "", unresolved.stderr
 }
