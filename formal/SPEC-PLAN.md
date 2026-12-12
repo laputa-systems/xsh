@@ -38,6 +38,12 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
+  defines binding and label token classes, the operand path diagnostic, and
+  the shadow and alias checks given a scope and a resolved module. The
+  names-and-paths corpus compares small parser and checker examples.
+  Contextual words use the existing productions and lookaheads.
+
 - **Grammar** (was Appendix A, the keyword list of 2.3, the operator table of
   6.1 and 6.2). `Xsh/Syntax/Grammar/Productions.lean` is the definition: the
   165 productions and the binary-operator table. `scripts/ExportGrammar.lean`
@@ -148,8 +154,10 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 Each step depends on the steps before it.
 
-1. **The rest of section 2.** The bare path rule, the nesting limit of 2.1,
-   and the reserved and contextual names of 2.3 and 2.4. The `$name` rule of
+1. **The rest of section 2.** The nesting limit of 2.1 remains.
+   Step 2 supplies binding sites and scopes (including record destructuring),
+   resolves module calls through a bound `error`, and identifies declarations
+   that collide with builtin error families. The `$name` rule of
    f-strings is a check over bindings and moves with step 2, and the
    documentation-block rules, which read the parser's top-level statements,
    move onto its syntax trees then.

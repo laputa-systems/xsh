@@ -1502,3 +1502,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod names_and_paths;

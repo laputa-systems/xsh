@@ -16421,6 +16421,15 @@
       "boundary": "A fact about the Lean excerpt window, not about the Rust renderer."
     },
     {
+      "id": "fragment.Xsh.Syntax.Grammar.keyword_label",
+      "module": "Xsh.Syntax.Grammar.NamesAndPaths",
+      "declaration": "Xsh.Syntax.Grammar.keyword_label",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every keyword token is accepted as an explicit label or member and rejected as a binding.",
+      "boundary": "The grammar position is supplied. The corpus compares the Rust parser on each keyword in all three positions."
+    },
+    {
       "id": "fragment.Xsh.Syntax.Grammar.docDiagnostics_without_export",
       "module": "Xsh.Syntax.Grammar.DocBlocks",
       "declaration": "Xsh.Syntax.Grammar.docDiagnostics_without_export",
