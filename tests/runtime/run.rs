@@ -26,12 +26,12 @@ fn copied_products_check_and_run_script_backed_calls_in_static_and_loaded_module
     )
     .expect("write entry script");
 
-    let checked = Command::new(&xsht)
-        .args(["check", "main.xsh"])
-        .current_dir(&root)
-        .env_remove("XSH_MODULE_PATH")
-        .output()
-        .expect("check with copied xsht");
+    let checked = run_copied_binary(
+        Command::new(&xsht)
+            .args(["check", "main.xsh"])
+            .current_dir(&root)
+            .env_remove("XSH_MODULE_PATH"),
+    );
     assert_eq!(
         checked.status.code(),
         Some(0),
@@ -40,12 +40,12 @@ fn copied_products_check_and_run_script_backed_calls_in_static_and_loaded_module
     );
     assert!(checked.stdout.is_empty());
 
-    let executed = Command::new(&xsh)
-        .arg("main.xsh")
-        .current_dir(&root)
-        .env_remove("XSH_MODULE_PATH")
-        .output()
-        .expect("run with copied xsh");
+    let executed = run_copied_binary(
+        Command::new(&xsh)
+            .arg("main.xsh")
+            .current_dir(&root)
+            .env_remove("XSH_MODULE_PATH"),
+    );
     assert_eq!(
         executed.status.code(),
         Some(0),

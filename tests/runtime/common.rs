@@ -268,6 +268,22 @@ pub(crate) fn write_temp_script(name: &str, source: &str) -> PathBuf {
     path
 }
 
+// Linux refuses to exec a file another process holds open for writing. A
+// sibling test thread that forks while fs::copy has the copy open passes that
+// descriptor to its child until the child's own exec, so exec of a freshly
+// copied binary fails with ETXTBSY for that window.
+pub(crate) fn run_copied_binary(command: &mut Command) -> std::process::Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.expect("run copied binary"),
+        }
+    }
+    command.output().expect("run copied binary")
+}
+
 pub(crate) fn temp_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("xsh-{name}-{}", std::process::id()))
 }
