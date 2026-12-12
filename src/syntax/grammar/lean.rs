@@ -628,6 +628,9 @@ mod tests {
         for (index, source) in corpus::FMT_SPEC_EDGES.iter().enumerate() {
             lines.push(corpus::line(&format!("spec-edge:{index}"), source));
         }
+        for (index, source) in corpus::DOC_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("doc-edge:{index}"), source));
+        }
         for depth in 124..=132 {
             let fmt = format!("{}x{}", "f\"{".repeat(depth), "}\"".repeat(depth));
             lines.push(corpus::line(&format!("nested-fmt:{depth}"), &fmt));
@@ -645,9 +648,12 @@ mod tests {
         use crate::source::SourceId;
         use crate::syntax::grammar::grammar_tokens;
         use crate::syntax::lexer::Lexer;
+        use crate::sema::check::Checker;
+        use crate::syntax::arena::{ArenaStmtKind, StmtId};
         use crate::syntax::node::FormatSpecKind;
         use crate::syntax::parser::{
-            FmtSpecSplit, LiteralValue, NumberValue, fmt_spec_records, literal_records, number_records,
+            FmtSpecSplit, LiteralValue, NumberValue, Parser, fmt_spec_records, literal_records,
+            number_records,
         };
         use crate::syntax::token::{Keyword, TokenTag};
         use std::fmt::Write as _;
@@ -778,6 +784,39 @@ mod tests {
             r#"f"{if a { b } else { c }:>4}" f"{match x { _ => 1 }:<2}""#,
             r#"f"{x:>4}{y}" f"{x}{y:<1}" f"{{x:>4}}" f"{x:{y}}""#,
             r#"f"{x:>4 # c}" f"{"a:b":>4}" f"{x as Int:>4}" f"{-x:03}""#,
+        ];
+
+        /// Hand-written sources for documentation blocks: where a block
+        /// starts, which lines join it, what may stand between a block and
+        /// its declaration, and line ends.
+        pub const DOC_EDGES: [&str; 27] = [
+            "##! m\n## d\nexport let x = 1\n",
+            "## d\nexport let x = 1\n",
+            "#!/usr/bin/env xsh\n##! m\n## d\nexport let x = 1\n",
+            "\n \t\n##! m\n\n## d\nexport let x = 1\n",
+            "\u{3000}\n\u{a0}##! m\n## d\nexport let x = 1\n",
+            "  ##! m\n  ##! n\n## d\n  export let x = 1\n",
+            "##! a\n\n##! b\n## d\nexport let x = 1\n",
+            "##! a\n## d\n\nexport let x = 1\n",
+            "##! a\n## d\n# note\n  \t# n2\n  export let x = 1\n",
+            "##! a\n## d\n### x\nexport let x = 1\n",
+            "##! a\n## d\n## e\n#\n##\nexport let x = 1\n",
+            "##! a\n## d\nlet y = 1\n## e\nexport let x = 1\n",
+            "##! a\n## d\ncli main() {}\n",
+            "##! a\n## d\ncli main() {}\n## e\nexport let x = 1\n## f\n",
+            "##! a\r\n##! b\r\n## d\r\n\r\nexport let x = 1\r\n## e\r\nexport let y = 2",
+            "x = 1 ## not a doc\n##! a\n## d\nexport let x = 1\n",
+            "let z = 1\n##! a\n## d\nexport let x = 1\n",
+            "##! a\nlet z = 1\n##! b\n## d\nexport let x = 1\n",
+            "## d\n##! a\n## e\nexport let x = 1\n",
+            "##! a\n## d\nexport let x = 1; export let y = 2\n",
+            "##! a\n## d\n\t\r\nexport let x = 1\n",
+            "##! a\n## d\rexport let x = 1\n",
+            "##! a\n## d\r\r\nexport let x = 1\n",
+            "##!",
+            "##! a\n##",
+            "##! a\n## d\n# c ## x\n#! y\nexport let x = 1\n## trailing",
+            "##! a\n## d\nexport let x = \"\"\"\n## inside\n\"\"\"\n## e\nexport let y = 2\n",
         ];
 
         /// A xorshift generator, so the corpus is the same on every run.
@@ -1004,8 +1043,86 @@ mod tests {
                 }
                 line.push(']');
             }
-            line.push_str("]}");
+            line.push_str("],\"docs\":");
+            if refused {
+                line.push_str("null");
+            } else {
+                docs(&mut line, source);
+            }
+            line.push('}');
             line
+        }
+
+        fn span_pair(out: &mut String, span: crate::source::Span) {
+            let _ = write!(out, "[{},{}]", span.start(), span.end());
+        }
+
+        fn indexed_spans(out: &mut String, statements: &[StmtId], spans: &[(StmtId, crate::source::Span)]) {
+            out.push('[');
+            for (index, (statement, span)) in spans.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let position = statements.iter().position(|candidate| candidate == statement).expect("a top-level statement");
+                let _ = write!(out, "[{position},{},{}]", span.start(), span.end());
+            }
+            out.push(']');
+        }
+
+        fn span_list(out: &mut String, spans: &[crate::source::Span]) {
+            out.push('[');
+            for (index, span) in spans.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                span_pair(out, *span);
+            }
+            out.push(']');
+        }
+
+        /// The parser's top-level statements, the documentation it attaches
+        /// to them and the diagnostics of checking the source as a module.
+        fn docs(out: &mut String, source: &str) {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            let program = &parsed.arena;
+            let statements = program.statement_ids().collect::<Vec<_>>();
+            out.push_str("{\"statements\":[");
+            for (index, statement) in statements.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let statement = program.arena.stmt(*statement);
+                let kind = match statement.kind {
+                    ArenaStmtKind::Export(_) => 0,
+                    ArenaStmtKind::CliMain(_) => 1,
+                    _ => 2,
+                };
+                let _ = write!(out, "[{kind},{},{}]", statement.span.start(), statement.span.end());
+            }
+            out.push_str("],\"module\":");
+            match program.docs.module {
+                Some(span) => span_pair(out, span),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"exports\":");
+            indexed_spans(out, &statements, &program.docs.exports);
+            out.push_str(",\"cli\":");
+            indexed_spans(out, &statements, &program.docs.cli_entries);
+            out.push_str(",\"orphaned\":");
+            span_list(out, &program.docs.orphaned);
+            out.push_str(",\"duplicates\":");
+            span_list(out, &program.docs.duplicate_modules);
+            out.push_str(",\"diagnostics\":[");
+            let diagnostics = Checker::check_public_module_docs_for(program, program.statements);
+            for (index, diagnostic) in diagnostics.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let code = diagnostic.code.map_or("", DiagnosticCode::name);
+                let span = diagnostic.labels.first().map_or(0..0, |label| label.span.range());
+                let _ = write!(out, "[\"{code}\",{},{}]", span.start, span.end);
+            }
+            out.push_str("]}");
         }
     }
 }

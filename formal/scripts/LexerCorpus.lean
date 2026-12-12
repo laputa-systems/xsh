@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Xsh.Syntax.Grammar.DocBlocks
 import Xsh.Syntax.Grammar.Lexer
 import Xsh.Syntax.Grammar.Literal
 import Xsh.Syntax.Grammar.NumberLiteral
@@ -13,10 +14,13 @@ spans, the line continuations, the diagnostics with their codes and spans,
 when there are no diagnostics, the grammar's token stream, and, for every
 terminated quoted literal token, what the Rust parser reads from it
 (`literal_records`), for every number token, the value the Rust parser gives
-it (`number_records`), and for every part of every f-string token, what
-follows the part's expression (`fmt_spec_records`). This script reports
-every source where `lex`, `lexGrammarTokens`, `readLiteral`, `readNumber` or
-`widthSpecs` gives something else.
+it (`number_records`), for every part of every f-string token, what follows
+the part's expression (`fmt_spec_records`), and, unless the lexer refused the
+source, the parser's top-level statements with the documentation that Rust
+attaches to them and the diagnostics of checking the source's documentation.
+This script reports every source where `lex`, `lexGrammarTokens`,
+`readLiteral`, `readNumber`, `widthSpecs`, `attachDocs` or `docDiagnostics`
+gives something else.
 -/
 
 open Lean Xsh.Syntax.Grammar
@@ -228,6 +232,65 @@ private def compareSpecs (s : Source) (tokens : Array RawToken) (recorded : List
         throw s!"f-string part at {start}: Rust {kind} {repr split}, Lean {repr leanSplit}"
   return counts
 
+private def span (json : Json) : Except String (Nat × Nat) := do
+  return (← nat json 0, ← nat json 1)
+
+private def indexedSpan (json : Json) : Except String (Nat × Nat × Nat) := do
+  return (← nat json 0, ← nat json 1, ← nat json 2)
+
+/-- The documentation that Rust attaches and its diagnostics. -/
+private structure RecordedDocs where
+  statements : List Statement
+  module : Option (Nat × Nat)
+  exports : List (Nat × Nat × Nat)
+  cliEntries : List (Nat × Nat × Nat)
+  orphaned : List (Nat × Nat)
+  duplicates : List (Nat × Nat)
+  diagnostics : List (String × Nat × Nat)
+
+private def decodeStatement (json : Json) : Except String Statement := do
+  let kind ← match ← nat json 0 with
+    | 0 => pure StatementKind.exportDecl
+    | 1 => pure .cliMain
+    | _ => pure .other
+  return { kind, start := ← nat json 1, stop := ← nat json 2 }
+
+private def decodeDocs (json : Json) : Except String (Option RecordedDocs) := do
+  if json.isNull then return none
+  let list {α} (key : String) (f : Json → Except String α) : Except String (List α) := do
+    (← json.getObjVal? key >>= (·.getArr?)).toList.mapM f
+  let module ← match ← json.getObjVal? "module" with
+    | .null => pure none
+    | value => some <$> span value
+  return some {
+    statements := ← list "statements" decodeStatement
+    module
+    exports := ← list "exports" indexedSpan
+    cliEntries := ← list "cli" indexedSpan
+    orphaned := ← list "orphaned" span
+    duplicates := ← list "duplicates" span
+    diagnostics := ← list "diagnostics" decodeDiagnostic }
+
+/-- The first place where `attachDocs` or `docDiagnostics` differs from Rust. -/
+private def docsDifference (s : Source) (tokens : Array RawToken) (recorded : RecordedDocs) :
+    Option String :=
+  let docs := attachDocs s tokens recorded.statements
+  let blockSpan (b : DocBlock) := (b.start, b.stop)
+  let diagnostics := (docDiagnostics s tokens recorded.statements).map fun d => (d.code.name, d.start, d.stop)
+  if docs.module.map blockSpan != recorded.module then
+    some s!"module doc: Rust {recorded.module}, Lean {docs.module.map blockSpan}"
+  else if docs.exports != recorded.exports then
+    some s!"export docs: Rust {recorded.exports}, Lean {docs.exports}"
+  else if docs.cliEntries != recorded.cliEntries then
+    some s!"cli main docs: Rust {recorded.cliEntries}, Lean {docs.cliEntries}"
+  else if docs.orphaned.map blockSpan != recorded.orphaned then
+    some s!"orphaned docs: Rust {recorded.orphaned}, Lean {docs.orphaned.map blockSpan}"
+  else if docs.duplicateModules.map blockSpan != recorded.duplicates then
+    some s!"duplicate module docs: Rust {recorded.duplicates}, Lean {docs.duplicateModules.map blockSpan}"
+  else if diagnostics != recorded.diagnostics then
+    some s!"doc diagnostics: Rust {recorded.diagnostics}, Lean {diagnostics}"
+  else none
+
 private structure Recorded where
   name : String
   source : String
@@ -239,6 +302,7 @@ private structure Recorded where
   literals : List LiteralRecord
   numbers : List NumberRecord
   specs : List SpecRecord
+  docs : Option RecordedDocs
 
 private def decodeLine (line : String) : Except String Recorded := do
   let json ← Json.parse line
@@ -254,7 +318,8 @@ private def decodeLine (line : String) : Except String Recorded := do
   let literals ← (← json.getObjVal? "literals" >>= (·.getArr?)).toList.mapM decodeLiteral
   let numbers ← (← json.getObjVal? "numbers" >>= (·.getArr?)).toList.mapM decodeNumber
   let specs ← (← json.getObjVal? "specs" >>= (·.getArr?)).toList.mapM decodeSpec
-  return { name, source, refused, tokens, continuations, diagnostics, grammar, literals, numbers, specs }
+  let docs ← decodeDocs (← json.getObjVal? "docs")
+  return { name, source, refused, tokens, continuations, diagnostics, grammar, literals, numbers, specs, docs }
 
 private def showToken (token : RawToken) : String :=
   s!"{repr token.tag}{(token.keyword.map fun k => s!" {k.spelling}").getD ""} {token.start}..{token.stop}"
@@ -291,7 +356,9 @@ private def lexDifference (recorded : Recorded) : Option String := Id.run do
     for index in [0:max literals.length recorded.literals.length] do
       if literals[index]? != recorded.literals[index]? then
         return some s!"literal {index}: Rust {repr recorded.literals[index]?}, Lean {repr literals[index]?}"
-  return none
+  match recorded.docs with
+  | none => return some "no documentation record for a source the lexer does not refuse"
+  | some docs => return docsDifference s lexed.tokens docs
 
 /-- The first place where the Lean definitions and the recorded Rust differ,
 or what the number and width spec comparison read. -/
@@ -324,6 +391,8 @@ def main (args : List String) : IO UInt32 := do
   let mut refused := 0
   let mut literals := 0
   let mut counts : Counts := {}
+  let mut statements := 0
+  let mut docDiagnostics := 0
   for line in lines do
     match decodeLine line with
     | .error e =>
@@ -332,6 +401,9 @@ def main (args : List String) : IO UInt32 := do
     | .ok recorded =>
       if recorded.refused then refused := refused + 1
       literals := literals + recorded.literals.length
+      if let some docs := recorded.docs then
+        statements := statements + docs.statements.length
+        docDiagnostics := docDiagnostics + docs.diagnostics.length
       match difference recorded with
       | .ok found =>
         agree := agree + 1
@@ -342,5 +414,5 @@ def main (args : List String) : IO UInt32 := do
   IO.println (s!"\{\"sources\":{lines.length},\"agree\":{agree},\"differ\":{differ},\"refused\":{refused},\"literals\":{literals}," ++
     s!"\"numbers\":{counts.numbers},\"numbersOutOfRange\":{counts.outOfRange},\"numbersMalformed\":{counts.malformed}," ++
     s!"\"floatsSkipped\":{counts.skipped},\"widthSpecs\":{counts.specs},\"invalidWidthSpecs\":{counts.invalidSpecs}," ++
-    s!"\"partsWithoutSpec\":{counts.noSpecs},\"partsUnread\":{counts.unread}}")
+    s!"\"partsWithoutSpec\":{counts.noSpecs},\"partsUnread\":{counts.unread},\"statements\":{statements},\"docDiagnostics\":{docDiagnostics}}")
   return if differ == 0 then 0 else 1
