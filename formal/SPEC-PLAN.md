@@ -62,6 +62,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Standard modules** (was section 15, with its SQLite part, its list of
+  contracts and 15.1 `template`). The API data in `crates/xsh-registry` is
+  the definition: each module, function and method has a summary and a
+  contract, which `xsht api` prints, and the template language is the
+  contract of `template.render`. Each rule that the section stated is in that
+  data, and `crates/xsh-registry/tests/standard_module_contracts.rs` fails
+  when a contract loses one. The section's examples are API examples in
+  `docs/snippets/api/`.
 
 ## Proposed order
 
@@ -111,7 +119,8 @@ can check. They leave `SPEC.md` too, but they go to the documents that already
 hold that kind of text, not to Lean:
 
 - 1 Design, 13.6 Guidance and 18 Not in XSH go to `docs/DESIGN.md`.
-- 15 Standard modules is already the generated API data (`xsht api`).
+- 15 Standard modules is deleted; its rules are the API data that `xsht api`
+  prints (see [Done](#done)).
 - 16 Runtime errors and traces: the codes become Lean data; their wording is
   not a contract.
 - 17 Native tests goes to `docs/TESTING.md`.
