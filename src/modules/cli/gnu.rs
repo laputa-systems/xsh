@@ -298,6 +298,7 @@ pub(super) fn parse_values(
         output: &mut parsed.values,
         sources: &mut parsed.sources,
         warnings: &mut parsed.warnings,
+        env,
         present: BTreeMap::new(),
         span,
         // Scalars overwrite and conflicting options reset one another, which
