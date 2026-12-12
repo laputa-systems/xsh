@@ -316,13 +316,17 @@ test test_a_notification_overrun_is_reported_as_lost_so_the_caller_reobserves { 
   }
 }
 
-proc main() [fs, process, env, net, io, error] {
+proc main() [fs, process, env, net, io, time, error] {
   fixture.link_add_dummy("d0", "02:00:00:00:00:01")
   let d0 = [link for link in net_state.observe()?.links if link.name == "d0"][0]
   let fd = net_state.subscribe()?
   defer unix.close_fd(fd)
   print name(net_state.drain(fd)?)
   net_state.apply(net_state.LinkUp(d0.ifindex))?
+  # Bringing a link up makes the kernel send more notices later, from work it
+  # queues (the operational state change and IPv6 address configuration).
+  # Wait for them, so one drain sees all of them and the next one is quiet.
+  time.sleep(1500ms)
   print name(net_state.drain(fd)?)
   print name(net_state.drain(fd)?)
   let c = linux.net_constants()
