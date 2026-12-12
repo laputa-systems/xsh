@@ -13,6 +13,8 @@ from config import (
     CONTAINER_PIDS,
     HARNESS,
     LANE_BASE,
+    LUNA_AUTHOR_TIMEOUT_S,
+    LUNA_OUTPUT_TOKEN_LIMIT,
     LUNA_ROUTE,
     MAX_PROGRAMS,
     MODEL,
@@ -37,7 +39,7 @@ LUNA_DEV_TASKS = (
     "dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs",
 )
 LUNA_HARNESS = (
-    "bindings.py", "boundary.py", "config.py", "evaluate.py", "fixtures.py", "manifest.py", "model.py",
+    "bindings.py", "boundary.py", "codemode.py", "config.py", "evaluate.py", "fixtures.py", "manifest.py", "model.py",
     "prompts.py", "report.py", "service.mjs", "tasks.py", "trial.py",
 )
 
@@ -179,7 +181,7 @@ def luna_plan(tasks: list[Task]) -> dict:
         "isolation": list(PI_ISOLATION),
         "budget": {
             "programs": MAX_PROGRAMS, "cpus": CONTAINER_CPUS, "memory": CONTAINER_MEMORY, "pids": CONTAINER_PIDS,
-            "output_tokens_per_call": 8192, "author_seconds_per_call": 180,
+            "output_tokens_per_call": LUNA_OUTPUT_TOKEN_LIMIT, "author_seconds_per_call": LUNA_AUTHOR_TIMEOUT_S,
         },
         "extraction_rule": prompts.EXTRACTION_RULE,
         "toolchain_expected": TOOLCHAIN_SHA256,
