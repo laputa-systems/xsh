@@ -25,7 +25,7 @@ from config import (
     TOOLCHAIN,
     TOOLCHAIN_SHA256,
     TS_BASE_IMAGE,
-    TS_IMAGE_ID,
+    TS_TREE_SHA256,
     TS_IMAGE_TAG,
     XSH_IMAGE,
 )
@@ -62,11 +62,38 @@ def image_id(reference: str) -> str:
     return completed.stdout.strip()
 
 
+def image_layers(reference: str) -> list[str]:
+    completed = subprocess.run(
+        ["docker", "image", "inspect", reference, "--format", "{{json .RootFS.Layers}}"],
+        capture_output=True, text=True, check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"image {reference} is not loaded: {completed.stderr.strip()}")
+    return json.loads(completed.stdout)
+
+
+def ts_tree_digest() -> str:
+    completed = subprocess.run(
+        ["docker", "run", "--rm", "--network", "none", TS_IMAGE_TAG, "sh", "-c",
+         "cd /opt/ts && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum"],
+        capture_output=True, text=True, check=False, timeout=300,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"could not digest /opt/ts in {TS_IMAGE_TAG}: {completed.stderr.strip()}")
+    return completed.stdout.split()[0]
+
+
 def verify_images() -> dict[str, str]:
-    ts = image_id(TS_IMAGE_TAG)
-    if ts != TS_IMAGE_ID:
-        raise RuntimeError(f"{TS_IMAGE_TAG} is {ts}, not the pinned {TS_IMAGE_ID}; rebuild bench/codemode/ts")
-    return {"xsh": XSH_IMAGE, "xsh_id": image_id(XSH_IMAGE), "ts_tag": TS_IMAGE_TAG, "ts_id": ts, "ts_base": TS_BASE_IMAGE}
+    base = image_layers(TS_BASE_IMAGE)
+    if image_layers(TS_IMAGE_TAG)[:len(base)] != base:
+        raise RuntimeError(f"{TS_IMAGE_TAG} is not built on {TS_BASE_IMAGE}; rebuild bench/codemode/ts")
+    tree = ts_tree_digest()
+    if tree != TS_TREE_SHA256:
+        raise RuntimeError(f"{TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {TS_TREE_SHA256}; rebuild bench/codemode/ts")
+    return {
+        "xsh": XSH_IMAGE, "xsh_id": image_id(XSH_IMAGE), "ts_tag": TS_IMAGE_TAG, "ts_id": image_id(TS_IMAGE_TAG),
+        "ts_tree": tree, "ts_base": TS_BASE_IMAGE,
+    }
 
 
 def pi_version() -> str:
@@ -156,7 +183,7 @@ def luna_plan(tasks: list[Task]) -> dict:
         },
         "extraction_rule": prompts.EXTRACTION_RULE,
         "toolchain_expected": TOOLCHAIN_SHA256,
-        "images_expected": {"xsh": XSH_IMAGE, "ts_id": TS_IMAGE_ID, "ts_base": TS_BASE_IMAGE},
+        "images_expected": {"xsh": XSH_IMAGE, "ts_tree": TS_TREE_SHA256, "ts_base": TS_BASE_IMAGE},
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
         "contexts": {
             name: {"file": condition.context, "sha256": prompts.context_digest(condition)}

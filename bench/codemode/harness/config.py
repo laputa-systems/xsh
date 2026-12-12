@@ -12,7 +12,9 @@ CONTEXTS = BENCH / "contexts"
 XSH_IMAGE = "oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6"
 TS_BASE_IMAGE = "node@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5"
 TS_IMAGE_TAG = "xsh-codemode-ts:local"
-TS_IMAGE_ID = "sha256:b149f7ea2b99f98cf09a1fd7c12ae80794812d020618b1bca90d66314b50f958"
+# An image ID carries build timestamps, so the TypeScript image is pinned by its base image and the
+# SHA-256 of `/opt/ts` (see manifest.ts_tree_digest), which a rebuild from the lockfile reproduces.
+TS_TREE_SHA256 = "102ca75a7ecd2f4726209f5557c3dba10b76b312bc1378564d25238150f7ae47"
 TOOLCHAIN_SHA256 = {
     "xsh": "08d7fe15e786931b9422a66df676de9477b0adfcfeb07611df360ca653985074",
     "xsht": "a4a5c9be204a301886dcab45c07606d0e589d64e5f28b821ab04bb012cd94e54",
