@@ -59,6 +59,15 @@ enum Directory<'a> {
 }
 
 impl Directory<'_> {
+    fn into_owned(self) -> io::Result<Root> {
+        match self {
+            Directory::Opened(root) => Ok(root),
+            Directory::Root(fd) => rustix::io::fcntl_dupfd_cloexec(fd, 0)
+                .map(|fd| Root { fd })
+                .map_err(io::Error::from),
+        }
+    }
+
     fn fd(&self) -> BorrowedFd<'_> {
         match self {
             Self::Root(fd) => *fd,
@@ -385,12 +394,13 @@ impl Root {
     }
 
     pub fn open_directory_handle(&self, path: impl AsRef<Path>) -> io::Result<Root> {
-        match self.directory(path.as_ref())? {
-            Directory::Opened(root) => Ok(root),
-            Directory::Root(fd) => rustix::io::fcntl_dupfd_cloexec(fd, 0)
-                .map(|fd| Root { fd })
-                .map_err(io::Error::from),
-        }
+        self.directory(path.as_ref())?.into_owned()
+    }
+
+    /// Retains the parent directory and leaf selected by the rooted mutation resolver.
+    pub fn open_mutation_parent(&self, path: impl AsRef<Path>) -> io::Result<(Root, OsString)> {
+        let target = self.target(path.as_ref())?;
+        Ok((target.parent.into_owned()?, target.leaf))
     }
 }
 
