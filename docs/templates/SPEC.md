@@ -5346,10 +5346,12 @@ both (6.9). They may contain statements followed by a tail. Inside a stage
 block `.name` is always a field of the item, never a target-typed variant (5.5).
 
 A `(` after a stage name always opens that stage's arguments, and a `{` after
-the name or its arguments is always the block of a stage that takes one. That
-holds in the head of a `for`, `while`, `if`, or `tempdir ... at` too: in
-`for x in xs |> fold(0) { ... }` the block belongs to `fold` and the loop has
-no body, so group the pipeline or bind it first.
+the name or its arguments is the block of a stage that takes one. In the head
+of a `for`, `while`, `if`, `match`, `with`, or `tempdir ... at`, a `{` right
+after an empty `()` is the body instead: `for x in xs |> collect() { ... }`
+loops over the collected list. Any other `{` there still belongs to the stage:
+in `for x in xs |> fold(0) { ... }` the block belongs to `fold` and the loop
+has no body, so group the pipeline or bind it first.
 
 A stage that is not a stream stage is a value call: a bare method name uses
 the previous value as its receiver (`text |> split(",")` is `text.split(",")`),

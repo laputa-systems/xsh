@@ -292,3 +292,18 @@ test test_value_match_arms_keep_separator_forms { |ctx|
     expect_parses(ctx, source)
   }
 }
+
+test test_a_brace_after_an_empty_stage_call_in_a_head_is_the_body { |ctx|
+  let xs = [3, 1, 2]
+  var seen: List[Int] = []
+  for item in xs |> map { |v| v * 2 } |> collect() {
+    seen = seen.push(item)
+  }
+  assert seen == [6, 2, 4]
+  let shape = match xs |> collect() {
+    [] => "empty"
+    else => "some"
+  }
+  assert shape == "some", shape
+  expect_checks(ctx, "let xs = [1]\nfor x in xs |> sort-by { |c| 0 - c } |> collect() { print $x }\n")
+}

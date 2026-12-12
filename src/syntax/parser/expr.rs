@@ -2576,13 +2576,16 @@ impl<'a> Parser<'a> {
         });
         let kind = stage.kind;
         let mut args = self.parse_legacy_stream_stage_flags_arena_only(arena)?;
+        let mut empty_call = false;
         if self.consume(TokenKindMatch::LParen).is_some() {
             args = self.parse_call_args_arena_only(arena);
             self.expect(TokenKindMatch::RParen, "expected `)` after stage arguments");
+            empty_call = args.is_empty();
         }
-        let block = if self.at(TokenKindMatch::LBrace) && stage.block {
+        let body_follows = self.condition_expr && empty_call && self.at(TokenKindMatch::LBrace);
+        let block = if self.at(TokenKindMatch::LBrace) && stage.block && !body_follows {
             Some(self.parse_block_arena_only(arena)?)
-        } else if stage.inline && !self.at_pipe_stage_end() {
+        } else if stage.inline && !body_follows && !self.at_pipe_stage_end() {
             Some(self.parse_inline_stream_block_arena_only(arena)?)
         } else {
             None

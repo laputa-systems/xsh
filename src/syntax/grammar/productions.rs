@@ -181,7 +181,8 @@ fn stage_name_terms(stage: &StreamStage) -> Vec<Term> {
 /// that ends without an inline expression, the pipeline is the left operand
 /// of whatever suffixes and operators follow. A stage that takes a block
 /// reads a `{` right after its arguments as that block, and a stage that
-/// takes an inline expression but has none must end the stage.
+/// takes an inline expression but has none must end the stage. In a head
+/// that a body follows, a `{` right after an empty `()` is that body.
 fn stream_stages(context: ExpressionContext) -> Item {
     let mut groups: Vec<((bool, bool), Vec<Item>)> = Vec::new();
     for stage in &STREAM_STAGES {
@@ -221,7 +222,34 @@ fn stream_stages(context: ExpressionContext) -> Item {
             ]),
             (false, _) => continued(),
         };
-        seq([alt(names), arguments, tail])
+        if !block || context == ExpressionContext::General {
+            return seq([alt(names), arguments, tail]);
+        }
+        let empty_call = seq([t(TokenTag::LParen), nl(), t(TokenTag::RParen)]);
+        let body = || Item::Peek(vec![vec![tag_term(TokenTag::LBrace)]]);
+        let empty_call_tail = if inline {
+            alt([
+                seq([no_block(), r(context.rule("stage_expression"))]),
+                r("stage_end"),
+                body(),
+            ])
+        } else {
+            continued()
+        };
+        let arguments = alt([
+            seq([
+                t(TokenTag::LParen),
+                nl(),
+                not([vec![tag_term(TokenTag::RParen)], vec![tag_term(TokenTag::Newline)]]),
+                r("call_arguments"),
+                t(TokenTag::RParen),
+            ]),
+            not([vec![tag_term(TokenTag::LParen)]]),
+        ]);
+        seq([
+            alt(names),
+            alt([seq([empty_call, empty_call_tail]), seq([arguments, tail])]),
+        ])
     }))
 }
 

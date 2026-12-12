@@ -645,8 +645,8 @@ mod tests {
 
     /// A stage that takes a block owns the `{` after its name or its
     /// arguments, so in a head that a block must follow, such as the source
-    /// of a `for`, that `{` is never the body. The grammar and the parser
-    /// read it the same way whether or not the stage has arguments.
+    /// of a `for`, that `{` is the body only after an empty `()`. The grammar
+    /// and the parser read it the same way.
     #[test]
     fn a_block_after_a_stage_is_the_stage_block_in_a_head() {
         let recognizer = Recognizer::new(grammar());
@@ -658,9 +658,16 @@ mod tests {
                 "for x in xs |> fold(0) { |a, c| a + c } { print $x }\n",
                 true,
             ),
-            ("for x in xs |> count() { |c| c }\n", false),
-            ("while xs |> count() { |c| c }\n", false),
             ("tempdir d at xs |> reduce-by(1) { |c| c }\n", false),
+            // After an empty `()` the `{` is the body of the statement.
+            ("for x in xs |> collect() { print $x }\n", true),
+            ("for x in xs |> count() { print $x }\n", true),
+            ("for x in xs |> sort-by() { print $x }\n", true),
+            ("while xs |> count() > 0 { print $xs }\n", true),
+            ("if xs |> collect() == [] { print $xs }\n", true),
+            ("match xs |> collect() { [] => print $xs\n else => print 1 }\n", true),
+            ("tempdir d at xs |> collect() { print $d }\n", true),
+            ("with d = xs |> collect() { print $d }\n", true),
             // A stage that takes no block leaves the `{` to the statement.
             ("for x in xs |> take(2) { print $x }\n", true),
             ("for x in xs |> sort { print $x }\n", true),
