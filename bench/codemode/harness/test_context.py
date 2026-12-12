@@ -1,5 +1,6 @@
 import argparse
 from contextlib import redirect_stdout
+import errno
 import io
 import json
 import os
@@ -170,11 +171,12 @@ class LunaSmokeTests(unittest.TestCase):
         return boundary.Execution([], 0, "".join(json.dumps(row) + "\n" for row in rows), "", 0, False)
 
     def author_trial(self, name, condition, codes, *, out=None, source="fixture", provider="openai",
-                     model_id="gpt-6-luna", effort="medium", synthetic=True, interrupted=False, kinds=("text",)):
+                     model_id="gpt-6-luna", effort="medium", synthetic=True, interrupted=False, kinds=("text",),
+                     wall=0, output=9):
         calls = []
         task = self.tasks[name]
 
-        def author(prompt, room):
+        def author(prompt, room, events_path):
             self.assertEqual(list(room.iterdir()), [])
             self.assertNotIn(self.out, room.parents)
             self.assertNotIn("hidden-answer", prompt)
@@ -184,8 +186,9 @@ class LunaSmokeTests(unittest.TestCase):
             (room / "sentinel").write_text("this must not reach the next author call")
             self.assertNotIn("this must not reach", prompt)
             return model.Reply(
-                code, model.Usage(input=40, output=9, cache_read=0, cache_write=0),
-                "stop", "no provider" if interrupted else None, interrupted, model_id, provider, effort, None, 0, 0, list(kinds),
+                code, model.Usage(input=40, output=output, cache_read=0, cache_write=0),
+                "stop", "no provider" if interrupted else None, interrupted, model_id, provider, effort, None,
+                wall, 0, list(kinds),
             ), source
 
         out = out or self.out
@@ -266,6 +269,106 @@ class LunaSmokeTests(unittest.TestCase):
                 self.assertEqual(record.attempts[0].status, expected)
                 self.assertIsNone(record.attempts[0].code_file)
                 checker.assert_not_called()
+
+    def test_author_budget_breach_is_unscored_and_never_reaches_the_checker(self):
+        for name, options in (("wall", {"wall": 200}), ("tokens", {"output": 9000})):
+            with self.subTest(options=options), patch.object(boundary, "check_xsh") as checker:
+                record, calls = self.author_trial(
+                    "dev-file-inventory", "xsh-selected", ["good"], out=self.out / name, **options,
+                )
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(record.state, "unscored")
+                self.assertEqual(record.attempts[0].status, "author-budget-error")
+                self.assertIsNone(record.attempts[0].code_file)
+                checker.assert_not_called()
+
+    def test_live_reply_without_output_tokens_cannot_attest(self):
+        with patch.object(boundary, "check_xsh") as checker:
+            record, calls = self.author_trial(
+                "dev-file-inventory", "xsh-selected", ["good"], out=self.out / "no-tokens",
+                source="provider-response", synthetic=False, output=None,
+            )
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(record.state, "unscored")
+            self.assertEqual(record.attempts[0].status, "attestation-unavailable")
+            self.assertIsNone(record.attempts[0].code_file)
+            checker.assert_not_called()
+
+    def test_xsht_api_uses_the_host_binary_when_it_executes(self):
+        completed = subprocess.CompletedProcess([], 0, "api-output\n", "")
+        with patch.object(boundary.subprocess, "run", return_value=completed) as run, \
+                patch.object(boundary, "execute") as execute:
+            result = boundary.run_xsht(["api"], 60)
+        run.assert_called_once()
+        execute.assert_not_called()
+        self.assertEqual(result.stdout, "api-output\n")
+
+    def test_xsht_api_falls_back_to_the_pinned_container_on_exec_format_error(self):
+        with patch.object(boundary.subprocess, "run") as run, patch.object(boundary, "execute") as execute:
+            run.side_effect = OSError(errno.ENOEXEC, "Exec format error")
+            execute.return_value = boundary.Execution([], 0, "api-output\n", "", 0.1, False)
+            result = boundary.run_xsht(["api"], 60)
+        command = execute.call_args.args[0]
+        self.assertEqual(command[0], "docker")
+        self.assertIn("xsht", command)
+        self.assertEqual(result.stdout, "api-output\n")
+
+    def test_luna_agent_dir_holds_only_the_vault_key_reference(self):
+        with tempfile.TemporaryDirectory(dir=contexts.ROOT / ".work/tmp") as room:
+            profile = model.luna_agent_dir(Path(room) / "agent") / "auth.json"
+            self.assertEqual(
+                json.loads(profile.read_text()),
+                {"openai": {"type": "api_key", "key": "!vault get CODEX_API_KEY"}})
+            self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+            model.luna_agent_dir(Path(room) / "agent")
+            profile.write_text("{}")
+            with self.assertRaises(RuntimeError):
+                model.luna_agent_dir(Path(room) / "agent")
+
+    @staticmethod
+    def live_event(text="```xsh\nreply\n```"):
+        return {"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": text}],
+            "usage": {"input": 10, "output": 9, "cacheRead": 0, "cacheWrite": 0, "reasoning": 1,
+                      "totalTokens": 19},
+            "stopReason": "stop", "model": "gpt-6-luna", "provider": "openai", "thinkingLevel": "medium",
+            "durationMs": 5,
+        }}
+
+    def test_ask_luna_uses_the_registered_route_and_keeps_raw_events(self):
+        line = json.dumps(self.live_event())
+        with tempfile.TemporaryDirectory(dir=contexts.ROOT / ".work/tmp") as room:
+            events_path = Path(room) / "events-0.jsonl"
+            agent_dir = Path(room) / "agent"
+            with patch.object(model.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=line + "\n", stderr="")
+                reply, source = model.ask_luna("write it", Path(room), events_path, agent_dir)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--agent-dir") + 1], str(agent_dir))
+            self.assertIn("--provider", command)
+            self.assertEqual(command[command.index("--provider") + 1], "openai")
+            self.assertEqual(command[command.index("--model") + 1], "gpt-6-luna")
+            self.assertEqual(command[command.index("--thinking") + 1], "medium")
+            for switch in ("--no-session", "--no-tools", "--no-skills", "--no-context-files", "--no-mcp"):
+                self.assertIn(switch, command)
+            self.assertEqual(run.call_args.kwargs["input"], "write it")
+            self.assertEqual(run.call_args.kwargs["timeout"], model.LUNA_AUTHOR_TIMEOUT_S)
+            self.assertEqual(source, "provider-response")
+            self.assertEqual(events_path.read_text(), line + "\n")
+            self.assertEqual(
+                model.luna_attestation(reply, source, synthetic=False)["status"], "attested")
+
+    def test_ask_luna_timeout_reports_the_author_budget(self):
+        with tempfile.TemporaryDirectory(dir=contexts.ROOT / ".work/tmp") as room:
+            events_path = Path(room) / "events-0.jsonl"
+            with patch.object(model.subprocess, "run") as run:
+                run.side_effect = subprocess.TimeoutExpired(cmd=["pi"], timeout=180, output=b"partial")
+                reply, source = model.ask_luna("write it", Path(room), events_path, Path(room) / "agent")
+            self.assertEqual(source, "provider-response")
+            self.assertEqual(reply.stop_reason, "timeout")
+            self.assertIn(str(model.LUNA_AUTHOR_TIMEOUT_S), reply.error)
+            self.assertEqual(
+                model.luna_attestation(reply, source, synthetic=False)["status"], "author-budget-error")
 
 
 if __name__ == "__main__":
