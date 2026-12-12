@@ -337,6 +337,7 @@ const resource_diagnostics_case_id = "verification/resource-diagnostics"
 const laputa_adapter_case_id = "verification/laputa-adapter"
 const native_leases_case_id = "verification/native-leases"
 const workflows_case_id = "verification/workflows"
+const route_differential_case_id = "verification/route-differential"
 const focused_json_case_id = "performance/json-n/correctness"
 const frontend_scenario_case_id = "performance/frontend-edit/correctness"
 
@@ -1152,6 +1153,12 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     execution: RunCommand(stages.command(workflows_case_id, ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.test_check_workflows"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
+  entries += [CatalogCase(id: route_differential_case_id, tier: Change,
+    limit: RuntimeSeconds(60), products: [], prerequisite_ids: [],
+    reasons: ["route differential generator and runner contract"],
+    execution: RunCommand(stages.command(route_differential_case_id, ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.test_route_differential"], ctx.root,
+      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_case_id, tier: Scenario,
     limit: RuntimeSeconds(300), products: laputa_products(laputa_case_id), prerequisite_ids: [],
     reasons: ["Laputa pure PM task graph planning contract; explicit absolute Git root required"],
@@ -1429,6 +1436,10 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [workflows_case_id] when workflows_case_id not in selected_ids
       continue
     }
+    if changed_path in ["dev/route_differential.py", "dev/test_route_differential.py"] {
+      selected_ids += [route_differential_case_id] when route_differential_case_id not in selected_ids
+      continue
+    }
     if changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
       selected_ids += [native_leases_case_id] when native_leases_case_id not in selected_ids
       continue
@@ -1517,7 +1528,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
       "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/source", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
-      native_leases_case_id, workflows_case_id]
+      native_leases_case_id, workflows_case_id, route_differential_case_id]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
     chosen += [entry]

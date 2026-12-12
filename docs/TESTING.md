@@ -934,6 +934,29 @@ automatically. `cargo dev gate --plan PATH...` lists it as an available scenario
 for checker, lowering, runtime and syntax changes, and
 `cargo dev gate --case test-soundness` runs it.
 
+## Route differential
+
+`dev/route_differential.py` generates loop programs from a seed and compares the
+default execution route with `XSH_INTERNAL_TEST_FORCE_FRAMES=1`. The programs
+mix rows the statement driver runs in place, statements it hands to frames
+(`print`, `defer`, `eprint`) and assigned procedure calls (`Call` rows that are
+pure, effectful or failing). Stdout, stderr and exit status must match; with
+`--coverage` the `xsht test --cov-json` reports of the proc programs must match
+too.
+
+```sh
+python3 dev/route_differential.py --xsh target/verification/xsh \
+  --xsht target/verification/xsht --seed 0 --count 8 --coverage --keep .work/tmp/route-diff
+```
+
+Program `N` is fixed by its seed `N` and cycles through four kinds (mixed or
+frames-heavy, in a proc or at top level), so a count of 4 or more covers each.
+The default seed 0 and count 8 take under a minute. A failing run prints each
+differing seed with a diff and writes its program to `--keep`. The Rust test
+`generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
+in `crates/xsht/tests/cli.rs` runs seeds 0 to 7 with coverage; the unit tests
+are `python3 -m unittest dev.test_route_differential`.
+
 ## Linux
 
 Run Linux work in the pinned `xsh-test` image with the target flags in
