@@ -820,7 +820,7 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
 }
 
 proc docs_gate(ctx: context.Context, profile: tests.TestProfile) [fs, process, env, error, io] {
-  documentation.check(ctx.root, documentation.DocTools(
+  documentation.check_repository(ctx.root, documentation.DocTools(
     xsh: tests.product_path(ctx, profile, tests.Xsh), xsht: tests.product_path(ctx, profile, tests.Xsht)))
 }
 

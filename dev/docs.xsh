@@ -26,6 +26,7 @@
 ##! rendered `docs/user-tour.md`.
 use cargo_steps
 use context
+use prose
 use stage as stages
 use test_workflows as tests
 use tour_html
@@ -450,6 +451,12 @@ export proc generate(root: Path, tools: DocTools) [fs, process, env, error, io] 
       print f"wrote docs/{doc.rel}"
     }
   }
+}
+
+## Runs the prose guard (`prose.check`) on the repository's markdown, then `check`.
+export proc check_repository(root: Path, tools: DocTools) [fs, process, env, error, io] -> Result[Unit, Error] {
+  prose.check(root)
+  check(root, tools)
 }
 
 ## Fails when committed generated docs differ from a fresh render, when a
