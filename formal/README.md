@@ -37,6 +37,22 @@ its tests read from it, and a Cargo test fails when that data drifts.
 Rust lexer implements them by hand, the lexer corpus compares the two on every
 source of the repository and on mutated copies and edge cases, and a recorded
 digest of the Rust code makes a Cargo test fail when that code changes.
+`Literal.lean` defines what a quoted literal stands for: the text, bytes,
+environment name or f-string parts and the diagnostics; the lexer corpus
+compares it with the Rust parser on the same sources, under its own digest.
+`NumberLiteral.lean` defines what a number, duration or size literal stands
+for, reusing `Values/IntegerOps`, `Values/DurationOps` and
+`Values/FloatLiterals`, and how an f-string part's width spec is read; the
+lexer corpus compares it with the Rust parser on the same sources, under its
+own digest.
+`DocBlocks.lean` defines the `##!` and `##` documentation blocks, what they
+document and their diagnostics; the lexer corpus compares it with the Rust
+parser and checker, under its own digest.
+[`Xsh/Syntax/Diagnostic/Render.lean`](Xsh/Syntax/Diagnostic/Render.lean)
+defines the lines and columns of spans and the human rendering of a
+diagnostic with its source excerpts, and proves that an excerpt line and its
+marker line fit in 160 scalar values; the diagnostic corpus compares it with
+the Rust renderer, under its own digest.
 `Tokens.lean` is generated from the lexer's token kinds; do not edit it. `Lookahead.lean` defines
 the lookaheads; the Rust grammar implements them by hand, the corpus checks
 the two at every position, and a recorded digest of the Rust code makes a
@@ -45,9 +61,32 @@ defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.
 `docs/TESTING.md` (Grammar proofs) has the commands that write the Rust data,
-regenerate the token module, compare the recognizer with the parser and
-compare the Lean lexer with the Rust lexer.
+regenerate the token module, compare the recognizer with the parser,
+compare the Lean lexer with the Rust lexer and compare the Lean diagnostic
+rendering with the Rust renderer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
+
+## Assignability
+
+[`Xsh/Typing/Assignability.lean`](Xsh/Typing/Assignability.lean) defines which
+type a value may stand where another is expected (`fits`, with `stored`,
+`invariant`, the callable rules and the module contract rules), transcribed
+from the checker in `src/sema/types.rs`. The checker implements it by hand.
+[`corpus/typing.json`](corpus/typing.json) holds the checker's verdict on
+every pair of types it compares while it checks the repository's sources and
+on every pair of a set of generated types; the encoding is described in
+`src/sema/types/typing_corpus.rs`. Build and run the check from the
+repository root:
+
+```sh
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+.work/formal-build/bin/typing-corpus formal/corpus/typing.json
+```
+
+It exits 0 when every verdict agrees. The Cargo test
+`typing_corpus_is_current` fails when the checker answers a committed pair
+differently; `XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib
+typing_corpus_is_current` rewrites the corpus.
 
 ### Checking a candidate arithmetic translation
 
