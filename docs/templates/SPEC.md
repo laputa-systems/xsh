@@ -195,35 +195,34 @@ typed argument), or after anything that is not a command is
 
 ### 2.6 Literals
 
-**Strings.** `lexQuoted` and `decodeEscape` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) define the
-quoted literals, their escapes and the bytes each escape stands for.
+**Strings.** `lexQuoted` and `decodeEscape` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) define where a
+quoted literal ends and which escapes the lexer accepts. `readLiteral` in
+[Literal.lean](../formal/Xsh/Syntax/Grammar/Literal.lean) defines what a quoted literal in
+expression position stands for, with its diagnostics: the text of a string,
+regex, path or glob literal, the bytes of `b"..."`, the variable that
+`e"..."` names, and the text and `{...}` parts of an f-string. That covers
+the escapes, the brace escapes of f-strings and their rules for braces, `${`,
+comments and line breaks, the rule that `p"..."` does not interpolate, the
+names `e"..."` may hold, and the block layout of triple-quoted strings.
 Expression strings never interpolate: `"$name"` is literal text
 (`lint.dollar-in-expression-string` warns when it names a binding).
 
 **Display strings.** `f"..."`, `f"""..."""`, and `fp"..."` interpolate
-`{expr}` using display conversion. The ordinary expression parser reads each
-interpolation up to its matching `}`, so nested strings and f-strings (even
-with the same quote), record and map literals, blocks, named arguments, and
-slices all work inside: `f"{if ok { "yes" } else { "no" {{"}}"}}"`,
-`f"{m["k"]}"`, `f"{f(width: 4)}"`. Command words keep `${expr}` and `$name`.
+`{expr}` using display conversion. Each `{...}` part is an expression of the
+grammar, so nested strings and f-strings (even with the same quote), record and
+map literals, blocks, named arguments, and slices all work inside. Because
+`{{"{{"}}` is always an escape, an expression that begins with `{` is set off by
+a space: `f"{ {a: 1}.a }"`. Command words keep `${expr}` and `$name`.
 
-- **Braces.** `{{"{{"}}` and `{{"}}"}}` write literal braces; `\{` is not an escape. A
-  lone `}` in text, an unclosed `{`, and an empty or whitespace-only `{}` are
-  errors. Because `{{"{{"}}` is always an escape, an expression that begins with
-  `{` is set off by a space: `f"{ {a: 1}.a }"`. Inside an expression `{{"}}"}}` is
-  just two closing braces.
 - **Width.** `{expr:>N}` right-aligns, `{expr:<N}` left-aligns, and
   `{expr:0N}` zero-pads to at least `N` characters (`N >= 1`). An expression
   never contains a bare top-level `:` (named arguments and entries are
   bracketed, slices use `..`), so the spec starts exactly where the
   expression ends; anything else after that `:` is an error. There are no
   other format specs, conversions, or debug forms.
-- **Dollar signs.** `$` is ordinary text: `f"costs $5"`. `${` is an error
-  (write `{expr}`, or `${{"{{"}}` for a literal `${`), and so is `$name` when `name`
-  is a binding in scope (write `{name}`, or `\$` for a literal dollar sign).
-- **Restrictions.** An interpolation contains no comments, and in a
-  single-line `f"..."` no line breaks; a block `f"""..."""` may break lines
-  inside braces.
+- **Dollar signs.** `$name` in an f-string's text is
+  `check.fmt-dollar-name` when `name` is a binding in scope (write `{name}`,
+  or `\$` for a literal dollar sign).
 - **Enums.** A Str-backed enum value displays as its wire string (4.8), so
   `f"{level}"` is the text JSON encoding writes for it, and `{level:>6}` pads
   that text. An enum without wire strings is not displayable
@@ -236,15 +235,9 @@ scope is probably missing its prefix; `lint.missing-f-prefix` warns and adds
 `f` or `fp`.
 
 **Triple-quoted strings.** `"""..."""`, `r"""..."""`, and `f"""..."""` may
-span lines. When the opening delimiter is immediately followed by a line break
-and the closing delimiter stands alone on its line, the literal uses block
-layout: the opening and closing line breaks are removed, and the closing
-delimiter's exact indentation is removed from every nonblank content line. A
-content line without that indentation is an error. Whitespace-only lines lose
-as much of the margin as they have. Internal line endings are kept exactly;
-there is no implicit trailing newline. Layout is removed before escapes and
-interpolation, and inserted values are never reindented. Any other triple
-literal keeps its text exactly.
+span lines; `blockChunks` in [Literal.lean](../formal/Xsh/Syntax/Grammar/Literal.lean) defines
+their block layout. Layout is removed before escapes and interpolation, and
+inserted values are never reindented.
 
 ```xsh
 {{.spec.multiline_fstring.source}}
@@ -252,16 +245,14 @@ literal keeps its text exactly.
 
 **Bytes.** `b"..."` produces `Bytes`.
 
-**Regex.** `rx"..."` and `rx"""..."""` produce a compiled `Regex`. Contents are
-passed to the regex engine unchanged (no escapes, no interpolation). Each
-literal is validated when the program is prepared, including unreachable ones,
-so an invalid pattern is a check-time error. Use `regex.compile(text)` for
-patterns built at runtime.
+**Regex.** `rx"..."` and `rx"""..."""` produce a compiled `Regex` from their
+text. Each literal is validated when the program is prepared, including
+unreachable ones, so an invalid pattern is a check-time error. Use
+`regex.compile(text)` for patterns built at runtime.
 
-**Paths.** `p"..."` produces a `Path` and supports string escapes but no
-interpolation; an unescaped `${` in a `p` literal is an error. `fp"..."`
-interpolates `{expr}` like `f"..."`: `Path` fragments contribute their native
-bytes and other values their UTF-8 display text. `p"..."` is the only path
+**Paths.** `p"..."` produces a `Path`. `fp"..."` interpolates `{expr}` like
+`f"..."`: `Path` fragments contribute their native bytes and other values their
+UTF-8 display text. `p"..."` is the only path
 literal:
 
 ```xsh
@@ -286,12 +277,10 @@ are the only things that glob; every other string, word, and path is taken
 literally.
 
 **Environment strings.** `e"NAME"` reads the environment variable `NAME` as
-`Result[Str]` (10.5), and `e"NAME" = value` sets it. The contents are one
-identifier, `[A-Za-z_][A-Za-z0-9_]*`, written on one line: there are no escapes,
-no interpolation, and no triple-quoted form (`parse.env-string-name`). A brace
-is reported as attempted interpolation; read a computed name with
-`env.get(name)`. Identifiers are the names `env ({NAME: value}) { ... }` can set, so
-one spelling both reads and sets a variable.
+`Result[Str]` (10.5), and `e"NAME" = value` sets it. The names it may hold
+(`isEnvName`) are the names `env ({NAME: value}) { ... }` can set, so one
+spelling both reads and sets a variable; read a computed name with
+`env.get(name)`.
 
 **Numbers, durations and sizes.** `lexNumber` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean)
 defines how they are written. A size literal is an integer that counts bytes:

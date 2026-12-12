@@ -938,11 +938,14 @@ renders the Rust grammar data back to Lean and fails when it differs from
 `src/syntax/grammar.rs` implement them by hand. `Lexer.lean` defines the lexer
 and the token stream the grammar reads, and `src/syntax/lexer.rs`,
 `src/syntax/literal.rs` and `grammar_tokens` implement them by hand.
+`Literal.lean` defines what a quoted literal stands for, and
+`src/syntax/literal.rs` and `src/syntax/parser/literals.rs` implement it by
+hand.
 `Tokens.lean` is generated from the lexer's token kinds, and other
 `syntax::grammar::lean::` tests fail when it is stale or when the Rust
-lookahead or lexer code has changed. After a change to the token kinds,
+lookahead, lexer or literal code has changed. After a change to the token kinds,
 regenerate the token module; after a lookahead or lexer change, change
-`Lookahead.lean` or `Lexer.lean` to match, record the new digest the test
+`Lookahead.lean`, `Lexer.lean` or `Literal.lean` to match, record the new digest the test
 prints and rerun the matching corpus below:
 
 ```sh
@@ -987,7 +990,8 @@ the lexer's representative token spellings written together, hand-written
 edge cases and interpolations nested around the nesting limit, each with the
 Rust lexer's tokens and spans, line continuations, diagnostic codes and
 spans, whether an interpolation scan was refused, and the grammar's token
-stream:
+stream, and the value and diagnostics the Rust parser reads from each quoted
+literal in it:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_lexer_corpus -- --ignored --exact
@@ -997,7 +1001,7 @@ lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build lexer-corpus
 
 It prints the number of sources, how many agree and differ and how many were
 refused at the nesting limit, and exits 1 when any differs. It takes about 20
-seconds for 37,372 sources.
+seconds for 37,399 sources and 283,031 literals.
 
 ## Soundness fuzzing
 

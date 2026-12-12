@@ -37,6 +37,9 @@ its tests read from it, and a Cargo test fails when that data drifts.
 Rust lexer implements them by hand, the lexer corpus compares the two on every
 source of the repository and on mutated copies and edge cases, and a recorded
 digest of the Rust code makes a Cargo test fail when that code changes.
+`Literal.lean` defines what a quoted literal stands for: the text, bytes,
+environment name or f-string parts and the diagnostics; the lexer corpus
+compares it with the Rust parser on the same sources, under its own digest.
 `Tokens.lean` is generated from the lexer's token kinds; do not edit it. `Lookahead.lean` defines
 the lookaheads; the Rust grammar implements them by hand, the corpus checks
 the two at every position, and a recorded digest of the Rust code makes a
