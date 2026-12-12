@@ -60,17 +60,12 @@ composition model and replaces its semantics.
 ### 2.1 Source files and diagnostics
 
 Source files are UTF-8; invalid UTF-8 is a source-loading error.
-[Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) defines how a source becomes tokens. Spans are byte ranges; diagnostics render one-based
-line and column numbers, with columns counted in Unicode scalar values.
+[Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) defines how a source becomes tokens.
 Every diagnostic from loading, parsing, checking, linting, or evaluation
 carries a source span when one exists, and human and machine output render the
-same diagnostic value.
-
-Human source excerpts and their marker columns occupy at most 160 Unicode
-scalar values, including indentation and clipping ellipses. The window stays
-near the label; an ellipsis marks omitted source or an extended marker.
-Diagnostic messages, absolute line/column locations, machine spans, and fix
-spans retain their full values. Plain and colored output use the same window.
+same diagnostic value. [Render.lean](../formal/Xsh/Syntax/Diagnostic/Render.lean)
+defines spans and their lines and columns (`location`, `machineSpan`) and the
+human rendering with its source excerpts (`excerpt`, `renderDiagnostic`).
 
 A source file may nest constructs at most 128 levels deep, counting every
 expression, statement, block, pattern, type, and destructuring target that
@@ -84,13 +79,9 @@ inner part with `let` or move it into a function.
 
 ### 2.2 Comments and documentation
 
-`##!` starts a module documentation block and `##` starts a declaration
-documentation block; consecutive lines with the same prefix form one block. A
-module that exports anything must begin with one `##!` block, and every
-`export` must be immediately preceded by a `##` block. Ordinary `#` comment
-lines may sit between the block and its declaration; a blank line may not. A
-`##` block that does not attach to an export, or a second `##!` block, is an
-error.
+[DocBlocks.lean](../formal/Xsh/Syntax/Grammar/DocBlocks.lean) defines the
+`##!` and `##` documentation blocks (`docBlocks`), what they document
+(`attachDocs`) and their diagnostics (`docDiagnostics`).
 
 ### 2.3 Keywords
 

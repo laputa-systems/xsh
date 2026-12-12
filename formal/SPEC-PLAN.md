@@ -80,15 +80,28 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   and checker implement them by hand. The lexer corpus compares the two on
   every number token and f-string part of its sources and on edge cases, and
   a digest of the Rust code makes CI flag a change.
+- **Diagnostic positions and documentation blocks** (was the span, line,
+  column and excerpt rules of 2.1 and the documentation-block rules of 2.2).
+  `Xsh/Syntax/Diagnostic/Render.lean` defines `location`, `machineSpan`, the
+  excerpt window and the plain rendering of a diagnostic, and proves that the
+  excerpt and marker lines fit in 160 scalar values. The Rust renderer
+  implements it by hand; the diagnostic corpus compares the two on the
+  diagnostics of every repository source, of mutated windows and of edge
+  cases, and on labels drawn from every token and line of the repository.
+  `Xsh/Syntax/Grammar/DocBlocks.lean` defines the documentation blocks, what
+  they document and their diagnostics, over `lex` and the parser's top-level
+  statements. The Rust parser and checker implement it by hand; the lexer
+  corpus compares the two. Digests of the Rust code make CI flag a change.
 
 ## Proposed order
 
 Each step depends on the steps before it.
 
-1. **The rest of section 2.** The bare path rule, the documentation-block
-   rules of 2.2, the nesting limit and diagnostic rendering of 2.1, and the
-   reserved and contextual names of 2.3 and 2.4. The `$name` rule of
-   f-strings is a check over bindings and moves with step 2.
+1. **The rest of section 2.** The bare path rule, the nesting limit of 2.1,
+   and the reserved and contextual names of 2.3 and 2.4. The `$name` rule of
+   f-strings is a check over bindings and moves with step 2, and the
+   documentation-block rules, which read the parser's top-level statements,
+   move onto its syntax trees then.
 2. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
    `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
    The parser's remaining context rules go here too: the one `_` hole of a

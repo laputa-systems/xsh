@@ -45,6 +45,14 @@ for, reusing `Values/IntegerOps`, `Values/DurationOps` and
 `Values/FloatLiterals`, and how an f-string part's width spec is read; the
 lexer corpus compares it with the Rust parser on the same sources, under its
 own digest.
+`DocBlocks.lean` defines the `##!` and `##` documentation blocks, what they
+document and their diagnostics; the lexer corpus compares it with the Rust
+parser and checker, under its own digest.
+[`Xsh/Syntax/Diagnostic/Render.lean`](Xsh/Syntax/Diagnostic/Render.lean)
+defines the lines and columns of spans and the human rendering of a
+diagnostic with its source excerpts, and proves that an excerpt line and its
+marker line fit in 160 scalar values; the diagnostic corpus compares it with
+the Rust renderer, under its own digest.
 `Tokens.lean` is generated from the lexer's token kinds; do not edit it. `Lookahead.lean` defines
 the lookaheads; the Rust grammar implements them by hand, the corpus checks
 the two at every position, and a recorded digest of the Rust code makes a
@@ -53,8 +61,9 @@ defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.
 `docs/TESTING.md` (Grammar proofs) has the commands that write the Rust data,
-regenerate the token module, compare the recognizer with the parser and
-compare the Lean lexer with the Rust lexer.
+regenerate the token module, compare the recognizer with the parser,
+compare the Lean lexer with the Rust lexer and compare the Lean diagnostic
+rendering with the Rust renderer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
 
 ### Checking a candidate arithmetic translation

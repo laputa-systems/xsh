@@ -943,12 +943,17 @@ and the token stream the grammar reads, and `src/syntax/lexer.rs`,
 hand. `NumberLiteral.lean` defines what a number, duration or size literal
 stands for and how an f-string part's width spec is read, and
 `src/syntax/node.rs`, `src/syntax/parser/literals.rs` and the literal arms of
-`src/sema/check/expr.rs` implement it by hand.
+`src/sema/check/expr.rs` implement it by hand. `DocBlocks.lean` defines the
+documentation blocks, and `src/syntax/arena.rs` and `src/sema/check.rs`
+implement them by hand. `formal/Xsh/Syntax/Diagnostic/Render.lean` defines the
+lines, columns and source excerpts of diagnostics, and `src/diagnostic.rs` and
+`src/source.rs` implement them by hand.
 `Tokens.lean` is generated from the lexer's token kinds, and other
 `syntax::grammar::lean::` tests fail when it is stale or when the Rust
-lookahead, lexer, literal or number code has changed. After a change to the token kinds,
-regenerate the token module; after a lookahead or lexer change, change
-`Lookahead.lean`, `Lexer.lean`, `Literal.lean` or `NumberLiteral.lean` to match, record the new digest the test
+lookahead, lexer, literal, number, documentation-block or renderer code has
+changed. After a change to the token kinds, regenerate the token module; after
+any other change, change `Lookahead.lean`, `Lexer.lean`, `Literal.lean`,
+`NumberLiteral.lean`, `DocBlocks.lean` or `Render.lean` to match, record the new digest the test
 prints and rerun the matching corpus below:
 
 ```sh
@@ -994,8 +999,10 @@ edge cases and interpolations nested around the nesting limit, each with the
 Rust lexer's tokens and spans, line continuations, diagnostic codes and
 spans, whether an interpolation scan was refused, and the grammar's token
 stream, the value and diagnostics the Rust parser reads from each quoted
-literal in it, the value it gives each number token, and what follows the
-expression of each f-string part (nothing, or a width spec):
+literal in it, the value it gives each number token, what follows the
+expression of each f-string part (nothing, or a width spec), and the parser's
+top-level statements with the documentation that Rust attaches to them and
+the diagnostics of checking it:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_lexer_corpus -- --ignored --exact
@@ -1004,11 +1011,30 @@ lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build lexer-corpus
 ```
 
 It prints the number of sources, how many agree and differ and how many were
-refused at the nesting limit, with counts of the literals, numbers and width
-specs it compared, and exits 1 when any differs. A float whose exponent has
-more than six digits is skipped, because its exact value is too large to
-compute. It takes about 35 seconds for 37,420 sources, 283,059 literals,
-107,640 numbers and 424 width specs.
+refused at the nesting limit, with counts of the literals, numbers, width
+specs and statements it compared, and exits 1 when any differs. A float whose
+exponent has more than six digits is skipped, because its exact value is too
+large to compute. It takes about COUNTS_TIME.
+
+The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
+every `.xsh` file of the repository, four mutated windows of each and
+hand-written sources with long, wide, multibyte and tab-indented lines, each
+with its lexer, parser and documentation diagnostics. The repository files
+also carry labels drawn from every token and line, and the hand-written
+sources labels at every offset. For each diagnostic it records what the Rust
+renderer prints without color and the line and column of each label's ends,
+and for each source whether the colored rendering shows the same text:
+
+```sh
+cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_diagnostic_corpus -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build diagnostic-corpus
+.work/formal-build/bin/diagnostic-corpus .work/diagnostic-corpus.jsonl
+```
+
+It prints the number of sources, diagnostics and labels and how many sources
+agree and differ, and exits 1 when any differs. Writing the corpus takes about
+75 seconds and checking it about 15 seconds for 12,682 sources, 124,528
+diagnostics and 1,156,995 labels; the file is about 225 MB.
 
 ## Soundness fuzzing
 
