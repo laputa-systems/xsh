@@ -200,6 +200,15 @@ impl Checker {
         self.pending_static_module_contracts.extend(pairs.into_iter().map(|(definition, met)| (definition, met, span)));
     }
 
+    /// The pairs of a join that takes a module contract's type for a branch
+    /// or list item that holds a statically imported module, or a value of
+    /// another contract.
+    pub(super) fn defer_joined_static_module_contracts(&mut self, merged: &Type, previous: &Type, actual: &Type, span: crate::source::Span) {
+        if !self.module_contracts_declared { return; }
+        self.defer_static_module_contracts(merged, previous, span);
+        self.defer_static_module_contracts(merged, actual, span);
+    }
+
     /// The pairs of an expectation met under inference, read once the
     /// constraints so far resolve each side: a generalized function's
     /// parameter that the expected type fixed to a module contract meets its

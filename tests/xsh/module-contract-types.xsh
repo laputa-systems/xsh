@@ -417,6 +417,36 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
   test.expect(ctx, bare + "proc need(m: C) -> Int { 1 }\nlet n = need(module.load(Path(args[0]))?)\n", status: 2, stderr: ["check.dynamic-boundary"], args: [f"{root}/tuner.xsh"], env: vars)?
 }
 
+const BARE_TUNER = """##! Bare tuner.
+use settings
+## Tunes bare settings.
+export pure tune(s: settings.Bare) -> settings.Bare { s }
+"""
+
+# A branch join or a list literal that takes a contract's type from one
+# branch or item holds a statically imported module in another to the
+# contract as `.require` would.
+test test_static_contract_holds_a_module_joined_with_a_contract_value { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-joins")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  fp"{root}/bare.xsh".write(BARE_TUNER)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let contract = "use settings\nuse tuner\nuse bare\ntype C = module { export pure tune(s: settings.Bare) -> settings.Bare }\nlet cv: C = bare\nproc need(m: C) -> Int { 1 }\n"
+  let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(C) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/tuner.xsh"], env: vars)?
+  assert loaded.stdout == "refused\n", loaded.stdout
+  let joins = [
+    "let m = if true { cv } else { MODULE }\nlet n = need(m)",
+    "let m = match 1 { 1 => cv\n  else => MODULE }\nlet n = need(m)",
+    "let ms = [cv, MODULE]\nlet n = need(ms[1])",
+  ]
+  for join in joins {
+    let honest = test.expect(ctx, contract + join.replace("MODULE", with: "bare") + "\nprint \"accepted\"\n", status: 0, env: vars)?
+    assert honest.stdout == "accepted\n", f"{join}: {honest.stdout}"
+    test.expect(ctx, contract + join.replace("MODULE", with: "tuner") + "\n", status: 2, stderr: ["check.type-mismatch", "found module `tuner`", "mismatched export `tune`"], env: vars)?
+  }
+}
+
 const CONTRACT_SETTINGS = """##! Settings.
 ## Settings with a default.
 export type Settings = {name: Str, level: Int = 1}

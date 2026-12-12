@@ -65,8 +65,18 @@ impl Checker {
         }
     }
 
-    pub(super) fn merge_checked_branches(&mut self, expectation: Option<super::types::TypeExpectation<'_>>, previous: &Type, actual: &Type) -> Option<Type> {
-        self.merge_scheme_callable_values(previous, actual).or_else(|| super::types::merge_checked_branches(expectation, previous, actual))
+    pub(super) fn merge_checked_branches(&mut self, expectation: Option<super::types::TypeExpectation<'_>>, previous: &Type, actual: &Type, span: crate::source::Span) -> Option<Type> {
+        let merged = self.merge_scheme_callable_values(previous, actual).or_else(|| super::types::merge_checked_branches(expectation, previous, actual))?;
+        self.defer_joined_static_module_contracts(&merged, previous, actual, span);
+        Some(merged)
+    }
+
+    /// The item type of a list literal or a branch that holds both `previous`
+    /// and `actual`, holding each to a module contract the join takes.
+    pub(super) fn merge_list_item(&mut self, previous: &Type, actual: &Type, span: crate::source::Span) -> Option<Type> {
+        let merged = crate::sema::types::merge_list_literal_item_ty(previous, actual)?;
+        self.defer_joined_static_module_contracts(&merged, previous, actual, span);
+        Some(merged)
     }
 
     pub(super) fn scheme_callable_relationship(&self, id: SchemeCallableId) -> Result<Arc<SchemeCallableRelationship>, SchemeCallableError> {

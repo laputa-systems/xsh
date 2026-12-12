@@ -4,7 +4,6 @@
 use super::expr::expr_or_run_span_arena;
 use super::{Checker, Span, Type};
 use crate::diagnostic::DiagnosticCode;
-use crate::sema::types::merge_list_literal_item_ty;
 use crate::syntax::arena::{ArenaExprOrRun, ArenaProgram, BlockId, ExprId};
 
 /// The `collect` expression whose block is being checked. A `yield` in the
@@ -172,7 +171,7 @@ impl Checker {
                 expected
             }
             None if item == Type::Unknown => actual,
-            None => match merge_list_literal_item_ty(&item, &actual) {
+            None => match self.merge_list_item(&item, &actual, value_span) {
                 Some(merged) => merged,
                 None => {
                     self.expect_type(&item, &actual, value_span);

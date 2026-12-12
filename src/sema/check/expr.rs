@@ -5,7 +5,6 @@ use super::{
     api_spec, collection_item_ty,
 };
 use crate::diagnostic::{DiagnosticCode, FixHint};
-use crate::sema::types::merge_list_literal_item_ty;
 use crate::syntax::arena::{
     ArenaCompQualifier, ArenaExprKind, ArenaExprOrRun, ArenaFmtPart, ArenaProgram, ArenaRange,
     ArenaRecordFieldKind, ArenaSpawnForm, ArenaSpawnTarget, ArenaWaitForm, BlockId, ExprId,
@@ -1887,7 +1886,7 @@ impl Checker {
                 }
             } else if let Some(merged) = self.merge_scheme_callable_values(&inferred, &actual) {
                 inferred = merged;
-            } else if let Some(merged) = merge_list_literal_item_ty(&inferred, &actual) {
+            } else if let Some(merged) = self.merge_list_item(&inferred, &actual, span) {
                 inferred = merged;
             } else {
                 self.expect_type(&inferred, &actual, span);
@@ -2030,7 +2029,7 @@ impl Checker {
                 self.expect_type(expected_item, &actual, span);
             } else if inferred == Type::Unknown {
                 inferred = actual;
-            } else if let Some(merged) = merge_list_literal_item_ty(&inferred, &actual) {
+            } else if let Some(merged) = self.merge_list_item(&inferred, &actual, span) {
                 inferred = merged;
             } else {
                 self.expect_type(&inferred, &actual, span);
@@ -2514,9 +2513,9 @@ impl Checker {
                         && list_literal_is_empty(arena, branch.value).is_some()
                         && matches!(actual, Type::List(_))
                     {
-                        merge_list_literal_item_ty(previous, &actual)
+                        self.merge_list_item(previous, &actual, value_span)
                     } else {
-                        self.merge_checked_branches(branch_expectation, previous, &actual)
+                        self.merge_checked_branches(branch_expectation, previous, &actual, value_span)
                     }
                 })
             } else {
@@ -2602,9 +2601,9 @@ impl Checker {
                     && list_literal_is_empty(arena, else_value).is_some()
                     && matches!(else_ty, Type::List(_))
                 {
-                    merge_list_literal_item_ty(previous, &else_ty)
+                    self.merge_list_item(previous, &else_ty, arena.arena.expr_span(else_value))
                 } else {
-                    self.merge_checked_branches(else_expectation, previous, &else_ty)
+                    self.merge_checked_branches(else_expectation, previous, &else_ty, arena.arena.expr_span(else_value))
                 }
             })
         } else {
@@ -3151,9 +3150,9 @@ impl Checker {
                         && list_literal_is_empty(arena, arm.value).is_some()
                         && matches!(actual, Type::List(_))
                     {
-                        merge_list_literal_item_ty(previous, &actual)
+                        self.merge_list_item(previous, &actual, arena.arena.expr_span(arm.value))
                     } else {
-                        self.merge_checked_branches(arm_expectation, previous, &actual)
+                        self.merge_checked_branches(arm_expectation, previous, &actual, arena.arena.expr_span(arm.value))
                     }
                 })
             } else { None };

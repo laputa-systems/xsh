@@ -10,7 +10,6 @@ use super::{
 };
 use super::{Binding, TypeDefBody, tail_type_matches_expected};
 use crate::diagnostic::DiagnosticCode;
-use crate::sema::types::merge_list_literal_item_ty;
 use crate::syntax::arena::{
     ArenaAssignTargetKind, ArenaBindingTargetKind, ArenaChild, ArenaExprKind, ArenaExprOrRun,
     ArenaFunctionDef, ArenaProgram, ArenaRange, ArenaSignalHook, ArenaStmtKind, ArenaSugar,
@@ -7533,12 +7532,13 @@ impl Checker {
                                     && tail_block_list_literal_is_empty(arena, branch.block).is_some()
                                     && matches!(actual, Type::List(_))
                                 {
-                                    merge_list_literal_item_ty(previous, &actual)
+                                    self.merge_list_item(previous, &actual, stmt.span)
                                 } else {
                                     self.merge_checked_branches(
                                         branch_expectation,
                                         previous,
                                         &actual,
+                                        stmt.span,
                                     )
                                 }
                             })
@@ -7616,12 +7616,13 @@ impl Checker {
                                     && tail_block_list_literal_is_empty(arena, block).is_some()
                                     && matches!(actual, Type::List(_))
                                 {
-                                    merge_list_literal_item_ty(previous, &actual)
+                                    self.merge_list_item(previous, &actual, stmt.span)
                                 } else {
                                     self.merge_checked_branches(
                                         else_expectation,
                                         previous,
                                         &actual,
+                                        stmt.span,
                                     )
                                 }
                             })
@@ -7754,9 +7755,9 @@ impl Checker {
                             && tail_block_list_literal_is_empty(arena, arm.block).is_some()
                             && matches!(arm_ty, Type::List(_))
                         {
-                            merge_list_literal_item_ty(previous, &arm_ty)
+                            self.merge_list_item(previous, &arm_ty, arena.arena.span(arena.arena.block(arm.block).span))
                         } else {
-                            self.merge_checked_branches(arm_expectation, previous, &arm_ty)
+                            self.merge_checked_branches(arm_expectation, previous, &arm_ty, arena.arena.span(arena.arena.block(arm.block).span))
                         }
                     })
                 } else { None };
