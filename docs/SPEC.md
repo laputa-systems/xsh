@@ -5571,40 +5571,14 @@ evaluation.
 
 ### 11.4 Argv conversion
 
-Every argv item is a byte string without NUL. Conversions:
-
-| Value | Argv bytes |
-|---|---|
-| `Str` | UTF-8 |
-| `Path` | native bytes |
-| `Int`, `UInt` | decimal |
-| `Bool` | `true` / `false` |
-| `List[T]` | only via `@` or a standalone interpolation, one item per element |
-| `Union[...]` of the scalar types above | as the member the value is |
-
-`Null`, `Bytes`, records, maps, `Result`, `Status`, errors, handles, callables,
-and `Unit` are rejected at check time where the type is known and at runtime
-otherwise. Convert explicitly (`.utf8()?`, `.pid`); a `Path` needs no
-`.display()`, which would only replace its non-UTF-8 bytes. There is no
-word splitting at any point: `run rm $file` passes exactly one argument
-whatever `file` contains.
-
-Every place that hands bytes to the operating system converts this way, so a
-`Path` goes there as itself: an item of `process.command_argv`'s `argv` and
-its `target`, the name given to `process.which`, an item of the `args` of
-`test.run_script` and `test.expect`, a value of an `env` scope overlay, and a
-value of the `env` of a command plan (`process.command_argv`) or of a native test run (`test.run_script`,
-`test.run_xsh`, `test.run_xsht_trace`). `.display()` before such a sink only
-replaces the bytes that are not UTF-8.
-
-An argument list may be written in the call or built first. Its type is then
-`List[Str]`, `List[Path]`, or `List[Union[Str, Path]]` when it holds both:
-
-```xsh
-let tar = process.which("tar")?
-let argv: List[Union[Str, Path]] = [tar, "-cf", out, @inputs]
-let plan = process.command_argv(tar, argv)
-```
+[Argv.lean](../formal/Xsh/Host/Argv.lean) defines how values become argv
+items: `item` converts one scalar, `standalone` and `splice` convert a list
+one item per element, and `command` builds the target and vector of a run
+form (11.1). Its module comment lists every place that converts this way. A
+`Kind` that never converts is `check.argv-conversion`, and an unchecked `Any`
+is `check.dynamic-boundary` (5.3); a NUL byte and an empty spliced vector fail
+at run time. The [host trace corpus](../formal/corpus/host/cases/argv/) holds
+the cases, and `docs/TESTING.md` (Host trace corpus) says how they are checked.
 
 ### 11.5 Capture
 
@@ -5958,18 +5932,12 @@ primary error.
 
 ### 12.3 Exit statuses
 
-| Status | Meaning |
-|---|---|
-| `0` | success |
-| script-chosen `0..=255` | a final top-level `Int`/`UInt`, or `exit status` |
-| `1` | `xsht lint` findings, `xsht fmt --check` mismatch, or `xsht test` failure |
-| `2` | usage error, or a source, parse, or check failure (including invalid arguments to `cli main`) |
-| `3` | runtime failure, top-level propagated `Err`, cancellation, or a failed hook |
-| `4` | internal implementation error |
-| `128 + signal` | tooling interrupted by a signal, or a non-`INT`/`TERM` hook that finished normally before the script's outcome was decided as success |
-
-Tool and runtime failures take precedence over script-chosen statuses.
-`xshi` statuses are defined in `docs/SPEC-INTERACTIVE.md`.
+[ExitStatus.lean](../formal/Xsh/Host/ExitStatus.lean) defines the exit status
+of `xsh` and `xsht`: `Ending` is how a run ends, `Ending.code` its status, and
+`settle` states that a tool or runtime failure takes precedence over a status
+the script chose. `xshi` statuses are defined in `docs/SPEC-INTERACTIVE.md`.
+The [host trace corpus](../formal/corpus/host/cases/exit-status/) holds the
+cases.
 
 ## 13. Structured Streams
 

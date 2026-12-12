@@ -10,7 +10,14 @@ Every argv item is a byte string without NUL. `item` converts one scalar:
 it has no case of its own. A list contributes items only through `@` or a
 standalone interpolation (`standalone`, `splice`), one item per element.
 Every other kind of value is rejected (`Kind`): at check time where its type
-is known, and at run time otherwise. Nothing splits, globs or expands a value.
+is known (`check.argv-conversion`), and at run time otherwise. The checker
+rejects an unchecked `Any` before it reaches a command (`check.dynamic-boundary`,
+5.3), so a checked script meets only the NUL and empty-vector rejections at run
+time. Nothing splits, globs or expands a value: `run rm $file` passes exactly
+one item whatever `file` holds. Convert other values explicitly (`.utf8()?`,
+`.pid`); a `Path` goes as itself, so `.display()` before a sink only replaces
+its bytes that are not UTF-8. A `Duration` also converts, to its literal
+spelling (`5s`, `1500ms`); that conversion is not modeled here yet.
 
 Every place that hands bytes to the operating system converts this way: the
 argv of a run form and `spawn`, the `argv` and `target` of
