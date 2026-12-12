@@ -2735,6 +2735,9 @@ dependencies = [
 [[package]]
 name = "xsh-registry"
 version = "0.0.1"
+dependencies = [
+ "xsh-registry",
+]
 
 [[package]]
 name = "xsh-root"
