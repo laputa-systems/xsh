@@ -11270,6 +11270,15 @@
       "boundary": "The constraints are the Lean equality and record-field relations. The premises require principal solutions; this theorem does not implement a solver, prove constraint generation, or establish Rust correspondence."
     },
     {
+      "id": "fragment.Xsh.Typing.Assignability.size_membersOf",
+      "module": "Xsh.Typing.Assignability",
+      "declaration": "Xsh.Typing.Assignability.size_membersOf",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every member of a union type is strictly smaller than the union under the assignability size measure, which the mutual assignability definitions use to terminate.",
+      "boundary": "This is a termination lemma for the Lean assignability definitions. It does not show that those definitions agree with the Rust checker; the typing corpus that checks that is not built yet."
+    },
+    {
       "id": "fragment.Xsh.Typing.Connected.composed_generated_constraints_are_solved",
       "module": "Xsh.Typing.Connected.Generation",
       "declaration": "Xsh.Typing.Connected.composed_generated_constraints_are_solved",
