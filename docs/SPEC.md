@@ -5154,81 +5154,41 @@ is an ordinary name.
 
 ### 10.1 Command statements
 
-A command statement is a core command or a `run` form:
-
-```xsh
-print "building" $target
-json.write(p"out.json", metadata, pretty: true)
-```
-
-Standard-module APIs are called with expression syntax, such as
-`json.write(p"out.json", metadata, pretty: true)?`. Writing one as a command
-(`json.write out.json $metadata --pretty`) is `check.module-command-syntax`;
-the diagnostic prints the call to write. User procs are never called in
-command style. Core command names (`print`, `eprint`) cannot be
-redefined.
-
-A statement that begins with an identifier or `.name` chain followed by `|>`
-or a binary operator (including `and`, `or`, `in`, `not in`, and `is`) is an
-expression, not a command.
+[Command.lean](../formal/Xsh/Host/Command.lean) defines which statements are
+commands (`classify`): a core command or a `run` form. A standard-module API
+or a user proc followed by an argument is `check.module-command-syntax` or
+`check.proc-command-syntax`, a name followed by `|>` or a binary operator is an
+expression, and `print` and `eprint` cannot be redefined
+(`check.core-command-shadow`). The diagnostic for a module API prints the call
+to write.
 
 ### 10.2 Command arguments
 
-Each command argument is one of:
-
-- a **word** made of adjacent bare text, quoted strings, `${expr}`, and
-  `$name`/`$name.field` parts. Adjacent parts with no whitespace form one
-  argument. Words are never split, globbed, tilde-expanded, or brace-expanded.
-- a **splice** `@name`, `@(expr)`, or `@g"glob"`, inserting each list element
-  as its own argument.
-- a **typed argument**: an `f"..."`, `p"..."`, or `fp"..."` literal, an
-  unspaced expression chain containing a call or index, such as
-  `input.display()` or `rows[0]`, or a compound expression in parentheses,
-  such as `(count + 1)` or `(name ?? "anonymous")`.
-
-A name or field path passes its value as `$name` or `$record.field`; plain
-`record.field` is a word. `(name)` and `(record.field)` mean the same as the
-`$` forms, and `xsht lint` reports them as redundant (`lint.command-value`).
-
-A long argument list continues on the next line after a trailing `\` (2.5):
-the line break separates two arguments exactly as a space does, and the
-arguments are the same list either way.
-
-A standalone interpolation that evaluates to a `List` splices its elements,
-as `@` does. Interpolation inside a larger word uses display conversion and
-always contributes to that one argument (`-j${jobs}`, `"--out=$dir"`).
+The grammar parses each argument as a word, a splice (`@name`, `@(expr)`,
+`@g"glob"`) or a typed argument. `arguments` in
+[Command.lean](../formal/Xsh/Host/Command.lean) defines what each one
+contributes to the argv vector, through the conversion of
+[Argv.lean](../formal/Xsh/Host/Argv.lean) (11.4). `xsht lint` reports `(name)`
+and `(record.field)` arguments, which mean the same as `$name` and
+`$record.field`, as redundant (`lint.command-value`).
 
 ### 10.3 Output
 
-`print` writes its arguments separated by single spaces plus a newline to
-stdout, and `eprint` does the same on stderr. They accept displayable scalars
-(`Str`, `Int`, `UInt`, `Float`, `Duration`, `Bool`, `Path`) and Str-backed enum
-values, which print as their wire strings, and need no effect.
-`Path` displays its text without normalizing or resolving. `--flush` as the
-first argument writes straight to the inherited stream instead of the buffered
-script output. `xsh` writes buffered output out before it starts or waits on
-a child that shares the script's stdout or stderr, so script and child output
-keep program order even when stdout is a pipe or file.
+[CommandOutput.lean](../formal/Xsh/Host/CommandOutput.lean) defines the bytes
+of `print` and `eprint` (`printBytes`), the order in which buffered script
+output, `--flush` writes and child output reach stdout and stderr (`render`),
+and the stdin reads (`Read`, `stdinLine`). `print` and `eprint` accept
+displayable scalars (`Str`, `Int`, `UInt`, `Float`, `Duration`, `Bool`,
+`Path`) and Str-backed enum values; anything else is `check.display-conversion`.
+`io.write_stdout`, `io.write_stdout_bytes`, `io.write_stderr` and
+`io.write_stderr_bytes` are buffered writes without a newline, the `_bytes`
+forms with no UTF-8 requirement. `io.flush_stderr()` reports host write errors
+with errno. `io.stdin_read(max_bytes)` takes a positive count, and
+`stdin_line` and `stdin_text` fail on invalid UTF-8.
 
-Script stdout and stderr are byte streams. Text APIs write UTF-8.
-`io.write_stdout(text)` writes without a newline, and
-`io.write_stdout_bytes(data)` writes bytes exactly, with no UTF-8 requirement.
-`io.write_stderr(text)` buffers UTF-8 stderr without a newline, and
-`io.write_stderr_bytes(data)` buffers arbitrary bytes exactly without a newline.
-Both preserve output order in the same stderr sink. Use `io.flush_stderr()`
-before reading a response to make an interactive prompt visible. The flush
-reports host write errors with errno and leaves captured stderr in its output
-sink.
-
-`io.stdin_read(max_bytes)` reads at most a positive `max_bytes` into `Bytes`.
-It can return fewer bytes than requested and returns empty bytes at EOF.
-Invalid counts and allocation failures return errors without consuming input.
-Stdin operations share the descriptor cursor and never read ahead: mixing
-`stdin_read`, `stdin_line`, `stdin_bytes`, and `stdin_text` preserves remaining
-input for later reads and inherited child stdin. `stdin_line` consumes LF or
-CRLF and returns UTF-8 text without that ending; invalid UTF-8 fails, and EOF
-returns an empty string. `stdin_text` requires UTF-8; byte reads preserve
-arbitrary bytes.
+The cases in [formal/corpus/host/cases/commands](../formal/corpus/host/cases/commands)
+record these rules from the runtime, and the host trace corpus checks them
+against the definitions.
 
 ### 10.4 `cd`, `env`, `tempdir`, `within`, and `with` scopes
 

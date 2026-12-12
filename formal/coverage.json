@@ -16344,6 +16344,24 @@
       "status": "fragment",
       "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
       "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Command.standard_apis_are_never_commands",
+      "module": "Xsh.Host.Command",
+      "declaration": "Xsh.Host.Command.standard_apis_are_never_commands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 10.1 statement model, a standard-module API followed by an argument is check.module-command-syntax, never a command.",
+      "boundary": "Statements are classified from their head and next token, given as data; parsing them is the grammar's. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.CommandOutput.render_is_program_order",
+      "module": "Xsh.Host.CommandOutput",
+      "declaration": "Xsh.Host.CommandOutput.render_is_program_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 10.3 output model, buffered script output and child output reach each stream in program order.",
+      "boundary": "Writes are abstract events with their bytes; host write errors and terminal behaviour are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
     }
   ],
   "artifact_certificates": [

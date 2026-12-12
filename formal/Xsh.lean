@@ -266,3 +266,5 @@ import Xsh.Core.Arith
 import Xsh.Host.Trace
 import Xsh.Host.ExitStatus
 import Xsh.Host.Argv
+import Xsh.Host.Command
+import Xsh.Host.CommandOutput

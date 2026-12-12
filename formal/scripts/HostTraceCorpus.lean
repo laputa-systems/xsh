@@ -1,6 +1,7 @@
 import scripts.HostTrace.Decode
 import scripts.HostTrace.Argv
 import scripts.HostTrace.ExitStatus
+import scripts.HostTrace.Commands
 
 /-!
 Checks the host trace corpus against the Lean definitions of sections 10 to
@@ -16,6 +17,9 @@ open HostTrace
 
 /-- The checker for each section. A section's checker is in `scripts/HostTrace/`. -/
 def checkers : List (String × (Case → Except String Unit)) := [
+  ("10.1", Commands.checkStatements),
+  ("10.2", Commands.checkArgumentList),
+  ("10.3", Commands.checkOutputs),
   ("11.4", Argv.check),
   ("12.3", ExitStatus.check)
 ]

@@ -62,6 +62,16 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Commands, arguments and output** (was 10.1 to 10.3).
+  `Xsh/Host/Command.lean` classifies statements as commands, expressions or
+  rejections (`check.module-command-syntax`, `check.proc-command-syntax`,
+  `check.core-command-shadow`) and defines what each word, splice and typed
+  argument contributes to argv, through `Xsh/Host/Argv.lean`.
+  `Xsh/Host/CommandOutput.lean` defines the bytes of `print` and `eprint`, the
+  program order of buffered, flushed and child output on each stream, and
+  stdin reads that never read ahead. The cases in
+  `corpus/host/cases/commands` are recorded from the runtime, and the host
+  trace corpus checks each against the definitions.
 
 ## Proposed order
 

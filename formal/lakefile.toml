@@ -9,6 +9,10 @@ packagesDir = "../.work/lake-packages"
 [[lean_lib]]
 name = "Xsh"
 
+[[lean_lib]]
+name = "HostTraceScripts"
+globs = ["scripts.HostTrace.*"]
+
 [[lean_exe]]
 name = "lexer-corpus"
 root = "scripts.LexerCorpus"
