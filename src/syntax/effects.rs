@@ -10,6 +10,7 @@ use xsh_registry::signature::MethodReceiver;
 
 mod table;
 
+#[cfg(test)]
 pub const EFFECTS_MODULE: &str = "formal/Xsh/Effects/PrimitiveClassification.lean";
 
 /// The functions of a module that a row covers (`Functions`).
@@ -67,6 +68,7 @@ pub fn method_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect]
 }
 
 /// Every method receiver, in the order of the Lean `MethodReceiver`.
+#[cfg(test)]
 const RECEIVERS: [MethodReceiver; 22] = [
     MethodReceiver::PathConstructor,
     MethodReceiver::Result,
@@ -93,8 +95,9 @@ const RECEIVERS: [MethodReceiver; 22] = [
 ];
 
 /// The Lean constructor of `receiver`. The match has no wildcard, so a new
-/// registry receiver does not compile until it is added here, to `RECEIVERS`
-/// and to the Lean `MethodReceiver`.
+/// registry receiver does not compile in test builds until it is added here,
+/// to `RECEIVERS` and to the Lean `MethodReceiver`.
+#[cfg(test)]
 fn receiver_lean_name(receiver: MethodReceiver) -> &'static str {
     match receiver {
         MethodReceiver::PathConstructor => "pathConstructor",
@@ -123,6 +126,7 @@ fn receiver_lean_name(receiver: MethodReceiver) -> &'static str {
 }
 
 /// The receivers rendered as the Lean `MethodReceiver`.
+#[cfg(test)]
 fn lean_receivers() -> String {
     let mut out = String::from("inductive MethodReceiver where\n");
     for receiver in RECEIVERS {
@@ -133,6 +137,7 @@ fn lean_receivers() -> String {
 }
 
 /// The Rust tables rendered as the Lean `moduleCallRows` and `methodRows`.
+#[cfg(test)]
 fn lean_tables() -> String {
     fn strings(names: &[&str]) -> String {
         let quoted = names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>();
@@ -179,6 +184,7 @@ fn lean_tables() -> String {
 
 /// The part of the Lean module from the line that starts with `start` up to
 /// the line that starts with `end`.
+#[cfg(test)]
 fn lean_span<'a>(module: &'a str, start: &str, end: &str) -> &'a str {
     let from = module.find(start).unwrap_or_else(|| panic!("{EFFECTS_MODULE} has no `{start}`"));
     let to = from + module[from..].find(end).unwrap_or_else(|| panic!("{EFFECTS_MODULE} has no `{end}`"));
