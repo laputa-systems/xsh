@@ -1038,6 +1038,12 @@ agree and differ, and exits 1 when any differs. Writing the corpus takes about
 2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
 diagnostics and 1,157,964 labels; the file is about 225 MB.
 
+CI runs both checks on every change: the Rust half of the Linux test job writes
+the two corpora, and the `lean-corpora` job builds the two checkers and runs
+them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
+tests are committed under `formal/corpora` and checked by the formal job (see
+the [formal README](../formal/README.md), Build and check).
+
 ## Soundness fuzzing
 
 `cargo test --profile verification --target "$TARGET" -p xsh-fuzz --test
@@ -1620,6 +1626,9 @@ setup outside it. Whole-profile peak RSS was 182,596–183,788 KiB per process;
 the 1k-to-2k process-join median ratios were 1.97–2.01. Evidence is under
 `.work/tmp/resume-btop/`. These are absolute qualification results, not a
 comparison with the earlier unqualified measurements.
+
+Only this Linux x86_64 release profile is qualified. Linux ARM64 is not
+qualified, and live battery readings are tested only with fixtures.
 
 ## Generated docs
 
