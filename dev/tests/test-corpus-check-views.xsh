@@ -136,9 +136,11 @@ proc corpus_script(ctx: TestContext, script: Str, ...args: List[Str]) [process, 
   Ok(done.stdout)
 }
 
+# Extracts `revision` of `source` with the modes the umask allows, as the adapter does, so that a
+# run as root sees the same modes as any other.
 proc extract(source: Path, revision: Str, destination: Path) [fs, process, error] {
   destination.mkdir()
-  let done = run.capture --text bash -c "set -o pipefail; git -C \"$1\" archive \"$2\" | tar -x -C \"$3\"" bash $source $revision $destination
+  let done = run.capture --text bash -c "set -o pipefail; git -C \"$1\" archive \"$2\" | tar --no-same-permissions -x -C \"$3\"" bash $source $revision $destination
   fail f"cannot extract {revision} from {source}: {done.stderr}" unless done.status.ok
 }
 
@@ -165,6 +167,8 @@ proc remove_scratch(scratch: Path) [fs] {
 }
 
 proc fixture(ctx: TestContext, laputa: Path) [fs, env, process, error] -> Result[Fixture, Error] {
+  # Each adapter run rebuilds both views and checks them twice.
+  test.timeout(ctx, 900s)
   let repo = ctx.core_dir.parent()
   let scratch = pycompat.make_temp_dir(fp"{repo}/.work/tmp", "frozen-view-adapter-")?
   let compiler_source = clone_source(repo, fp"{scratch}/compiler", "HEAD")?

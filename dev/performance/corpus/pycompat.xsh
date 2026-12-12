@@ -369,33 +369,105 @@ export pure os_error_line(message: Str) -> Str {
 }
 
 ## The rows of a tab-separated table as Python's `csv.reader(stream, delimiter="\t")` read
-## them: one list of fields per line, an empty list for an empty line. A field that starts with
-## a double quote, which `csv` would read as quoted, is refused rather than read differently.
+## them: one list of fields per record, an empty list for an empty line. A field that starts
+## with a double quote is quoted: `""` inside it is one quote, and it may hold tabs and
+## newlines; one that the text ends inside keeps what it read, as the non-strict reader did.
 export pure tsv_rows(text: Str) -> Result[List[List[Str]], Error] {
   let lines = text.split("\n")
   let count = if text.ends_with("\n") { lines.len() - 1 } else { lines.len() }
+  var index = 0
   let rows: List[List[Str]] = collect {
-    for index in range(count) {
-      let line = if lines[index].ends_with("\r") {
-        lines[index].byte_slice(0, length: lines[index].byte_len() - 1)
-      } else {
-        lines[index]
-      }
+    while index < count {
+      let line = without_cr(lines[index])
       if line.is_empty() {
         yield []
-        continue
+        index += 1
+      } else if "\"" not in line {
+        yield line.split("\t")
+        index += 1
+      } else {
+        let record = quoted_record(lines, index, count, text.ends_with("\n"))?
+        yield record.fields
+        index = record.next
       }
-
-      let fields = line.split("\t")
-      for cell in fields {
-        fail f"line {index + 1} has a quoted field, which this reader does not take" when cell.starts_with("\"")
-      }
-
-      yield fields
     }
   }
 
   Ok(rows)
+}
+
+type QuotedRecord = {fields: List[Str], next: Int}
+
+pure without_cr(line: Str) -> Str {
+  if line.ends_with("\r") { line.byte_slice(0, length: line.byte_len() - 1) } else { line }
+}
+
+# The fields of the record that starts on line `first`, read with the states of the `csv`
+# reader: at a field's start (0), in an unquoted field (1), in a quoted field (2), and just
+# after a quote in a quoted field (3). Quotes and tabs are ASCII, so the bytes between them
+# are whole characters.
+pure quoted_record(lines: List[Str], first: Int, count: Int, final_newline: Bool) -> Result[QuotedRecord, Error] {
+  var fields = []
+  var value = ""
+  var state = 0
+  var index = first
+  while index < count {
+    let line = without_cr(lines[index])
+    index += 1
+    let size = line.byte_len()
+    var start = 0
+    for at in range(size) {
+      let byte = line.byte_at(at) ?? 0
+      if state == 2 {
+        if byte == 34 {
+          value += line.byte_slice(start, length: at - start)
+          state = 3
+        }
+      } else if state == 3 {
+        if byte == 34 {
+          value += "\""
+          state = 2
+          start = at + 1
+        } else if byte == 9 {
+          fields += [value]
+          value = ""
+          state = 0
+        } else {
+          state = 1
+          start = at
+        }
+      } else if state == 0 {
+        if byte == 34 {
+          state = 2
+          start = at + 1
+        } else if byte == 9 {
+          fields += [""]
+        } else {
+          state = 1
+          start = at
+        }
+      } else if byte == 9 {
+        fields += [value + line.byte_slice(start, length: at - start)]
+        value = ""
+        state = 0
+      }
+    }
+
+    if state == 2 {
+      value += line.byte_slice(start, length: size - start)
+      value += "\n" when index < count or final_newline
+      continue
+    }
+
+    if state == 1 {
+      value += line.byte_slice(start, length: size - start)
+    }
+
+    fields += [value]
+    return Ok(QuotedRecord(fields:, next: index))
+  }
+
+  Ok(QuotedRecord([@fields, value], index))
 }
 
 ## The rows of a tab-separated table with a header line as `csv.DictReader` read them: each

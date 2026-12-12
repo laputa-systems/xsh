@@ -222,7 +222,8 @@ export proc erase_file(file: Path, relative: Str, rows: List[Map[Str]]) [fs, err
   }
 
   let ordered = spans |> sort-by { |span| {a: span.start, b: span.end, c: span.site} }
-  for index in range(1, ordered.len()) {
+  for index in range(ordered.len()) {
+    continue when index == 0
     if ordered[index - 1].end > ordered[index].start {
       return Err(refuse(f"selected annotation spans overlap in {relative}"))
     }
