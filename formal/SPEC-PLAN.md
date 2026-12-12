@@ -62,6 +62,15 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Run forms, success and failure, run options** (was the prose of 11.1 to
+  11.3). `Xsh/Host/Process.lean` defines what each run form yields and on
+  which failures it fails, the pipefail decision from segment endings with
+  the `SIGPIPE` exception and `--accept` lists, the segment a failure names,
+  `status.success`, `--accept` validation, `--cpumax` per platform and
+  segment, and the order operands evaluate in. `unsuccessful_iff` proves a
+  run fails exactly when some segment is neither accepted nor an excused
+  `SIGPIPE` death. The host trace corpus checks the runtime against it with
+  the cases in `formal/corpus/host/cases/processes/`.
 
 ## Proposed order
 

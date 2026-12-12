@@ -1371,7 +1371,7 @@ mod tests {
     fn the_grammar_recognizes_written_captured_run_forms() {
         assert_grammar_recognizes(&[
             include_str!("../../../tests/xsh/try-run.xsh"),
-            include_str!("../../../docs/snippets/spec/64-try-run.xsh"),
+            include_str!("../../../formal/corpus/host/cases/processes/try-text-keeps-the-failure.xsh"),
         ]);
     }
 

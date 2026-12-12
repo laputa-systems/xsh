@@ -16344,6 +16344,15 @@
       "status": "fragment",
       "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
       "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Process.unsuccessful_iff",
+      "module": "Xsh.Host.Process",
+      "declaration": "Xsh.Host.Process.unsuccessful_iff",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 11.2 pipefail model, a run is unsuccessful exactly when some segment is neither accepted nor a SIGPIPE death excused by an accepted later segment.",
+      "boundary": "States the reference's pipefail rule over abstract segment endings; which endings a real pipeline reaches, and the error it reports, are checked on the host trace corpus, not proved."
     }
   ],
   "artifact_certificates": [

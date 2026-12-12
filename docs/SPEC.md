@@ -5647,41 +5647,19 @@ env ({LC_ALL: "C"}) {
 External programs run only through `run`. A bare `make -j4` is not a process
 call and never searches `PATH`.
 
-| Form | Value position | Statement position |
-|---|---|---|
-| `run cmd ...` | `Status` | asserts success; propagates `ProcessError` |
-| `run.status cmd ...` | `Status`, never fails on exit status | status discarded |
-| `run.text cmd ...` | `Str` (stdout); propagates `ProcessError` | output discarded |
-| `run.bytes cmd ...` | `Bytes` (stdout); propagates `ProcessError` | output discarded |
-| `run.capture --text cmd ...` | `{status, stdout: Str, stderr: Str}`; propagates `ProcessError` | output discarded |
-| `run.capture --bytes cmd ...` | `{status, stdout: Bytes, stderr: Bytes}`; propagates `ProcessError` | output discarded |
-| `run.stream --text cmd ...` | `Stream[Str]` (stdout lines); propagates `ProcessError` | |
-| `run.stream --bytes cmd ...` | `Stream[Bytes]`; propagates `ProcessError` | |
-
-A capturing form, which is every form but plain `run` and `run.status`,
-fails the enclosing function on a failed command, exactly as the same form
-followed by `?` does: the function must be able to fail (`check.try-context`),
-the propagation needs the `error` effect, and the error is the
-`ProcessError`.
-
-```xsh
-proc head_commit() -> Result[Str] {
-  let text = run.text sh -c "echo abc123"
-  Ok(text.trim())
-}
-```
-
-`try` before the form keeps the failure as a value instead:
-
-```xsh
-let described = try run.text sh -c "exit 3"
-let label = if let Ok(text) = described { text.trim() } else { "unknown" }
-```
-
-`try run...` is a `Result` of what the form yields and a `ProcessError`. It
-reads its words to the same end as the form, and writing a `?` after it is a
-parse error. It applies to the capturing forms; plain `run` and `run.status`
-yield a `Status`, so `try` before them is `check.try-result`.
+The run forms are `Form` in [Process.lean](../formal/Xsh/Host/Process.lean): `run`, `run.status`, `run.text`,
+`run.bytes`, `run.capture --text|--bytes`, and `run.stream --text|--bytes`.
+`Form.valueYield` is what each yields in value position; in statement
+position the output is discarded. `failsOn` decides whether a form fails on
+each `Failure`; `status_forms_keep_status_as_data`,
+`capture_keeps_unsuccessful_record` and `capturing_forms_fail_to_start` state
+the cases. A capturing form (`Form.capturing`) that fails propagates its
+`ProcessError` as the form followed by `?` does: the enclosing function must
+be able to fail (`check.try-context`) and needs the `error` effect. `try`
+before the form keeps the failure as a value; it applies only where
+`Form.takesTry` holds, and before plain `run` or `run.status` it is
+`check.try-result`. `try run...` reads its words to the same end as the form,
+and writing a `?` after it is a parse error.
 
 A trailing `?` applies to the whole run form and is still accepted after a
 capturing form, where it says nothing more: `run.text git rev-parse HEAD ?`
@@ -5698,105 +5676,63 @@ grouped form is the form's propagation: `(run.text cmd)?` is
 A run form followed by `|>` heads a value pipeline wherever it is written,
 including at the start of a statement or initializer:
 `let rows = run.stream --text git log |> take(5)`.
-The target is resolved as follows: a bare word with no `/` is looked up in
-`PATH`; a target containing `/` is a relative or absolute path; a `Path` value
-uses its native bytes; a `Str` value is UTF-8 and may not contain NUL. Failure
-to find, access, or execute the target is a distinct `ProcessError` variant.
-The child's `argv[0]` is the target as written, not the path it resolves to,
-so `run tar ...` presents `tar` to the program as a shell does.
+A grouped body may span lines when `(` is followed by a newline.
 
-A spliced target, `run @argv` or `run @(expr)`, is a whole command vector: its
-first element is the target, resolved by the rules above exactly as a target
-written in its place; the remaining elements lead the arguments, ahead of any
-written after the splice. Every run form accepts it, as do the segments of a byte
-pipeline, and `spawn run`.
+`lookup` resolves the target: a name with no `/` is searched in `PATH`, any
+other is a path. Each `Setup` failure (not found, permission denied, exec
+format) is its own `ProcessError` variant (`Setup.error`); XSH does not
+invoke a shell to run an executable it cannot execute. The child's `argv[0]`
+is the target as written (11.4's `command`).
 
-```xsh
-let compile = ["cc", "-O2", "-c", "main.c"]
-run @compile @extra
-
-let status = run.status @compile -fsyntax-only
-let version = run.text @(["cc", "--version"])
-let job = spawn run @compile ?
-let plan = process.command_argv(compile[0], compile, cwd: p"build")
-```
-
-An empty vector names no program. The run form fails with
-`ProcessError.InvalidTarget` before anything starts, in value position too,
-and an empty list literal in target position is a check error
-(`check.run-target`). A vector of type `NonEmpty[T]` (4.13) cannot be empty,
-so a function that runs its argument declares the parameter that way and its
-callers prove it; a plain `List[T]` is still accepted and still fails at run
-time when it is empty. A standalone interpolation in target position
-(`run $program`) is still exactly one argv item.
-
-A grouped body may span lines when `(` is followed by a newline:
-
-```xsh
-run (
-  make
-  "ARCH=arm64"
-  "-j${jobs}"
-  Image
-)
-```
+A spliced target, `run @argv` or `run @(expr)`, is a whole command vector:
+its first element is the target and the rest lead the arguments. Every run
+form accepts it, as do the segments of a byte pipeline, and `spawn run`. An
+empty vector fails with `ProcessError.InvalidTarget` before anything starts,
+in value position too, and an empty list literal in target position is
+`check.run-target`. A parameter of type `NonEmpty[T]` (4.13) cannot be
+empty; a plain `List[T]` is accepted and still fails at run time when empty.
 
 ### 11.2 Success and failure
 
-Plain `run` in statement position, and every byte pipeline in statement
-position whose first segment is plain `run`, fails with `ProcessError` on a
-nonzero exit, a signal death, a setup failure, or a failed pipeline segment.
 A pipeline is pipefail: every started segment runs to completion and is
-reaped, and the error is `PipelineFailure` naming the failing segment's index
-and target. One exception keeps `cmd | head` usable: a segment killed by
-`SIGPIPE` is not a failure when a later segment exited with an accepted code
-(`0`, or a code in its own `--accept` list); its `Status` segment still reports
-the signal. When several segments fail, the error names the first that was not
-killed by `SIGPIPE`. In value position plain `run` and `run.status` yield the
-`Status` as data, for a pipeline too: `status.success` is false when any
-segment failed under the same rule, and `status.segments` holds each segment.
-A pipeline whose first segment is `run.status` discards the status in
-statement position. `run.text`, `run.bytes`, and
-`run.stream` fail on an unsuccessful exit. `run.capture` yields its record
-even for a nonzero exit, and fails only on setup, timeout, cancellation,
-capture-limit, and decoding errors.
-An executable with an unrecognized format fails with `exec-format`; XSH does
-not invoke a shell to interpret it.
-
-Diagnostics for failed commands include the working directory and a quoted
-rendering of argv. Environment overlays are not shown.
+reaped. `unsuccessful` in [Process.lean](../formal/Xsh/Host/Process.lean) decides whether a run failed from its
+segments' endings and `--accept` lists; `unsuccessful_iff` proves it fails
+exactly when some segment is neither accepted nor a `SIGPIPE` death excused
+by an accepted later segment (`excused`). `reported` is the segment a failure
+names, the first rejected segment not killed by `SIGPIPE`
+(`reported_prefers_other_than_sigpipe`), and `completionError` is its
+`ProcessError` variant. `statusSuccess` is `status.success`, which does not
+read `--accept` lists (`accept_keeps_status_success_false`);
+`status.segments` holds each segment. `failureContext` is what the
+diagnostic of a failed command shows: the working directory and argv, never
+environment overlays.
 
 ### 11.3 Run options
 
-Options follow the run form, before environment overlays:
+Options follow the run form, before environment overlays. `Operands.order`
+and `ordered` in [Process.lean](../formal/Xsh/Host/Process.lean) are the order operands evaluate in: within each segment
+option values, environment values, the target, then arguments and
+redirection targets as written. `evaluate` converts each operand before the
+next evaluates and stops at the first failure
+(`failure_skips_later_operands`), and no child starts until every segment's
+operands are evaluated (`starts`).
 
-```xsh
-run --timeout=30s --cpumax=80 make check
-let status = run.status --accept=[0, 1] grep -q pattern file
-```
+- `--timeout=DURATION` measures from spawn; on expiry the child is
+  terminated and the form fails with `Timeout` (`Failure.timeout`).
+- `--cpumax=N` is a CPU quota of `N` percent of one core. `cpuMax` is what
+  each platform does with it; Linux enforces it with cgroups v2. In a
+  pipeline only the first segment takes it (`cpuMaxAllowed`,
+  `check.pipeline-cpumax`), and it covers the whole pipeline.
+- `--accept=CODES` is evaluated once before spawning and checked by
+  `validateAccept`; a malformed list is a runtime error before any child
+  starts. `accepted` is which endings a list accepts; a signal never is.
+  The `Status` and captured records still report the actual code. With a
+  list, every form fails on a rejected exit (`accept_makes_every_form_fail`)
+  with `UnexpectedExit`, and the option needs the `error` effect. In a
+  pipeline each segment applies its own list.
 
-Within each segment, option values evaluate in written order, followed by
-environment values and the command target. Arguments and redirection targets
-then evaluate in their written order. Each operand value is converted and
-checked before the next operand evaluates. A failure skips later operands.
-The run form starts its child processes after all segments finish operand
-evaluation.
-
-- `--timeout=DURATION` measures from spawn. When it expires, the child is
-  terminated and the form fails with `Timeout`.
-- `--cpumax=N` requests a CPU quota of `N` percent of one core (values above
-  100 are allowed). Linux enforces it with cgroups v2 and fails with a
-  `ProcessError` if that is unavailable. macOS ignores it, and other platforms
-  reject it. In a pipeline it is allowed only on the first segment and covers
-  the whole pipeline.
-- `--accept=CODES` takes a non-empty `List[Int]` of unique codes in `0..=255`,
-  evaluated once before spawning. An ordinary exit counts as success exactly
-  when its code is in the list, including rejecting `0` if `0` is absent. The
-  `Status` and captured records still report the actual code. A signal
-  death is never accepted. A rejected exit is `Err(UnexpectedExit)` for
-  `Result` forms and a propagated failure for status forms. A malformed
-  dynamic list is a runtime error before any child starts. In a pipeline each
-  segment applies its own list. The option requires the `error` effect.
+The cases are `formal/corpus/host/cases/processes/` with sections `11.1` to
+`11.3`, checked by `scripts/HostTrace/Processes.lean`.
 
 ### 11.4 Argv conversion
 

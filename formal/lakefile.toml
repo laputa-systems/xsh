@@ -20,3 +20,7 @@ root = "scripts.GrammarCorpus"
 [[lean_exe]]
 name = "host-trace-corpus"
 root = "scripts.HostTraceCorpus"
+
+[[lean_lib]]
+name = "HostTraceScripts"
+globs = ["scripts.HostTrace.+"]
