@@ -2788,13 +2788,13 @@ test test_frozen_witness_tool_changes_select_their_contract_tests {
 
 test test_closure_row_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/closure_fixture.py", "dev/performance/closure_rows.py", "dev/performance/test_closure_rows.py"] {
+  for changed_path in ["dev/performance/closure_fixture.xsh", "dev/performance/closure_rows.xsh", "dev/tests/test-performance-closure-rows.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in selected.cases] == ["verification/closure-rows"]
-    assert selected.products.is_empty()
+    assert selected.products == [tests.Xsh, tests.Xsht]
     assert selected.unresolved.is_empty()
     if let .RunCommand(spec) = selected.cases[0].execution {
-      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.test_closure_rows"]
+      assert spec.argv[1..] == ["test", "dev/tests/test-performance-closure-rows.xsh"]
     } else {
       assert false
     }
@@ -2803,13 +2803,33 @@ test test_closure_row_changes_select_their_contract_tests {
 
 test test_worker_dag_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/worker_dag.py", "dev/performance/worker_dag/driver.xsh", "dev/performance/worker_dag/worker.xsh", "dev/performance/test_worker_dag.py", "dev/performance/pinned_launch.py", "dev/performance/pinned_launch/launch.sh", "dev/performance/test_pinned_launch.py"] {
+  for changed_path in ["dev/performance/worker_dag.xsh", "dev/performance/worker_dag/driver.xsh", "dev/performance/worker_dag/worker.xsh", "dev/tests/test-performance-worker-dag.xsh", "dev/performance/pinned_launch.xsh", "dev/performance/pinned_launch/launch.sh", "dev/tests/test-performance-pinned-launch.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in selected.cases] == ["verification/worker-dag"]
-    assert selected.products.is_empty()
+    assert [entry.id for entry in selected.cases] == ["verification/pinned-launch", "verification/worker-dag"]
+    assert selected.products == [tests.Xsh, tests.Xsht]
+    assert selected.unresolved.is_empty()
+    if let .RunCommand(pinned) = selected.cases[0].execution {
+      assert pinned.argv[1..] == ["test", "dev/tests/test-performance-pinned-launch.xsh"]
+    } else {
+      assert false
+    }
+    if let .RunCommand(spec) = selected.cases[1].execution {
+      assert spec.argv[1..] == ["test", "dev/tests/test-performance-worker-dag.xsh"]
+    } else {
+      assert false
+    }
+  }
+}
+
+test test_par_map_changes_select_their_contract_tests {
+  let context = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/performance/par_map.xsh", "dev/performance/par_map/setup-one.xsh", "dev/tests/test-performance-par-map.xsh"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in selected.cases] == ["verification/par-map"]
+    assert selected.products == [tests.Xsh, tests.Xsht]
     assert selected.unresolved.is_empty()
     if let .RunCommand(spec) = selected.cases[0].execution {
-      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.test_worker_dag", "dev.performance.test_pinned_launch"]
+      assert spec.argv[1..] == ["test", "dev/tests/test-performance-par-map.xsh"]
     } else {
       assert false
     }
@@ -2949,13 +2969,13 @@ test test_performance_python_owners_select_contract_tests {
       test.fail("resource Python owner did not select its contract test")
     }
   }
-  for changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py"] {
+  for changed_path in ["dev/performance/laputa_plan.xsh", "dev/tests/test-performance-laputa-plan.xsh"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/laputa-adapter"]
     if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_laputa_plan"]
+      assert spec.argv[1..] == ["test", "dev/tests/test-performance-laputa-plan.xsh"]
     } else {
-      test.fail("Laputa Python owner did not select its contract test")
+      test.fail("Laputa adapter did not select its contract test")
     }
   }
   for changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
@@ -3138,16 +3158,15 @@ test test_laputa_mixed_case_preserves_regular_child_status { |ctx|
   let desired = fp"{tools}/status"
   let adapter_status = fp"{tools}/adapter-status"
   let adapter_called = fp"{tools}/adapter-called"
-  let python = (run.text which python3)?.trim()
-  fp"{tools}/python3".write(f"""#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = "--xsh" ]; then
-    printf '%s\\n' "$@" > '{adapter_called}'
-    exit "$(cat '{adapter_status}')"
-  fi
-done
-exec '{python}' "$@"
-""", mode: 0o755)
+  fp"{checkout}/dev/performance/laputa_plan.xsh".write(f"""
+if "--xsh" in args {{
+  p"{adapter_called}".write(args.join("\\n"))?
+  exit (p"{adapter_status}".read_text()?.trim() as Int)
+}}
+let result = run.capture --text p"{ctx.xsh_bin}" p"{repository}/dev/performance/laputa_plan.xsh" -- @args
+print result.stdout.trim()
+exit result.status.shell_code()?
+""")
   let invocation = fp"{tools}/invocation"
   let preparation_invocation = fp"{tools}/preparation"
   let tag_seen = fp"{tools}/tag-seen"
@@ -3692,15 +3711,12 @@ test test_gate_status_tracks_laputa_scenario_evidence_after_the_external_run { |
   let cargo_home = test.temp_dir(ctx, name: "gate-status-cargo-home")?
   fp"{cargo_home}/bin".mkdir()
   fp"{cargo_home}/bin/kache".write("#!/bin/sh\nexit 0\n", mode: 0o755)
-  let python = (run.text which python3)?.trim()
   fp"{root}/tools".mkdir()
-  fp"{root}/tools/python3".write(f"""#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = "--xsh" ]; then exit 0; fi
-  if [ "$arg" = "--observe" ]; then printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n'; exit 0; fi
-done
-exec '{python}' "$@"
-""", mode: 0o755)
+  fp"{root}/dev/performance".mkdir()
+  fp"{root}/dev/performance/laputa_plan.xsh".write("""
+exit 0 when "--xsh" in args
+print "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+""")
   fp"{root}/tools/docker".write(f"""#!{ctx.xsh_bin}
 if "cargo" in args and "build" in args {{ exit 0 }}
 if args[0] == "image" {{
