@@ -14,6 +14,8 @@ wrapping the program on both routes and compares the coverage reports.
 The defaults (seed 0, count 8) finish in well under a minute on a built tree.
 """
 
+from __future__ import annotations
+
 import argparse
 import difflib
 import json
