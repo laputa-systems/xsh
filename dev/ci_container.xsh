@@ -1,8 +1,8 @@
 ##! Runs the CI lint or test suite inside the pinned Linux test image.
 ##!
-##! The host half starts the container with the Kache store, the Kache and
+##! The host half starts the container with the Forge store, the Forge and
 ##! CPython installs and this XSH runtime mounted; the container half builds
-##! and checks with that runtime. CI starts the host half through the pinned
+##! every Cargo step with Forge and checks with that runtime. CI starts the host half through the pinned
 ##! bootstrap, so no host interpreter is needed:
 ##!
 ##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test
@@ -21,15 +21,22 @@ export error CiContainerError =
 ## Where the host's tools appear inside the container.
 export const CONTAINER_XSH = "/opt/xsh/xsh"
 
-const CONTAINER_KACHE = "/opt/kache"
+# Forge refuses a backend that another user could replace, and the runner's
+# tool cache belongs to the runner user, so the container copies the mounted
+# install to a directory that root owns.
+const FORGE_MOUNT = "/opt/forge-install"
+const FORGE_ROOT = "/opt/forge"
+const FORGE = "/opt/forge/bin/forge"
+const BACKEND = "/opt/forge/lib/librustc_codegen_forge.so"
 const CONTAINER_PYTHON = "/opt/cpython"
 const TARGET = "aarch64-unknown-linux-musl"
 
 ## What the host half needs to start the container.
 export type HostInputs = {
   root: Path,
-  cache: Path,
-  kache: Path,
+  store: Path,
+  forge: Path,
+  settings: List[Str],
   python: Path,
   xsh: Path,
   image: Str,
@@ -92,19 +99,24 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
     "-w",
     "/work",
     "-v",
-    f"{inputs.kache}:{CONTAINER_KACHE}:ro",
+    f"{inputs.forge}:{FORGE_MOUNT}:ro",
     "-v",
     f"{inputs.python}:{CONTAINER_PYTHON}:ro",
     "-v",
     f"{inputs.xsh}:{CONTAINER_XSH}:ro",
     "-v",
-    f"{inputs.cache}:/kache",
+    f"{inputs.store}:/forge-store",
     "-e",
-    f"RUSTC_WRAPPER={CONTAINER_KACHE}/kache",
+    "XSH_CODEGEN=forge",
     "-e",
-    "KACHE_CACHE_DIR=/kache",
+    f"XSH_FORGE={FORGE}",
     "-e",
-    "KACHE_RUNTIME_DIR=/tmp/kache-runtime",
+    f"FORGE_BACKEND={BACKEND}",
+    "-e",
+    "FORGE_HOME=/tmp/forge-home",
+    "-e",
+    "FORGE_STORE=/forge-store",
+    @[word for setting in inputs.settings for word in ["-e", setting]],
     "-e",
     "CARGO_INCREMENTAL=0",
     "-e",
@@ -122,20 +134,25 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
   ]
 }
 
-## The commands the container half runs in order; the Kache daemon stops only
-## after every check passed.
+## The commands the container half runs in order. It first copies the Forge
+## install to a root-owned directory. `cargo dev` would run the debug `xsh`
+## under Forge's wrapper settings, so the test suite runs it directly.
 export pure container_commands(suite: Suite) -> List[List[Str]] {
   let release = f"target/{TARGET}/release"
+  let debug = [f"target/{TARGET}/debug/xsh", "dev/main.xsh", "--"]
   let checks = match suite {
     Lint => [
-      ["cargo", "build", "--release", "--target", TARGET, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
+      [FORGE, "build", "--release", "--target", TARGET, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
       [f"{release}/xsht", "check"],
       [f"{release}/xsht", "lint"],
-      ["cargo", "dev", "docs", "check"],
+      [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
     ],
-    Test => [["cargo", "dev", "internal", "test-linux-ci"]],
+    Test => [
+      [FORGE, "build", "--quiet", "--target", TARGET, "-p", "xsh", "--bin", "xsh"],
+      [@debug, "internal", "test-linux-ci"],
+    ],
   }
-  [@checks, [f"{CONTAINER_KACHE}/kache", "daemon", "stop"]]
+  [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
 }
 
 # Runs each command, stopping at the first that fails.
@@ -156,15 +173,22 @@ proc tool(name: Str) [process, env, error] -> Result[Path, Error] {
 
 proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] {
   let root = fs.cwd()?
-  guard let cache_text = env.get("KACHE_CACHE_DIR") else {
-    return Err(CiContainerError.MissingVariable(name: "KACHE_CACHE_DIR"))
+  guard let store_text = env.get("FORGE_STORE") else {
+    return Err(CiContainerError.MissingVariable(name: "FORGE_STORE"))
   }
-  let cache = fp"{cache_text}"
-  cache.mkdir()
+  let store = fp"{store_text}"
+  store.mkdir()
+  let settings = collect {
+    for line in fp"{root}/.github/forge.env".read_lines()? {
+      let setting = line.trim()
+      yield setting when setting != "" and ! setting.starts_with("#")
+    }
+  }
   {
     root: root,
-    cache: cache,
-    kache: tool("kache")?.parent(),
+    store: store,
+    forge: tool("forge")?.resolve()?.parent().parent(),
+    settings: settings,
     python: tool("python3")?.parent().parent(),
     xsh: applet.current_exe()?.resolve()?,
     image: fp"{root}/dev/images.lock".read_lines()?[0],

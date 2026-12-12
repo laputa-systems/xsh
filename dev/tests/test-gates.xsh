@@ -683,6 +683,9 @@ test test_ci_entry_and_bootstrap_select_their_native_test {
     assert selection.areas.is_empty(), changed_path
     assert selection.native_files == ["dev/tests/test-ci-container.xsh"], changed_path
   }
+  # The Forge settings feed both the workflows and the CI entry.
+  assert gates.select([".github/forge.env"])?.native_files == ["dev/tests/test-check-workflows.xsh", "dev/tests/test-ci-container.xsh"]
+  assert gates.select([".github/tools.lock.json"])?.native_files == ["dev/tests/test-check-workflows.xsh"]
 }
 
 test test_route_differential_source_selects_its_native_test {

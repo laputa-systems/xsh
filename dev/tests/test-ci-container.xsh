@@ -3,8 +3,9 @@ use ci_container as ci
 pure inputs() -> ci.HostInputs {
   {
     root: p"/checkout",
-    cache: p"/runner/cache",
-    kache: p"/runner/kache",
+    store: p"/runner/forge-store",
+    forge: p"/runner/forge",
+    settings: ["FORGE_NO_LLVM_FALLBACK=1"],
     python: p"/runner/python",
     xsh: p"/runner/xsh-cache/digest",
     image: "pinned-image",
@@ -22,12 +23,21 @@ proc fake_tool(file: Path, body: Str) [fs, error] {
 
 test test_the_host_mounts_the_store_the_tools_and_this_runtime {
   let argv = ci.host_argv(ci.Test, inputs())
-  assert has_pair(argv, "-v", "/runner/kache:/opt/kache:ro")
-  assert has_pair(argv, "-v", "/runner/cache:/kache")
+  assert has_pair(argv, "-v", "/runner/forge:/opt/forge-install:ro")
+  assert has_pair(argv, "-v", "/runner/forge-store:/forge-store")
   assert has_pair(argv, "-v", "/runner/python:/opt/cpython:ro")
   assert has_pair(argv, "-v", "/runner/xsh-cache/digest:/opt/xsh/xsh:ro")
   assert has_pair(argv, "-v", "/checkout:/work")
-  assert has_pair(argv, "-e", "RUSTC_WRAPPER=/opt/kache/kache")
+  for setting in [
+    "XSH_CODEGEN=forge",
+    "XSH_FORGE=/opt/forge/bin/forge",
+    "FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so",
+    "FORGE_STORE=/forge-store",
+    "FORGE_NO_LLVM_FALLBACK=1",
+  ] {
+    assert has_pair(argv, "-e", setting), setting
+  }
+  assert [word for word in argv |> where "kache" in .].is_empty()
   assert "--privileged" in argv
   for setting in ["HOST_UID=1000", "HOST_GID=1000", "XSH_CI_TEST_PART=native", "DIST_PROFILE=verification"] {
     assert has_pair(argv, "-e", setting), setting
@@ -44,46 +54,21 @@ test test_the_lint_container_is_unprivileged_and_has_no_test_settings {
   assert argv[-1] == "--lint-container"
 }
 
-test test_each_suite_runs_its_checks_before_stopping_the_daemon {
+test test_each_suite_copies_forge_then_builds_with_it {
+  let copy = ["cp", "-RP", "/opt/forge-install", "/opt/forge"]
+  let forge = "/opt/forge/bin/forge"
+  let release = "target/aarch64-unknown-linux-musl/release"
   assert ci.container_commands(ci.Lint) == [
-    [
-      "cargo",
-      "build",
-      "--release",
-      "--target",
-      "aarch64-unknown-linux-musl",
-      "-p",
-      "xsh",
-      "--bin",
-      "xsh",
-      "-p",
-      "xsht",
-      "--bin",
-      "xsht",
-    ],
-    [
-      "target/aarch64-unknown-linux-musl/release/xsht",
-      "check",
-    ],
-    [
-      "target/aarch64-unknown-linux-musl/release/xsht",
-      "lint",
-    ],
-    [
-      "cargo",
-      "dev",
-      "docs",
-      "check",
-    ],
-    [
-      "/opt/kache/kache",
-      "daemon",
-      "stop",
-    ],
+    copy,
+    [forge, "build", "--release", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
+    [f"{release}/xsht", "check"],
+    [f"{release}/xsht", "lint"],
+    [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
   ]
   assert ci.container_commands(ci.Test) == [
-    ["cargo", "dev", "internal", "test-linux-ci"],
-    ["/opt/kache/kache", "daemon", "stop"],
+    copy,
+    [forge, "build", "--quiet", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh"],
+    ["target/aarch64-unknown-linux-musl/debug/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"],
   ]
 }
 
@@ -106,10 +91,7 @@ test test_a_failed_check_stops_the_sequence { |ctx|
   let bin = fp"{root}/bin"
   bin.mkdir()
   let log = fp"{root}/calls"
-  fake_tool(fp"{bin}/cargo", f"echo \"cargo $*\" >> {log}")
-  let release = fp"{root}/target/aarch64-unknown-linux-musl/release"
-  release.mkdir()
-  fake_tool(fp"{release}/xsht", f"echo \"xsht $*\" >> {log}\nexit 2")
+  fake_tool(fp"{bin}/cp", f"echo \"cp $*\" >> {log}\nexit 3")
   let script = fp"{fs.cwd()?}/dev/ci_container.xsh"
   let status = process.run(
     process.command_argv(
@@ -121,11 +103,9 @@ test test_a_failed_check_stops_the_sequence { |ctx|
       stderr: fp"{root}/err",
     ),
   )?
-  assert ! status.ok
-  assert log.read_lines()? == [
-    "cargo build --release --target aarch64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht",
-    "xsht check",
-  ]
+  assert status.shell_code()? == 3
+  assert log.read_lines()? == ["cp -RP /opt/forge-install /opt/forge"]
+  assert "exited 3" in fp"{root}/err".read_text()?
 }
 
 test test_the_host_starts_docker_with_the_pinned_image { |ctx|
@@ -134,7 +114,12 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   bin.mkdir()
   let log = fp"{root}/docker-argv"
   fake_tool(fp"{bin}/docker", f"printf '%s\\n' \"$@\" > {log}")
-  fake_tool(fp"{bin}/kache", "exit 0")
+  let install = fp"{root}/forge-install"
+  fp"{install}/bin".mkdir()
+  fake_tool(fp"{install}/bin/forge", "exit 0")
+  fp"{bin}/forge".symlink(to: fp"{install}/bin/forge")
+  fp"{root}/.github".mkdir()
+  fp"{root}/.github/forge.env".write("# comment\n\nFORGE_NO_LLVM_FALLBACK=1\n")
   let python = fp"{root}/python"
   fp"{python}/bin".mkdir()
   fake_tool(fp"{python}/bin/python3", "exit 0")
@@ -146,7 +131,7 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
       ctx.xsh_bin,
       [ctx.xsh_bin, script, "--", "test"],
       cwd: root,
-      env: {PATH: f"{bin}:{python}/bin:/usr/bin:/bin", KACHE_CACHE_DIR: f"{root}/cache", XSH_CI_TEST_PART: "rust"},
+      env: {PATH: f"{bin}:{python}/bin:/usr/bin:/bin", FORGE_STORE: f"{root}/store", XSH_CI_TEST_PART: "rust"},
       stdout: fp"{root}/out",
       stderr: fp"{root}/err",
     ),
@@ -154,12 +139,13 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   assert status.ok, fp"{root}/err".read_text()?
   let argv = log.read_lines()?
   assert argv[0] == "run"
-  assert has_pair(argv, "-v", f"{bin}:/opt/kache:ro")
+  assert has_pair(argv, "-v", f"{install}:/opt/forge-install:ro")
   assert has_pair(argv, "-v", f"{python}:/opt/cpython:ro")
-  assert has_pair(argv, "-v", f"{root}/cache:/kache")
+  assert has_pair(argv, "-v", f"{root}/store:/forge-store")
+  assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
   assert has_pair(argv, "-e", "XSH_CI_TEST_PART=rust")
   assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--test-container"]
-  assert fp"{root}/cache".is_dir()?
+  assert fp"{root}/store".is_dir()?
 }
 
 # Runs the bootstrap with a preseeded asset and a private cache below `root`.

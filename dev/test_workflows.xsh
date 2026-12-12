@@ -1,5 +1,6 @@
 ##! Optimized process tests, debug assertions, and native corpus execution.
 use cargo_steps
+use codegen
 use context
 use docker
 use stage as stages
@@ -299,10 +300,10 @@ export proc native(
       [@as_host, "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh", ctx.target.triple, "setpriv",
       [@as_host, xsht.display(), "test", @filters], ctx.root,
-      {HOME: home.display(), TMPDIR: temp.display(), XDG_CACHE_HOME: fp"{home}/.cache".display()}))
+      {...codegen.test_environment(), HOME: home.display(), TMPDIR: temp.display(), XDG_CACHE_HOME: fp"{home}/.cache".display()}))
   } else {
     stages.execute(stages.command("test-xsh", ctx.target.triple, xsht.display(),
-      [xsht.display(), "test", @filters], ctx.root, {}))
+      [xsht.display(), "test", @filters], ctx.root, codegen.test_environment()))
   }
 }
 
