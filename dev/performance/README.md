@@ -62,7 +62,7 @@ overhead. None of these instrumented runs is a timing sample.
 
 ## Inference measurements
 
-`inference_workloads.py` generates annotated and reduced source maps for the
+`inference_workloads.xsh` generates annotated and reduced source maps for the
 nine inference families at 64, 128, 256, and 512 units. The original eight
 families and 36 cases are unchanged. Named generic constructors add four shapes:
 independent binders, shared defaults, ground return carriers and explicitly
