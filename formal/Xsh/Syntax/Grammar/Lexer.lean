@@ -46,11 +46,11 @@ def maxNestingDepth : Nat := 128
 
 abbrev Source := ByteArray
 
-private def byte (c : Char) : UInt8 := c.toNat.toUInt8
+def byte (c : Char) : UInt8 := c.toNat.toUInt8
 
-private def at? (s : Source) (i : Nat) : Option UInt8 := s[i]?
+def at? (s : Source) (i : Nat) : Option UInt8 := s[i]?
 
-private def isByte (s : Source) (i : Nat) (c : Char) : Bool := at? s i == some (byte c)
+def isByte (s : Source) (i : Nat) (c : Char) : Bool := at? s i == some (byte c)
 
 /-- `s` holds the bytes of `text` at `i`. -/
 private def startsAt (s : Source) (i : Nat) (text : String) : Bool :=
@@ -61,7 +61,7 @@ private def isOctalDigit (b : UInt8) : Bool := byte '0' ≤ b && b ≤ byte '7'
 private def isAlpha (b : UInt8) : Bool :=
   (byte 'a' ≤ b && b ≤ byte 'z') || (byte 'A' ≤ b && b ≤ byte 'Z')
 private def isAlphanumeric (b : UInt8) : Bool := isAlpha b || isDigit b
-private def isHexDigit (b : UInt8) : Bool :=
+def isHexDigit (b : UInt8) : Bool :=
   isDigit b || (byte 'a' ≤ b && b ≤ byte 'f') || (byte 'A' ≤ b && b ≤ byte 'F')
 
 /-- An identifier starts with an ASCII letter or `_`. -/
@@ -70,20 +70,20 @@ def isIdentStart (b : UInt8) : Bool := isAlpha b || b == byte '_'
 /-- An identifier goes on with ASCII letters, digits and `_`. -/
 def isIdentContinue (b : UInt8) : Bool := isAlphanumeric b || b == byte '_'
 
-private def hexValue (b : UInt8) : Nat :=
+def hexValue (b : UInt8) : Nat :=
   if isDigit b then (b - byte '0').toNat
   else if byte 'a' ≤ b && b ≤ byte 'f' then (b - byte 'a').toNat + 10
   else (b - byte 'A').toNat + 10
 
 /-- The offset of the first byte at or after `i` that `p` rejects. -/
-private def skipWhile (s : Source) (p : UInt8 → Bool) (i : Nat) : Nat :=
+def skipWhile (s : Source) (p : UInt8 → Bool) (i : Nat) : Nat :=
   if h : i < s.size then
     if p s[i] then skipWhile s p (i + 1) else i
   else i
 termination_by s.size - i
 
 /-- The length of the UTF-8 character whose first byte is `b`. -/
-private def utf8Length (b : UInt8) : Nat :=
+def utf8Length (b : UInt8) : Nat :=
   if b < 0x80 then 1 else if b < 0xE0 then 2 else if b < 0xF0 then 3 else 4
 
 /-! ## Vocabulary -/
@@ -247,7 +247,7 @@ private def QuotedForm.commandInterpolates (form : QuotedForm) : Bool :=
 
 /-- The offset just past the escape whose backslash is at `i`; `\u{HEX}` is
 one unit, so its braces never read as an interpolation (`escape_end`). -/
-private def escapeEnd (s : Source) (i : Nat) : Nat :=
+def escapeEnd (s : Source) (i : Nat) : Nat :=
   if isByte s (i + 1) 'u' && isByte s (i + 2) '{' then
     let close := skipWhile s isHexDigit (i + 3)
     if isByte s close '}' then close + 1 else close

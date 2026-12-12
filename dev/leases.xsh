@@ -1,0 +1,175 @@
+##! The shared native lease of the repository's campaign tools.
+##!
+##! The lease files live in `.work/consolidation/infra` of the original
+##! checkout, so every worktree of one repository shares them. A native run
+##! holds `final-performance.lock` shared and `native-suite.lock` exclusive with
+##! `flock`, which coordinates with the Python copy that `dev/performance` still
+##! imports (`dev/performance/leases.py`). When the owner of a lease cannot
+##! prove that a container or process it started is gone, it writes a cleanup
+##! marker beside the lease file and the marker text into the lease file. Both
+##! stop the next run until a person resolves the cleanup.
+
+## The lease directory, relative to the original checkout.
+export const LEASE_DIRECTORY = ".work/consolidation/infra"
+
+## The lease files the campaign tools share.
+export const LEASE_NAMES = ["final-performance.lock", "native-suite.lock", "cargo.lock"]
+
+## The first bytes of a lease file whose owner left a cleanup unresolved.
+export const UNRESOLVED_PREFIX = "cleanup-unresolved:"
+
+# `flock` reports contention with EWOULDBLOCK, which is EAGAIN on Linux and
+# 35 on macOS.
+const BUSY_ERRNOS = [11, 35]
+
+# The errnos for which Python's `Path.is_dir` and its relatives answer false
+# instead of failing: ENOENT, EBADF, ENOTDIR and ELOOP.
+const ABSENT_ERRNOS = [2, 9, 20, 40]
+
+## The kind of the entry at `entry` (`file`, `dir`, `symlink`, ...), following
+## a symlink when `follow`, or null when there is none. Unlike `Path.is_dir`,
+## a missing entry is an answer, not an error.
+export proc entry_kind(entry: Path, follow = false) [fs, error] -> Result[Str?, Error] {
+  match fs.stat(entry, follow_symlinks: follow) {
+    Ok(info) => Ok(info.kind)
+    Err(failure) => {
+      return Ok(null) when (failure.errno ?? 0) in ABSENT_ERRNOS
+      Err(failure)
+    }
+  }
+}
+
+## Why a lease could not be taken. `Busy` is contention: another run holds a
+## lease. `Unsafe` is a state that a person must look at.
+export error LeaseError = Busy(message: Str) | Unsafe(message: Str)
+
+## A held native lease. The locks stay held while the owner keeps the value.
+export type NativeLease = {native: Path, locks: List[FsLock]}
+
+## The checkout that owns the `.git` directory: `root` itself, or for a linked
+## worktree the parent of its common Git directory.
+export proc original_root(root: Path) [fs, error] -> Result[Path, Error] {
+  let git = fp"{root}/.git"
+  return Ok(root.resolve()?) when entry_kind(git, follow: true)? == "dir"
+
+  let marker = git.read_text()?.trim()
+  guard marker.starts_with("gitdir: ") else { fail f"invalid worktree marker: {git}" }
+  let directory = joined(root, marker["gitdir: ".count_chars()..]).resolve()?
+  let common = joined(directory, fp"{directory}/commondir".read_text()?.trim()).resolve()?
+  Ok(common.parent())
+}
+
+# `base` joined with `relative` as Python's `Path /` joins them: an absolute
+# `relative` replaces `base`.
+pure joined(base: Path, relative: Str) -> Path {
+  if relative.starts_with("/") { fp"{relative}" } else { fp"{base}/{relative}" }
+}
+
+## Creates the lease directory and the lease files under `base` without
+## following a symlink, and returns the directory. Existing files keep their
+## contents.
+export proc ensure_lease_files(base: Path) [fs, error] -> Result[Path, Error] {
+  let directory = fp"{base}/{LEASE_DIRECTORY}"
+  var current = base
+  for part in LEASE_DIRECTORY.split("/") {
+    current = fp"{current}/{part}"
+    if entry_kind(current)? == null {
+      match current.mkdir() {
+        Ok(_) => {}
+        Err(error) => fail f"shared lease directory is unreachable: {directory}: {error.message}"
+      }
+    }
+
+    guard entry_kind(current)? == "dir" else {
+      fail f"shared lease directory is unreachable: {directory}: not a directory: {current}"
+    }
+  }
+
+  for name in LEASE_NAMES {
+    let lease = fp"{directory}/{name}"
+    if entry_kind(lease)? == null {
+      match lease.write(b"", mode: 0o600) {
+        Ok(_) => {}
+        Err(error) => fail f"shared lease file is unreachable: {lease}: {error.message}"
+      }
+    }
+
+    guard fs.stat(lease, follow_symlinks: false)?.kind == "file" else {
+      fail f"shared lease file is unreachable: {lease}: not a regular file"
+    }
+  }
+
+  Ok(directory)
+}
+
+## The cleanup marker that sits beside a lease file.
+export pure marker_path(lease: Path) -> Path {
+  lease.with_ext("cleanup-unresolved")
+}
+
+## Takes one lease without waiting. Refuses a symlink, a file replaced while
+## it was locked, and a lease whose cleanup is unresolved.
+export proc acquire(lease: Path, shared: Bool) [fs, error] -> Result[FsLock, Error] {
+  let named = fs.stat(lease, follow_symlinks: false)?
+  guard named.kind == "file" else { return Err(LeaseError.Unsafe(f"unsafe lease path: {lease}")) }
+  let held = fs.lock(lease, shared:, nonblocking: true) ?? { |failure|
+    if (failure.errno ?? 0) in BUSY_ERRNOS {
+      return Err(LeaseError.Busy(f"lease busy: {lease.name()}"))
+    }
+
+    return Err(failure)
+  }
+  let after = fs.stat(lease, follow_symlinks: false)?
+  guard after.kind == "file" and after.dev == named.dev and after.ino == named.ino else {
+    return Err(LeaseError.Unsafe(f"unsafe lease path: {lease}"))
+  }
+  let prefix = bytes.from_text(UNRESOLVED_PREFIX)
+  if after.size >= prefix.len() and bytes.read_at(lease, 0, prefix.len(), regular: true)? == prefix {
+    return Err(LeaseError.Unsafe(f"owned cleanup remains unresolved: {lease}"))
+  }
+
+  let marker = marker_path(lease)
+  if entry_kind(marker)? != null {
+    return Err(LeaseError.Unsafe(f"owned cleanup marker exists: {lease}"))
+  }
+
+  Ok(held)
+}
+
+## Takes the native campaign lease of the checkout that holds `root`:
+## `final-performance.lock` shared, then `native-suite.lock` exclusive.
+export proc native_lease(root: Path) [fs, error] -> Result[NativeLease, Error] {
+  let infra = original_root(root)? |> ensure_lease_files(_)?
+  let performance = acquire(fp"{infra}/final-performance.lock", true)?
+  let native = fp"{infra}/native-suite.lock"
+  let suite = acquire(native, false)?
+  Ok(NativeLease(native:, locks: [performance, suite]))
+}
+
+## Fences the next run after an unproven cleanup: publishes the marker beside
+## the native lease file, then writes the same text into the lease file.
+export proc mark_cleanup_unresolved(lease: NativeLease, detail: Str) [fs, error] {
+  let message = bytes.from_text(f"cleanup-unresolved: util-linux {detail}\n")
+  write_marker(lease.native, message)
+  let _ = bytes.write_at(lease.native, 0, message, regular: true)?
+  lease.native.truncate(message.len())
+  fs.sync_path(lease.native)
+}
+
+# Writes the marker durably without replacing one that exists: the text goes
+# to a staged sibling, which is renamed into place only if no marker is there.
+proc write_marker(lease: Path, message: Bytes) [fs, error] {
+  let marker = marker_path(lease)
+  let staged = fs.temp_sibling(marker)?
+  staged.write(message, mode: 0o600)
+  fs.sync_path(staged)
+  match fs.rename_noreplace(staged, marker) {
+    Ok(_) => {}
+    Err(failure) => {
+      let _ = staged.remove()
+      return Err(failure)
+    }
+  }
+
+  fs.sync_path(lease.parent())
+}
