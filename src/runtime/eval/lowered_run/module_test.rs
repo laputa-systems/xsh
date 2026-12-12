@@ -3,7 +3,7 @@ use super::{
     RuntimeOp, Span, TestMock, Value, lowered_bytes_arg_or_empty, lowered_int_arg,
     lowered_int_arg_or, lowered_optional_argv_words, lowered_optional_env_record,
     lowered_optional_str_list, lowered_record_arg, lowered_result_err_value, lowered_result_ok,
-    lowered_runtime_value, lowered_str_arg_owned, script_expectation_failure, test_error_kind,
+    lowered_runtime_value, lowered_str_arg_owned, script_expectation_failure, TEST_MOCKABLE_OPS, test_error_kind,
     test_failure, test_mock_expected_return_type, ValueView, value_matches_static_type,
 };
 
@@ -47,6 +47,17 @@ impl Evaluator {
             if times < 1 {
                 lowered_result_err_value(
                     RuntimeError::new("test-mock", "times must be at least 1").with_span(span),
+                )
+            } else if !TEST_MOCKABLE_OPS.contains(&op.as_str()) {
+                lowered_result_err_value(
+                    RuntimeError::new(
+                        "test-mock",
+                        format!(
+                            "`{op}` does not consult mocks; mockable operations are {}",
+                            TEST_MOCKABLE_OPS.join(", ")
+                        ),
+                    )
+                    .with_span(span),
                 )
             } else if let Some(expected) = test_mock_expected_return_type(&op)
                 && !value_matches_static_type(ValueView::Runtime(&result), &expected)

@@ -7252,6 +7252,7 @@ impl Evaluator {
             Some("test"),
             TracePayload::None,
         );
+        let result = self.finish_test_body_replays(script_span, result);
         self.finish_test_output(diagnostics, traceback, result)
     }
 
@@ -7365,6 +7366,7 @@ impl Evaluator {
             Some("test"),
             TracePayload::None,
         );
+        let result = self.finish_test_body_replays(script_span, result);
         self.finish_test_output(diagnostics, traceback, result)
     }
 
@@ -7433,6 +7435,33 @@ impl Evaluator {
     }
 
     #[cfg(feature = "native-tests")]
+    /// A passing test whose own body consumed some of a fake's replay but not
+    /// all of it fails, as a script run under the fake does. A replay the body
+    /// never touched was installed for the scripts the test runs, each of which
+    /// checks its own copy.
+    #[cfg(feature = "native-tests")]
+    fn finish_test_body_replays(&self, script_span: Span, result: Option<Value>) -> Option<Value> {
+        let passed = match &result {
+            Some(Value::Result(ResultValue::Ok(value))) => matches!(value.as_ref(), Value::Unit),
+            Some(Value::Unit) | None => true,
+            _ => false,
+        };
+        if !passed {
+            return result;
+        }
+        if let Some(fake) = &self.unix_fake
+            && let Err(message) = fake.finish_body_replay()
+        {
+            return Some(module_error("unix-fake-replay", &message, script_span));
+        }
+        if let Some(fake) = &self.linux_fake
+            && let Err(message) = fake.finish_body_replay()
+        {
+            return Some(module_error("linux-netlink-replay", &message, script_span));
+        }
+        result
+    }
+
     fn finish_test_output(
         mut self,
         diagnostics: Vec<Diagnostic>,

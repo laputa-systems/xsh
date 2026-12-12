@@ -165,6 +165,22 @@ pub(super) fn test_temp_path(
         .map_err(|error| error.with_span(span))
 }
 
+/// The host operations that consult `test.mock`, one per interception site.
+/// `test.mock` refuses any other op, because a mock on it would never answer.
+#[cfg(feature = "native-tests")]
+pub(super) const TEST_MOCKABLE_OPS: [&str; 10] = [
+    "dns.lookup",
+    "dns.nameservers",
+    "dns.resolve_host",
+    "dns.reverse",
+    "net.download",
+    "net.download_many",
+    "net.request",
+    "net.request_many",
+    "net.start",
+    "net.upload",
+];
+
 #[cfg(feature = "native-tests")]
 pub(super) fn intercept_test_host_call(
     evaluator: &mut Evaluator,
@@ -172,6 +188,7 @@ pub(super) fn intercept_test_host_call(
     args: RecordMap,
     span: Span,
 ) -> Option<Value> {
+    debug_assert!(TEST_MOCKABLE_OPS.contains(&op), "`{op}` is intercepted but not in TEST_MOCKABLE_OPS");
     let mocks = evaluator.test_mocks.get_mut(op)?;
     evaluator.test_calls.push(TestCall {
         op: op.to_string(),

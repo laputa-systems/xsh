@@ -262,6 +262,15 @@ test test_net_mock { |ctx|
   assert calls[0].args.get("method")?.require(Str)? == "GET"
 }
 
+test test_mock_refuses_operations_that_never_consult_mocks { |ctx|
+  # A mock on an operation that no interception site asks would never answer,
+  # so the call that set it up fails instead of the test passing on the host.
+  test.error_kind(test.mock(ctx, "fs.read", {path: "x"}, Ok("")), "test-mock")?
+  test.error_kind(test.mock(ctx, "dns.lookups", {name: "x"}, Ok([])), "test-mock")?
+  test.error_kind(test.mock(ctx, "net.pool", {}, Ok({})), "test-mock")?
+  assert test.calls(ctx, "fs.read").len() == 0
+}
+
 test test_invalid_escape_is_reported_once_by_one_code { |ctx|
   # The lexer validates a plain literal and the parser decodes the text of an
   # interpolating one. They used to name the same mistake with two codes, and

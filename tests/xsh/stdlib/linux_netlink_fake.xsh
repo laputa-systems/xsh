@@ -194,3 +194,41 @@ test test_without_a_netlink_fixture_the_fake_leaves_netlink_real { |ctx|
   assert linux.genl_family_id("nlctrl")? == 16
   assert errno_of(linux.genl_family_id("xsh-no-such")) == 2
 }
+
+# A test body that consumes part of a network replay fails like a script that
+# does, and one that installs a replay only for its scripts is not checked.
+const body_replay_tests = """const DUMP = "{\\"op\\":\\"network_dump\\",\\"links\\":95,\\"addresses\\":95,\\"routes\\":95,\\"rules\\":95}\\n"
+
+test test_consumes_all { |ctx|
+  let file = fp"{test.temp_dir(ctx, name: "all")?}/replay.jsonl"
+  file.write(DUMP)
+  test.linux_fake(ctx, {network_replay: file})?
+  let _ = linux.network_dump()
+}
+
+test test_consumes_part { |ctx|
+  let file = fp"{test.temp_dir(ctx, name: "part")?}/replay.jsonl"
+  file.write(DUMP + DUMP)
+  test.linux_fake(ctx, {network_replay: file})?
+  let _ = linux.network_dump()
+}
+
+test test_consumes_none { |ctx|
+  let file = fp"{test.temp_dir(ctx, name: "none")?}/replay.jsonl"
+  file.write(DUMP)
+  test.linux_fake(ctx, {network_replay: file})?
+}
+"""
+
+test test_network_replay_checks_what_the_test_body_left_unconsumed [fs, process, env, error] { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("network replay requires Linux netlink support"); return }
+  let root = test.temp_dir(ctx, name: "body-replay")?
+  fp"{root}/tests".mkdir()
+  fp"{root}/tests/body.xsh".write(body_replay_tests)
+  let ran = cd (root) { run.capture --text "xsht" test }?
+  assert ! ran.status.exited_with(0), ran.stdout
+  assert "tests/body.xsh::test_consumes_all ... ok" in ran.stdout, ran.stdout
+  assert "tests/body.xsh::test_consumes_none ... ok" in ran.stdout, ran.stdout
+  assert "tests/body.xsh::test_consumes_part ... FAILED" in ran.stdout, ran.stdout
+  assert "linux-netlink-replay: replay incomplete: 1 of 2 observations were consumed" in ran.stdout + ran.stderr, ran.stdout
+}

@@ -541,6 +541,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
         "module.test.mock",
         &[
             "dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload",
+            "a mock for any other op fails with test-mock",
             "a matcher is a partial record",
             "default 1",
             "test-unmatched-mock",
@@ -599,6 +600,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "an error number of 1 or 13 is a permission denial",
             "without the live retry",
             "exits non-zero with a linux-netlink-replay message",
+            "A test body that consumed some of the replay but not all of it fails with linux-netlink-replay",
         ],
     ),
     (
@@ -618,7 +620,10 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "unix-fake-replay",
             "reap_child_events needs `child_pid`",
             "other results fall back to the fixed defaults",
+            "A value no host call reports also fails with test-unix-fake",
+            "the other wait_pid1_event kinds report an empty `signal`",
             "A script run under the fake that ends with lines unconsumed exits non-zero",
+            "A test body that consumed some of the replay but not all of it fails with unix-fake-replay",
         ],
     ),
     // Templates
