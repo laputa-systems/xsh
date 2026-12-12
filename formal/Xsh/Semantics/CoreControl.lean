@@ -2693,17 +2693,16 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
 
 def asciiDigits (chars : List Char) : Bool := chars.all fun char => '0' ≤ char ∧ char ≤ '9'
 
-/-- `Str.parse_int()`: trimmed, one leading `-` then one `+` removed, an
-optional `0x`, `0o` or `0b` base prefix in either case, and every `_` removed,
-then Rust's `i64::from_str_radix`. -/
+/-- `Str.parse_int()`: trimmed, one optional `-` or `+`, an optional `0x`, `0o`
+or `0b` base prefix in either case, then digits of that base with every `_`
+removed. The sign is read with the digits, so `Int`'s least value is read, and
+a second sign is not a digit. -/
 def parseIntText (text : String) : Except String Int :=
   let trimmed := trimWhitespace text.toList
-  let (negative, signed) := match trimmed with
+  let (negative, unsigned) := match trimmed with
     | '-' :: rest => (true, rest)
+    | '+' :: rest => (false, rest)
     | rest => (false, rest)
-  let unsigned := match signed with
-    | '+' :: rest => rest
-    | rest => rest
   let (base, digits) := match unsigned with
     | '0' :: 'x' :: rest | '0' :: 'X' :: rest => (16, rest)
     | '0' :: 'o' :: rest | '0' :: 'O' :: rest => (8, rest)
@@ -2712,11 +2711,11 @@ def parseIntText (text : String) : Except String Int :=
   let cleaned := digits.filter (· != '_')
   if cleaned.isEmpty then .error "expected integer"
   else
-    match int64FromRadix base cleaned with
+    match digitsValue base cleaned with
     | some value =>
-      if negative then
-        if -9223372036854775808 ≤ -value then .ok (-value) else .error s!"invalid integer `{text}`"
-      else .ok value
+      let signed : Int := if negative then -(value : Int) else value
+      if -9223372036854775808 ≤ signed ∧ signed ≤ 9223372036854775807 then .ok signed
+      else .error s!"invalid integer `{text}`"
     | none => .error s!"invalid integer `{text}`"
 
 /-- Each run of one repeated character that `squeezed` admits collapsed to one. -/

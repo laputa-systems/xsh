@@ -16317,6 +16317,78 @@
       "status": "fragment",
       "scope": "In the generated binary-operator table, operators of the same non-logical family share one precedence, and or binds looser than and.",
       "boundary": "This is a fact about the generated table rows, which the parser reads from the same Rust table; it does not state how the Rust parser climbs precedence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_int_text_round_trip",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_int_text_round_trip",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every Int, its least value included, formatted as text, converts back to itself with `as Int`.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_uint_text_round_trip",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_uint_text_round_trip",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every non-negative Int, formatted as text, converts back to itself with `as UInt`.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_int_uint",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_int_uint",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "`Int as UInt` is Ok of the same integer when it is not negative and otherwise the schema error that require raises.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_int_bounded",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_int_bounded",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "`Int as T` for a bounded integer type T is Ok of the same integer when T's bounds accept it and otherwise the schema error that require raises.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_bytes_text_round_trip",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_bytes_text_round_trip",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Text encoded as UTF-8 bytes converts back to the same text with `as Str`.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_bytes_path_round_trip",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_bytes_path_round_trip",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A path's own bytes convert back to the same path with `as Path`.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_bytes_path_nul",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_bytes_path_nul",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Bytes holding a NUL byte fail to convert to Path with a nul-path error.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_text_int_second_sign",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_text_int_second_sign",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "`as Int` reads one sign: \"--5\" and \"+-5\" fail with a parse-int error.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
     }
   ],
   "artifact_certificates": [

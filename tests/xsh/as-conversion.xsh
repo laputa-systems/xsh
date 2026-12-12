@@ -59,6 +59,29 @@ test test_as_fails_with_the_error_of_its_operation {
   assert try { below as UInt } is Err(_)
 }
 
+# `parse_int` reads one optional sign together with the digits, so Int's
+# least value is read, and a second sign is not an integer.
+test test_as_int_reads_one_sign {
+  assert "-9223372036854775808" as Int == -9223372036854775807 - 1
+  assert " -0x8000000000000000 " as Int == -9223372036854775807 - 1
+  assert "+9223372036854775807" as Int == 9223372036854775807
+  assert "-_5" as Int == -5
+  for text in ["--5", "+-5", "-+5", "++5", "-0x-5", "0x+5", "_-5", "-9223372036854775809", "9223372036854775808"] {
+    let outcome = try { text as Int }
+    assert outcome is Err(_), text
+    assert message(outcome) == f"invalid integer `{text}`", text
+  }
+
+  assert message(try { "-" as Int }) == "expected integer"
+  assert message(try { "--5" as UInt }) == "expected unsigned integer"
+}
+
+# `parse_float` drops `_` separators, as `parse_int` does.
+test test_as_float_drops_underscores {
+  assert "1_000.5" as Float == 1000.5
+  assert "1_0e1_0" as Float == 1e11
+}
+
 test test_as_propagates_out_of_a_result_function {
   assert endpoint("localhost:8080")? == {host: "localhost", port: 8080}
   let refused = endpoint("localhost:http")
