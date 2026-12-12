@@ -453,11 +453,16 @@ export proc generate(root: Path, tools: DocTools) [fs, process, env, error, io] 
   }
 }
 
-## Fails when the prose guard (`prose.check`) rejects the markdown, when committed
-## generated docs differ from a fresh render, when a snippet's check diagnostics
-## differ from its `# error: CODE` comments, or when the tour project's tests fail.
-export proc check(root: Path, tools: DocTools) [fs, process, env, error, io] -> Result[Unit, Error] {
+## Runs the prose guard (`prose.check`) on the repository's markdown, then `check`.
+export proc check_repository(root: Path, tools: DocTools) [fs, process, env, error, io] -> Result[Unit, Error] {
   prose.check(root)
+  check(root, tools)
+}
+
+## Fails when committed generated docs differ from a fresh render, when a
+## snippet's check diagnostics differ from its `# error: CODE` comments, or when
+## the tour project's tests fail.
+export proc check(root: Path, tools: DocTools) [fs, process, env, error, io] -> Result[Unit, Error] {
   let stale = [
     f"docs/{doc.rel}"
     for doc in render(root, tools)?

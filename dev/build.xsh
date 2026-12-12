@@ -127,7 +127,7 @@ export proc check_docs(
   tools: documentation.DocTools,
 ) [fs, process, env, error, io] -> Result[Unit, Error] {
   print f"[check-docs target={ctx.target.triple}] render docs/templates and compare"
-  documentation.check(ctx.root, tools)
+  documentation.check_repository(ctx.root, tools)
 }
 
 ## Runs the focused, source-non-mutating development check suite. Its tools
