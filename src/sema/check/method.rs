@@ -258,6 +258,9 @@ impl Checker {
             );
         }
         if matches!(base_ty, Type::Stream(_)) {
+            if name == "collect" {
+                self.check_stream_pull_arena(arena, base, &base_ty);
+            }
             return self.check_registered_method_arena(
                 arena,
                 source,
@@ -733,6 +736,7 @@ impl Checker {
                 super::args::SelectedMethodArguments::Invalid => None,
             };
             if let Some((values, binding)) = bound {
+                self.check_host_stream_arguments(arena, args, None, &instance.signature);
                 for (argument, &slot) in values.arguments.iter().zip(&binding.argument_slots) {
                     if instance.signature.params.get(slot).is_some_and(|parameter| matches!(crate::sema::builtin_templates::registered_argument_check(Some(receiver_ty.unvalidated()), slot, &parameter.ty), Some(crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey))) {
                         self.record_map_key_validation(receiver_ty, &argument.ty, super::args::key_validation_span(arena, argument));
@@ -842,6 +846,59 @@ impl Checker {
     ) {
         let params = crate::sema::builtin_templates::callable_parameters(concrete).into_iter().map(|parameter| parameter.ty).collect();
         self.api_calls.insert(span, super::CheckedApiCall { receiver, sig, params, argument_slots: binding.argument_slots });
+    }
+
+    pub(super) fn check_host_stream_arguments(
+        &mut self,
+        arena: &ArenaProgram,
+        args: &[ArenaCallArg],
+        checked_argument: Option<&super::args::CheckedCallArgument<'_>>,
+        sig: &ModuleFnSig,
+    ) {
+        fn admits_stream(ty: &Type) -> bool {
+            match ty.unvalidated() {
+                Type::Stream(_) => true,
+                Type::Union(members) => members.iter().any(admits_stream),
+                _ => false,
+            }
+        }
+        if matches!(sig.return_ty.unvalidated(), Type::Result(_, error) if matches!(error.unvalidated(), Type::Error)) {
+            return;
+        }
+        let params = crate::sema::builtin_templates::callable_parameters(sig);
+        if !params.iter().any(|parameter| admits_stream(&parameter.ty)) {
+            return;
+        }
+        if let Some(argument) = checked_argument {
+            if params.first().is_some_and(|parameter| admits_stream(&parameter.ty))
+                && matches!(argument.ty.unvalidated(), Type::Stream(_))
+            {
+                self.check_stream_pull_failure(argument.span);
+            }
+            return;
+        }
+        let Ok(expanded) = crate::sema::arguments::expand_named_arguments(arena, args, |expression| {
+            self.expr_types.get_expr(arena, expression).cloned()
+        }) else {
+            return;
+        };
+        let Ok(binding) = crate::sema::arguments::bind_static_arguments(&params, &expanded) else {
+            return;
+        };
+        for (argument, &slot) in expanded.iter().zip(&binding.argument_slots) {
+            if !admits_stream(&params[slot].ty) {
+                continue;
+            }
+            match argument.value {
+                crate::sema::arguments::ArgumentValueSource::Expression(expression) => {
+                    self.check_stream_pull_arena(arena, expression, &argument.ty);
+                }
+                _ if matches!(argument.ty.unvalidated(), Type::Stream(_)) => {
+                    self.check_stream_pull_failure(argument.span);
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(super) fn publish_api_call(

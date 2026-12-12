@@ -4432,30 +4432,48 @@ impl Checker {
         iter: ExprId,
         iter_ty: &Type,
     ) {
-        let span = arena.arena.expr_span(iter);
         if iter_ty.is_result_iteration_source() {
-            self.check_propagation(iter_ty, span);
+            self.check_propagation(iter_ty, arena.arena.expr_span(iter));
         }
-        let stream_source = if iter_ty.is_result() {
-            self.stream_expr_origin(arena, iter).project(&[super::stream_origins::StreamProjection::Success])
-        } else { Ok(self.stream_expr_origin(arena, iter)) };
-        let payload = iter_ty.result_ok().unwrap_or(iter_ty);
-        let latent = match stream_source {
-            Ok(source) => {
-                let latent = source.may_fail();
-                if !latent && matches!(payload.unvalidated(), Type::Stream(_)) { self.stream_origin_inputs.transfers().decide_root(&source); }
+        if let Some(span) = self.fallible_stream_pull(arena, iter, iter_ty) {
+            self.check_propagation(&Type::Result(Box::new(Type::Unit), Box::new(Type::Error)), span);
+        }
+    }
+
+    pub(super) fn check_stream_pull_arena(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) {
+        if !source_ty.is_result() && !matches!(source_ty.unvalidated(), Type::Stream(_)) { return; }
+        if let Some(span) = self.fallible_stream_pull(arena, source, source_ty) {
+            self.check_stream_pull_failure(span);
+        }
+    }
+
+    fn fallible_stream_pull(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) -> Option<Span> {
+        let stream = matches!(source_ty.result_ok().unwrap_or(source_ty).unvalidated(), Type::Stream(_));
+        let span = arena.arena.expr_span(source);
+        let origin = if source_ty.is_result() {
+            self.stream_expr_origin(arena, source).project(&[super::stream_origins::StreamProjection::Success])
+        } else { Ok(self.stream_expr_origin(arena, source)) };
+        let latent = match origin {
+            Ok(origin) => {
+                let latent = origin.may_fail();
+                if !latent && stream { self.stream_origin_inputs.transfers().decide_root(&origin); }
                 latent
             }
-            Err(error) => { self.report_stream_origin_failure(arena.arena.expr_span(iter), error); true }
+            Err(error) => { self.report_stream_origin_failure(span, error); true }
         };
-        if matches!(payload.unvalidated(), Type::Stream(_))
-            && (latent || self.expression_may_have_latent_stream_error(arena, iter))
-        {
-            self.check_propagation(
-                &Type::Result(Box::new(Type::Unit), Box::new(Type::Error)),
-                span,
-            );
-        }
+        (stream && (latent || self.expression_may_have_latent_stream_error(arena, source))).then_some(span)
+    }
+
+    pub(super) fn check_stream_pull_failure(&mut self, span: Span) {
+        if self.boundary.retry_attempt_depth > 0 { return; }
+        let Some(super::ReturnContext::Function(Type::Result(_, error))) = &self.boundary.current_return else { return };
+        if error.contains_inference() || Type::Error.matches_expected(error) { return; }
+        let label = format!("cannot propagate {} from function returning {error}", Type::Error);
+        self.diagnostics.push(
+            Diagnostic::error("incompatible propagated error")
+                .with_code(DiagnosticCode::CheckTryError)
+                .with_label(Label::primary(span, label)),
+        );
     }
 
     fn check_for_arena(

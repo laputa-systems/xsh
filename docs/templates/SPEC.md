@@ -2841,6 +2841,23 @@ above from the pulling site, as `?` there would. A function returning a
 `Result` returns it as its `Err`; a function that returns another type fails
 its call.
 
+The checker holds every pull to the error type of a function that returns its
+failure: in a function returning `Result[T, E]` outside a `try`, `Error` must
+fit `E`, as for `?`. A pull is the source of a `for` loop or a comprehension, a
+delegating `yield @`, the input of a structured pipeline and the stream given
+to `zip`, a stream that a `flat-map` callback returns, the receiver of
+`Stream.collect()`, and a stream passed to a standard function that does not
+return the failure as its own `Err`, such as `archive.list` and
+`archive.extract` (`hash.digest_stream` returns it). The source of a `for`
+loop or a comprehension and a `yield @` are also held to the effect clause and
+to a `Result`-returning context, as `?` is; the other pulls transport the
+failure out of a function that returns another type, a producer, or a `try`.
+A stream whose producer cannot fail is exempt. An inferred pipeline input is
+not held to the rule (9.2). So
+`proc total() -> Result[Int, Narrow] { Ok(numbers() |> count()) }` is rejected
+with `check.try-error` when `numbers()` may fail; return `Result[Int, Error]`
+or handle the failure inside a `try`.
+
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
 (8.1). A `Result[Bool]` condition is the other:

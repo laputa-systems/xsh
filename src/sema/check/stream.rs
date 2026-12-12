@@ -39,7 +39,7 @@ impl Checker {
             );
             output
         } else {
-            match self.check_pipeline_input_type(input_ty, arena.arena.expr_span(input)) {
+            match self.check_pipeline_input_type(arena, Some(input), input_ty, arena.arena.expr_span(input)) {
                 Err(Type::Any) => {
                     self.reject_dynamic_use("a pipeline source", None, arena.arena.expr_span(input));
                     Type::Stream(Box::new(Type::Unknown))
@@ -104,7 +104,7 @@ impl Checker {
         }
     }
 
-    fn check_pipeline_input_type(&mut self, ty: Type, span: Span) -> Result<Type, Type> {
+    fn check_pipeline_input_type(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: Type, span: Span) -> Result<Type, Type> {
         let ty = match self.type_constraints.resolve(&ty) {
             Ok(ty) => ty,
             Err(error) => {
@@ -112,8 +112,15 @@ impl Checker {
                 return Err(Type::Invalid);
             }
         };
-        let source = match ty.unvalidated() { Type::Result(ok, _) => ok.unvalidated(), source => source };
-        if !matches!(source, Type::Inference(_)) { return stream_type_from_input(ty); }
+        let direct = match ty.unvalidated() { Type::Result(ok, _) => ok.unvalidated(), source => source };
+        if !matches!(direct, Type::Inference(_)) {
+            match source {
+                Some(source) => self.check_stream_pull_arena(arena, source, &ty),
+                None if matches!(direct, Type::Stream(_)) => self.check_stream_pull_failure(span),
+                None => {}
+            }
+            return stream_type_from_input(ty);
+        }
         let item = self.type_constraints.fresh_at_level(span, self.callable_solver_level());
         let required = crate::sema::schemes::IterationRequirement {
             item: item.clone(),
@@ -421,12 +428,13 @@ impl Checker {
                 ]).into())))
             }
             StreamStageKind::Zip => {
-                let other_ty = arguments
-                    .first()
-                    .and_then(Option::as_ref)
-                    .map(|argument| argument.ty.clone())
-                    .unwrap_or(Type::Unknown);
-                let other_item = match self.check_pipeline_input_type(other_ty, stage_span) {
+                let other = arguments.first().and_then(Option::as_ref);
+                let other_ty = other.map(|argument| argument.ty.clone()).unwrap_or(Type::Unknown);
+                let other_source = other.and_then(|argument| match argument.value {
+                    crate::sema::arguments::ArgumentValueSource::Expression(expression) => Some(expression),
+                    _ => None,
+                });
+                let other_item = match self.check_pipeline_input_type(arena, other_source, other_ty, stage_span) {
                     Ok(Type::Stream(item)) => *item,
                     Err(Type::Any) => {
                         self.reject_dynamic_use("a zip source", None, arguments.first().and_then(Option::as_ref).map(|argument| argument.span).unwrap_or(stage_span));
@@ -703,7 +711,11 @@ impl Checker {
                 Type::Stream(Box::new(callback_ty))
             }
             StreamStageKind::FlatMap => match callback_ty.into_unvalidated() {
-                Type::List(item) | Type::Stream(item) => Type::Stream(item),
+                Type::List(item) => Type::Stream(item),
+                Type::Stream(item) => {
+                    self.check_stream_pull_failure(stage_span);
+                    Type::Stream(item)
+                }
                 Type::Unknown => Type::Stream(Box::new(Type::Unknown)),
                 _ => {
                     self.error(

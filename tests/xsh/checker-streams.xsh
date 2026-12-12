@@ -413,3 +413,73 @@ test test_checker_accepts_par_map_writes_to_callback_locals { |ctx|
     "var a = 0\nlet x = [1, 2] |> map { a += 1; . } |> collect()\nlet y = [1, 2] |> par-map { |item|\n  var mine = item\n  mine += 1\n  let zs = [item] |> map { mine += 1; . } |> collect()\n  mine\n} |> collect()\n",
   )
 }
+
+test test_checker_requires_every_stream_pull_to_fit_the_error_boundary { |ctx|
+  let prelude = r"""error Narrow = Bad
+
+stream numbers() [error] -> Stream[Int] {
+  yield "x".parse_int()?
+}
+
+stream chunks() [error] -> Stream[Bytes] {
+  let n = "x".parse_int()?
+  yield b"x"
+}
+
+stream steady() [] -> Stream[Int] {
+  yield 1
+}
+
+"""
+  let pulls = [
+    "Ok(numbers() |> collect() |> len())",
+    "Ok(numbers().collect().len())",
+    "Ok(numbers() |> count())",
+    "Ok(numbers() |> map { |v| v + 1 } |> sum())",
+    "Ok((numbers() |> first()) ?? 0)",
+    "numbers() |> each { |v| print $v }\n  Ok(0)",
+    "let source: Result[Stream[Int], Error] = Ok(numbers())\n  Ok(source |> count())",
+    "Ok([1] |> zip(numbers()) |> count())",
+    "Ok([1] |> flat-map { |v| numbers() } |> count())",
+    "var n = 0\n  for v in numbers() { n += v }\n  Ok(n)",
+    "Ok([v for v in numbers()].len())",
+    "let listed = archive.list(chunks(), .Tar) is Ok(_)\n  Ok(0)",
+    "let extracted = archive.extract(chunks(), p\"/nonexistent\", .Tar) is Ok(_)\n  Ok(0)",
+  ]
+  for pull in pulls {
+    expect_rejected(ctx, prelude + f"proc total() -> Result[Int, Narrow] {{\n  {pull}\n}}\n", ["check.try-error"])
+    expect_clean(ctx, prelude + f"proc total() -> Result[Int, Error] {{\n  {pull}\n}}\n")
+  }
+  for pull in [
+    "Ok(steady() |> count())",
+    "Ok(steady().collect().len())",
+    "Ok([1] |> zip(steady()) |> count())",
+    "let digested = hash.digest_stream(chunks(), \"sha256\") is Ok(_)\n  Ok(0)",
+  ] {
+    expect_clean(ctx, prelude + f"proc total() -> Result[Int, Narrow] {{\n  {pull}\n}}\n")
+  }
+}
+
+test test_stream_pull_failures_fit_the_function_that_returns_them { |ctx|
+  test.expect(
+    ctx,
+    r"""error Narrow = Bad
+
+stream numbers() [error] -> Stream[Int] {
+  yield "x".parse_int()?
+}
+
+proc total() -> Result[Int, Error] {
+  Ok(numbers() |> collect() |> len())
+}
+
+match total() {
+  Ok(n) => print f"ok {n}"
+  Err(Narrow.Bad) => print "narrow"
+  Err(e) => print f"pull {e.message}"
+}
+""",
+    status: 0,
+    stdout: ["pull invalid integer `x`"],
+  )?
+}
