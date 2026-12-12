@@ -72,6 +72,12 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   stdin reads that never read ahead. The cases in
   `corpus/host/cases/commands` are recorded from the runtime, and the host
   trace corpus checks each against the definitions.
+- **Scopes** (was 10.4). `Xsh/Host/Scope.lean` defines the `cd` and `env`
+  scopes over a directory and environment state, restored on every exit after
+  the body's defers; environment values, with `List[Path]` joined by `:` and
+  read back by splitting; the `within` checkpoint and its nearest deadline,
+  through `Core/DeadlinePolicy`; `with` binding and release order and its
+  `Err`; and `tempdir` removal as a deferred action.
 
 ## Proposed order
 

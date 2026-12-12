@@ -1277,7 +1277,7 @@ mod tests {
         assert_grammar_recognizes(&[
             include_str!("../../../tests/xsh/repeat.xsh"),
             include_str!("../../../tests/xsh/tempdir.xsh"),
-            include_str!("../../../docs/snippets/spec/60-tempdir.xsh"),
+            include_str!("../../../formal/corpus/host/cases/commands/tempdir-at-path.xsh"),
             include_str!("../../../tests/xsh/exit.xsh"),
             include_str!("../../../docs/snippets/spec/49-exit.xsh"),
             include_str!("../../../tests/xsh/fail.xsh"),
@@ -1285,7 +1285,7 @@ mod tests {
             include_str!("../../../tests/xsh/atomically.xsh"),
             include_str!("../../../docs/snippets/spec/61-atomically.xsh"),
             include_str!("../../../tests/xsh/within.xsh"),
-            include_str!("../../../docs/snippets/spec/63-within.xsh"),
+            include_str!("../../../formal/corpus/host/cases/commands/within-inner-deadline-reports.xsh"),
             include_str!("../../../tests/xsh/wait-until.xsh"),
             include_str!("../../../docs/snippets/spec/72-wait-until.xsh"),
             include_str!("../../../docs/snippets/spec/72-retry-backoff.xsh"),
@@ -1298,7 +1298,7 @@ mod tests {
     fn the_grammar_recognizes_written_resource_scopes() {
         assert_grammar_recognizes(&[
             include_str!("../../../tests/xsh/with-resource.xsh"),
-            include_str!("../../../docs/snippets/spec/71-with-resource.xsh"),
+            include_str!("../../../formal/corpus/host/cases/commands/with-releases-after-the-body.xsh"),
             include_str!("../../../docs/snippets/spec/rejected/34-with-resource-type.xsh"),
         ]);
     }

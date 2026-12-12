@@ -1,5 +1,6 @@
 import Xsh.Host.Command
 import Xsh.Host.CommandOutput
+import Xsh.Host.Scope
 import scripts.HostTrace.Decode
 import scripts.HostTrace.Argv
 
@@ -17,6 +18,13 @@ compute and the checker compares it with the recorded run:
 - 10.3 `{"writes": [{"print": [{"str": "a"}]}, {"eprint": [...]},
   {"write": "stdout", "text": "x", "flush": false}, {"child": "stdout", "text": "y\n"}]}`:
   stdout and stderr are `Xsh.Host.CommandOutput.render`.
+- 10.4 `{"names": ["XSH_A"], "program": [...]}`: each launch has the directory,
+  and prints the variables, that `Xsh.Host.Scope.exec` says it sees.
+  `{"within": [100, 30000], "now": 100}`, `{"with": [{...}], "body": "complete"}`
+  and `{"tempdir": {...}}` print the outcome the definitions give, and a `with`
+  case reports each release failure that is not its `Err` on stderr.
+  `{"pathList": ["/a", "/b:c"]}`: a child sees the joined value, or the scope
+  fails with `env-value`.
 -/
 
 namespace HostTrace.Commands
@@ -158,5 +166,121 @@ def checkOutput (case : Case) : Except String Unit := do
   expectOutput case streams.stdout streams.stderr
 
 def checkOutputs (case : Case) : Except String Unit := withDiagnostic case checkOutput
+
+/-! ## 10.4 -/
+
+def decodeEntry (json : Json) : Except String (Bytes × Bytes) := do
+  return (← textField json "name", ← textField json "value")
+
+partial def decodeStep (json : Json) : Except String Scope.Step := do
+  let kind ← json.getObjValAs? String "step"
+  let body : Except String (List Scope.Step) := do
+    (← json.getObjValAs? (Array Json) "body").toList.mapM decodeStep
+  match kind with
+  | "observe" => return .observe
+  | "assign" => return .assign (← textField json "name") (← textField json "value")
+  | "cd" => return .cd (← textField json "path") (← body)
+  | "env" =>
+    return .env (← (← json.getObjValAs? (Array Json) "overlay").toList.mapM decodeEntry) (← body)
+  | "defer" => return .defer (← body)
+  | "leave" => return .leave
+  | "try" => return .try (← body)
+  | other => throw s!"unknown step {other}"
+
+/-- What an observing child prints: each named variable as `NAME=value`, or
+`NAME-` when unset. -/
+def printedEnv (names : List Bytes) (state : Scope.State) : Bytes :=
+  (names.map fun name =>
+    match state.env.get name with
+    | some value => name ++ utf8 "=" ++ value ++ utf8 "\n"
+    | none => name ++ utf8 "-\n").flatten
+
+def checkProgram (case : Case) (program : List Scope.Step) : Except String Unit := do
+  let names ← (← case.model.getObjValAs? (Array String) "names").toList.mapM (pure ∘ utf8)
+  let observed := launches case.observation.events
+  let some base := observed.head? | throw "the program starts no child"
+  let expected := Scope.exec ⟨base.cwd, []⟩ program
+  unless observed.length == expected.length do
+    throw s!"{observed.length} children started, expected {expected.length}"
+  for (launch, state) in observed.zip expected do
+    unless launch.cwd == state.cwd do
+      throw s!"a child ran in {repr launch.cwd}, expected {repr state.cwd}"
+  expectOutput case (expected.map (printedEnv names) |>.flatten) []
+
+def checkWithin (case : Case) (deadlines : List Nat) : Except String Unit := do
+  let now ← case.model.getObjValAs? Nat "now"
+  let ends := Scope.checkpoint now deadlines
+  let reported := (List.range ends.length).filter fun index => ends[index]? = some .timedOut
+  let line := match reported with
+    | [index] => s!"timeout {index}"
+    | _ => "finished"
+  expectOutput case (lines [line]) []
+
+def decodeBodyEnd : String → Except String Scope.BodyEnd
+  | "complete" => pure .complete | "early" => pure .early
+  | other => throw s!"unknown body end {other}"
+
+def decodeBinding (json : Json) : Except String Scope.Binding := do
+  let flag (field : String) (default : Bool) := (json.getObjValAs? Bool field).toOption.getD default
+  return { opened := flag "opened" true, releases := flag "releases" true,
+           releasedEarly := flag "releasedEarly" false }
+
+/-- What a `with` case prints: `body` from inside the body when it runs, then
+`err` for the scope's `Err`, `failed` when an open failure or the body's
+failure went on, and `ok` otherwise. -/
+def withLines (outcome : Scope.WithOutcome) (body : Scope.BodyEnd) : List String :=
+  (if outcome.bodyRan then ["body"] else []) ++
+    [if outcome.err.isSome then "err"
+     else if outcome.openFailure.isSome || body == .early then "failed" else "ok"]
+
+def checkWith (case : Case) (bindings : List Scope.Binding) : Except String Unit := do
+  let body ← decodeBodyEnd (← case.model.getObjValAs? String "body")
+  let outcome := Scope.withScope bindings body
+  unless case.observation.stdout == lines (withLines outcome body) do
+    throw s!"stdout {repr (bytesText case.observation.stdout)}, expected {repr (withLines outcome body)}"
+  -- Each release failure that is not the scope's `Err` is one cleanup report on stderr.
+  let reports := (bytesText case.observation.stderr).splitOn "\n" |>.filter (·.startsWith "cleanup error")
+  unless reports.length == outcome.cleanupReports.length do
+    throw s!"{reports.length} cleanup reports on stderr, expected {outcome.cleanupReports.length}"
+
+/-- What a `tempdir` case prints: `body` from inside the body, then `err` for
+the scope's `Err` or `failed` for the body's failure, then `removed` when the
+directory is gone afterwards. -/
+def checkTempdir (case : Case) (json : Json) : Except String Unit := do
+  let entered := (json.getObjValAs? Bool "entered").toOption.getD true
+  let body ← decodeBodyEnd ((json.getObjValAs? String "body").toOption.getD "complete")
+  let outcome := Scope.tempdirScope entered body true
+  let printed := (if outcome.bodyRan then ["body"] else []) ++
+    [if outcome.err then "err" else if body == .early then "failed" else "ok"] ++
+    (if outcome.removed then ["removed"] else [])
+  expectOutput case (lines printed) []
+
+/-- A path-list overlay value: a child prints `XSH_A=` and the joined value, or the
+scope's `Err` is printed as `err:` and its message. -/
+def checkPathList (case : Case) (entries : List Bytes) : Except String Unit := do
+  match Scope.envBytes (.pathList entries) with
+  | .ok bytes => expectOutput case (utf8 "XSH_A=" ++ bytes ++ utf8 "\n") []
+  | .error (.separator index) =>
+    expectOutput case
+      (lines [s!"err:environment path list entry {index} contains the separator `:`"]) []
+  | .error other => throw s!"a path list is never {repr other}"
+
+def checkScopes (case : Case) : Except String Unit := do
+  if let .ok entries := case.model.getObjValAs? (Array Json) "pathList" then
+    return ← checkPathList case (← entries.toList.mapM fun entry => do
+      match entry.getStr? with
+      | .ok text => pure (utf8 text)
+      | .error _ => hexField entry "hex")
+  if let .ok program := case.model.getObjValAs? (Array Json) "program" then
+    return ← checkProgram case (← program.toList.mapM decodeStep)
+  if let .ok deadlines := case.model.getObjValAs? (Array Nat) "within" then
+    return ← checkWithin case deadlines.toList
+  if let .ok bindings := case.model.getObjValAs? (Array Json) "with" then
+    return ← checkWith case (← bindings.toList.mapM decodeBinding)
+  if let .ok tempdir := case.model.getObjVal? "tempdir" then
+    return ← checkTempdir case tempdir
+  throw s!"unknown 10.4 model {case.model.compress}"
+
+def checkScopeCase (case : Case) : Except String Unit := withDiagnostic case checkScopes
 
 end HostTrace.Commands

@@ -16362,6 +16362,15 @@
       "status": "fragment",
       "scope": "In the 10.3 output model, buffered script output and child output reach each stream in program order.",
       "boundary": "Writes are abstract events with their bytes; host write errors and terminal behaviour are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Scope.cd_restores_on_every_exit",
+      "module": "Xsh.Host.Scope",
+      "declaration": "Xsh.Host.Scope.cd_restores_on_every_exit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 10.4 scope model, a cd scope restores the directory it entered with however its body ends, after the body's defers run.",
+      "boundary": "Scopes are abstract steps over a directory and environment state; the runtime's agreement is checked on the host trace corpus, not proved. Producers, cancellation timing and host errors are not modelled."
     }
   ],
   "artifact_certificates": [

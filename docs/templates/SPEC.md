@@ -4362,15 +4362,30 @@ against the definitions.
 
 ### 10.4 `cd`, `env`, `tempdir`, `within`, and `with` scopes
 
-```xsh
-{{.spec.scopes.source}}
-```
+[Scope.lean](../formal/Xsh/Host/Scope.lean) defines the scopes over the host
+trace: that `cd (path) { ... }` and `env (overlay) { ... }` restore the
+directory and the environment the scope entered with on every exit, after the
+body's defers run, and that a child started inside sees the scope's directory
+and environment (`exec`); the bytes of an environment value, where a
+`List[Path]` is joined with `:`, an empty list is the empty value, and an entry
+that contains `:` fails with `env-value` (`envBytes`); which `within` deadline
+is delivered at a checkpoint (`checkpoint`, the nearest deadline by
+[DeadlinePolicy.lean](../formal/Xsh/Core/DeadlinePolicy.lean)); the release
+order of `with` bindings and its `Err` (`withScope`); and the removal of a
+`tempdir` directory as a deferred action (`tempdirScope`).
 
-`cd (path) { ... }` runs its body with a different evaluator working directory.
-`env (overlay) { ... }` runs it with environment overrides; the overlay is a
-`Record` or `Map[Str, V]` whose values use argv conversion (11.4), and `null`
-is rejected rather than meaning "unset". Names and values must be valid
-environment entries without NUL.
+`cd` takes a `Path`. The `env` overlay is a `Record` or `Map[Str, V]` whose
+values use argv conversion (11.4) or are a `List[Path]`; `null` and a list of
+anything else are `check.env-value` (`check.argv-conversion` in a `NAME=value`
+word), or `env-value` at run time where the type is not known. Names and values
+must be valid environment entries without NUL. The join applies wherever a
+value becomes an environment entry: an overlay field, `NAME=(expr)` and
+`NAME=$dirs` words, `e"NAME" = dirs`, and the `env` record of a command plan or
+native test run. A `NAME=$list` word keeps its older rule for every other list,
+which accepts exactly one item, including an empty list. An unannotated value
+used as an overlay entry in a generic procedure keeps an environment-value
+conversion requirement: each call supplies a scalar argv value or a
+`List[Path]`, and the requirement does not choose `Str` as a default.
 
 The command spellings `cd PATH { ... }` and `env NAME=value ... { ... }` are
 `parse.scope-command`, reported with the call to write: a path word becomes
@@ -4382,30 +4397,6 @@ directory name, so it is written `p"name"`.
 {{.spec.scope_command.source}}
 ```
 
-An unannotated value used as an overlay entry in a generic procedure retains
-an environment-value conversion requirement. Each call must supply a scalar argv
-value or a `List[Path]`; `Any`, `Null`, and lists of other element types do not
-satisfy this requirement. The inferred requirement does not choose `Str` as a
-default for the value.
-
-An environment value may also be a `List[Path]`, a search path:
-
-```xsh
-{{.spec.env_path_list.source}}
-```
-
-Its entries are joined with the platform separator (`:`), each as its native
-bytes, so `env.PathList.NAME` reads back the list that was written and an
-empty list is the empty value. An entry that contains the separator fails
-with `env-value` instead of becoming two entries. This holds wherever a value
-becomes an environment entry: an overlay field, `NAME=(expr)` and `NAME=$dirs`
-words, `e"NAME" = dirs`, and the `env` record of a command plan or native test
-run. A list of anything else is rejected at check time (`check.env-value`;
-`check.argv-conversion` in a `NAME=value` word), or with `env-value` at run time
-where the type is not known. A `NAME=$list` word keeps its older rule for
-every other list, which accepts exactly one item; that includes an empty
-list, which does not say what it is a list of.
-
 `lint.prefer-env-path-list` notes a `NAME: f"{dir}:{e"NAME" ?? ""}"` field.
 Its rewrite, `NAME: [fp"{dir}", @env.PathList.NAME ?? []]`, is offered but
 not applied by `--fix`, because it is not the same value in three cases: an
@@ -4415,159 +4406,81 @@ dropped, and a directory that contains `:` fails instead of becoming two
 entries. See the [XSHT lint notes](XSHT.md#lint) for how notes differ from
 warnings.
 
-In statement position a scope returns `Result[Unit]`. In value position it
-returns `Result[T]` of the body's tail. A `Result` tail stays nested.
-A generic callable may leave a `cd`, `env`, or `within` scope from every path of
-its body, as with `return` or `exit` in each branch of a trailing `match`. Such a
-scope has no tail value to infer and stays `Result[Unit]`.
+Every scope in this section returns `Result[Unit]` in statement position, where
+a failure propagates as a failed statement does (8.1), with or without `?`. In
+value position it returns `Result[T]` of the body's tail and needs no
+parentheses; the tail is computed before the scope restores or releases
+anything. A `Result` tail stays nested, and so does a scope as the tail of a
+`try` block. As the tail of a function that returns `Result[T]`, a scope with a
+`T` tail is the function's result. A generic callable may leave a scope from
+every path of its body, as with `return` or `exit` in each branch of a
+trailing `match`; such a scope has no tail value to infer and stays
+`Result[Unit]`. A scope's `Err` reports only entering and leaving it, and
+failures inside the body propagate to their ordinary destination, so use `try`
+to capture the whole operation.
 
-The previous directory and environment are restored when the body ends for any
-reason (completion, propagation, `return`, loop control, cancellation, or
-failure), after the body's defers run. The scope's `Result` reports only
-entering and restoring. Failures inside the body propagate to their ordinary
-destination, so use `try` to capture the whole operation. Scopes never change
-the host process's own cwd or environment. A value containing a live
-`Stream[T]`, `ProcessHandle`, or `NetJob` cannot escape a `cd`, `env`, or
-`within` context scope as its value, through an outer assignment, a `return`,
-or a `yield`; consume it inside. A suspended producer keeps its `cd` directory
-and its `env` scope's environment private between pulls. A `cd` scope
-affects only the directory. Environment writes outside a producer's own `env`
-scopes are shared with its consumer as soon as they occur, including writes
-before entering a scope or during cleanup. Writes within an `env` scope stay in
-that scope until it ends. On exit the producer resumes with the consumer's
-current outer environment, including any writes the consumer made between pulls.
-
-`tempdir` is the scope for scratch space. It has two heads:
-
-```xsh
-{{.spec.tempdir_scope.source}}
-```
+Scopes never change the host process's own cwd or environment. A value
+containing a live `Stream[T]`, `ProcessHandle`, or `NetJob` cannot escape a
+`cd`, `env`, or `within` scope as its value, through an outer assignment, a
+`return`, or a `yield`; consume it inside. A suspended producer keeps its `cd`
+directory and its `env` scope's environment private between pulls. Environment
+writes outside a producer's own `env` scopes are shared with its consumer as
+soon as they occur, including writes before entering a scope or during
+cleanup. Writes within an `env` scope stay in that scope until it ends. On exit
+the producer resumes with the consumer's current outer environment, including
+any writes the consumer made between pulls.
 
 `tempdir NAME { ... }` runs its body with `NAME: Path` bound to a fresh, empty
-temporary directory at a path the runtime chooses. Use it for path-scoped
-scratch space. When code needs rooted operations or must pass the capability
-on, keep the `FsRoot` returned by `fs.tempdir()` and obtain its path with
-`root.host_path()` when needed. The scope that owns the root closes it after
-its defers; call `root.close()` only for early release, or use `with` when the
-release failure must be reported.
-
-`tempdir NAME at PATH { ... }` runs its body with `NAME` bound to a directory
-at a path the program names:
-
-```xsh
-{{.spec.tempdir.source}}
-```
-
-`PATH` is a `Path`, evaluated once, before `NAME` is in scope. Whatever is at
-the path is removed first, as `Path.remove` removes it:
-a file, a symlink (itself, never its target), or a directory with everything
-below it, and nothing being there is not an error. Then the directory is
-created, with any missing parents.
-
-With either head, `NAME` is immutable and in scope for the body only, and the
-directory is removed with its contents when the body ends for any reason,
-after the body's defers run and its owned handles are cleaned up (8.7, 11.8).
-The removal is a deferred action (8.7) registered before the body runs: when
-it fails after a body that failed, the body's failure stays primary, and
-after a body that succeeded its failure leaves the enclosing function as any
-deferred action's does. It is not the scope's `Err`.
-
-Both heads follow the rule of `cd` and `env`. In statement position the scope
-returns `Result[Unit]`, and a failure propagates as a failed statement does
-(8.1), with or without `?`. In value position it returns `Result[T]` of the
-body's tail and needs no parentheses (`let count = tempdir dir { ... }?`,
-`let text = tempdir dir at path { ... }?`); the tail is computed before the
-directory is removed. A `Result` tail stays nested, and so does the scope as
-the tail of a `try` block: `try { tempdir dir at path { 1 } }` is a
-`Result[Result[Int]]`. As the tail of a function that returns `Result[T]`,
-the scope with a `T` tail is the function's result. The scope's `Err` reports
-only a failure to enter: to create the fresh directory, or to clear the path
-and create the directory there; the body does not run. Failures inside the
-body propagate to their ordinary destination. The scope needs the `fs` effect.
-Failures to create, clear, or remove the directory can propagate, so a
-restricted Proc must also permit the `error` effect unless an enclosing `try`
-or `retry` captures that propagation. Pure functions reject the scope. The path
-is an ordinary value that may leave the scope, but it names a removed directory
-once the scope ends.
-
-Neither `tempdir` nor `at` is reserved. `tempdir` starts a scope only when a
-name and then `{` or the word `at` follow on the same line; the path after
-`at` is a head expression like the source of a `for`, and the body takes no
-`|...|` parameters.
+temporary directory at a path the runtime chooses. When code needs rooted
+operations or must pass the capability on, keep the `FsRoot` returned by
+`fs.tempdir()` and obtain its path with `root.host_path()`; the scope that owns
+the root closes it after its defers. `tempdir NAME at PATH { ... }` binds a
+directory at a path the program names. `PATH` is a `Path`, evaluated once,
+before `NAME` is in scope. Whatever is at the path is removed first, as
+`Path.remove` removes it, and nothing being there is not an error; then the
+directory is created, with any missing parents. `NAME` is immutable and in
+scope for the body only. The removal runs after the body's defers and its owned
+handles are cleaned up (8.7, 11.8); the scope's `Err` is only a failure to
+create or clear the directory, and then the body does not run. The scope needs
+the `fs` effect, and the `error` effect in a restricted Proc unless an
+enclosing `try` or `retry` captures the propagation. Pure functions reject it.
+Neither `tempdir` nor `at` is reserved: `tempdir` starts a scope only when a
+name and then `{` or the word `at` follow on the same line; the path after `at`
+is a head expression like the source of a `for`, and the body takes no `|...|`
+parameters.
 
 Two lints lead to the scope. `lint.prefer-tempdir-scope` reports the legacy
 form `let root = fs.tempdir()?` followed by `defer root.close()?` when the
-handle is used only for its path; scope ownership already closes the root
-after its defers. `lint.prefer-tempdir` reports
+handle is used only for its path. `lint.prefer-tempdir` reports
 `NAME.remove()`, `NAME.mkdir()`, and `defer NAME.remove()` in a row. Each
-offers the rewrite of the rest of the block into the scope's body only where that is the same
-program; in particular a last statement that is the block's value moves only
-out of the body of a function that returns `Result[T]`, as a `T`.
+offers the rewrite of the rest of the block into the scope's body only where
+that is the same program; in particular a last statement that is the block's
+value moves only out of the body of a function that returns `Result[T]`, as a
+`T`.
 
-`within DURATION { ... }` runs its body under a deadline, `DURATION` from
-the moment the scope is entered:
+`within DURATION { ... }` runs its body under a deadline, `DURATION` from the
+moment the scope is entered. Its `Err` is an `Error` that implements
+`Timeout`, so `Err(is Timeout)` selects it, with the message `the block did not
+finish within DURATION`. The duration is a `Duration` evaluated once; a
+duration literal or a name with any `.field`s follows `within`. The scope needs
+the `time` effect, is rejected in pure functions, and rejects a `yield` inside
+it. The checkpoints are: a foreground child still running at the deadline,
+whose process group gets `SIGTERM` and `SIGKILL` 150 ms later; the polls of
+`time.sleep`, `retry` delays, `wait` on a process handle, network operations
+and the wait for `par-map` workers, which obey the deadline of the scope that
+started them; and before each statement, at each iteration of a loop or stream
+stage, and when a failure starts to propagate. One long call into the runtime
+is not interrupted. `try` and `retry` inside the body do not capture the
+deadline's failure, which unwinds like any failure (8.7, 11.8). Deferred
+actions are never cut short: scopes open when an action starts do not apply
+while it runs. `wait until condition within limit` (8.6) is this scope around a
+polling loop, and `retry backoff first..cap within limit` (8.8) uses the word
+for a limit on its delays that interrupts nothing.
 
-```xsh
-{{.spec.within.source}}
-```
-
-Like the other scopes it returns `Result[Unit]` in statement position and
-`Result[T]` of the body's tail in value position, with no parentheses. Its
-`Err` reports only the deadline: an `Error` that implements `Timeout`, so
-`Err(is Timeout)` selects it, with the message
-`the block did not finish within DURATION`. Any other failure of the body
-goes where it would go without the scope. The duration is a `Duration`
-evaluated once. The scope needs the `time` effect and is rejected in pure
-functions, and a `yield` inside it is rejected: a producer suspended there
-would keep the deadline open while its consumer runs. `within` starts a
-scope, and a duration literal or a name with any `.field`s follows it; bind
-any other expression to a name first.
-
-The deadline is noticed at checkpoints, not at an arbitrary instant:
-
-- A foreground child process (any `run` form) that is still running at the
-  deadline is stopped the way a cancelled one is: its process group gets
-  `SIGTERM`, and `SIGKILL` 150 ms later if it is still running.
-- `time.sleep`, `retry` delays, `wait` on a process handle, network
-  operations, and the wait for `par-map` workers poll, and stop at the
-  deadline. Workers obey the deadline of the scope that started them.
-- Computation is checked before each statement, at each iteration of a loop
-  or stream stage, and when a failure starts to propagate. One long call
-  into the runtime (hashing a large file, a blocking read of a file or
-  pipe) is not interrupted, and the deadline is noticed when it returns.
-
-At a checkpoint past the deadline the body stops with a failure that only
-the scope can stop: `try` and `retry` inside the body do not capture it. An
-operation the deadline interrupts while it waits may report that as its own
-`Err`; a body that handles that error instead of propagating it is stopped
-at its next checkpoint all the same. The failure
-unwinds like any failure, so every block it leaves runs its `defer` and
-`errdefer` actions (8.7), a block's owned process handles and network jobs are
-cancelled first (11.8), and a callee's blocks are left before its caller's.
-Deferred actions are never cut short by a deadline: scopes that are open
-when an action starts do not apply while it runs, and a deadline that passes
-meanwhile is delivered at the first checkpoint after it. A body that reaches
-its end has finished, however late: the scope then returns `Ok`, and its
-deadline no longer exists.
-
-Scopes nest, and the nearest deadline wins: each open scope keeps its own
-deadline, the earliest one to pass is delivered, and it ends every scope
-inside the one it belongs to without those scopes reporting it. An inner
-scope that times out returns its `Err` to the code around it, which goes on
-under the outer deadline.
-
-`wait until condition within limit` (8.6) is this scope around a polling
-loop, and `retry backoff first..cap within limit` (8.8) uses the word for a
-limit on its delays that interrupts nothing.
-`with NAME = VALUE { ... }` is the scope for a resource
-that has to be released: it binds the value, runs the body, and releases the
-value however the body ends.
-
-```xsh
-{{.spec.with_resource.source}}
-```
-
-`VALUE` is an expression of a built-in resource type, and there are three:
+`with NAME = VALUE { ... }` binds a resource, runs the body, and releases the
+resource however the body ends, including `exit`, cancellation, and the
+deadline of an enclosing `within`. `VALUE` is an expression of a built-in
+resource type:
 
 | Type | From | Released as |
 |---|---|---|
@@ -4580,78 +4493,31 @@ immutable; it has no public identifier, cannot be constructed from a record,
 and is not JSON-compatible. `SshSession` is opaque in the same way and has no
 fields: it cannot be built from a record, shown in a format string, serialised
 or traced, and `ssh.info` is the way to read facts about a live session. An
-evaluator that receives a session, as a `par-map` worker does, can use it. Resource handles belong to the evaluator that
-created them. Using a foreign evaluator's handle fails before looking up or
-consuming any local resource, even if their internal identifiers coincide.
-
-Any other type is a check error (`check.with-resource`) that names these, and
-that includes `Any`, an unresolved type, and a `Result` that was not
-propagated:
+evaluator that receives a session, as a `par-map` worker does, can use it.
+Resource handles belong to the evaluator that created them. Using a foreign
+evaluator's handle fails before looking up or consuming any local resource.
+Any other type, including `Any`, an unresolved type, and a `Result` that was
+not propagated, is `check.with-resource`:
 
 ```xsh
 {{.spec.with_resource_type.source}}
 ```
 
-There is no protocol a program can implement; the checker knows the resource
-types and how each is released. A `ProcessHandle`, a `NetJob`, and an open
-stream are released by the block that owns them (11.8). An ordinary block also
-releases its owned `FsRoot`, `FsLock` and `SshSession` after the block's defers. Use `with`
-when a capability release must be reported as the scope's `Err`. The HTTP
-pools of `net.pool` are closed by name, not through a value; the staged socket
-functions of the `linux` and `unix` modules are sequences, not one value with
-one release.
-
-`NAME` is immutable and in scope for the body only (`_` binds nothing). The
-value is an ordinary expression: a failure in it, such as the `?` of
-`fs.open_root(path)?`, goes where it would go anywhere else, and the body
-does not run. Several bindings are separated by commas, and line breaks may
-surround each. They are entered left to right, each value evaluated with the
-names before it in scope, and released right to left. When a later value
-fails to open, the resources already bound are released before the failure
-goes on.
-
-A resource is released on every way out of the scope: the body reaching its
-end, `return`, `break`, `continue`, a failure that propagates (`?`, `fail`, a
-failed statement, a runtime failure), `exit`, cancellation, and the deadline
-of an enclosing `within`. The release runs after the body's own defers and
-after the body's owned handles are cleaned up (8.7, 11.8), as a deferred
-action registered when the resource was bound runs.
-
-The scope follows the rule of `cd` and `env`. In statement position it
-returns `Result[Unit]`, and a failure propagates as a failed statement does
-(8.1), with or without `?`. In value position it returns `Result[T]` of the
-body's tail and needs no parentheses; the tail is computed before anything is
-released. A `Result` tail stays nested, and so does the scope as the tail of
-a `try` block. As the tail of a function that returns `Result[T]`, the scope
-with a `T` tail is the function's result. In value position the scope ends
-at its body: `else` after it is a parse error, because the grouping form is
-a statement.
-
-A generic callable may return from every path of the resource body. Such a
-scope has no tail value to infer; its returns still release the resources.
-
-A `with` body that returns or exits on every path leaves no continuation after
-the block: a statement after it is unreachable (`lint.dead-code`), and as the
-last statement of a function the block needs nothing after it to satisfy the
-function's result.
-
-The scope's `Err` reports only a release that failed after the body reached
-its end. Every resource is still released; the first failure, in release
-order, is the `Err`, and a later one is reported as a cleanup failure with
-its location (8.7). Failures inside the body propagate to their ordinary
-destination, and a release never replaces or hides one: when a release fails
-after the body failed or left early, the body's failure or exit stays
-primary and the release failure is reported as a cleanup failure, exactly
-as a failing `defer` is while another failure propagates.
-
-A body may release its resource early, by `root.close()` or
-`fs.unlock(lock)`. An explicit repeated release fails with "handle is not
-active". The scope's release skips a capability already released, and still
-fails for a value that never named a live resource.
-
-The value may leave the scope, as the tail or through an assignment, but it
-names a released resource afterwards. The scope needs the `fs` effect and is
-rejected in pure functions.
+A `ProcessHandle`, a `NetJob`, and an open stream are released by the block
+that owns them (11.8). An ordinary block also releases its owned `FsRoot`,
+`FsLock` and `SshSession` after the block's defers; use `with` when a release
+failure must be the scope's `Err`. `NAME` is immutable and in scope for the
+body only (`_` binds nothing). Several bindings are separated by commas, and
+line breaks may surround each; each value is evaluated with the names before
+it in scope. In value position the scope ends at its body: `else` after it is a
+parse error, because the grouping form is a statement. A `with` body that
+returns or exits on every path leaves no continuation after the block
+(`lint.dead-code`). A body may release its resource early, by `root.close()` or
+`fs.unlock(lock)`; an explicit repeated release fails with "handle is not
+active", and the scope's release skips a capability already released but still fails for a
+value that never named a live resource. The value
+may leave the scope but names a released resource afterwards. The scope needs
+the `fs` effect and is rejected in pure functions.
 
 `lint.redundant-close` reports a deferred close of a locally created `FsRoot`
 when checked binding identities prove that removing it preserves cleanup

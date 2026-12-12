@@ -20,6 +20,7 @@ def checkers : List (String × (Case → Except String Unit)) := [
   ("10.1", Commands.checkStatements),
   ("10.2", Commands.checkArgumentList),
   ("10.3", Commands.checkOutputs),
+  ("10.4", Commands.checkScopeCase),
   ("11.4", Argv.check),
   ("12.3", ExitStatus.check)
 ]
