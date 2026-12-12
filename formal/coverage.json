@@ -16324,8 +16324,8 @@
       "declaration": "Xsh.Semantics.Conversion.convert_int_text_round_trip",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "Every Int except Int's least value, formatted as text, converts back to itself with `as Int`.",
-      "boundary": "Int's least value is excluded because the runtime's parse_int strips the sign before reading digits, so \"-9223372036854775808\" overflows. Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+      "scope": "Every Int, its least value included, formatted as text, converts back to itself with `as Int`.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
     },
     {
       "id": "fragment.Xsh.Semantics.Conversion.convert_uint_text_round_trip",
@@ -16379,6 +16379,15 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "Bytes holding a NUL byte fail to convert to Path with a nul-path error.",
+      "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Conversion.convert_text_int_second_sign",
+      "module": "Xsh.Semantics.Conversion",
+      "declaration": "Xsh.Semantics.Conversion.convert_text_int_second_sign",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "`as Int` reads one sign: \"--5\" and \"+-5\" fail with a parse-int error.",
       "boundary": "Conversion is the Lean definition of SPEC 6.11 over the core value model; the runtime's agreement with it is checked by the spec case files, not by this theorem."
     }
   ],
