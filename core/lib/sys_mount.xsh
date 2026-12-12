@@ -62,6 +62,9 @@ export pure decode_mount_field(value: Str) -> Str {
     .replace("\\134", with: "\\")
 }
 
+# Capacity is queried only for these local filesystem types; network
+# filesystems such as cifs are absent. Automount filesystems such as autofs
+# are absent too, so a capacity lookup cannot trigger an automount.
 pure mount_usage_eligible(filesystem: Str) -> Bool {
   filesystem in [
     "btrfs",
@@ -136,6 +139,8 @@ pure mount_usage_index(mountinfo: Str) -> MountUsageIndex {
 }
 
 # A target can resolve through a different mount when its own or an ancestor path is shadowed.
+# Capacity is queried only when the mount table is valid and the mount and its
+# ancestors have unique, unshadowed targets; overmounts are skipped.
 pure mount_usage_safe(index: MountUsageIndex, mount_id: Int) -> Bool {
   guard index.valid_graph else {
     return false

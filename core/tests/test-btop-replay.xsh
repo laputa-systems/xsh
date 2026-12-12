@@ -57,6 +57,10 @@ test test_btop_replay_uses_recorded_mount_capacity_without_querying_the_snapshot
   assert frames[0].storage.devices[0].capacity_state == .Observed
   assert frames[0].storage.devices[0].total_bytes == 123456
   assert frames[1].storage.devices[0].total_bytes == 234567
+  let wire = json.decode(model.encode_wire_json(frames[0])?)?
+  assert json.get(wire, ["storage", "devices", 0, "total_bytes"])? == "123456"
+  assert json.get(wire, ["storage", "devices", 0, "used_bytes"])? == "23456"
+  assert json.get(wire, ["storage", "devices", 0, "available_bytes"])? == "80000"
 }
 
 test test_btop_replay_rejects_duplicate_or_misordered_captured_mount_results {

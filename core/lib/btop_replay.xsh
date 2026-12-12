@@ -2,6 +2,14 @@
 ##!
 ##! Frame directories are derived from their manifest order, while timestamps,
 ##! page size, tick rate, and source identity come from the bundle manifest.
+##!
+##! A bundle is an input format only: XSH has no bundle writer, and bundles come
+##! from an external capture tool or from test fixtures. Schema 3 holds
+##! `manifest.json` (`ReplayManifest`), `observations.jsonl` (one
+##! `ReplayMountCapacity` per frame and mount), and rooted source trees under
+##! `frames/<index>/proc/` and `frames/<index>/sys/`. Replay uses only these
+##! inputs: data that is missing stays unavailable, and replay neither reads
+##! live sources nor queries the capacity of a snapshot filesystem.
 use btop_loop as scheduler
 use btop_model as model
 use btop_source as source
@@ -11,6 +19,8 @@ use sys_source as src
 use system_report as report
 
 type ReplayTimestamp = {at_ns: Int}
+# One captured capacity result for a mount of one frame; byte counts are
+# decimal strings so that wide values survive JSON.
 type ReplayMountCapacity = {
   frame_index: Int,
   at_ns: Int,
@@ -24,6 +34,9 @@ type ReplayMountCapacity = {
   usage_used_bytes: Str?,
   usage_available_bytes: Str?,
 }
+# Pins schema 3, the page size, the clock rate, the source identity, the
+# terminal and locale inputs with the dimensions, and strictly increasing
+# frame timestamps.
 type ReplayManifest = {
   schema: Int,
   page_size_bytes: Int,
