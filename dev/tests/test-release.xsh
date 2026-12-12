@@ -5,6 +5,8 @@ use targets
 
 const tag = "release-fixture"
 
+const report_script = "print \"ok\"\n"
+
 const darwin_cargo = """set -eu
 test "$*" = "dev test macos --ci --target aarch64-apple-darwin"
 test "$(cd "$TMPDIR" && pwd -P)" = "$TMPDIR"
@@ -226,4 +228,167 @@ test test_darwin_runner_fails_when_coreutils_still_lack_gtimeout { |ctx|
   }
 
   assert ! fp"{root}/ran".exists()?
+}
+
+type TarMember = {name: Str, mode: Int, flag: Str, link: Str, content: Str}
+
+pure octal(value: Int, width: Int) -> Str {
+  var digits = ""
+  var rest = value
+  while rest > 0 {
+    digits = f"{rest % 8}{digits}"
+    rest = rest / 8
+  }
+
+  var padded = digits
+  for _ in range(width - digits.byte_len()) {
+    padded = "0" + padded
+  }
+
+  padded
+}
+
+pure tar_field(text: Str, width: Int) -> Result[Bytes, Error] {
+  bytes.concat([bytes.from_text(text), bytes.zero(width - text.byte_len())?])
+}
+
+pure tar_header(member: TarMember, checksum: Str) -> Result[Bytes, Error] {
+  bytes.concat([
+    tar_field(member.name, 100)?,
+    tar_field(octal(member.mode, 7), 8)?,
+    tar_field("0000000", 8)?,
+    tar_field("0000000", 8)?,
+    tar_field(octal(member.content.byte_len(), 11), 12)?,
+    tar_field(octal(0, 11), 12)?,
+    bytes.from_text(checksum),
+    bytes.from_text(member.flag),
+    tar_field(member.link, 100)?,
+    tar_field("ustar", 6)?,
+    bytes.from_text("00"),
+    bytes.zero(32 + 32 + 8 + 8 + 155 + 12)?,
+  ])
+}
+
+# Writes a ustar archive byte by byte, because archive.create cannot write a
+# duplicate, setuid or type-bit member and tar options differ between GNU and
+# BusyBox.
+proc write_core_tar(directory: Path, label: Str, members: List[TarMember]) [fs, error] -> Result[Path, Error] {
+  let blocks = collect {
+    for member in members {
+      let blank = tar_header(member, "        ")?
+      var sum = 0
+      for index in range(blank.len()) {
+        sum += blank.byte_at(index) ?? 0
+      }
+
+      yield tar_header(member, f"{octal(sum, 6)}\u{0} ")?
+      yield bytes.from_text(member.content)
+      let tail = member.content.byte_len() % 512
+      yield bytes.zero(512 - tail)? when tail != 0
+    }
+
+    yield bytes.zero(1024)?
+  }
+  let tar = fp"{directory}/{label}.tar"
+  tar.write(bytes.concat(blocks))
+  let compressed = fp"{directory}/{label}.tar.xz"
+  archive.compress(tar, compressed, .Xz)
+  compressed
+}
+
+pure regular(mode: Int) -> TarMember {
+  {name: "core/report", mode: mode, flag: "0", link: "", content: report_script}
+}
+
+pure report_entry() -> release.CoreEntry {
+  release.CoreEntry("core/report", bytes.from_text(report_script), 0o755)
+}
+
+test test_copied_smoke_sidecar_is_the_release_checksum_line { |ctx|
+  let dist = test.temp_dir(ctx, name: "copied-smoke-sidecar")?
+  let core_archive = fp"{dist}/core-local.tar.xz"
+  core_archive.write("archive")
+  let sidecar = fp"{dist}/core-local.sha256"
+  let digest = hash.sha256(core_archive)?.hex()
+
+  sidecar.write(release.checksum_line(core_archive)?)
+  release.validate_core_sidecar(core_archive)
+
+  for stale in [f"{digest}  dist/core-local.tar.xz\n", f"{digest}  core-other.tar.xz\n", "0  core-local.tar.xz\n"] {
+    sidecar.write(stale)
+    match release.validate_core_sidecar(core_archive) {
+      Ok(_) => test.fail(f"accepted sidecar {stale}")
+      Err(release.CopiedProductError.Rejected {message, ..}) => assert "disagrees" in message, message
+      Err(error) => test.fail(error.message)
+    }
+  }
+
+  sidecar.remove()
+  assert release.validate_core_sidecar(core_archive) is Err(release.CopiedProductError.Rejected {..})
+}
+
+test test_expected_core_entries_follow_core_package_paths_and_add_the_applet_manifest { |ctx|
+  let root = test.temp_dir(ctx, name: "copied-smoke-entries")?
+  for name in ["top.xsh", "bin/report.xsh-helper.xsh", "lib/tests/helper.xsh", "tests/ignored.xsh"] {
+    let source = fp"{root}/core/{name}"
+    source.parent().mkdir()
+    source.write(f"print \"{name}\"\n")
+  }
+
+  let lifecycle = fixtures.linux_context(root)?
+  let entries = release.expected_core_entries(lifecycle)?
+  let observed = [f"{entry.name} {entry.mode}" for entry in entries]
+  assert observed == [
+    f"core/bin/report.xsh-helper {0o755}",
+    f"core/lib/tests/helper.xsh {0o644}",
+    f"core/top {0o755}",
+    f"core/applets.json {0o644}",
+  ], observed.join(", ")
+  assert entries[0].content == bytes.from_text("print \"bin/report.xsh-helper.xsh\"\n")
+  assert entries[3].content == bytes.from_text(release.applet_manifest(lifecycle)?)
+}
+
+test test_core_archive_accepts_an_exact_regular_member_with_or_without_type_bits { |ctx|
+  let directory = test.temp_dir(ctx, name: "copied-smoke-regular")?
+  for mode in [0o755, 0o100755] {
+    let core_archive = write_core_tar(directory, f"valid-{mode}", [regular(mode)])?
+    let listed = archive.list(core_archive, .Tar, compression: .Xz)? |> collect()
+    assert listed.len() == 1 and listed[0].mode == mode, f"listed mode for {mode}"
+    let dest = fp"{directory}/out-{mode}"
+    release.validate_core_archive(core_archive, [report_entry()], dest)
+    assert fp"{dest}/core/report".read_text()? == report_script, f"mode {mode}"
+  }
+}
+
+test test_core_archive_rejects_duplicate_nonfile_special_mode_and_changed_members { |ctx|
+  let directory = test.temp_dir(ctx, name: "copied-smoke-rejected")?
+  let alias = TarMember(name: "core/alias", mode: 0o777, flag: "2", link: "report", content: "")
+  let reasons: Map[Str] = {
+    duplicate: "duplicate member",
+    symlink: "non-file member",
+    setuid: "mode differs",
+    writable: "mode differs",
+    changed: "content or executable mode differs",
+    unexpected: "source mismatch: core/extra",
+    missing: "source mismatch: core/other, core/report",
+  }
+  let cases: Map[List[TarMember]] = {
+    duplicate: [regular(0o755), regular(0o755)],
+    symlink: [regular(0o755), alias],
+    setuid: [regular(0o4755)],
+    writable: [regular(0o775)],
+    changed: [{...regular(0o755), content: "print \"no\"\n"}],
+    unexpected: [regular(0o755), {...regular(0o644), name: "core/extra"}],
+    missing: [{...regular(0o755), name: "core/other"}],
+  }
+  for {key: label, value: members} in cases {
+    let core_archive = write_core_tar(directory, label, members)?
+    match release.validate_core_archive(core_archive, [report_entry()], fp"{directory}/out-{label}") {
+      Ok(_) => test.fail(f"{label} archive was accepted")
+      Err(release.CopiedProductError.Rejected {message, ..}) => {
+        assert reasons[label] in message, f"{label}: {message}"
+      }
+      Err(error) => test.fail(f"{label}: {error.message}")
+    }
+  }
 }

@@ -879,9 +879,17 @@ the pinned x86-64 image; that scope does not narrow the product target matrix.
 The [util-linux README](../dev/util-linux/README.md) lists its checks and parity rules.
 
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
-`tools/copied-product-smoke.py` checks copied distribution binaries against a
-core archive. Use its `--help` for archive and output paths. Keep test runs in
-`verification` or `release`, not the `dist` profile.
+`xsh tools/copied-product-smoke.xsh -- --bin-dir DIR --core-archive
+dist/core-TAG.tar.xz --out REPORT.json`, run from the checkout root, copies the
+binaries and the archive that `cargo dev release core` writes into an empty
+temporary directory. It checks the archive against its `.sha256` sidecar and
+against the members, bytes and modes `release.package_core` packages
+(`applets.json` included), then runs the products and packaged core scripts
+with a cleared environment; `--linux` runs them in the pinned test image and
+also replays the packaged system-report's live identity. The checks are
+`release.copied_product_smoke` in `dev/release.xsh`, and
+`dev/tests/test-release.xsh` covers the sidecar and archive rules. Keep test
+runs in `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
 `cargo dev release test-runner linux|darwin --target TRIPLE`. Linux lifts
