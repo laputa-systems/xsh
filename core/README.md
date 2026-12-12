@@ -15,5 +15,6 @@ monitor, its keys and replay bundles; the schema and the bundle format are
 defined in `lib/system_report.xsh` and `lib/btop_replay.xsh`. The
 [project README](../README.md) covers installation.
 
-See [core command behavior](../docs/CORE.md) for byte, error, and host-boundary
-contracts.
+An applet's byte, error and host-boundary rules are stated in its `--help` and
+in the `##!` header of `core/APPLET.xsh` or the library it uses, and its native
+tests in `tests/` check them.
