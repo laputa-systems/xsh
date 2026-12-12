@@ -157,6 +157,15 @@ test test_a_foreign_entry_at_the_socket_path_stops_the_service_and_is_left_untou
   svc.attach(again)
   assert (wait second?).shell_code()? == 1
   assert target.read_bytes()? == b"data"
+  lay.socket.remove()
+  lay.socket.mkdir()
+  let third = svc.prepare(ctx, lay)?
+  let third_command = third.command
+  let directory = spawn third_command?
+  svc.attach(third)
+  assert (wait directory?).shell_code()? == 1
+  assert lay.socket.is_dir()?
+  assert "is a dir, not a socket" in svc.log_text(lay)?, svc.log_text(lay)?
 }
 
 test test_an_unsafe_socket_directory_is_refused { |ctx|
@@ -571,4 +580,19 @@ test test_senders_with_different_uids_are_told_apart_by_the_kernel_credentials {
   assert [seen.get(uid) ?? 0 for uid in ["1001", "1002", "1003", "1004"]] == [10, 10, 10, 1]
   svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
+}
+
+test test_syslogd_without_state_fails_before_publishing_the_socket { |ctx|
+  let root = test.temp_dir(ctx, name: "no-state")?
+  let socket = fp"{root}/log"
+  test.expect(
+    ctx,
+    fp"{ctx.core_dir}/syslogd.xsh".read_text()?,
+    status: 2,
+    args: ["--socket", socket],
+    stderr: ["syslogd: --state DIR is required\n"],
+    env: {XSH_MODULE_PATH: ctx.core_dir},
+    name: "syslogd",
+  )?
+  assert ! socket.exists()?
 }

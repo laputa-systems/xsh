@@ -18,6 +18,12 @@
 export type Published = {fd: Int, dir: Int, name: Str, path: Path, dev: Int, ino: Int}
 
 ## Kernel receive buffer requested for the socket, in bytes.
+##
+## Delivery is not lossless even with this buffer: the kernel queues at most
+## `net.unix.max_dgram_qlen` datagrams on a Unix datagram socket (ten on the
+## hosts this was measured on), a larger SO_RCVBUF does not raise that count,
+## and datagrams beyond it never reach the receiver, which is not told. The
+## start record and the summary therefore say `kernel_loss=unobservable`.
 export const RECEIVE_BUFFER = 262144
 const WORLD_WRITABLE = 438
 const GROUP_OR_WORLD_WRITABLE = 18
