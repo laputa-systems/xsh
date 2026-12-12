@@ -1,7 +1,6 @@
 use crate::arith::{IntArithmeticError, checked_int_binary};
 use crate::syntax::node::BinaryOp;
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 
 const HEADER: &str = "int-arith-v1";
 const VALUES: [i64; 12] = [i64::MIN, i64::MIN + 1, -7, -2, -1, 0, 1, 2, 3, 7, i64::MAX - 1, i64::MAX];
@@ -30,11 +29,8 @@ fn outcome(result: Result<i64, IntArithmeticError>) -> String {
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_int_arithmetic() {
-    let path = std::env::var_os("XSH_ARITH_CASES").expect("XSH_ARITH_CASES is required");
-    let file = std::fs::File::open(path).expect("cannot open arithmetic corpus");
-    let mut lines = BufReader::new(file).lines();
+    let mut lines = crate::lean_corpus::lines("ArithCases", "XSH_ARITH_CASES");
     assert_eq!(lines.next().expect("missing header").expect("invalid header"), HEADER);
     let mut seen = BTreeSet::new();
     for line in lines {

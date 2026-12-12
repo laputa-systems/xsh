@@ -8,6 +8,12 @@ A check error exits 2 and nothing runs; a runtime failure exits 3 with a traceba
 up exact signatures with `xsht api api:fs.walk`, `xsht api method:Path.write_atomic`,
 `xsht api language:core`, or `xsht api search:WORDS`.
 
+This page teaches idioms; it defines nothing. The language is what `xsht check` accepts,
+and its definition is code and Lean: the grammar and lexer in
+[`formal/Xsh/Syntax/Grammar/`](../formal/Xsh/Syntax/Grammar) (`Productions.lean`,
+`Lexer.lean`), signatures in `xsht api`, commands in `xsht help COMMAND` and lints in
+`xsht lint --list`. Where this page disagrees with them, the page is wrong.
+
 If you are porting Python, start with the [Python-to-XSH porting guide](python-porting-guide.md).
 
 ## Values
@@ -21,9 +27,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
   Both branches of an `if` must have the same type.
-- A binding or parameter cannot take a standard module's name: `path`, `map`, `set`,
-  `time`, `user`, `group`, `hash`, `bytes`, `json`, `fs`, `env` and `process` are taken
-  (`xsht api summary` lists every module).
+- A binding or parameter cannot take a standard module's name, such as `path`, `fs` or
+  `json`; `xsht api summary` lists every module.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
 - Parentheses that change nothing are a check error (`check.redundant-parens`): write
