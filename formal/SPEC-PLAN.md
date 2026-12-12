@@ -1,0 +1,130 @@
+# Moving the language definition into Lean
+
+Principle: nothing in XSH is defined in prose. Every normative rule (syntax,
+types, semantics, the behavior of the tools and the interactive shell) is
+codified: a Lean definition, or a table in code that a test ties to the
+implementation. Prose can be read in more than one way, and nothing checks it.
+Prose stays only where it defines nothing: rationale and teaching.
+Generated markdown is not the goal either; agents and people read the
+Lean and the code.
+
+The end state has no `docs/SPEC.md`, generated or not. The section order below
+gets there; [Other normative documents](#other-normative-documents) covers the
+rest of `docs/`.
+
+## How one section moves
+
+The move goes one section at a time. One pull request moves one section (or a
+few small ones), and it does all of this:
+
+1. Lean definitions state the section's rules. Where Rust holds a table that
+   the implementation reads (the grammar, the operator table, the keyword
+   list), the table is defined in Lean and the Rust copy is generated from it,
+   with a test that fails on drift.
+2. Lean theorems state the facts that the prose promised (for example, that
+   every rule is reachable, or that a recognizer accepts only sentences).
+3. A check ties the implementation to the definitions. For syntax this is the
+   parser corpus (`docs/TESTING.md`, Grammar proofs). For semantics it is the
+   conformance ledger in `coverage.json`.
+4. The section's prose is deleted from `docs/templates/SPEC.md`, with its
+   snippets under `docs/snippets/spec/`, and every link to it is pointed at
+   the Lean module. Examples that the prose carried become corpus or test
+   inputs.
+
+The last pull request deletes `docs/SPEC.md`, its template and its generation.
+
+## Done
+
+- **Grammar, first half** (Appendix A, the keyword list of 2.3, the operator
+  table of 6.1 and 6.2). `Xsh/Syntax/Grammar/` holds the token classes,
+  keywords, the 165 productions and the binary-operator table. For now they
+  are generated from `src/syntax/grammar.rs`. `Language.lean` defines which
+  token lists are sentences, including grouped mode and the extended-BNF
+  forms. `Lookahead.lean` transcribes the lookaheads that the Rust grammar
+  computes in code, guarded by a digest of that code. `Recognizer.lean` is an
+  executable recognizer, and `recognize_sound` proves that it accepts only
+  sentences. `WellFormed.lean` proves that the grammar is closed and every
+  rule is reachable, and states the operator table's precedence and
+  associativity facts. The corpus compares the recognizer with the Rust
+  parser on every top-level part of the repository's sources.
+
+## Proposed order
+
+Each step depends on the steps before it.
+
+1. **Grammar, second half (Appendix A, 6.1).** Make the Lean grammar the
+   definition: generate the Rust grammar data from Lean and fail CI on drift.
+   The hand-written parser stays Rust and stays checked on the corpus. Delete
+   `docs/reference/grammar.md`, its generation and Appendix A, and point every
+   reference at `Xsh/Syntax/Grammar/`.
+   Needs: a Lean program that writes the Rust tables, and the lookaheads
+   expressed as data or as Lean functions that the Rust code mirrors.
+2. **Lexical structure (2.1 to 2.6).** Model the lexer as a Lean function from
+   bytes to tokens, with the token-stream adjustments (comments, line
+   continuation, `NEWLINE` runs), so the corpus starts from source text.
+   Literal values connect to `Values/FloatLiterals`, `Values/IntegerOps` and
+   `Values/DurationOps`.
+   Needs: a byte-level lexer in Lean and a lexer corpus from the Rust lexer.
+3. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
+   `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
+   Name resolution builds on `Syntax/Foundation/ResolvedIdentity`; script
+   entry and `main` (3.1, 3.2) build on `Semantics/CoreControl`.
+   Needs: a tree-building parser in Lean and a corpus of parse trees.
+4. **Types (4.1, 4.6 to 4.13, 5).** `Typing/Core`, `Typing/Connected` and
+   `Validation/Core` hold judgments for fragments. Make one judgment the
+   definition per section, starting with the sections that have none:
+   assignability (5.2), narrowing (5.4) and union types (4.12).
+   Needs: a checker corpus that records the Rust checker's verdicts.
+5. **Values and expressions (4.2 to 4.5, 6.2 to 6.11).** `Semantics/CoreEval`,
+   `Values/` and `Proofs/Core` already cite most of these. Fill the gaps:
+   comprehensions (6.5) and conversion (6.11).
+   Needs: conformance cases for each expression form.
+6. **Statements and results (8).** `Semantics/CoreControl`, `Results/` and the
+   cleanup modules in `Core/` cover propagation, `defer`, `try` and `exit`.
+   Fill `assert` (8.2), `??` (8.4) and the error model (4.10).
+7. **Functions and effects (9).** Parameters, producers and callable aliases
+   build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
+   in `Effects/`.
+8. **Host-facing sections (10 to 14).** Commands, run forms, signals, streams
+   and JSON, stated over an abstract host trace (`Semantics/BaseMachine`,
+   `Semantics/BaseHostTrace`, `Semantics/Argv`, `Json/`), not over a real
+   operating system.
+   Needs: a trace corpus recorded from the runtime.
+
+## What is not language definition
+
+Some sections are guidance, rationale or tool documentation, not rules a proof
+can check. They leave `SPEC.md` too, but they go to the documents that already
+hold that kind of text, not to Lean:
+
+- 1 Design, 13.6 Guidance and 18 Not in XSH go to `docs/DESIGN.md`.
+- 15 Standard modules is already the generated API data (`xsht api`).
+- 16 Runtime errors and traces: the codes become Lean data; their wording is
+  not a contract.
+- 17 Native tests goes to `docs/TESTING.md`.
+
+## Other normative documents
+
+Each document below defines behavior today. For each: whether it is generated
+now, what its codified source is or should be, and when it can be deleted.
+
+| Document | Generated now? | Codified source | Delete when |
+| --- | --- | --- | --- |
+| `docs/SPEC.md` | Yes, from prose in `docs/templates/SPEC.md` | Lean, section by section (this plan) | The last section has moved |
+| `docs/reference/grammar.md` | Yes, from `src/syntax/grammar.rs` | `formal/Xsh/Syntax/Grammar/` | In the grammar flip (step 1) |
+| `docs/reference/stdlib.md` | Yes, from the API registry through `xsht api` | `crates/xsh-registry` signatures; `xsht api` answers queries | Now, once `docs/agent-context.md` points at `xsht api`. Types of the signatures become Lean data with step 4 |
+| `docs/reference/cli.md` | Yes, from the command definitions through `--help` | The Rust command definitions; `xsht help` | Now, with links pointed at `xsht help` |
+| `docs/reference/lints.md` | Yes, from `xsht lint --list` | The lint catalogue in `crates/xsht`; `xsht lint --list` | Now, with links pointed at `xsht lint --list` |
+| `docs/SPEC-INTERACTIVE.md` | No, hand prose | Lean over an abstract terminal trace: the `xshi` line language reuses the Lean lexer and grammar; editing and history become a state machine | After steps 1 to 3, when its sections have moved |
+| `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 3 gives Lean syntax trees |
+| `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
+| `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
+| `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | No, hand prose | The JSON v1 report as a schema in code with a round-trip test; the applets' native tests | When the schema and tests exist |
+| `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
+
+These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it
+will point at the Lean, not at `SPEC.md`), `docs/ARCHITECTURE.md`,
+`docs/DEVELOPMENT.md`, `docs/TESTING.md`, `docs/RELENG.md`, `docs/roadmap.md`,
+`docs/SYNTAX-AUDIT.md`, `docs/PERFORMANCE-INFERENCE.md`, and the teaching
+pages (`docs/user-tour.md`, `docs/getting-started.md`, `docs/agent-context.md`,
+`docs/python-porting-guide.md`).

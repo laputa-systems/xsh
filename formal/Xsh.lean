@@ -9,6 +9,8 @@ import Xsh.Core.ContractSubstitution
 import Xsh.Foundation
 import Xsh.Syntax.Core
 import Xsh.Syntax.Foundation.ResolvedIdentity
+import Xsh.Syntax.Grammar.Recognizer
+import Xsh.Syntax.Grammar.WellFormed
 import Xsh.Typing.Connected.Types
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate

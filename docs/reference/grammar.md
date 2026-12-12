@@ -8,6 +8,12 @@ reads its operator, keyword, quoted-literal, stream-stage, and run-form tables
 from that definition. The [grammar tests](../TESTING.md#grammar-proofs) check
 that the parser and productions accept the same language.
 
+The formal statement of this grammar is the Lean project's
+`formal/Xsh/Syntax/Grammar/`: the same productions and operator table,
+generated from `src/syntax/grammar.rs` and checked against it, with a
+derivation relation that defines which token lists are sentences. This page
+is a rendering for reading; the Lean definitions are normative.
+
 ## Token stream
 
 The productions read the lexer's tokens after these adjustments:

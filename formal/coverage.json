@@ -16281,6 +16281,42 @@
       "status": "fragment",
       "scope": "For the constructed mixed field-caller source machine, every representable value in its initial and final stores has authenticated Core membership; the stored generic scheme is authenticated against the constructed function table and the bound argument is a scalar-field record.",
       "boundary": "This is the connected mixed source execution with a single checked literal-argument caller and generic field callee, not every typed execution. Scheme-function Core membership is erased to the procedure class; scheme authenticity is carried separately by the store-callables invariant. Rust execution correspondence remains open."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.recognize_sound",
+      "module": "Xsh.Syntax.Grammar.Recognizer",
+      "declaration": "Xsh.Syntax.Grammar.recognize_sound",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When the executable Lean recognizer accepts a token list, the list is a sentence of the generated XSH grammar under the extended-BNF derivation relation, including the code-defined lookaheads transcribed in Lookahead.lean.",
+      "boundary": "Soundness only: completeness of the recognizer and agreement with the Rust parser are checked on a corpus, not proved. Tokens are inputs; the lexer and the grammar_tokens normalization (comments, continuations, NEWLINE runs) are not modelled. The lookaheads are hand transcriptions guarded by a digest of the Rust source, not refinement proofs."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.grammar_closed",
+      "module": "Xsh.Syntax.Grammar.WellFormed",
+      "declaration": "Xsh.Syntax.Grammar.grammar_closed",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every rule that a production of the generated XSH grammar refers to is defined in that grammar.",
+      "boundary": "This is a fact about the generated Lean copy of src/syntax/grammar/productions.rs; the copy is tied to the Rust rules by a byte-equality test, not by a proof about Rust code."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.grammar_rules_reachable",
+      "module": "Xsh.Syntax.Grammar.WellFormed",
+      "declaration": "Xsh.Syntax.Grammar.grammar_rules_reachable",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every rule of the generated XSH grammar is reachable from the program start rule.",
+      "boundary": "This is a fact about the generated Lean copy of the Rust grammar; reachability ignores the code-defined lookaheads, which can only remove derivations."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.binary_operator_family_precedence",
+      "module": "Xsh.Syntax.Grammar.WellFormed",
+      "declaration": "Xsh.Syntax.Grammar.binary_operator_family_precedence",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the generated binary-operator table, operators of the same non-logical family share one precedence, and or binds looser than and.",
+      "boundary": "This is a fact about the generated table rows, which the parser reads from the same Rust table; it does not state how the Rust parser climbs precedence."
     }
   ],
   "artifact_certificates": [

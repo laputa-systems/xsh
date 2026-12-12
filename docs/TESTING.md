@@ -406,8 +406,10 @@ Saved plans carry no execution authority and cannot be passed back for execution
 Unknown paths produce incomplete scope and exit 2. They never select a broad fallback.
 
 Every file under `formal/` has the Formal owner. The gate image has no Lean
-toolchain, so its cases are the raw-export test, the connected conformance tests
-that read the Lean documents (`test-formal-connected`) and the inventory check;
+toolchain, so its cases are the raw-export test, the grammar-export test
+(`test-formal-grammar-export`: the generated grammar modules and the lookahead
+digest match `src/syntax/grammar.rs`), the connected conformance tests that read
+the Lean documents (`test-formal-connected`) and the inventory check;
 `lake build` stays the manual step in `formal/README.md`. Files under
 `.github/workflows/` select `verification/workflows`, which parses each workflow
 and checks that every `cargo dev` command, Makefile target, script and unittest
@@ -922,6 +924,29 @@ cargo test --profile verification --target "$TARGET" -p xsh-fuzz \
 
 Use `cargo dev gate src/syntax/grammar.rs` for the current grammar owner. Run
 `make docs-check` when grammar output or its generated reference changes.
+
+The grammar is also stated in Lean, in `formal/Xsh/Syntax/Grammar/`.
+`Tokens.lean` and `Productions.lean` are generated from the Rust grammar, and
+`syntax::grammar::lean::` tests fail when they differ from it or when the Rust
+lookahead code that `Lookahead.lean` transcribes has changed. After a grammar
+change, regenerate them and update the transcription and its digest:
+
+```sh
+cargo test -p xsh --lib syntax::grammar::lean::write_lean_grammar_modules -- --ignored --exact
+```
+
+The Lean recognizer is proved sound against the derivation relation in
+`Language.lean`. To check it against the parser, write the corpus (every top-level
+part of the repository's parsed sources, generated sentences and the sources the
+parser rejects, each with the parser's verdict) and run it after `lake build`:
+
+```sh
+cargo test -p xsh --test integration grammar::write_lean_grammar_corpus -- --ignored --exact
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/GrammarCorpus.lean .work/grammar-corpus.jsonl
+```
+
+It prints the number of parts and how many verdicts agree, and exits 1 when one
+differs. The interpreted run takes about 14 minutes for 34,623 parts.
 
 ## Soundness fuzzing
 

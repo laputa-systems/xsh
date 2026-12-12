@@ -31,6 +31,7 @@ use std::sync::OnceLock;
 
 pub mod earley;
 pub mod generate;
+pub mod lean;
 pub mod reference;
 
 /// Binding power of `!` and unary `-`: their operand is parsed at
