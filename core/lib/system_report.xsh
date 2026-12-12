@@ -1,7 +1,56 @@
-##! Typed Linux inventory model and pure presentation helpers.
+##! Typed Linux inventory model, JSON v1 schema, and pure presentation helpers.
+##!
+##! A report is a set of bounded observations. It is not an atomic snapshot of
+##! the kernel and not a description of the physical host: every value is what
+##! the collecting process could see in its namespaces at the time of the read.
+##!
+##! Two closed state sets describe a report. `SectionState` tells whether the
+##! enumeration of a whole section completed; `ObservationState` tells the
+##! outcome for one field or one issue. A partial section can keep its valid
+##! entries together with the issues that explain the missing ones. Collection
+##! never infers a value that it could not read: the field keeps a state
+##! instead.
+##!
+##! Relationship fields named `*_index` or `*_indices` are positions in an
+##! array of the same report, not kernel identifiers (the doc comment of
+##! `decode_report_json` lists them). Redaction keeps them, so links survive when the
+##! identifying fields are removed.
+##!
+##! `decode_report_json` is the replay boundary. It accepts older v1 reports
+##! that omit fields added later; its doc comment lists each mapping.
 const max_cpu_list_identifiers = 65536
 
+## Largest magnitude of an integer in a JSON v1 report, 2^53 - 1.
+## Every numeric identifier, counter, and relationship index stays within it,
+## so that a JSON reader that stores numbers as IEEE doubles reads each value
+## exactly. Collection withholds a larger source value with `RangeFailure`;
+## replay and encoding reject a report that holds one.
+export const MAX_JSON_INTEGER = 9007199254740991
+
+## Largest saved report, in bytes, that `system-report --from` reads (16 MiB).
+## A larger file is refused before it is decoded.
+export const MAX_REPLAY_BYTES = 16777216
+
+## Command spellings of the report sections, in report order. `--section`
+## accepts exactly these names, and `parse_report_section` maps each one.
+export const REPORT_SECTION_NAMES = [
+  "identity",
+  "cpu",
+  "memory",
+  "pci",
+  "usb",
+  "storage",
+  "network",
+  "sensors",
+  "power",
+  "firmware",
+  "kernel",
+  "processes",
+  "devices",
+]
+
 ## Describes the outcome for one observed value or field.
+## `RangeFailure` and `ReadFailure` exist only here: a section never has them.
 export enum ObservationState: Str {
     Observed = "observed",
     Absent = "absent",
@@ -18,6 +67,8 @@ export enum ObservationState: Str {
 }
 
 ## Describes whether a section's requested enumeration completed.
+## It is separate from `ObservationState` and has no `range_failure` or
+## `read_failure`: those describe one observation, not a whole section.
 export enum SectionState: Str {
     Complete = "complete",
     Partial = "partial",
@@ -738,6 +789,8 @@ export type KernelModule = {name: Str, size_bytes: Int, users: Int?, state: Str}
 export type KernelParameter = {name: Str, value: TextObservation}
 
 ## Groups selected kernel command-line, module, parameter, and sysctl data.
+## The command line can contain secrets, so redaction withholds it and only
+## `--sensitive` output includes it.
 export type KernelSection = {
   status: SectionStatus,
   command_line: TextObservation,
@@ -979,11 +1032,34 @@ pure not_requested_devices(section: DeviceSection) -> DeviceSection {
   {...section, status: not_requested_status(), devices: []}
 }
 
-pure selection_needs_pci(selected: ReportSection) {
-  selected == ReportPci or selected == ReportUsb or selected == ReportNetwork or selected == ReportDevices or selected == ReportSensors
+pure clear_sensor_device_class_links(section: SensorSection) -> SensorSection {
+  var channels: List[SensorChannel] = [
+    {...channel, parent_device_class_index: null}
+    for channel in section.channels
+  ]
+  var zones: List[ThermalZone] = [
+    {...zone, parent_device_class_index: null}
+    for zone in section.thermal_zones
+  ]
+  {...section, channels: channels, thermal_zones: zones}
 }
 
-pure selection_needs_usb(selected: ReportSection) {
+pure clear_power_device_class_links(section: PowerSection) -> PowerSection {
+  var supplies: List[PowerSupply] = [
+    {...supply, parent_device_class_index: null}
+    for supply in section.supplies
+  ]
+  {...section, supplies: supplies}
+}
+
+## Reports whether a selection keeps PCI functions because its records link to them.
+## Live collection and replay projection both use it, so they keep the same data.
+export pure selection_needs_pci(selected: ReportSection) -> Bool {
+  selected == ReportPci or selected == ReportUsb or selected == ReportStorage or selected == ReportNetwork or selected == ReportDevices or selected == ReportSensors
+}
+
+## Reports whether a selection keeps USB devices because its records link to them.
+export pure selection_needs_usb(selected: ReportSection) -> Bool {
   selected == ReportUsb or selected == ReportNetwork or selected == ReportDevices or selected == ReportSensors
 }
 
@@ -1006,8 +1082,12 @@ pure select_report_domain(report: SystemReport, selected: ReportSection) -> Syst
     usb: if keep_usb { report.usb } else { not_requested_usb(report.usb) },
     storage: if selected == ReportStorage { report.storage } else { not_requested_storage(report.storage) },
     network: if selected == ReportNetwork { report.network } else { not_requested_network(report.network) },
-    sensors: if selected == ReportSensors { report.sensors } else { not_requested_sensors(report.sensors) },
-    power: if selected == ReportPower { report.power } else { not_requested_power(report.power) },
+    sensors: if selected == ReportSensors {
+      clear_sensor_device_class_links(report.sensors)
+    } else {
+      not_requested_sensors(report.sensors)
+    },
+    power: if selected == ReportPower { clear_power_device_class_links(report.power) } else { not_requested_power(report.power) },
     firmware: if selected == ReportFirmware { report.firmware } else { not_requested_firmware(report.firmware) },
     kernel: if selected == ReportKernel { report.kernel } else { not_requested_kernel(report.kernel) },
     processes: if selected == ReportProcesses {
@@ -1020,7 +1100,12 @@ pure select_report_domain(report: SystemReport, selected: ReportSection) -> Syst
   }
 }
 
-## Keeps identity and one named domain, marking every excluded domain.
+## Keeps identity and one named domain, marking every excluded domain
+## `not_requested`. PCI and USB stay when the domain links to them
+## (`selection_needs_pci`, `selection_needs_usb`), as in live collection. Links
+## into a dropped domain become null: process cgroup indexes, and the
+## device-class parents of sensors and power supplies. The result therefore
+## passes the same index checks as the full report.
 export pure select_report_section(report: Record, selected: Str) -> Result[Record, Error] {
   let typed = report.require(SystemReport)?
   select_report_domain(typed, parse_report_section(selected)?)
@@ -2175,6 +2260,45 @@ pure report_xsh(value: SystemReportJson) -> Result[SystemReport] {
   }
 }
 
+# Reports whether a decoded or encoded JSON value holds only integers within
+# `MAX_JSON_INTEGER`. Floats and other scalars do not count.
+pure json_integers_exact(value: Any) -> Bool {
+  match value {
+    number is Int => number >= -MAX_JSON_INTEGER and number <= MAX_JSON_INTEGER
+    items is List[Any] => {
+      for item in items {
+        return false when ! json_integers_exact(item)
+      }
+
+      true
+    }
+    fields is Map[Str, Any] => {
+      for key in fields.keys() {
+        return false when ! json_integers_exact(fields[key])
+      }
+
+      true
+    }
+    else => true
+  }
+}
+
+pure index_outside(index: Int?, length: Int) -> Bool {
+  return false when index == null
+  let position = index ?? -1
+  position < 0 or position >= length
+}
+
+pure indexes_outside(indexes: List[Int], length: Int) -> Bool {
+  for position in indexes {
+    return true when position < 0 or position >= length
+  }
+
+  false
+}
+
+# Checks the v1 rules that the JSON shape cannot express; the doc comment of
+# `decode_report_json` lists them.
 pure require_report_v1(report: SystemReport) -> Result[Unit] {
   guard report.schema_version == 1 else {
     return Err(
@@ -2183,6 +2307,80 @@ pure require_report_v1(report: SystemReport) -> Result[Unit] {
         message: f"unsupported schema version {report.schema_version}",
       ),
     )
+  }
+
+  let cache_count = report.cpu.caches.len()
+  for cpu_item in report.cpu.cpus {
+    if indexes_outside(cpu_item.cache_indices, cache_count) {
+      return Err(SystemReportError.InvalidJson("CPU cache index is outside the report"))
+    }
+  }
+
+  let cgroup_count = report.memory.cgroup.len()
+  for process_item in report.processes.processes {
+    if index_outside(process_item.cgroup_resource_index, cgroup_count) {
+      return Err(SystemReportError.InvalidJson("process cgroup resource index is outside the report"))
+    }
+  }
+
+  let pci_count = report.pci.functions.len()
+  for function_item in report.pci.functions {
+    if index_outside(function_item.parent_function_index, pci_count) {
+      return Err(SystemReportError.InvalidJson("PCI parent index is outside the report"))
+    }
+  }
+
+  let usb_count = report.usb.devices.len()
+  for usb_item in report.usb.devices {
+    if index_outside(usb_item.parent_device_index, usb_count) {
+      return Err(SystemReportError.InvalidJson("USB parent index is outside the report"))
+    }
+
+    if index_outside(usb_item.controller_pci_index, pci_count) {
+      return Err(SystemReportError.InvalidJson("USB controller PCI index is outside the report"))
+    }
+  }
+
+  let block_count = report.storage.devices.len()
+  for block in report.storage.devices {
+    if index_outside(block.parent_device_index, block_count) or indexes_outside(block.holder_indices, block_count) or indexes_outside(block.slave_indices, block_count) {
+      return Err(SystemReportError.InvalidJson("block-device link index is outside the report"))
+    }
+
+    if index_outside(block.parent_pci_function_index, pci_count) {
+      return Err(SystemReportError.InvalidJson("block-device PCI parent index is outside the report"))
+    }
+  }
+
+  for mount in report.storage.mounts {
+    if index_outside(mount.block_device_index, block_count) {
+      return Err(SystemReportError.InvalidJson("mount block-device index is outside the report"))
+    }
+  }
+
+  for link in report.network.links {
+    if index_outside(link.parent_pci_function_index, pci_count) or index_outside(link.parent_usb_device_index, usb_count) {
+      return Err(SystemReportError.InvalidJson("network link parent index is outside the report"))
+    }
+  }
+
+  let class_count = report.devices.devices.len()
+  for channel in report.sensors.channels {
+    if index_outside(channel.parent_device_class_index, class_count) {
+      return Err(SystemReportError.InvalidJson("hwmon device-class parent index is outside the report"))
+    }
+  }
+
+  for zone in report.sensors.thermal_zones {
+    if index_outside(zone.parent_device_class_index, class_count) {
+      return Err(SystemReportError.InvalidJson("thermal-zone device-class parent index is outside the report"))
+    }
+  }
+
+  for supply in report.power.supplies {
+    if index_outside(supply.parent_device_class_index, class_count) {
+      return Err(SystemReportError.InvalidJson("power-supply device-class parent index is outside the report"))
+    }
   }
 
   var class_keys: Set[Str] = set.empty()
@@ -2246,7 +2444,7 @@ pure require_report_v1(report: SystemReport) -> Result[Unit] {
   for zone in report.power.cap_zones {
     var previous_index = -1
     for constraint in zone.constraints {
-      if constraint.index <= previous_index or constraint.index > 9007199254740991 {
+      if constraint.index <= previous_index or constraint.index > MAX_JSON_INTEGER {
         return Err(
           SystemReportError.InvalidJson("powercap constraint indexes must be unique, ascending, and JSON-safe"),
         )
@@ -2266,7 +2464,7 @@ pure require_report_v1(report: SystemReport) -> Result[Unit] {
       } else {
         has_index = true
         let index = trip.index ?? -1
-        if index <= previous_index or index > 9007199254740991 {
+        if index <= previous_index or index > MAX_JSON_INTEGER {
           return Err(
             SystemReportError.InvalidJson("thermal trip indexes must be unique, ascending, and JSON-safe"),
           )
@@ -2287,7 +2485,7 @@ pure require_report_v1(report: SystemReport) -> Result[Unit] {
   for state in report.cpu.idle_states {
     if state.state_index != null {
       let index = state.state_index ?? -1
-      if index < 0 or index > 9007199254740991 {
+      if index < 0 or index > MAX_JSON_INTEGER {
         return Err(SystemReportError.InvalidJson("CPUIdle state indexes must be nonnegative and JSON-safe"))
       }
 
@@ -2308,6 +2506,10 @@ pure encode_typed_report_json(report: SystemReport, sensitive: Bool, pretty: Boo
   let clean = sanitize_report_mount_options(report)
   let output_report = if sensitive { clean } else { redact_report(clean) }
   let wire: Any = report_json(output_report)
+  guard json_integers_exact(wire) else {
+    return Err(SystemReportError.InvalidJson("report holds an integer beyond the exact JSON integer limit"))
+  }
+
   json.encode(wire, pretty:)
 }
 
@@ -2317,9 +2519,46 @@ export pure encode_report_json(report: Record, sensitive: Bool, pretty: Bool) ->
 }
 
 ## Validates the JSON v1 wire schema and restores its typed tag unions.
+## Every integer must be within `MAX_JSON_INTEGER`, and every relationship index
+## must address an entry of the same report; otherwise the result is
+## `InvalidJson`. The relationship indexes and their target arrays are:
+## `cpu.cpus[].cache_indices` -> `cpu.caches`;
+## `processes.processes[].cgroup_resource_index` -> `memory.cgroup`;
+## `pci.functions[].parent_function_index` -> `pci.functions`;
+## `usb.devices[].parent_device_index` -> `usb.devices`;
+## `usb.devices[].controller_pci_index` -> `pci.functions`;
+## `storage.devices[].parent_device_index`, `holder_indices`, and
+## `slave_indices` -> `storage.devices`;
+## `storage.devices[].parent_pci_function_index` -> `pci.functions`;
+## `storage.mounts[].block_device_index` -> `storage.devices`;
+## `network.links[].parent_pci_function_index` -> `pci.functions`;
+## `network.links[].parent_usb_device_index` -> `usb.devices`;
+## `parent_device_class_index` of sensor channels, thermal zones, power
+## supplies, and device-class records -> `devices.devices`;
+## `parent_pci_function_index` and `parent_usb_device_index` of sensor
+## channels and device-class records -> `pci.functions` and `usb.devices`.
+## `ifindex` fields are kernel interface numbers, not report indexes, and are
+## not checked against the links. Powercap constraint indexes and thermal trip
+## indexes are unique and ascending in their zone, CPUIdle state indexes are
+## unique per CPU, device-class and hwmon entry names are unique path
+## components. Parent links are not checked for cycles. Older v1 reports that omit fields added later replay as
+## follows: a missing uts, ipc, user, or time namespace observation is
+## `unsupported`; a missing CPUIdle `state_index` or thermal trip `index` is
+## null (unknown), and one zone cannot mix known and unknown trip indexes; a
+## missing USB `runtime_status` and missing sensor `chip_entry_name`,
+## `parent_pci_function_index`, and `parent_usb_device_index` are null; a
+## missing device-class `entry_name` is `unsupported`; CPUFreq
+## `requested_current_khz` becomes `scaling_current_khz`, and a report that
+## holds both with different values is invalid; and a power-cap zone without
+## `entry_name` is the older shape whose single constraint becomes index 0.
+## Mount credentials and unknown mount options are removed on decode.
 export pure decode_report_json(text: Str) -> Result[SystemReport, Error] {
   guard let raw = json.decode(text) else { |error|
     return Err(SystemReportError.InvalidJson(error.message))
+  }
+
+  guard json_integers_exact(raw) else {
+    return Err(SystemReportError.InvalidJson("report holds an integer beyond the exact JSON integer limit"))
   }
 
   var normalized = raw
@@ -3695,6 +3934,11 @@ pure redact_issue_field(section: Str, field: Str) -> Str {
 }
 
 ## Applies share-safer redaction while keeping indexed parent and device relationships.
+## Output is redacted by default, also on replay; `--sensitive` skips this step.
+## Redaction reduces exposure but does not guarantee anonymity: counts, sizes,
+## models, and timings that stay can still identify a host. Mount credentials
+## and unknown mount options are not handled here: `sanitize_mount_options`
+## removes them during collection, replay, and encoding, so no option restores them.
 export pure redact_report(report: SystemReport) -> SystemReport {
   var scope = report.scope
   var source_roots = ["redacted" for _ in scope.source_roots]
