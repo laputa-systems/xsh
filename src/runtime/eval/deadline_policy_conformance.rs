@@ -1,6 +1,5 @@
 use super::{choose_due_within_deadline, zero_span, WithinDeadline};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
 const HEADER: &str = "deadline-policy-v1";
@@ -13,11 +12,8 @@ fn number(text: &str) -> usize {
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_deadline_policy() {
-    let path = std::env::var_os("XSH_DEADLINE_POLICY_CASES").expect("XSH_DEADLINE_POLICY_CASES is required");
-    let file = std::fs::File::open(path).expect("cannot open deadline policy corpus");
-    let mut lines = BufReader::new(file).lines();
+    let mut lines = crate::lean_corpus::lines("DeadlinePolicyCases", "XSH_DEADLINE_POLICY_CASES");
     assert_eq!(lines.next().expect("missing header").expect("invalid header"), HEADER);
     let epoch = Instant::now();
     let mut seen = BTreeSet::new();

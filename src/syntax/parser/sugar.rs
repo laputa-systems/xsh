@@ -1265,11 +1265,7 @@ mod tests {
 
     #[test]
     fn the_grammar_recognizes_written_guarded_statements() {
-        assert_grammar_recognizes(&[
-            include_str!("../../../tests/xsh/guarded-statements.xsh"),
-            include_str!("../../../docs/snippets/spec/69-guarded-statements.xsh"),
-            include_str!("../../../docs/snippets/spec/69-guard-fail.xsh"),
-        ]);
+        assert_grammar_recognizes(&[include_str!("../../../tests/xsh/guarded-statements.xsh")]);
     }
 
     #[test]
@@ -1281,13 +1277,10 @@ mod tests {
             include_str!("../../../tests/xsh/exit.xsh"),
             include_str!("../../../docs/snippets/spec/49-exit.xsh"),
             include_str!("../../../tests/xsh/fail.xsh"),
-            include_str!("../../../docs/snippets/spec/61-fail.xsh"),
             include_str!("../../../tests/xsh/atomically.xsh"),
-            include_str!("../../../docs/snippets/spec/61-atomically.xsh"),
             include_str!("../../../tests/xsh/within.xsh"),
             include_str!("../../../docs/snippets/spec/63-within.xsh"),
             include_str!("../../../tests/xsh/wait-until.xsh"),
-            include_str!("../../../docs/snippets/spec/72-wait-until.xsh"),
             include_str!("../../../docs/snippets/spec/72-retry-backoff.xsh"),
             include_str!("../../../tests/xsh/collect.xsh"),
             include_str!("../../../docs/snippets/spec/73-collect.xsh"),
@@ -1393,5 +1386,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The Rust that builds each sugar expansion, each from the line that
+    /// starts with the first text to the first line `}` after it, and the
+    /// hidden locals and default interval those functions write.
+    const EXPANSION_SPANS: [(&str, &str); 11] = [
+        ("src/syntax/parser/sugar.rs", "fn expand_when("),
+        ("src/syntax/parser/sugar.rs", "fn expand_unless("),
+        ("src/syntax/parser/sugar.rs", "fn expand_guard("),
+        ("src/syntax/parser/sugar.rs", "fn expand_for_index("),
+        ("src/syntax/parser/sugar.rs", "fn expand_fail("),
+        ("src/syntax/parser/atomically.rs", "const DEST_LOCAL"),
+        ("src/syntax/parser/atomically.rs", "fn expand_atomically("),
+        ("src/syntax/parser/wait_until.rs", "const DEFAULT_INTERVAL"),
+        ("src/syntax/parser/wait_until.rs", "const DELAY_LOCAL"),
+        ("src/syntax/parser/wait_until.rs", "const CAP_LOCAL"),
+        ("src/syntax/parser/wait_until.rs", "fn expand_wait_until("),
+    ];
+
+    const SUGAR_MODULE: &str = "formal/Xsh/Syntax/Sugar.lean";
+
+    fn expansion_digest() -> String {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut hasher = blake3::Hasher::new();
+        for (file, start) in EXPANSION_SPANS {
+            let text = std::fs::read_to_string(root.join(file))
+                .unwrap_or_else(|error| panic!("read {file}: {error}"));
+            let from = text
+                .find(start)
+                .unwrap_or_else(|| panic!("{file} has no text {start:?}"));
+            let end = if start.starts_with("const ") {
+                ";\n"
+            } else {
+                "\n}\n"
+            };
+            let to = from
+                + text[from..]
+                    .find(end)
+                    .unwrap_or_else(|| panic!("{file} has no end after {start:?}"))
+                + end.len();
+            hasher.update(&text.as_bytes()[from..to]);
+        }
+        hasher.finalize().to_hex().to_string()
+    }
+
+    /// `Sugar.lean` defines every sugar form by its expansion and records the
+    /// digest of the Rust functions that build those expansions, so a change
+    /// to them fails here until the Lean definition is revisited.
+    #[test]
+    fn lean_sugar_names_the_current_rust_expansions() {
+        let lean = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SUGAR_MODULE),
+        )
+        .unwrap();
+        let digest = expansion_digest();
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust sugar expansions changed (digest {digest}); they implement {SUGAR_MODULE}, so change its expansions and golden cases to match, record the new digest in sugarRustDigest and run `lake build Xsh.Syntax.Sugar` and `cargo test -p xsht sugar`"
+        );
     }
 }

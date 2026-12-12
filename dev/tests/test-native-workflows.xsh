@@ -279,3 +279,15 @@ test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
   assert test_workflows.test_part("Native") is Err(_)
   assert test_workflows.test_part("") is Err(_)
 }
+
+test test_lean_corpus_writers_run_the_ignored_rust_writers_in_the_test_profile {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = test_workflows.lean_corpus_writers(ctx, test_workflows.Verification)?
+  assert [spec.stage for spec in plan] == ["write-lean-lexer-corpus", "write-lean-grammar-corpus"]
+  for spec in plan {
+    assert spec.argv[..2] == ["cargo", "test"]
+    assert "verification" in spec.argv and "--ignored" in spec.argv and "--exact" in spec.argv
+  }
+  assert "syntax::grammar::lean::tests::write_lean_lexer_corpus" in plan[0].argv
+  assert "grammar::write_lean_grammar_corpus" in plan[1].argv
+}
