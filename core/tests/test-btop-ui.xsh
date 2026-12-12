@@ -447,3 +447,152 @@ test test_btop_ui_cpu_lazy_promotes_recent_spikes_ahead_of_lifetime_average {
   let lazy = {...ui.initial(value, 8), sort: ui.CpuLazy}
   assert [row.pid for row in ui.visible_processes(value, lazy)] == [42, 49, 48, 47, 46, 45, 44, 43]
 }
+
+pure chain_tree(base: model.Model) -> model.Model {
+  let rows = base.processes |> sort-by { |row| row.pid }
+  model.Model(
+    source_id: base.source_id,
+    at_ns: base.at_ns,
+    cpu_percent: base.cpu_percent,
+    cpu_cores: base.cpu_cores,
+    telemetry: base.telemetry,
+    uptime: base.uptime,
+    load: base.load,
+    cpu_state: base.cpu_state,
+    memory: base.memory,
+    network: base.network,
+    process_state: base.process_state,
+    processes: [
+      {...rows[0], parent_pid: 0},
+      {...rows[1], parent_pid: rows[0].pid},
+      {...rows[2], parent_pid: rows[1].pid},
+    ],
+    storage: base.storage,
+  )
+}
+
+pure key_label(key: input.Key, index: Int) -> Str {
+  match key {
+    input.Text(text) => f"text [{text}]"
+    input.Function(number) => f"F{number}"
+    input.Control(code) => f"control {code}"
+    else => f"named key at candidate {index}"
+  }
+}
+
+pure bound(modes: List[ui.KeyMode], key: input.Key) -> Bool {
+  for binding in ui.KEY_BINDINGS {
+    return true when binding.mode in modes and key in binding.keys
+  }
+
+  false
+}
+
+pure candidate_keys() -> List[input.Key] {
+  let printable = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+  var keys: List[input.Key] = [.Text(text) for text in printable]
+  keys += [
+    .Up, .Down, .Left, .Right, .Home, .End, .PageUp, .PageDown,
+    .Insert, .Delete, .Enter, .Escape, .Backspace, .Tab, .Cancel,
+  ]
+  keys += [.Function(number) for number in range(1, 13)]
+  keys += [.Control(code) for code in range(1, 27)]
+  keys
+}
+
+test test_btop_ui_quit_keys_are_q_ctrl_c_and_eof_outside_filter_editing {
+  let root = fs.tempdir()?
+  defer root.close()
+  let frames = prepare_frames(root)?
+  let value = frames[1]
+  let initial = ui.initial(value, 3)
+  assert ui.quits(initial, .Pressed(.Text("q")))
+  assert ui.quits(initial, .Pressed(.Text("Q")))
+  assert ui.quits(initial, .Pressed(input.Cancel))
+  assert ui.quits(initial, .Eof)
+  assert ! ui.quits(initial, .Pressed(.Text("x")))
+  assert ! ui.quits(initial, .Pressed(input.Escape))
+  assert ! ui.quits(initial, .Paste("q", false))
+
+  let editing = press(initial, value, .Text("f"))
+  assert ! ui.quits(editing, .Pressed(.Text("q")))
+  assert ! ui.quits(editing, .Pressed(.Text("Q")))
+  assert ui.quits(editing, .Pressed(input.Cancel))
+  assert ui.quits(editing, .Eof)
+}
+
+test test_btop_ui_key_bindings_list_every_acting_key_and_no_other {
+  let root = fs.tempdir()?
+  defer root.close()
+  let frames = prepare_frames(root)?
+  let value = chain_tree(frames[1])
+  let initial = ui.initial(value, 1)
+  let middle = press(initial, value, input.Down)
+  assert ui.selection_position(middle, value) == 1
+  let tree = press(initial, value, .Text("e"))
+  let tree_root = press(tree, value, input.Home)
+  let tree_collapsed = press(tree_root, value, .Text("-"))
+  let filtered = ui.reduce_events(initial, [.Pressed(.Text("f")), .Pressed(.Text("4")), .Pressed(input.Enter)], value)
+  assert filtered.filter == "4" and ! filtered.editing_filter
+  let browsing_states = [middle, tree, tree_root, tree_collapsed, filtered]
+
+  let candidates = candidate_keys()
+  for index in range(candidates.len()) {
+    let key = candidates[index]
+    var acts = false
+    for state in browsing_states {
+      if ui.quits(state, .Pressed(key)) or press(state, value, key) != state {
+        acts = true
+      }
+    }
+
+    assert acts == bound([ui.Browsing, ui.Always], key), f"browsing {key_label(key, index)}"
+  }
+
+  let editing = press(filtered, value, .Text("f"))
+  assert editing.editing_filter and editing.filter_draft == "4"
+  for index in range(candidates.len()) {
+    let key = candidates[index]
+    if let .Text(text) = key {
+      assert press(editing, value, key).filter_draft == "4" + text
+      continue
+    }
+
+    let acts = ui.quits(editing, .Pressed(key)) or press(editing, value, key) != editing
+    assert acts == bound([ui.Editing, ui.Always], key), f"editing {key_label(key, index)}"
+  }
+
+  for binding in ui.KEY_BINDINGS {
+    assert binding.names != "" and binding.action != ""
+    if binding.mode != .Always {
+      assert ! binding.keys.is_empty()
+    }
+  }
+}
+
+test test_btop_ui_navigation_keys_move_by_row_page_and_end {
+  let root = fs.tempdir()?
+  defer root.close()
+  let frames = prepare_frames(root)?
+  let value = chain_tree(frames[1])
+  let initial = ui.initial(value, 2)
+  assert ui.selection_position(initial, value) == 0
+  assert ui.selection_position(press(initial, value, input.Up), value) == 0
+  let last = press(initial, value, input.End)
+  assert ui.selection_position(last, value) == 2
+  assert ui.selection_position(press(last, value, input.Home), value) == 0
+  assert ui.selection_position(press(last, value, input.Up), value) == 1
+  let paged = press(initial, value, input.PageDown)
+  assert ui.selection_position(paged, value) == 2
+  assert ui.selection_position(press(paged, value, input.PageUp), value) == 0
+  assert ui.selection_position(press(press(initial, value, input.Down), value, input.PageDown), value) == 2
+
+  let by_previous = press(initial, value, input.Left)
+  assert by_previous.sort != initial.sort
+  assert press(by_previous, value, input.Right).sort == initial.sort
+
+  let editing = ui.reduce_events(initial, [.Pressed(.Text("f")), .Pressed(.Text("4")), .Pressed(.Text("2"))], value)
+  let cleared = press(editing, value, input.Delete)
+  assert cleared.editing_filter
+  assert cleared.filter_draft == ""
+}
