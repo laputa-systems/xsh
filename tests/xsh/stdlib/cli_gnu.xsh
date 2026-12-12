@@ -381,6 +381,11 @@ test test_cli_gnu_is_available_to_parse_and_parse_full {
   assert full.values.lines == 6
   assert full.values.paths == ["x"]
   assert full.sources.get("lines")? == "argv"
+  # A conflict resets the source of the earlier option too.
+  let reset = cli.parse_full(["-1", "-l"], GNU)?
+  assert reset.values.long_format and ! reset.values.oneline
+  assert reset.sources.get("oneline")? == "default"
+  assert reset.sources.get("long_format")? == "argv"
   assert cli.parse(["-vn", "2"], GNU)?.lines == 2
 }
 
