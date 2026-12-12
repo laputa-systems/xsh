@@ -1969,7 +1969,7 @@ impl GroundProducerIndex {
             { checked_producers.push(index); }
         }
         let mut effect_demand_work = 0usize;
-        let mut selected_demand = !store.registered_calls.is_empty() || !checked_producers.is_empty();
+        let mut selected_demand = !store.registered_calls.is_empty() || !checked_producers.is_empty() || !store.links.is_empty();
         if !selected_demand {
             selected_demand = store.call_instantiations.iter().any(|call| {
                 effect_demand_work += 1;

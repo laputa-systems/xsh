@@ -10448,7 +10448,7 @@ export let tuned = tune
             let forgeries: [(&str, bool, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
                 ("a dropped link table", false, |program, _| program.forge_dropped_links()),
                 ("a renamed parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
-                ("another return type", true, |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
+                ("another return type", false, |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
                 ("a proc contract", false, |program, _| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
                 ("a defaulted parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
             ];
@@ -10796,30 +10796,39 @@ export let tuned = tune
     fn a_forged_argument_of_a_linked_call_is_refused_by_the_link_parameter_contract() {
         on_large_stack(|| {
             const BOUND: &str = "##! Bounded helper.\n\n## Small.\nexport type Small = Int range 1..=9\n\n## Double.\nexport pure double(n: Small) -> Int { n * 2 }\n";
-            const PLUGIN: &str = "##! Plugin.\nuse lbound\n\n## Value.\nexport pure value(scaled: Bool) -> Int {\n  if scaled { lbound.double(4) } else { 0 }\n}\n\n## Twelve.\nexport pure twelve() -> Int { 12 }\n\n## Label.\nexport pure label() -> Str { \"s\" }\n";
-            let root = tempfile::tempdir().unwrap();
-            let directory = root.path().join("modules");
-            std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(directory.join("lbound.xsh"), BOUND).unwrap();
-            let plugin = directory.join("plugin.xsh");
-            std::fs::write(&plugin, PLUGIN).unwrap();
-            let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
-            let cache_directory = root.path().join("cache");
-            let cold = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone()));
-            forget_workspace(&roots);
-            assert_eq!(cold.module_program.link_requirements().unwrap().len(), 1, "the importer links the bounded helper");
-            let host = "type Plugin = module { export pure value(scaled: Bool) -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value(true))\n";
-            let output = run_host(&plugin, &roots, host, &cache_directory);
-            assert_eq!((output.status, output.stdout.as_slice()), (0, b"8\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
-            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 2] = [
-                ("a literal outside the parameter's range", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Int(12)))),
-                ("a literal of another type", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Str(_)))),
+            const LITERALS: &str = "\n\n## Twelve.\nexport pure twelve() -> Int { 12 }\n\n## Label.\nexport pure label() -> Str { \"s\" }\n";
+            // The second importer holds nothing else that needs the producer
+            // proof, so the link call alone must demand it.
+            let shapes = [
+                ("an importer with a condition", "export pure value(scaled: Bool) -> Int {\n  if scaled { lbound.double(4) } else { 0 }\n}", "value(scaled: Bool)", "value(true)"),
+                ("an importer with only the link call", "export pure value() -> Int { lbound.double(4) }", "value()", "value()"),
             ];
-            for (label, forge) in forgeries {
-                let (path, original) = forge_module_image(&plugin, PLUGIN, &roots, &cache_directory, forge);
-                let (.., refusal) = with_stored_module_image(&plugin, PLUGIN, &roots, &cache_directory, |decoded, _, _| decoded.err().map(|error| format!("{error:?}")));
-                assert!(refusal.as_deref().is_some_and(|error| error.contains("ground producer value disagrees with its checked contract")), "{label}: the forged argument verified: {refusal:?}");
-                std::fs::write(path, original).unwrap();
+            for (shape, value, signature, call) in shapes {
+                let plugin_source = format!("##! Plugin.\nuse lbound\n\n## Value.\n{value}{LITERALS}");
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("lbound.xsh"), BOUND).unwrap();
+                let plugin = directory.join("plugin.xsh");
+                std::fs::write(&plugin, &plugin_source).unwrap();
+                let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+                let cache_directory = root.path().join("cache");
+                let cold = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone()));
+                forget_workspace(&roots);
+                assert_eq!(cold.module_program.link_requirements().unwrap().len(), 1, "{shape}: the importer links the bounded helper");
+                let host = format!("type Plugin = module {{ export pure {signature} -> Int }}\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.{call})\n");
+                let output = run_host(&plugin, &roots, &host, &cache_directory);
+                assert_eq!((output.status, output.stdout.as_slice()), (0, b"8\n".as_slice()), "{shape}: {:?} {:?}", output.diagnostics, output.traceback);
+                let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 2] = [
+                    ("a literal outside the parameter's range", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Int(12)))),
+                    ("a literal of another type", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Str(_)))),
+                ];
+                for (label, forge) in forgeries {
+                    let (path, original) = forge_module_image(&plugin, &plugin_source, &roots, &cache_directory, forge);
+                    let (.., refusal) = with_stored_module_image(&plugin, &plugin_source, &roots, &cache_directory, |decoded, _, _| decoded.err().map(|error| format!("{error:?}")));
+                    assert!(refusal.as_deref().is_some_and(|error| error.contains("ground producer value disagrees with its checked contract")), "{shape}, {label}: the forged argument verified: {refusal:?}");
+                    std::fs::write(path, original).unwrap();
+                }
             }
         });
     }

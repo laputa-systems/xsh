@@ -1691,7 +1691,10 @@ pub(super) fn compact_function_selection(
             .chain(super::ProducerDemand::condition_operations(program, declarations))
             .chain(super::ProducerDemand::body_producer_operations(program, declarations))
             .chain(super::ProducerDemand::environment_path_operations(program, declarations))
-            .chain(super::ProducerDemand::process_operations(program, declarations));
+            .chain(super::ProducerDemand::process_operations(program, declarations))
+            .chain(declarations.bodies.selected_function_calls.iter().filter_map(|(&call, target)| {
+                scope.link(QualifiedName::new(target.namespace?, target.name)).map(|_| program.arena.expr_span(call))
+            }));
         if proof_operations.any(reaches_operation) {
             producer_demand = super::ProducerDemand::Needed;
         }
