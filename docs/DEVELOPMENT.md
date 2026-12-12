@@ -104,7 +104,22 @@ PATH="$dirs:$PATH"
 The release has archives for musl Linux and Apple silicon hosts. Its backend
 loads only into the pinned toolchain's rustc for the same host, so a glibc
 Linux host keeps LLVM: leave that `forge` off `PATH`, or set
-`XSH_CODEGEN=llvm`. Run the dev tool as `cargo dev`, not under `forge run`:
+`XSH_CODEGEN=llvm`.
+
+The Docker test container is musl Linux, so it builds with Forge on any host
+once the release for the container's target is installed. The dev tool looks
+for it where buildlib installs the pinned release, mounts it read-only, and
+uses it in place of kache; `XSH_DOCKER_FORGE` names another install
+directory, the one that holds `bin/forge` and `lib/`. Install it with the
+container's target, which on an Apple silicon Mac or an arm64 Linux host is:
+
+```sh
+python -m buildlib tools install forge --target aarch64-unknown-linux-musl --lock .github/tools.lock.json
+```
+
+Without it the container builds with LLVM, and `XSH_CODEGEN=forge` makes
+that an error. Docker `dist` runs never use Forge. The container keeps its
+Forge store in `target/forge-store`. Run the dev tool as `cargo dev`, not under `forge run`:
 a program `forge run` starts inherits its wrapper settings, and the Cargo steps
 that stay on LLVM would pick them up.
 
@@ -160,6 +175,7 @@ rust-lld. For optional x86-64 container acceleration, install a musl-compatible
 [mold release](https://github.com/rui314/mold/releases) at `/usr/local/bin/mold`
 and follow the [kache installation instructions](https://github.com/joshuarli/kache#install)
 to install its binaries in `~/.cargo/bin`. Both must be present for the
-container adapter to use them. Benchmarks, release packaging, cross builds, and macOS
+container adapter to use them. When the container has Forge, it links with
+mold and does not use kache. Benchmarks, release packaging, cross builds, and macOS
 verification have additional requirements in [Testing](TESTING.md) and
 [Release engineering](RELENG.md).
