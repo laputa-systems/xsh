@@ -2108,6 +2108,28 @@ def validate_source_identity(
     resolved_tree = resolve_git_object(root, f"{commit}^{{tree}}", "commit tree")
     if source_identity["tree"] != resolved_tree:
         raise InventoryError("frozen source tree does not match the commit root tree")
+    require_checked_out_ancestor(root, commit)
+
+
+def require_checked_out_ancestor(root: Path, commit: str) -> None:
+    """A commit that only another branch holds can be rewritten or deleted with that branch,
+    and the identity would stop resolving. Require it in the history of the checkout."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "-c", f"safe.directory={root}", "merge-base", "--is-ancestor", commit, "HEAD"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+    except OSError as exc:
+        raise InventoryError(f"cannot verify frozen source history: {exc}") from exc
+    if result.returncode == 1:
+        raise InventoryError(
+            "frozen source commit is not in the history of HEAD; "
+            "name the commit with the same tree on this branch, or fetch the full history of a shallow clone"
+        )
+    if result.returncode != 0:
+        raise InventoryError(f"cannot verify frozen source history: {result.stderr.strip()}")
 
 
 def validate_case_command(case: dict[str, Any], binary_sha256s: dict[str, Any]) -> None:
