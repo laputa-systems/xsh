@@ -2,7 +2,13 @@
 ##!
 ##! Deletion is permanent and per-entry: a directory is removed only when every
 ##! child was removed, so a skipped or excluded path survives with its parent.
+##! A read-only session never plans one. Quarantine and crash-recoverable
+##! deletion are not implemented here; they belong to the separate rooted
+##! staging and journal work.
 use core.lib.fdu_model as model
+
+## Says why a read-only session refuses to plan a deletion.
+export const READ_ONLY_REASON = "This session is read only; deletion is disabled."
 
 ## Names what a plan does with one node.
 export enum Disposition { Retain, Enter, Remove }
@@ -123,6 +129,13 @@ pure unique_selection(selected: List[Int]) -> List[Int] {
     }
   }
   unique
+}
+
+## Plans a deletion for a browser session. A read-only session never plans
+## one: whatever is selected, the result is rejected with `READ_ONLY_REASON`.
+export pure session_plan(tree: model.Tree, selected: List[Int], read_only: Bool) -> PlanResult {
+  return {ok: false, plan: empty_plan(tree.nodes.len()), rejected: [{node: null, reason: READ_ONLY_REASON}]} when read_only
+  browser_plan(tree, selected)
 }
 
 ## Plans a browser deletion, entering partially deletable directories.
