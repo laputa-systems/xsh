@@ -703,6 +703,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
         rust_gate(ctx, profile, "test-core-compat-boundaries", ["-p", "xsh", "--test", "core_compat_boundaries"])?,
         rust_gate(ctx, profile, "test-allocator-unit", ["-p", "xsh-allocator", "--lib"])?,
         rust_gate(ctx, profile, "test-allocator-raw", ["-p", "xsh-allocator", "--test", "allocator"])?,
+        rust_gate(ctx, profile, "test-allocator-fork", ["-p", "xsh-allocator", "--test", "fork"])?,
         rust_gate(ctx, profile, "test-allocator-global", ["-p", "xsh-allocator", "--test", "global"])?,
         rust_gate(ctx, profile, "test-core-compat-extra", ["-p", "xsh", "--test", "core_compat_extra", "--", @skipping(["split::", "date_clock::test_date_set_valid", @tests.privileged_core_compat_filters])])?,
         rust_gate(ctx, profile, "test-ssh-unit", ["-p", "oxish-client", "--lib"], debug: true)?,

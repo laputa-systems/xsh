@@ -200,6 +200,8 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--lib"], ctx.root, environment),
     stages.command("test-allocator-raw", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "allocator"], ctx.root, environment),
+    stages.command("test-allocator-fork", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "fork"], ctx.root, environment),
     stages.command("test-allocator-global", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "global"], ctx.root, environment),
     stages.command("test-xsht", ctx.target.triple, "cargo",

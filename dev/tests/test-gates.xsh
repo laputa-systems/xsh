@@ -1079,6 +1079,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       assert [spec.argv[7..] for spec in allocator] == [
         ["-p", "xsh-allocator", "--lib"],
         ["-p", "xsh-allocator", "--test", "allocator"],
+        ["-p", "xsh-allocator", "--test", "fork"],
         ["-p", "xsh-allocator", "--test", "global"],
       ]
       let privileged = [spec for spec in plan |> where .stage == "test-linux-priv"]
@@ -1266,7 +1267,7 @@ p"{observed}".write(args.join("|"))?
   assert [spec.stage for spec in rust_plan] == [
     "test-products",
     "test-rust", "test-rust", "test-rust", "test-rust", "test-rust", "test-rust",
-    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-global", "test-xsht",
+    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global", "test-xsht",
     "test-linux-priv", "test-linux-priv",
   ]
 
