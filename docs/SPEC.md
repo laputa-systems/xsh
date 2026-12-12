@@ -5051,15 +5051,19 @@ proc read_config(file: Path) [fs, error] -> Result[Config] {
 }
 ```
 
-| Effect | Covers |
-|---|---|
-| `fs` | filesystem APIs (`fs`, `archive`, `diff`, `patch`, `user`, `group`, `module`, path I/O methods) |
-| `net` | `net`, `dns`, and the socket operations listed below |
-| `process` | `run`, `spawn`, `wait`, handle cancellation, effectful `process` APIs, `unix`, `linux`, `applet` |
-| `env` | `env`, `cd`, host-dependent `system` operations |
-| `time` | `time` APIs and delayed `retry` |
-| `io` | stdin/stdout APIs; also implies `fs`, `net`, `process`, and `env` |
-| `error` | propagating an `Err` out of the proc |
+The effects are `fs`, `net`, `process`, `env`, `time`, `error` and `io`; `io`
+implies `fs`, `net`, `process` and `env` (`allEffects` and `ioCovers` in
+[`Effects/Lattice.lean`](../formal/Xsh/Effects/Lattice.lean) and
+[`Effects/Lexical.lean`](../formal/Xsh/Effects/Lexical.lean)). The effects a
+standard-library call `module.function(...)` or a method call requires are the
+table `moduleCallRows` and `methodRows` in
+[`Effects/PrimitiveClassification.lean`](../formal/Xsh/Effects/PrimitiveClassification.lean),
+including the rows that hold only on Linux; the checker reads the Rust copy
+that `formal/scripts/ExportEffects.lean` generates from it. A pure registry
+overload requires none. These language forms are not in that table yet:
+`run`, `spawn`, `wait`, handle cancellation and `exit` require `process`; `cd`
+requires `env`; a delayed `retry` and `wait until` require `time`; propagating
+an `Err` out of the proc requires `error`.
 
 A clause, including `[]`, is a checked upper bound: the body and every callee
 must stay within it, or the checker reports `check.effect-violation` with the
@@ -5067,23 +5071,6 @@ call chain. When a callee declares an effect, its promise is sufficient to
 explain the requirement. For inferred local calls the chain can continue to
 the declaration that requires it. `print` and `eprint` need no effect. Pure
 functions satisfy any bound.
-
-The file-backed operations `bytes.resize`, `bytes.read_at`, `bytes.write_at`,
-`bytes.zero_at`, `bytes.copy`, and `bytes.copy_file` require `fs`. Operations
-on in-memory bytes require no host effect.
-
-These calls require both `process` and `net`: `linux.socket`, `connect`,
-`bind`, `listen`, `accept`, `sendto`, `recvfrom`, `link_up`, `link_down`,
-`set_ipv4_address`, `flush_ipv4_addresses`, `add_default_ipv4_route`,
-`del_default_ipv4_route`,
-and `unix.connect_stream`, `read_fd`, `write_fd`, `notify_ready`, `poll_fds`.
-The private configuration
-helpers create `AF_INET` sockets. A runtime family or raw descriptor cannot
-prove that communication stays local, so generic socket and descriptor calls
-need both effects even when a particular caller uses a local descriptor. Dedicated
-netlink operations remain `process` only. Closing a descriptor and querying
-its metadata retain their existing effects. These are static checker claims;
-no runtime sandbox is added.
 
 A proc or stream without a clause, exported or not, has its effects inferred
 from its body and callees (recursion included), and callers, including

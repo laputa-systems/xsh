@@ -49,6 +49,20 @@ regenerate the token module, compare the recognizer with the parser and
 compare the Lean lexer with the Rust lexer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
 
+## Effect table
+
+[`Xsh/Effects/PrimitiveClassification.lean`](Xsh/Effects/PrimitiveClassification.lean)
+defines which effects a standard-library call and a method call require
+(`moduleCallRows`, `methodRows`). After changing it, build the module and run
+`scripts/ExportEffects.lean` from the repository root to write
+`src/syntax/effects/table.rs`; the Cargo test
+`syntax::effects::tests::rust_effect_table_is_generated_from_the_lean_definition`
+fails while the two differ.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportEffects.lean
+```
+
 ### Checking a candidate arithmetic translation
 
 After building the Lean project, run the private checker from the repository root.

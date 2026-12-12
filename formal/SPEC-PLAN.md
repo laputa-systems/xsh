@@ -62,6 +62,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Effect table** (was the effect table of 9.6 and its `bytes` and socket
+  rows). `Xsh/Effects/PrimitiveClassification.lean` defines which effects a
+  standard-library call and a method call require (`moduleCallRows`,
+  `methodRows`), including the Linux-only rows. `scripts/ExportEffects.lean`
+  writes `src/syntax/effects/table.rs`, which the checker reads, and a Cargo
+  test renders it back to Lean and fails CI when it differs. The effects of
+  language forms (`run`, `spawn`, `exit`, `cd`, delayed `retry`, `wait until`,
+  propagation) are still prose in 9.6.
 
 ## Proposed order
 

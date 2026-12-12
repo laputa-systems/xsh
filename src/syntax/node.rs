@@ -43,72 +43,10 @@ impl Effect {
         }
     }
 
-    /// Host effects of a standard-library call. Raw descriptors and address
-    /// families do not prove a socket local, so generic socket operations
-    /// require both process and network permission.
+    /// Host effects of a standard-library call, from the table defined in
+    /// `formal/Xsh/Effects/PrimitiveClassification.lean`.
     pub fn from_module_call(module: &str, function: &str) -> &'static [Self] {
-        match module {
-            "fs" | "sqlite" | "archive" | "compression" | "fat" | "diff" | "elf" | "patch" | "user" | "group" | "module" => {
-                &[Self::Fs]
-            }
-            "bytes" => match function {
-                "resize" | "read_at" | "write_at" | "zero_at" | "copy" | "copy_file" => &[Self::Fs],
-                _ => &[],
-            },
-            "io" => &[Self::Io],
-            "tui" => match function {
-                "read_secret" => &[Self::Io],
-                _ => &[],
-            },
-            "net" if function == "validate_root_bundle" => &[],
-            "net" | "dns" => &[Self::Net],
-            "env" | "random" => &[Self::Env],
-            "error" => &[Self::Error],
-            "time" => match function {
-                // Pure Duration constructors: no clock access, usable anywhere.
-                "millis" | "seconds" => &[],
-                _ => &[Self::Time],
-            },
-            "system" => match function {
-                "parse_long_double" | "format_long_double" | "long_double_precision" => &[],
-                _ => &[Self::Env],
-            },
-            "applet" => &[Self::Process],
-            "process" | "unix" | "linux" => match function {
-                "command_argv" | "argv_words" => &[],
-                "sample" if module == "linux" => &[Self::Fs],
-                "uptime_seconds" if module == "unix" && cfg!(target_os = "linux") => &[Self::Fs],
-                "socket" | "connect" | "bind" | "listen" | "accept" | "sendto"
-                | "recvfrom" | "link_up" | "link_down" | "set_ipv4_address"
-                | "flush_ipv4_addresses" | "add_default_ipv4_route" | "del_default_ipv4_route"
-                    if module == "linux" => &[Self::Process, Self::Net],
-                "connect_stream" | "read_fd" | "write_fd" | "notify_ready" | "poll_fds" if module == "unix" => {
-                    &[Self::Process, Self::Net]
-                }
-                _ => &[Self::Process],
-            },
-            "codec" => match function {
-                "read" | "read_as" | "read_all" | "write" => &[Self::Fs],
-                _ => &[],
-            },
-            "json" | "yaml" | "toml" | "ini" | "csv" => match function {
-                "read" | "write" => &[Self::Fs],
-                _ => &[],
-            },
-            "mime" => match function {
-                "lookup_ext" | "lookup_path" => &[Self::Fs],
-                _ => &[],
-            },
-            "path" => match function {
-                "resolve" => &[Self::Fs],
-                _ => &[],
-            },
-            "hash" => match function {
-                "verify_file" => &[Self::Fs],
-                _ => &[],
-            },
-            _ => &[],
-        }
+        crate::syntax::effects::module_call_effects(module, function)
     }
 }
 
