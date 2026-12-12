@@ -391,7 +391,7 @@ Linux x86_64.
   its file (XSH-422), so a write by path must recheck the device and inode.
 - **Match `argparse` usage errors per subcommand.** A subcommand's error
   prints that subcommand's usage, wrapped at 78 columns when not on a
-  terminal, under the program name `check.py MODE`; unrecognized arguments are
+  terminal, under the program name `dev/util-linux/check.py MODE`; unrecognized arguments are
   reported by the top-level parser. A mutually exclusive group names the
   second option that appears, not the second that was declared. Compare every
   usage error with the Python entry point before you delete it.
