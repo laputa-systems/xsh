@@ -1936,8 +1936,9 @@ impl Checker {
                                 } else {
                                     let annotation = ty;
                                     let ty = binding.ty.clone();
-                                    if let Some(annotation) = annotation && ty.contains_typed_callable() {
-                                        exports.value_contracts.extend(self.value_export_contracts(program, module.name, name, annotation, &ty));
+                                    let checked = binding.schemas.expectation.clone();
+                                    if ty.contains_typed_callable() {
+                                        exports.value_contracts.extend(self.value_export_contracts(program, module.name, name, annotation, checked, &ty));
                                     }
                                     exports.values.insert(name, ty);
                                 }

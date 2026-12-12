@@ -248,11 +248,17 @@ impl Checker {
     }
 
     /// The callable requirement at each path below the value export `name`
-    /// that the schemas of its annotation name.
+    /// that the schemas of its annotation name, or without an annotation
+    /// the schemas its checked value carries.
     pub(super) fn value_export_contracts(&self, program: &ArenaProgram, namespace: crate::symbol::Name, name: crate::symbol::Name,
-        annotation: crate::syntax::arena::TypeExprId, ty: &Type) -> Vec<(Vec<SchemaComponent>, CheckedCallableContract)>
+        annotation: Option<crate::syntax::arena::TypeExprId>, checked: Option<SchemaExpectation>, ty: &Type)
+        -> Vec<(Vec<SchemaComponent>, CheckedCallableContract)>
     {
-        let Ok(context) = self.record_constructors.annotation_expectation(&program.arena, annotation, Some(namespace)) else { return Vec::new() };
+        let context = match annotation {
+            Some(annotation) => self.record_constructors.annotation_expectation(&program.arena, annotation, Some(namespace)).ok(),
+            None => checked,
+        };
+        let Some(context) = context else { return Vec::new() };
         let mut definitions = BTreeSet::new();
         let mut contexts = vec![&context];
         while let Some(context) = contexts.pop() {
