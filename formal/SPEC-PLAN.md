@@ -70,6 +70,15 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   test renders it back to Lean and fails CI when it differs. The effects of
   language forms (`run`, `spawn`, `exit`, `cd`, delayed `retry`, `wait until`,
   propagation) are still prose in 9.6.
+- **Effect rules** (was the clause, inference and `without` rules of 9.6).
+  `Xsh/Effects/Bounds.lean` (`scopedCheck`) defines the clause and `without`
+  bounds and `Xsh/Effects/JointSolver.lean` the inferred summaries.
+  `scripts/EffectSolverCases.lean` writes `cases/effect-solver.txt`, 400
+  generated effect graphs with their solution and 4,032 bound checks; the
+  formal job regenerates it and fails when it differs, and the Cargo tests in
+  `src/sema/check/effect_solver_conformance.rs` replay it against
+  `EffectGraph::solve_with_external` and the checker. Which callees are unknown
+  or unrestricted is still prose in 9.6.
 
 ## Proposed order
 

@@ -63,6 +63,23 @@ fails while the two differ.
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportEffects.lean
 ```
 
+## Effect solver corpus
+
+[`scripts/EffectSolverCases.lean`](scripts/EffectSolverCases.lean) writes
+[`cases/effect-solver.txt`](cases/effect-solver.txt) from
+[`Xsh/Effects/JointSolver.lean`](Xsh/Effects/JointSolver.lean) and
+[`Xsh/Effects/Bounds.lean`](Xsh/Effects/Bounds.lean): 400 effect graphs from a
+fixed seed with each declaration's known effects and unknown chain, and the
+`scopedCheck` verdict for 4,032 calls under caller clauses and `without`
+paths. The formal CI job regenerates it and fails when the committed copy
+differs. The Cargo tests in `src/sema/check/effect_solver_conformance.rs`
+replay every row against `EffectGraph::solve_with_external` and the checker.
+After changing either model, regenerate the corpus:
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectSolverCases.lean > formal/cases/effect-solver.txt
+```
+
 ### Checking a candidate arithmetic translation
 
 After building the Lean project, run the private checker from the repository root.

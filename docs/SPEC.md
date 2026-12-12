@@ -5065,23 +5065,33 @@ overload requires none. These language forms are not in that table yet:
 requires `env`; a delayed `retry` and `wait until` require `time`; propagating
 an `Err` out of the proc requires `error`.
 
-A clause, including `[]`, is a checked upper bound: the body and every callee
-must stay within it, or the checker reports `check.effect-violation` with the
-call chain. When a callee declares an effect, its promise is sufficient to
-explain the requirement. For inferred local calls the chain can continue to
-the declaration that requires it. `print` and `eprint` need no effect. Pure
-functions satisfy any bound.
+A clause, including `[]`, is a checked upper bound on the body and every
+callee. A proc or stream without one, exported or not and `proc main` and
+`cli main` included, has its effects inferred from its body and callees, and
+callers, importers included, see the inferred set. Both rules are Lean
+definitions:
 
-A proc or stream without a clause, exported or not, has its effects inferred
-from its body and callees (recursion included), and callers, including
-importers, see the inferred set. The set depends only on the declaration and
-what it calls, never on its callers, so the checker solves it once over the
-whole module bundle, independent of declaration and import order; `proc main`
-and `cli main` infer the same way. Native tests and module-contract entries
-without a clause are unrestricted, so a restricted caller cannot call them.
-Opaque callables and unresolved dependencies have unknown effects, which a
-restricted caller cannot use either. Local `try` and `retry` capture removes
-only the outward `error` requirement.
+- **Bound:** a call or requirement is permitted when `Bounds.scopedCheck` in
+  [`Effects/Bounds.lean`](../formal/Xsh/Effects/Bounds.lean) holds for the
+  enclosing clause and `without` regions. A declared callee is read through
+  its clause (`Bounds.declaredCall`); an unknown or unrestricted callee passes
+  only an unrestricted caller (`Bounds.unknown_constraints`). A failure is
+  `check.effect-violation`, with the call chain.
+- **Inference:** the inferred set is the least solution of
+  [`Effects/JointSolver.lean`](../formal/Xsh/Effects/JointSolver.lean), solved
+  once over the module bundle (`ModuleOrder.FileProblem.solve` in
+  [`Effects/ModuleOrder.lean`](../formal/Xsh/Effects/ModuleOrder.lean)), so it
+  does not depend on callers or on declaration and import order. A capturing
+  `try` or `retry` removes only `error` from what crosses it
+  ([`Effects/Capture.lean`](../formal/Xsh/Effects/Capture.lean)), and the
+  shortest unknown chain is the one reported
+  ([`Effects/DiagnosticChain.lean`](../formal/Xsh/Effects/DiagnosticChain.lean)).
+
+`formal/scripts/EffectSolverCases.lean` generates a corpus of effect graphs
+and bounds from these definitions, and the Rust tests replay it against the
+checker. Which callees are unknown or unrestricted is not in Lean yet: native
+tests and module-contract entries without a clause are unrestricted, and opaque
+callables and unresolved dependencies have unknown effects.
 
 Write a clause where it states a promise: on an exported API whose effects
 callers should be able to rely on as the implementation changes, or on a
@@ -5106,29 +5116,14 @@ proc build(index: Str, staged: Path) [fs, net, process, error] {
 }
 ```
 
-The listed effects are `fs`, `net`, `process`, `env`, `time`, and `io`;
-`error` is not a host effect and is bounded with `try` instead
-(`check.without-effect`). Inside the region, an operation or callee that
-requires a listed effect is a `check.effect-violation`, reported like a
-clause violation and pointing at the `without` head as well. A callee that
-requires `io` is excluded by `without fs`, `net`, `process`, or `env`, because
-`io` implies each of them; `without io` excludes only `io` itself. A callee
-with an unknown or unrestricted contract cannot be called in the region, even
-from code that is otherwise unrestricted. Nested regions add up. The bound
-does not change the effects inferred for, or declared by, the enclosing proc.
-
-```xsh
-proc fetch(url: Str) [net, error] -> Result[Int] {
-  net.request({method: "GET", url: url})?.status
-}
-
-proc refresh(url: Str, cache: Path) [fs, net, error] {
-  without net {
-    let status = fetch(url)? # error: check.effect-violation
-    cache.write(f"{status}")?
-  }
-}
-```
+The listed effects are `fs`, `net`, `process`, `env`, `time`, and `io`. What
+a region excludes is `withoutBlocks` and `blockedBy` in
+[`Effects/Lexical.lean`](../formal/Xsh/Effects/Lexical.lean), and nested regions
+add up (`Bounds.scopePath`). `error` is not a host effect and is bounded with
+`try` instead: a `without` that lists it is `check.without-effect`
+(`Bounds.enter`). A violation inside a region is reported like a clause
+violation and also points at the `without` head. The bound does not change the
+effects inferred for, or declared by, the enclosing proc.
 
 This is a claim the checker proves about XSH code. It does not sandbox a
 spawned process or say what an external program does: `without net` still
