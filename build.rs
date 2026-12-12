@@ -200,6 +200,10 @@ fn build_native_boundaries(root: &Path) {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin=xsh=-Wl,-stack_size,0x1000000");
     }
+    // sed and awk use musl's POSIX regex engine with C-locale classes on every
+    // host, so a pattern matches the same bytes everywhere. A musl target calls
+    // its own libc regex; every other target, glibc Linux and macOS included,
+    // links the musl 1.2.5 sources from third_party/musl-regex.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("musl") {
         let dir = root.join("third_party/musl-regex");
         let mut objects = Vec::new();
