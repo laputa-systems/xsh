@@ -4,7 +4,7 @@ Each XSH condition puts one context file before the task. The task section, the 
 API facts, and the run instructions are identical across XSH conditions; only this file
 varies. The historical TypeScript arm has no context file. The Luna development
 plan uses [a separate TypeScript aid](typescript-sx.md) and keeps the historical
-conditions intact.
+conditions intact. Its XSH arm, `xsh-luna`, reads `luna.md`.
 
 | File | Condition | Status |
 |---|---|---|
@@ -12,6 +12,7 @@ conditions intact.
 | `candidate.md` | `xsh-candidate` | The compact guide written before the first development run |
 | `revised.md` | `xsh-revised` | The one evidence-driven revision |
 | `selected.md` | `xsh-selected` | The guide selected on development evidence, frozen before held-out runs |
+| `luna.md` | `xsh-luna` | `selected.md` plus prefix `!` and labeled-argument lines from Luna and HY4 development failures; frozen for the preregistered matrix |
 
 `bench/codemode/codemode context` rebuilds `baseline.md` from its rule and fails if the
 committed file differs. It checks `selected.md` against the held-out manifest and
@@ -22,7 +23,8 @@ context. Run `cargo dev docs check` to verify the published generated guide.
 ## Baseline selection rule
 
 `baseline.md` is built mechanically by `harness/contexts.py` from the lane base
-`ded677340` and the frozen `xsht`:
+`ded677340` and the `xsht` frozen at that base. The current toolchain is newer, so
+`context` reproduces `baseline.md` only on the historical toolchain pinned at `1f6157832`:
 
 1. The output of `xsht api` with no selector, the toolchain's own getting-started text,
    verbatim in a `text` block.

@@ -149,7 +149,7 @@ def context(args: argparse.Namespace) -> int:
         print(f"{path} differs from the baseline the selection rule builds; rebuild with --write")
         return 1
     print(f"baseline {path.name}: sha256 {contexts.digest(built)}, {len(built.encode())} bytes")
-    for name in ("candidate.md", "revised.md", "selected.md"):
+    for name in ("candidate.md", "revised.md", "selected.md", "luna.md"):
         other = path.parent / name
         if other.exists():
             text = other.read_text()
@@ -508,7 +508,7 @@ def main() -> int:
     p.set_defaults(func=isolation)
 
     p = sub.add_parser("verify-guide", help="check every statement and example of a guide against the frozen toolchain")
-    p.add_argument("context", choices=["candidate.md", "revised.md", "selected.md"])
+    p.add_argument("context", choices=["candidate.md", "revised.md", "selected.md", "luna.md"])
     p.set_defaults(func=verify_guide)
 
     p = sub.add_parser("luna-plan", help="write an offline Luna Medium static development plan")

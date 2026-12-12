@@ -37,11 +37,12 @@ CONDITIONS = {
     "xsh-candidate": Condition("xsh-candidate", "xsh", "candidate.md"),
     "xsh-revised": Condition("xsh-revised", "xsh", "revised.md"),
     "xsh-selected": Condition("xsh-selected", "xsh", "selected.md"),
+    "xsh-luna": Condition("xsh-luna", "xsh", "luna.md"),
     "ts": Condition("ts", "ts", None),
 }
 
 LUNA_CONDITIONS = {
-    "xsh-selected": CONDITIONS["xsh-selected"],
+    "xsh-luna": CONDITIONS["xsh-luna"],
     "ts": Condition("ts", "ts", "typescript-sx.md"),
 }
 

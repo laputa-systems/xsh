@@ -13,6 +13,7 @@ from config import (
     CONTAINER_PIDS,
     HARNESS,
     LANE_BASE,
+    TOOLCHAIN_REVISION,
     LUNA_AUTHOR_TIMEOUT_S,
     LUNA_OUTPUT_TOKEN_LIMIT,
     LUNA_ROUTE,
@@ -110,7 +111,8 @@ def harness_revision() -> dict[str, str]:
     dirty = subprocess.run(
         ["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench/codemode"], capture_output=True, text=True,
     ).stdout.strip()
-    return {"head": head, "bench_dirty": bool(dirty), "lane_base": LANE_BASE, "sx_revision": SX_REVISION}
+    return {"head": head, "bench_dirty": bool(dirty), "lane_base": LANE_BASE, "toolchain_revision": TOOLCHAIN_REVISION,
+            "sx_revision": SX_REVISION}
 
 
 def schedule(tasks: list[Task], conditions: list[str], samples: int, seed: int) -> list[dict]:
