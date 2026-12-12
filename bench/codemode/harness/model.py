@@ -5,7 +5,16 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from config import LUNA_ROUTE, MODEL, PI, PI_ISOLATION, SYSTEM_PROMPT, THINKING
+from config import (
+    LUNA_AUTHOR_TIMEOUT_S,
+    LUNA_OUTPUT_TOKEN_LIMIT,
+    LUNA_ROUTE,
+    MODEL,
+    PI,
+    PI_ISOLATION,
+    SYSTEM_PROMPT,
+    THINKING,
+)
 
 CALL_TIMEOUT_S = 900
 USAGE_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens")
@@ -88,13 +97,22 @@ def luna_attestation(reply: Reply, source: str, *, synthetic: bool) -> dict:
     requested = dict(zip(("provider", "model", "reasoning"), LUNA_ROUTE, strict=True))
     actual = {"provider": reply.provider, "model": reply.model, "reasoning": reply.thinking_level}
     expected_source = "fixture" if synthetic else "provider-response"
-    if reply.provider_interruption or (reply.error and reply.stop_reason != "length"):
+    over_budget = (
+        reply.stop_reason == "timeout"
+        or (reply.wall_seconds is not None and reply.wall_seconds > LUNA_AUTHOR_TIMEOUT_S)
+        or (reply.usage.output is not None and reply.usage.output > LUNA_OUTPUT_TOKEN_LIMIT)
+    )
+    if over_budget:
+        status = "author-budget-error"
+    elif reply.provider_interruption or (reply.error and reply.stop_reason != "length"):
         status = "provider-unavailable"
     elif source != expected_source:
         status = "attestation-unavailable"
     elif any(value is not None and value != requested[key] for key, value in actual.items()):
         status = "attestation-mismatch"
     elif any(value is None for value in actual.values()):
+        status = "attestation-unavailable"
+    elif not synthetic and reply.usage.output is None:
         status = "attestation-unavailable"
     else:
         status = "attested"
@@ -121,27 +139,41 @@ def parse_events(stdout: str) -> tuple[list[dict], list[dict]]:
     return events, assistant
 
 
-def ask(prompt: str, workdir: Path, events_path: Path, model: str = MODEL, thinking: str = THINKING) -> Reply:
-    command = [
-        str(PI), "-p", "--mode", "json", *PI_ISOLATION, "--model", allowed_model(model), "--thinking", thinking,
-        "--system-prompt", SYSTEM_PROMPT,
-    ]
+def run_pi(command: list[str], prompt: str, workdir: Path, events_path: Path, timeout_s: int,
+           ) -> tuple[str, str | None, int | None, float, bool]:
     workdir.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     try:
         completed = subprocess.run(
             command, input=prompt.replace("\0", "\\u0000"), capture_output=True, text=True, cwd=workdir,
-            timeout=CALL_TIMEOUT_S, check=False,
+            timeout=timeout_s, check=False,
         )
-        stdout, stderr, code = completed.stdout, completed.stderr, completed.returncode
+        stdout, stderr, code, timed_out = completed.stdout, completed.stderr, completed.returncode, False
     except subprocess.TimeoutExpired as expired:
-        stdout = (expired.stdout or b"").decode() if isinstance(expired.stdout, bytes) else (expired.stdout or "")
-        stderr, code = f"pi ran longer than {CALL_TIMEOUT_S} seconds", None
+        raw = expired.stdout
+        stdout, stderr, code, timed_out = (
+            raw.decode() if isinstance(raw, bytes) else (raw or ""), None, None, True,
+        )
     wall = time.perf_counter() - started
     events_path.write_text("".join(
         line + "\n" for line in stdout.splitlines() if '"type":"message_update"' not in line[:40]
     ))
+    return stdout, stderr, code, wall, timed_out
+
+
+def ask(prompt: str, workdir: Path, events_path: Path, model: str = MODEL, thinking: str = THINKING) -> Reply:
+    command = [
+        str(PI), "-p", "--mode", "json", *PI_ISOLATION, "--model", allowed_model(model), "--thinking", thinking,
+        "--system-prompt", SYSTEM_PROMPT,
+    ]
+    stdout, stderr, code, wall, timed_out = run_pi(command, prompt, workdir, events_path, CALL_TIMEOUT_S)
+    if timed_out:
+        stderr = f"pi ran longer than {CALL_TIMEOUT_S} seconds"
     (events_path.parent / (events_path.stem + ".stderr.txt")).write_text(stderr)
+    return reply_from(stdout, stderr, code, wall)
+
+
+def reply_from(stdout: str, stderr: str, code: int | None, wall: float) -> Reply:
     events, assistant = parse_events(stdout)
     text: list[str] = []
     kinds: list[str] = []
@@ -173,6 +205,37 @@ def ask(prompt: str, workdir: Path, events_path: Path, model: str = MODEL, think
         "".join(text), usage, stop, error, interrupted, model_id, provider, level, duration, wall, code, kinds,
         len(events),
     )
+
+
+def luna_agent_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    profile = path / "auth.json"
+    content = '{"openai":{"type":"api_key","key":"!vault get CODEX_API_KEY"}}\n'
+    if profile.exists() and profile.read_text() != content:
+        raise RuntimeError(f"{profile} holds an unexpected API profile")
+    if not profile.exists():
+        profile.write_text(content)
+        profile.chmod(0o600)
+    return path
+
+
+def ask_luna(prompt: str, workdir: Path, events_path: Path, agent_dir: Path) -> tuple[Reply, str]:
+    provider, model_id, effort = LUNA_ROUTE
+    command = [
+        str(PI), "-p", "--mode", "json", *PI_ISOLATION, "--agent-dir", str(agent_dir),
+        "--provider", provider, "--model", model_id,
+        "--thinking", effort, "--system-prompt", SYSTEM_PROMPT,
+    ]
+    stdout, stderr, code, wall, timed_out = run_pi(command, prompt, workdir, events_path, LUNA_AUTHOR_TIMEOUT_S)
+    if timed_out:
+        (events_path.parent / (events_path.stem + ".stderr.txt")).write_text(
+            f"pi ran longer than the {LUNA_AUTHOR_TIMEOUT_S} s Luna author budget")
+        return Reply(
+            "", Usage(), "timeout", f"the author exceeded the {LUNA_AUTHOR_TIMEOUT_S} s per-call budget",
+            False, None, None, None, None, wall, None, [], 0,
+        ), "provider-response"
+    (events_path.parent / (events_path.stem + ".stderr.txt")).write_text(stderr)
+    return reply_from(stdout, stderr, code, wall), "provider-response"
 
 
 class Backoff:
@@ -221,4 +284,15 @@ def ask_with_backoff(prompt: str, workdir: Path, events_path: Path, backoff: Bac
             unexplained += 1
             if unexplained >= UNEXPLAINED_LIMIT:
                 return reply, interruptions
+        backoff.interrupted(reply.error or "unknown")
+
+
+def ask_luna_with_backoff(prompt: str, workdir: Path, events_path: Path, backoff: Backoff,
+                           agent_dir: Path) -> tuple[Reply, str]:
+    while True:
+        backoff.wait_turn()
+        reply, source = ask_luna(prompt, workdir, events_path, agent_dir)
+        if luna_attestation(reply, source, synthetic=False)["status"] != "provider-unavailable":
+            backoff.succeeded()
+            return reply, source
         backoff.interrupted(reply.error or "unknown")

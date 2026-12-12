@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import subprocess
@@ -124,6 +125,23 @@ def check_xsh(program_dir: Path) -> Execution:
         XSH_IMAGE, "xsht", "check", "/task/main.xsh",
     ]
     return execute(command, name, CHECK_TIMEOUT_S)
+
+
+def run_xsht(args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            [str(TOOLCHAIN / "xsht"), *args], capture_output=True, text=True, check=False, timeout=timeout_s,
+        )
+    except OSError as unexecutable:
+        if unexecutable.errno != errno.ENOEXEC:
+            raise
+    name = container_name("xsht")
+    result = execute(
+        [*base_flags(name, "none"), *xsh_mounts(), XSH_IMAGE, "xsht", *args], name, timeout_s,
+    )
+    if result.timed_out:
+        raise subprocess.TimeoutExpired([str(TOOLCHAIN / "xsht"), *args], timeout_s)
+    return subprocess.CompletedProcess(args, result.exit or 0, result.stdout, result.stderr)
 
 
 def check_ts(program_dir: Path) -> Execution:
