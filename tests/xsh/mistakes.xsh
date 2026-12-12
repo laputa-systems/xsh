@@ -569,6 +569,26 @@ count == 1
       fix: "insert `assert`",
     },
     {
+      name: "not_prefix_condition",
+      source: r"""let done = false
+if not done { print "x" }
+""",
+      code: "parse.not-prefix",
+      cause: "`not` is not a prefix operator; negate with `!done`",
+      fix: "write `!done`",
+    },
+    {
+      name: "not_prefix_call_in_conjunction",
+      source: r"""proc f() -> Bool { true }
+proc g() -> Bool { false }
+let ok = not f() and g()
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!f()`",
+      fix: "write `!f()`",
+    },
+    {
       name: "dollar_in_expression",
       source: r"""let count = 1
 let next = $count + 1
