@@ -5,6 +5,9 @@
 //! `--help`, `xsht help COMMAND`, and the generated CLI reference cannot drift
 //! from what the parser accepts. Commands interpret the parsed options
 //! (validation, cross-option rules); they do not match option spellings.
+//! The long help of each command and topic is in `help_text`.
+
+use crate::xsht::help_text;
 
 /// How an option consumes its value.
 pub(crate) enum OptionArg {
@@ -129,6 +132,32 @@ pub(crate) enum UsagePart {
     Break,
 }
 
+/// A titled part of a command's or topic's long help. `text` is paragraphs
+/// separated by blank lines, and a line that starts with `- ` starts a list
+/// item. Help wraps the words, so the source lines need not fit any width.
+pub(crate) struct HelpSection {
+    pub(crate) title: &'static str,
+    pub(crate) text: &'static str,
+}
+
+/// A help page that is not a command, printed by `xsht help NAME`. Topic
+/// names never equal command names.
+pub(crate) struct HelpTopic {
+    pub(crate) name: &'static str,
+    pub(crate) summary: &'static str,
+    pub(crate) sections: &'static [HelpSection],
+}
+
+pub(crate) static TOPICS: &[HelpTopic] = &[HelpTopic {
+    name: "config",
+    summary: "xsht-config.ini lookup, discovery and keys",
+    sections: help_text::CONFIG,
+}];
+
+pub(crate) fn find_topic(name: &str) -> Option<&'static HelpTopic> {
+    TOPICS.iter().find(|topic| topic.name == name)
+}
+
 pub(crate) struct CommandSpec {
     pub(crate) name: &'static str,
     pub(crate) summary: &'static str,
@@ -142,6 +171,8 @@ pub(crate) struct CommandSpec {
     /// Options end at the first positional argument and everything after it
     /// belongs to the script the command runs.
     pub(crate) options_end_at_first_argument: bool,
+    /// Long help, shown by `xsht help NAME` and `xsht NAME --help` only.
+    pub(crate) details: &'static [HelpSection],
     pub(crate) notes: &'static [&'static str],
     pub(crate) examples: &'static [&'static str],
 }
@@ -194,13 +225,14 @@ impl CommandSpec {
 pub(crate) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "help",
-        summary: "Show the reference or a command's help",
+        summary: "Show the reference, a command's help or a help topic",
         quick_label: "Read help",
-        args: "[COMMAND]",
+        args: "[COMMAND|TOPIC]",
         usage: &[&[UsagePart::Args]],
         options: &[],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &[],
         examples: &["xsht help check"],
     },
@@ -248,6 +280,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
             message: "`xsht check --strict` was removed; dynamic boundaries are checked by default; remove `--strict`",
         }],
         options_end_at_first_argument: false,
+        details: help_text::CHECK,
         notes: &[],
         examples: &["xsht check ."],
     },
@@ -265,6 +298,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         }],
         removed: &[],
         options_end_at_first_argument: false,
+        details: help_text::FMT,
         notes: &[],
         examples: &["xsht fmt --check ."],
     },
@@ -323,6 +357,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
         removed: &[],
         options_end_at_first_argument: false,
+        details: help_text::LINT,
         notes: &[],
         examples: &["xsht lint --list"],
     },
@@ -335,6 +370,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options: &[],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &[],
         examples: &["xsht ast hello.xsh"],
     },
@@ -347,6 +383,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options: &[],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &[
             "Each line is {\"kind\":KIND,\"text\":TEXT}; the texts concatenate to the file.",
             "KINDs: plain, comment, doc-comment, keyword, constant, type, function,",
@@ -364,11 +401,13 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options: &[],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &[
             "Each sugar statement, such as `return x when c` or `wait until c within 5s`,",
             "  is replaced by the core statements that define it, with its comments.",
             "The output is formatted XSH on stdout. SCRIPT is not modified and not",
             "  checked: the output checks when SCRIPT does.",
+            "Fails when SCRIPT or the output does not parse back to the same program.",
         ],
         examples: &["xsht desugar hello.xsh"],
     },
@@ -386,6 +425,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         }],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &[],
         examples: &["xsht grammar --format json"],
     },
@@ -404,6 +444,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
         removed: &[],
         options_end_at_first_argument: true,
+        details: help_text::PROFILE,
         notes: &[],
         examples: &["xsht profile --json profile.json script.xsh", "xsht profile --compare base.json new.json --threshold 10"],
     },
@@ -463,6 +504,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
         removed: &[],
         options_end_at_first_argument: true,
+        details: help_text::TRACE,
         notes: &[],
         examples: &["xsht trace hello.xsh"],
     },
@@ -506,10 +548,13 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
         removed: &[],
         options_end_at_first_argument: false,
+        details: help_text::API,
         notes: &[
             "Queries:",
             "  summary | module:NAME | api:MODULE.FUNCTION | enum:NAME",
             "  method:RECEIVER.METHOD | record:NAME | language:ID | search:TERMS",
+            "enum:NAME takes a qualified enum (enum:archive.Format) or a module",
+            "  (enum:archive) and lists each variant with its purpose.",
         ],
         examples: &["xsht api summary"],
     },
@@ -527,6 +572,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         }],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &["Names are emitted in full-instruction schema order."],
         examples: &["xsht ir-tags --json"],
     },
@@ -624,6 +670,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
         removed: &[],
         options_end_at_first_argument: false,
+        details: help_text::TEST,
         notes: &[],
         examples: &["xsht test --list"],
     },
@@ -636,9 +683,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options: &[],
         removed: &[],
         options_end_at_first_argument: false,
+        details: &[],
         notes: &[
+            "Matches whole AST expressions, ignoring whitespace and comments.",
             "Uppercase identifiers are expression metavariables; ARGS.. matches zero or more arguments.",
-            "A pattern that begins with `for` is a loop head; a metavariable there matches any loop binding.",
+            "A pattern that begins with `for` is a loop head; it matches loops with the same",
+            "  number of bindings, and a metavariable there matches any loop binding.",
         ],
         examples: &[
             "xsht grep 'X.len()' .",
@@ -662,7 +712,11 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         }],
         removed: &[],
         options_end_at_first_argument: false,
-        notes: &[],
+        details: &[],
+        notes: &[
+            "Replaces each span `xsht grep PATTERN` matches; captures keep their source text.",
+            "Does not format the result; run `xsht fmt` afterwards.",
+        ],
         examples: &["xsht refactor --dry-run 'X.len()' 'X.size()' ."],
     },
 ];
