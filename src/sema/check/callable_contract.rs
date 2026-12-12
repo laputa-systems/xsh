@@ -894,8 +894,8 @@ impl CheckedCallableContract {
         Some(correspondence)
     }
 
-    /// The checked declaration's kind: `Pure`, `Proc` or `Stream`. CLI entry
-    /// declarations have no contract.
+    /// The checked declaration's kind: `Pure`, `Proc` or `Stream`.
+    /// `CallableKind` has no kind for CLI entry declarations.
     pub fn kind(&self) -> crate::sema::types::CallableKind {
         self.scheme.kind()
     }
