@@ -358,7 +358,12 @@ test test_submodule_changes_reach_the_digest { |ctx|
   refused(ctx, parent, "source submodule is unavailable")
   fp"{parent}/replacement".mkdir()
   fp"{parent}/nested".symlink(to: p"replacement")
-  refused(ctx, parent, "source submodule is not a directory")
+  # Newer Git refuses a symlinked submodule path inside `git status`, before
+  # the observer checks the entry; either way the source is refused.
+  let observed = observe(ctx, parent, [])?
+  assert observed.status == 2, f"status {observed.status}: {observed.stdout}"
+  let reason = observed.stderr
+  assert "source submodule is not a directory" in reason or "not to be a symbolic link" in reason, reason
 }
 
 test test_the_observer_refuses_what_it_cannot_observe { |ctx|
