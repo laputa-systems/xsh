@@ -1,4 +1,9 @@
 #!/bin/xsh
+##! Prints a bounded inventory of the process-visible Linux system as text or
+##! JSON v1, or renders a saved v1 report with --from. Live collection is Linux
+##! only and starts no child process. The option help below is the user
+##! guide; `system_report` defines the schema and `system_report_live` the
+##! collection.
 use lib.system_report
 use lib.system_report_live as live_collector
 
@@ -23,7 +28,7 @@ proc main(...argv: List[Str]) [fs, process, env, time, error, io] {
       from_report: {
         form: "--from FILE",
         default: "",
-        help: "read and render a saved v1 report",
+        help: "render a saved v1 JSON report of at most 16 MiB instead of collecting from this host",
       },
       json: {
         form: "--json",
@@ -33,17 +38,17 @@ proc main(...argv: List[Str]) [fs, process, env, time, error, io] {
       full: {
         form: "--full",
         default: false,
-        help: "expand the text report",
+        help: "list every entry of each section in the text report, not only the summaries",
       },
       section: {
         form: "--section NAME",
         default: "",
-        help: "collect and render one report section",
+        help: "keep identity and one section, plus the PCI and USB data its links need; NAME is one of: identity, cpu, memory, pci, usb, storage, network, sensors, power, firmware, kernel, processes, devices",
       },
       sensitive: {
         form: "--sensitive",
         default: false,
-        help: "include supported identifying values",
+        help: "include identifying values such as host names, addresses, serial numbers, and the kernel command line; without it the output is redacted, also with --from; mount credentials and unknown mount options are always removed",
       },
       version: {
         form: "-V --version",
@@ -96,7 +101,7 @@ proc main(...argv: List[Str]) [fs, process, env, time, error, io] {
   let input_name = fp"{input_path.name()}".require(RelPath)?
   guard let input = input_root.read_result(
     input_name,
-    max_bytes: 16777216,
+    max_bytes: system_report.MAX_REPLAY_BYTES,
   ) else { |error|
     return Err(SystemReportCliError.InvalidInput(f"system-report: cannot read replay file: {error.message}"))
   }
