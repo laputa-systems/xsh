@@ -224,6 +224,66 @@ fn enum_jsonl_reports_every_variant_with_its_purpose() {
 }
 
 #[test]
+fn error_query_lists_every_builtin_error_family() {
+    for family in xsh_registry::errors::builtin_error_families() {
+        let query = format!("error:{}", family.name);
+        let text = xsht_text(&["api", &query]);
+        let mut fragments = vec![
+            format!("query: {query}\n"),
+            "status: exact\n".to_string(),
+            format!("api: error.{}\n", family.name),
+            "kind: error\n".to_string(),
+        ];
+        if let Some(summary) = xsh_registry::errors::error_family_summary(family.name) {
+            fragments.push(format!("purpose: {summary}\n"));
+        }
+        let fields: Vec<String> = family
+            .fields
+            .iter()
+            .map(|field| format!("{}: ", field.name))
+            .collect();
+        fragments.push("Fields: ".to_string());
+        fragments.extend(fields);
+        fragments.push(format!("variants: {}\n", family.variants.len()));
+        for variant in family.variants {
+            fragments.push(format!("variant: {}\n", variant.name));
+            match xsh_registry::errors::error_variant_summary(family.name, variant.name) {
+                Some(summary) => fragments.push(format!("variant-purpose: {summary}\n")),
+                None => assert!(
+                    !text.contains(&format!("variant: {}\nvariant-purpose:", variant.name)),
+                    "{}.{} has no documented purpose\n{text}",
+                    family.name,
+                    variant.name
+                ),
+            }
+        }
+        assert_contains_in_order(&text, &fragments);
+    }
+}
+
+#[test]
+fn error_jsonl_reports_every_variant_of_the_family() {
+    let family = xsh_registry::errors::process_error_family();
+    let text = xsht_text(&["api", "--format", "jsonl", "error:ProcessError"]);
+    assert!(text.contains("\"id\":\"error.ProcessError\""), "{text}");
+    assert!(text.contains("\"kind\":\"error\""), "{text}");
+    for variant in family.variants {
+        let summary = xsh_registry::errors::error_variant_summary(family.name, variant.name)
+            .unwrap_or_default();
+        let object = format!("{{\"name\":\"{}\",\"summary\":\"{summary}\"}}", variant.name);
+        assert!(text.contains(&object), "missing {object} in {text}");
+    }
+}
+
+#[test]
+fn error_query_without_a_match_is_missing() {
+    let output = xsht(&["api", "--strict", "error:NoSuchError"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("status: missing\n"), "{text}");
+}
+
+#[test]
 fn enum_query_without_a_match_is_missing() {
     let output = xsht(&["api", "--strict", "enum:archive.Nope"]);
     assert_eq!(output.status.code(), Some(1));

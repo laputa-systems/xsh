@@ -489,6 +489,38 @@ pub const SSH_ERROR_VARIANTS: &[ErrorVariant] = &[
     ErrorVariant { name: "Disabled", facets: &[] },
 ];
 
+/// What a built-in error family and some of its variants mean, as `xsht api
+/// error:FAMILY` prints them. `variants` pairs a variant name with its purpose,
+/// in the family's variant order; a variant it leaves out prints no purpose.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ErrorFamilyDoc {
+    pub family: &'static str,
+    pub summary: &'static str,
+    pub variants: &'static [(&'static str, &'static str)],
+}
+
+/// The built-in error families that document their meaning. A family without an
+/// entry still lists its fields and variants.
+pub const ERROR_FAMILY_DOCS: &[ErrorFamilyDoc] = &[];
+
+fn error_family_doc(family: &str) -> Option<&'static ErrorFamilyDoc> {
+    ERROR_FAMILY_DOCS.iter().find(|doc| doc.family == family)
+}
+
+/// What a built-in error family is, for the families that document it.
+pub fn error_family_summary(family: &str) -> Option<&'static str> {
+    error_family_doc(family).map(|doc| doc.summary)
+}
+
+/// What one variant of a built-in error family means, where the family documents it.
+pub fn error_variant_summary(family: &str, variant: &str) -> Option<&'static str> {
+    error_family_doc(family)?
+        .variants
+        .iter()
+        .find(|(name, _)| *name == variant)
+        .map(|(_, summary)| *summary)
+}
+
 const HOST_IO_VARIANT_FACETS: &[ErrorFacet] = &[
     ErrorFacet::NotFound,
     ErrorFacet::PermissionDenied,
@@ -500,6 +532,35 @@ const HOST_IO_VARIANT_FACETS: &[ErrorFacet] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_family_docs_name_builtin_variants_in_order() {
+        let families = builtin_error_families();
+        for (index, doc) in ERROR_FAMILY_DOCS.iter().enumerate() {
+            assert!(
+                ERROR_FAMILY_DOCS[..index].iter().all(|earlier| earlier.family != doc.family),
+                "{} is documented twice",
+                doc.family
+            );
+            let family = families
+                .iter()
+                .find(|family| family.name == doc.family)
+                .unwrap_or_else(|| panic!("{} is not a built-in error family", doc.family));
+            assert!(doc.summary.ends_with('.'), "{}: {}", doc.family, doc.summary);
+            let mut order = family.variants.iter().map(|variant| variant.name);
+            for (name, summary) in doc.variants {
+                assert!(
+                    order.any(|variant| variant == *name),
+                    "{}.{name} is not a variant, or is out of order",
+                    doc.family
+                );
+                assert!(summary.ends_with('.'), "{}.{name}: {summary}", doc.family);
+                assert_eq!(error_variant_summary(doc.family, name), Some(*summary));
+            }
+            assert_eq!(error_family_summary(doc.family), Some(doc.summary));
+        }
+        assert_eq!(error_family_summary("NoSuchFamily"), None);
+    }
 
     #[test]
     fn facet_names_round_trip() {
