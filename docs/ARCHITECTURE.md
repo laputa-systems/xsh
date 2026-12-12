@@ -17,8 +17,8 @@ without a signature CLI retain eager preparation.
 
 [`SPEC.md`](SPEC.md) owns language behavior. This page maps the implementation
 and its invariants. [`DESIGN.md`](DESIGN.md) explains syntax choices;
-[`TESTING.md`](TESTING.md) owns build and test procedures; [`XSHT.md`](XSHT.md)
-and [`XSHT-FMT.md`](XSHT-FMT.md) own tool behavior.
+[`TESTING.md`](TESTING.md) owns build and test procedures; `xsht help COMMAND`,
+`xsht help config` and [`XSHT-FMT.md`](XSHT-FMT.md) own tool behavior.
 
 ## Packages
 

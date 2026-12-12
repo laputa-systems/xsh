@@ -2778,4 +2778,11 @@ fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
             assert!(std::str::from_utf8(&output.stdout).unwrap().contains("xsht --help"));
         }
     }
+    assert!(help.contains("xsht help config"));
+    let config = run(&["help", "config"]);
+    assert!(config.status.success());
+    assert!(config.stderr.is_empty());
+    assert!(std::str::from_utf8(&config.stdout).unwrap().starts_with("xsht help config — "));
+    let unknown = run(&["help", "nope"]);
+    assert_eq!(unknown.status.code(), Some(2));
 }

@@ -379,8 +379,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 substring. Use `--exact PATH::TEST_NAME` to select one native test. Listing or
 running an unmatched exact selector exits 2. Repeat `--exact-id ID` to freeze a
 set across modules and add `--events-jsonl PATH` for the schema-1 result stream;
-both are specified in [XSHT](XSHT.md#native-tests). The `xsht test` options are
-in `xsht help test`.
+`xsht help test` specifies both.
 
 Use `xsht grep` or text search to find native coverage for a symbol. Rust test
 names are Cargo filter strings. For example:

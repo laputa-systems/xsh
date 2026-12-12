@@ -965,7 +965,7 @@ that config's directory. `include` adds roots to no-argument discovery, and
 `test_roots` selects the files `xsht test` discovers; both come from the config
 in the current directory. `xsh` reads only `module_path` for its entry script.
 The project example above shows the common `module_path` and `test_roots`
-settings. See [XSHT Tooling](XSHT.md) for the full configuration rules.
+settings. Run `xsht help config` for the full configuration rules.
 
 ## Formatting and Linting
 
@@ -980,8 +980,8 @@ xsht lint --only lint.prefer-named-argument-pun --fix bin/
 `xsht fmt` uses one style; the nearest `[format] line-width` sets its target
 (default 120). `--check` reports files that would change without writing them.
 `xsht lint --fix` applies safe edits only when the rewritten file still parses
-and checks without adding check diagnostics. See [XSHT Tooling](XSHT.md) and the
-[formatter policy](XSHT-FMT.md) for the details.
+and checks without adding check diagnostics. See `xsht help fmt`, `xsht help lint`
+and the [formatter policy](XSHT-FMT.md) for the details.
 
 ## Where to Go Next
 

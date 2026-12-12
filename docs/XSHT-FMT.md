@@ -51,7 +51,7 @@ cues. `crates/xsht/src/format.rs` owns layout. The language contract is in
   qualifier boundary, and moving an optional pipeline qualifier does not add
   redundant callback parentheses.
 - Formatting neither duplicates nor drops comments, and preserves `fmt: skip`.
-  It leaves lint diagnostics unchanged; see [XSHT tooling](XSHT.md#lint).
+  It leaves lint diagnostics unchanged; see `xsht help lint`.
 - A typed command argument loses parentheses only where its bare form parses
   as the same expression. Parentheses around a name, number, or ordinary string
   remain because those forms are command words.

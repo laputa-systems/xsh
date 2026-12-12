@@ -1240,6 +1240,75 @@ mod tests {
             .collect()
     }
 
+    /// `xsht help config` names each key the parser accepts, and the `[lint]`
+    /// switch defaults it states are the ones the parser applies.
+    #[test]
+    fn config_help_names_the_keys_and_switch_defaults_the_parser_applies() {
+        let help = crate::xsht::help::topic_help("config").expect("config help");
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        let root = temp_root("config-help-keys");
+        let path = root.join(CONFIG_FILE_NAME);
+        let load = |text: &str| {
+            fs::write(&path, text).expect("write config");
+            load_config_from(&path)
+        };
+        let accepted = |text: &str| {
+            if let Err(error) = load(text) {
+                panic!("config rejected:\n{text}\n{error}");
+            }
+        };
+        let named = |name: &str| assert!(help.contains(&format!("`{name}`")), "config help lacks `{name}`");
+
+        for (key, value) in [("include", "src"), ("exclude", "gen/**"), ("module_path", "lib"), ("test_roots", "checks")] {
+            named(key);
+            accepted(&format!("{key} = {value}\n"));
+        }
+        for (section, key, value) in [
+            ("check", "annotate", "all"),
+            ("format", "line-width", "100"),
+            ("format", "exclude", "gen/**"),
+            ("lint", "runless-except", "git"),
+            ("dead-code", "exclude", "gen/**"),
+            ("dead-code", "public-api", "lib/**"),
+            ("coverage", "exclude", "tests/**"),
+            ("lint.unused-local", "exclude", "gen/**"),
+        ] {
+            let section_name = if section.starts_with("lint.") { "lint.RULE" } else { section };
+            named(&format!("[{section_name}] {key}"));
+            accepted(&format!("[{section}]\n{key} = {value}\n"));
+        }
+        let signature = "[command-signature.tool]\nreviewed-version = 1\npinned-version = 1\ncomplete = true\n";
+        for key in ["reviewed-version", "pinned-version", "complete", "flags", "value-flags", "applet"] {
+            named(key);
+        }
+        accepted(&format!("{signature}flags = -b\nvalue-flags = --to\n"));
+        accepted(&format!("{signature}applet = tool.xsh\n"));
+        assert!(load(&format!("{signature}bogus = 1\n")).is_err());
+        assert!(load("[lint]\nretired-switch = true\n").is_err());
+        assert!(load("[lint.no-such-rule]\nexclude = x\n").is_err());
+
+        let default = format!("{:?}", load("[lint]\n").expect("empty lint section").lint);
+        let on_by_default = help.split("On by default:").nth(1).expect("on-by-default list");
+        for (switch, on) in [
+            ("prefer-inferred-pure-returns", false),
+            ("prefer-inferred-proc-returns", false),
+            ("prefer-set", false),
+            ("prefer-text-pattern", false),
+            ("prefer-inferred-private-effects", true),
+            ("prefer-env-string", true),
+            ("prefer-item-shorthand", true),
+            ("prefer-tempdir-scope", true),
+        ] {
+            named(switch);
+            assert_eq!(on_by_default.contains(&format!("`{switch}`")), on, "config help states the wrong default for {switch}");
+            let same = format!("{:?}", load(&format!("[lint]\n{switch} = {on}\n")).expect("lint switch").lint);
+            let flipped = format!("{:?}", load(&format!("[lint]\n{switch} = {}\n", !on)).expect("lint switch").lint);
+            assert_eq!(same, default, "{switch} is not {on} by default");
+            assert_ne!(flipped, default, "{switch} = {} has no effect", !on);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
     fn temp_root(name: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("xsh-cli-files-{name}-{}", std::process::id()));

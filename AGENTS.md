@@ -34,7 +34,7 @@ and add any reusable lessons from your port.
 | design principles and syntax rationale | [Design](docs/DESIGN.md) |
 | builds, test gates, profiles, platforms, generated docs | [Testing](docs/TESTING.md) |
 | optimization levels, shipped product configuration, product sizes | [Release engineering](docs/RELENG.md) |
-| tooling and configuration | [XSHT](docs/XSHT.md) |
+| tooling and configuration | `xsht help COMMAND`, `xsht help config` |
 | formatter policy | [XSHT-FMT](docs/XSHT-FMT.md) |
 | core commands and system reporting | [Core](docs/CORE.md), [system report](docs/SYSTEM-REPORT.md), [btop](docs/BTOP.md) |
 | substantial example and showcase programs | [Examples](examples/README.md), [Showcase](docs/SHOWCASE.md) |
