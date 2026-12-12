@@ -933,6 +933,7 @@ mod tests {
 
     #[test]
     fn a_search_skips_no_run_that_fits() {
+        os::init();
         let traits = Traits {
             is_committed: true,
             is_pinned: true,
