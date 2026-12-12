@@ -1,4 +1,22 @@
 #!/bin/xsh
+##! Read-only Linux monitor for CPU, memory, network, processes, mounted storage,
+##! and available sensor readings, after the upstream btop layout. `--help`
+##! (`help_text`) is the user guide: options, key bindings from
+##! `btop_ui.KEY_BINDINGS`, the minimum size, and the refresh periods.
+##!
+##! There is no settings file and no configuration interface. The monitor does
+##! not read process environments and has no process actions (no signals, no
+##! detail views); GPU collection and non-Linux live collectors are out of
+##! scope. Process command lines are read locally for the live display and the
+##! filter only, and are never in observations or dumps.
+##!
+##! Interactive mode uses `tui_terminal`: it enters raw input and the alternate
+##! screen, and a normal exit or a handled error restores both. If the process
+##! dies before cleanup or the terminal cannot receive output, nothing can
+##! restore the terminal.
+##!
+##! Replay reads a schema 3 bundle (`btop_replay`). XSH has no bundle writer;
+##! bundles come from an external capture tool and from test fixtures.
 use core.lib.btop_graphs as graph_series
 use core.lib.btop_input as input
 use core.lib.btop_loop as scheduler
@@ -21,6 +39,7 @@ type Options = {
   dump_model: Str?,
   dump_screen: Str?,
   frames: Str?,
+  help: Bool,
   operands: List[Str],
 }
 
@@ -61,10 +80,7 @@ pure apply_events(
 ) -> InputResult {
   var view = initial_ui
   for event in events {
-    return {quit: true, ui: view} when event == .Eof or event == input.Pressed(input.Cancel)
-    if ! view.editing_filter and (event == input.Pressed(.Text("q")) or event == input.Pressed(.Text("Q"))) {
-      return {quit: true, ui: view}
-    }
+    return {quit: true, ui: view} when ui.quits(view, event)
     view = ui.reduce(view, event, value, local_display)
   }
   {quit: false, ui: view}
@@ -262,19 +278,8 @@ proc interactive_live(count: Int?) [fs, process, time, io, error] {
     first_started_ns,
   )?
   var collection_state = first_collection.state
-  var counters_due = false
-  var gauges_due = false
-  var storage_due = false
-  for item in first_collection.due {
-    if item.class == .Counters {
-      counters_due = true
-    } else if item.class == .Gauges {
-      gauges_due = true
-    } else if item.class == .Inventory or item.class == .Blocking {
-      storage_due = true
-    }
-  }
-  if ! counters_due or ! gauges_due or ! storage_due {
+  let first_refresh = collection_schedule.refresh(first_collection)
+  if ! first_refresh.counters or ! first_refresh.gauges or ! first_refresh.storage {
     return Err(error.failure("first monitor observation is missing due source classes"))
   }
   var observation = source.capture(
@@ -322,19 +327,8 @@ proc interactive_live(count: Int?) [fs, process, time, io, error] {
     if let ticket = due.ticket {
       let collection_plan = collection_schedule.take_due(collection_state, ticket.started_ns)?
       collection_state = collection_plan.state
-      var sample_counters_due = false
-      var sample_gauges_due = false
-      var sample_storage_due = false
-      for item in collection_plan.due {
-        if item.class == .Counters {
-          sample_counters_due = true
-        } else if item.class == .Gauges {
-          sample_gauges_due = true
-        } else if item.class == .Inventory or item.class == .Blocking {
-          sample_storage_due = true
-        }
-      }
-      if ! sample_counters_due {
+      let sample_refresh = collection_schedule.refresh(collection_plan)
+      if ! sample_refresh.counters {
         return Err(error.failure("sample deadline expired without due counter sources"))
       }
       let next_observation = source.capture(
@@ -343,9 +337,9 @@ proc interactive_live(count: Int?) [fs, process, time, io, error] {
         ticket.started_ns,
         units.page_size_bytes,
         units.clock_ticks_per_second,
-        if sample_gauges_due { null } else { observation.telemetry },
-        cached_mounts: if sample_storage_due { null } else { cached_mounts },
-        cached_mounts_at_ns: if sample_storage_due { null } else { cached_mounts_at_ns },
+        if sample_refresh.gauges { null } else { observation.telemetry },
+        cached_mounts: if sample_refresh.storage { null } else { cached_mounts },
+        cached_mounts_at_ns: if sample_refresh.storage { null } else { cached_mounts_at_ns },
       )?
       let _ = scheduler.complete(ticket, time.monotonic()?)?
       previous = observation
@@ -368,6 +362,33 @@ proc interactive_live(count: Int?) [fs, process, time, io, error] {
   }
 }
 
+## Describes the command line, the keys, and the display rules for `--help`.
+## The key lines come from `ui.KEY_BINDINGS`; the size from the renderer and
+## the refresh periods from the collection schedule.
+pure help_text() -> Str {
+  let counters_s = collection_schedule.interval(.Counters) / 1000000000
+  let gauges_s = collection_schedule.interval(.Gauges) / 1000000000
+  let storage_s = collection_schedule.interval(.Inventory) / 1000000000
+  f"""usage: btop [--frames N] [--replay BUNDLE [--headless [--dump-model FILE] [--dump-screen FILE]]]
+Run it as `xsh core/btop.xsh -- OPTION...`: options follow the xsh `--` separator.
+
+options:
+  --frames N          process at most N samples; N is a positive integer
+  --replay BUNDLE     render a schema 3 replay bundle instead of live Linux sources
+  --headless          replay without a terminal and without waiting; requires --replay
+  --dump-model FILE   write one JSON model per frame; wide counters are decimal strings; requires --headless
+  --dump-screen FILE  write one JSON record per frame: at_ns, width, height, too_small, lines; requires --headless
+  -h, --help          print this help
+
+{ui.key_help()}
+Without --headless, btop needs a terminal on stdin and stdout; live mode also
+needs Linux. Panels need at least {renderer.MIN_COLS}x{renderer.MIN_ROWS}; a smaller terminal shows a size message.
+Rates refresh every {counters_s} s; temperature, CPU frequency, and battery every {gauges_s} s;
+mounted capacity every {storage_s} s. The first rate sample is warming, and a skipped
+interval shows a gap. btop is read-only and has no configuration file.
+"""
+}
+
 proc main(...argv: List[Str]) [fs, process, env, time, io, error] {
   let opts: Options = cli.applet(
     argv,
@@ -378,9 +399,14 @@ proc main(...argv: List[Str]) [fs, process, env, time, io, error] {
       dump_model: {form: "--dump-model FILE"},
       dump_screen: {form: "--dump-screen FILE"},
       frames: {form: "--frames N"},
+      help: {form: "-h --help", default: false, stop: true},
       operands: {form: "...ARG"},
     },
   )?
+  if opts.help {
+    io.write_stdout(help_text())
+    return
+  }
   if ! opts.operands.is_empty() {
     gnu.error("btop: unexpected operand")
     exit 2
@@ -406,6 +432,10 @@ proc main(...argv: List[Str]) [fs, process, env, time, io, error] {
       interactive_replay(loaded, count)
     }
   } else {
+    guard system.uname()?.sysname == "Linux" else {
+      gnu.error("btop: live collection is supported on Linux only")
+      exit 1
+    }
     interactive_live(count)
   }
 }

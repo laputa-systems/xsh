@@ -2648,7 +2648,142 @@ test test_system_report_section_selection_marks_excluded_domains {
   assert processes_only.processes.processes[0].cgroup_resource_index == null
   assert processes_only.memory.status.state == .SectionNotRequested
 
+  let storage_only = model.select_report_section(report, "storage")?.require(report_model.SystemReport)?
+  assert storage_only.storage.status.state == .Complete
+  assert storage_only.storage.devices[0].parent_pci_function_index == 1
+  assert storage_only.pci.status.state == .Complete
+  assert storage_only.pci.functions.len() == 2
+  assert storage_only.usb.status.state == .SectionNotRequested
+  let storage_wire = json.decode(model.encode_report_json(storage_only, true, false)?)?.require(report_model.SystemReportJson)?
+  assert storage_wire.pci.functions.len() == 2
+
+  let linked_sensor = json.set(json_report_fixture(), ["sensors", "channels", 0, "parent_device_class_index"], 0)?
+  let linked_report = model.decode_report_json(json.encode(linked_sensor)?)?
+  assert linked_report.sensors.channels[0].parent_device_class_index == 0
+  let linked_sensors_only = model.select_report_section(linked_report, "sensors")?.require(report_model.SystemReport)?
+  assert linked_sensors_only.devices.devices.is_empty()
+  assert linked_sensors_only.sensors.channels[0].parent_device_class_index == null
+  let _ = model.encode_report_json(linked_sensors_only, true, false)?
+
   test.error_kind(model.select_report_section(report, "hardware"), "SystemReportError.InvalidSection")
+}
+
+test test_system_report_section_names_are_the_closed_selector_set {
+  let model = module.load(p"core/lib/system_report.xsh")?.require(SystemReportModel)?
+  let report = model.decode_report_json(json.encode(json_report_fixture())?)?
+  assert report_model.REPORT_SECTION_NAMES == [
+    "identity", "cpu", "memory", "pci", "usb", "storage", "network",
+    "sensors", "power", "firmware", "kernel", "processes", "devices",
+  ]
+  for name in report_model.REPORT_SECTION_NAMES {
+    assert report_model.parse_report_section(name) is Ok(_), name
+    let selected = model.select_report_section(report, name)?.require(report_model.SystemReport)?
+    assert selected.identity.status.state == .Complete, name
+    assert selected.identity.hostname.value == "workstation-name", name
+    let _ = model.encode_report_json(selected, false, false)?
+  }
+
+  for name in ["Identity", "hardware", "", "cpu ", "all"] {
+    test.error_kind(report_model.parse_report_section(name), "SystemReportError.InvalidSection")
+  }
+}
+
+test test_system_report_wire_states_are_the_closed_v1_sets {
+  for name in [
+    "observed", "absent", "unsupported", "permission_denied", "not_requested", "redacted",
+    "malformed", "disappeared", "raced", "truncated", "range_failure", "read_failure",
+  ] {
+    assert name.require(report_model.ObservationState) is Ok(_), name
+  }
+
+  for name in [
+    "complete", "partial", "absent", "unsupported", "permission_denied", "not_requested",
+    "redacted", "malformed", "disappeared", "raced", "truncated",
+  ] {
+    assert name.require(report_model.SectionState) is Ok(_), name
+  }
+
+  for name in ["range_failure", "read_failure", "unknown", "observed"] {
+    assert name.require(report_model.SectionState) is Err(_), name
+  }
+
+  assert "complete".require(report_model.ObservationState) is Err(_)
+  let model = module.load(p"core/lib/system_report.xsh")?.require(SystemReportModel)?
+  for name in ["range_failure", "read_failure"] {
+    let invalid = json.set(json_report_fixture(), ["cpu", "status", "state"], name)?
+    test.error_kind(model.decode_report_json(json.encode(invalid)?), "SystemReportError.InvalidJson")
+  }
+}
+
+type JsonEdit = {path: List[Any], value: Any}
+
+test test_system_report_replay_rejects_unsafe_or_dangling_relationship_indexes {
+  let model = module.load(p"core/lib/system_report.xsh")?.require(SystemReportModel)?
+  let fixture = json_report_fixture()
+  let report = model.decode_report_json(json.encode(fixture)?)?
+  assert report.pci.functions[1].parent_function_index == 0
+
+  let largest = json.set(fixture, ["processes", "processes", 0, "pid"], report_model.MAX_JSON_INTEGER)?
+  assert model.decode_report_json(json.encode(largest)?)?.processes.processes[0].pid == 9007199254740991
+  let smallest = json.set(fixture, ["identity", "uptime_seconds"], -report_model.MAX_JSON_INTEGER)?
+  assert model.decode_report_json(json.encode(smallest)?) is Ok(_)
+
+  let cpu_with_cache = report_model.Cpu(
+    id: 0,
+    present: true,
+    online: true,
+    vendor: null,
+    model: null,
+    family: null,
+    model_id: null,
+    stepping: null,
+    features: [],
+    package_id: null,
+    die_id: null,
+    core_id: null,
+    thread_siblings: [],
+    cache_ids: [0],
+    cache_indices: [0],
+    numa_node: null,
+    policy: null,
+  )
+  let cpu_without_cache = json.set(fixture, ["cpu", "cpus"], [{...cpu_with_cache, cache_ids: [], cache_indices: []}])?
+  assert model.decode_report_json(json.encode(cpu_without_cache)?) is Ok(_)
+
+  let cases: List[JsonEdit] = [
+    {path: ["processes", "processes", 0, "pid"], value: 9007199254740992},
+    {path: ["identity", "uptime_seconds"], value: -9007199254740992},
+    {path: ["storage", "mounts", 0, "mount_id"], value: 9223372036854775807},
+    {path: ["firmware", "records", 0, "fields", 0, "value"], value: 9007199254740992},
+    {path: ["pci", "functions", 1, "parent_function_index"], value: 2},
+    {path: ["pci", "functions", 1, "parent_function_index"], value: 9},
+    {path: ["pci", "functions", 1, "parent_function_index"], value: -1},
+    {path: ["usb", "devices", 0, "parent_device_index"], value: 1},
+    {path: ["usb", "devices", 0, "controller_pci_index"], value: 2},
+    {path: ["storage", "devices", 0, "parent_device_index"], value: 1},
+    {path: ["storage", "devices", 0, "parent_pci_function_index"], value: 2},
+    {path: ["storage", "mounts", 0, "block_device_index"], value: 1},
+    {path: ["network", "links", 0, "parent_pci_function_index"], value: 2},
+    {path: ["network", "links", 0, "parent_usb_device_index"], value: 1},
+    {path: ["sensors", "channels", 0, "parent_device_class_index"], value: 1},
+    {path: ["processes", "processes", 0, "cgroup_resource_index"], value: 1},
+    {path: ["storage", "devices", 0, "holder_indices"], value: [1]},
+    {path: ["storage", "devices", 0, "slave_indices"], value: [0, 1]},
+    {path: ["cpu", "cpus"], value: [cpu_with_cache]},
+  ]
+  for case in cases {
+    let invalid = json.set(fixture, case.path, case.value)?
+    let decoded = model.decode_report_json(json.encode(invalid)?)
+    assert decoded is Err(_), json.encode(case)?
+    test.error_kind(decoded, "SystemReportError.InvalidJson")
+  }
+
+  let wide_identity: Record = {...report.identity, uptime_seconds: 9007199254740992}
+  let wide: Record = {...report, identity: wide_identity}
+  test.error_kind(model.encode_report_json(wide, true, false), "SystemReportError.InvalidJson")
+  let empty_storage: Record = {...report.storage, devices: []}
+  let dangling: Record = {...report, storage: empty_storage}
+  test.error_kind(model.encode_report_json(dangling, true, false), "SystemReportError.InvalidJson")
 }
 
 test test_system_report_json_round_trip_and_redaction {
@@ -3133,6 +3268,13 @@ test test_system_report_full_text_renders_numeric_relationship_lists {
   assert "shared CPUs 0,2" in rendered
   assert "holders=1 slaves=" in rendered
   assert "holders= slaves=0" in rendered
+  assert "CPU caches:" in rendered
+  assert "Block devices:" in rendered
+  let compact = model.render_text(report, false, true)?
+  assert "XSH system report v1" in compact
+  assert "CPU caches:" not in compact
+  assert "shared CPUs 0,2" not in compact
+  assert "Block devices:" not in compact
 }
 
 test test_system_report_command_replays_saved_json_offline { |ctx|
@@ -3169,10 +3311,99 @@ test test_system_report_command_replays_saved_json_offline { |ctx|
   let version = run.text ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- --version
   assert version == """system-report schema v1
 """
+  let short_version = run.text ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- -V
+  assert short_version == version
 
   let help = run.text ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- --help
   assert "--from FILE" in help
   assert "--section NAME" in help
+  assert "16 MiB" in help
+  assert "--sensitive" in help
+  assert "redacted" in help
+  assert "kernel command line" in help
+  assert "mount credentials and unknown mount options are always removed" in help
+  assert "-V, --version" in help
+  for name in report_model.REPORT_SECTION_NAMES {
+    assert f" {name}" in help, name
+  }
+  let section_help = help.split("\n") |> where { |line| "--section NAME" in line } |> first()?
+  assert section_help.ends_with(report_model.REPORT_SECTION_NAMES.join(", ")), section_help
+}
+
+test test_system_report_command_enforces_the_16_mib_replay_limit { |ctx|
+  assert report_model.MAX_REPLAY_BYTES == 16MiB
+  var pad = " "
+  for _ in range(24) {
+    pad = pad + pad
+  }
+
+  assert pad.byte_len() == report_model.MAX_REPLAY_BYTES
+  let at_limit = test.temp_path(ctx, name: "system-report-at-limit.json")
+  at_limit.write(pad)
+  let at_limit_run = run.capture --text --accept=[3] ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- \
+    --from $at_limit
+  assert ! at_limit_run.status.exited_with(0)
+  assert "invalid replay report" in at_limit_run.stderr, at_limit_run.stderr
+  assert "16 MiB" not in at_limit_run.stderr
+
+  let over_limit = test.temp_path(ctx, name: "system-report-over-limit.json")
+  over_limit.write(pad + "{}")
+  let over_limit_run = run.capture --text --accept=[3] ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- \
+    --from $over_limit
+  assert ! over_limit_run.status.exited_with(0)
+  assert over_limit_run.stdout == ""
+  assert "replay file exceeds the 16 MiB input limit" in over_limit_run.stderr, over_limit_run.stderr
+}
+
+test test_system_report_command_replays_a_partial_report { |ctx|
+  let report_path = test.temp_path(ctx, name: "system-report-partial.json")
+  let partial = json.set(json_report_fixture(), ["cpu", "status", "state"], "partial")?
+  report_path.write(json.encode(partial)?)
+
+  let projected = run.text ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- --from $report_path \
+    --json
+  let decoded = json.decode(projected)?.require(report_model.SystemReportJson)?
+  assert decoded.cpu.status.state == "partial"
+  assert ! decoded.issues.is_empty()
+  let text = run.text ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- --from $report_path
+  assert "cpu=partial" in text
+}
+
+test test_system_report_live_command_syscall_trace_has_no_child_process { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("xsht trace --syscalls requires Linux")
+    return
+  }
+
+  let output = test.run_xsht_trace(
+    ctx,
+    fp"{ctx.core_dir.parent()}/core/system-report.xsh".read_text()?,
+    ["--syscalls", "--trace-top-syscalls", "128"],
+    ["--json"],
+    env: {XSH_MODULE_PATH: f"{ctx.core_dir.parent()}/core:{ctx.core_dir.parent()}"},
+    name: "system-report.xsh",
+  )?
+
+  assert output.success, output.stderr
+  assert "syscall summary" in output.stderr
+  assert ! ("execve" in output.stderr)
+  assert ! ("fork" in output.stderr)
+  assert ! ("vfork" in output.stderr)
+}
+
+test test_system_report_live_collection_is_refused_off_linux { |ctx|
+  guard system.uname()?.sysname != "Linux" else {
+    test.skip("live collection runs on Linux")
+    return
+  }
+
+  let outcome = run.capture --text --accept=[3] ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh"
+  assert outcome.status.exited_with(3)
+  assert "live collection is supported on Linux only" in outcome.stderr
+  let report_path = test.temp_path(ctx, name: "system-report-off-linux.json")
+  report_path.write(json.encode(json_report_fixture())?)
+  let replayed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir.parent()}/core/system-report.xsh" -- --from $report_path
+  assert "XSH system report v1" in replayed
 }
 
 test test_system_report_command_usage_retains_invalid_section_cause { |ctx|
@@ -3271,6 +3502,14 @@ VERSION_ID=1
   let sensitive = collector.collect_from_root(root, "fixture-arch", 65536, 250, "identity", true)?
   assert sensitive.identity.hostname.value == "private-fixture-host"
   assert sensitive.identity.hostname.state == .Observed
+
+  let cpu_only = collector.collect_from_root(root, "fixture-arch", 65536, 250, "cpu", true)?
+  assert cpu_only.identity.status == sensitive.identity.status
+  assert cpu_only.identity.kernel_release == "fixture-release"
+  assert cpu_only.identity.hostname.value == "private-fixture-host"
+  assert cpu_only.cpu.status.state != .SectionNotRequested
+  assert cpu_only.memory.status.state == .SectionNotRequested
+  assert cpu_only.pci.status.state == .SectionNotRequested
 }
 
 test test_system_report_cpu_collection_does_not_invent_absent_cpu_zero {
@@ -6344,6 +6583,15 @@ test test_system_report_hwmon_identity_separates_duplicate_chip_names {
   let legacy = json.remove(json.decode(sensitive)?, ["sensors", "channels", 0, "chip_entry_name"])?
   let replay = model.decode_report_json(json.encode(legacy)?)?
   assert replay.sensors.channels[0].chip_entry_name == null
+  var all_legacy = json.decode(sensitive)?
+  for field in ["chip_entry_name", "parent_pci_function_index", "parent_usb_device_index"] {
+    all_legacy = json.remove(all_legacy, ["sensors", "channels", 0, field])?
+  }
+
+  let all_legacy_replay = model.decode_report_json(json.encode(all_legacy)?)?
+  assert all_legacy_replay.sensors.channels[0].chip_entry_name == null
+  assert all_legacy_replay.sensors.channels[0].parent_pci_function_index == null
+  assert all_legacy_replay.sensors.channels[0].parent_usb_device_index == null
   let invalid_parent = json.set(json.decode(sensitive)?, ["sensors", "channels", 0, "parent_pci_function_index"], 99)?
   test.error_kind(model.decode_report_json(json.encode(invalid_parent)?), "SystemReportError.InvalidJson")
   root.write(
