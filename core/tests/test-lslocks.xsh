@@ -941,6 +941,12 @@ test test_lslocks_empty_filtered_table_has_no_header { |ctx|
     let result = compared(s, args)?
     assert result.stdout == b"" and result.stderr == b"" and result.status == 0
   }
+  # Rows were collected before the selection emptied them, so JSON still
+  # writes its container.
+  for args in [["--json", "-p", "99999999"], ["--json", "-Q", "PID == 99999999", "-o", "PID"]] {
+    let result = compared(s, args)?
+    assert result.stdout == b"{\n   \"locks\": [\n\n   ]\n}\n" and result.stderr == b"" and result.status == 0, args.join(" ")
+  }
   ul.keeper_send(keeper, "DONE")
   ul.finish_keeper(keeper)
 }

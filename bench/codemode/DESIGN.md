@@ -50,6 +50,16 @@ interruption: the worker backs off (60 s doubling to 30 min, 2 h in total), retr
 same call, and never records it as a model failure. Each attempt is saved as it
 finishes, so `trials --resume` continues a trial at its next attempt.
 
+A Luna live cell replaces the HY4 author with `model.ask_luna`, which calls the
+same `pi` with the registered provider, model and reasoning and keeps the raw
+events beside the reply. The call dies at the plan's per-call second budget, and
+attestation fails the attempt when the provider-reported identity, output
+tokens, or wall time break the registered route or budget. Only
+`provider-unavailable` retries inside the backoff; every other non-done cell
+stops `luna-trials` before further billable calls. Synthetic replay authors
+never score: `luna-report` counts only complete pairs whose every attempt
+carries provider-response evidence.
+
 ## Accounting
 
 Each attempt records, from pi's final assistant message: uncached `input`,
@@ -87,8 +97,10 @@ Model access stays on the host. Every program is checked and run in a container:
 ## Freeze
 
 The toolchain is `xsh` and `xsht` built with `--profile verification` from the
-lane base `c68ac9594`, copied to `.work/codemode-runs/toolchain`, and pinned by
-SHA-256 in `harness/config.py`; every run refuses a binary or image that differs.
+lane base `ded677340` (same tree and commit time as the `c68ac9594` name the
+checkout history also carries), copied to `.work/codemode-runs/toolchain`, and
+pinned by SHA-256 in `harness/config.py`; every run refuses a binary or image
+that differs.
 A trial refuses a task or context whose digest changed since its manifest was written.
 
 The first freeze (`08d7fe15…`, `a4a5c9be…`) was built on a musl host and never

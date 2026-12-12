@@ -63,10 +63,17 @@ impl NetError {
     }
 
     /// A response whose status the request asked to treat as a failure.
-    fn http_status(status: u16) -> Self {
+    fn http_status(response: &Response<Incoming>) -> Self {
+        let status = response.status().as_u16();
+        let reason = response_reason(response);
+        let mut message = format!("HTTP status {status}");
+        if !reason.is_empty() {
+            message.push(' ');
+            message.push_str(&reason);
+        }
         Self {
             status: Some(status),
-            ..Self::new("net-status", format!("HTTP status {status}"))
+            ..Self::new("net-status", message)
         }
     }
 
@@ -1089,17 +1096,28 @@ fn phase_timeout(config: &RequestConfig, phase_timeout: Option<Duration>) -> Opt
     }
 }
 
+fn response_reason<B>(response: &Response<B>) -> String {
+    let phrase = response.extensions().get::<hyper::ext::ReasonPhrase>();
+    let Some(phrase) = phrase.filter(|reason| !reason.as_bytes().is_empty()) else {
+        return response.status().canonical_reason().unwrap_or_default().to_owned();
+    };
+    let mut text = String::new();
+    for &byte in phrase.as_bytes() {
+        match byte {
+            b' '..=b'~' => text.push(char::from(byte)),
+            _ => text.extend(byte.escape_ascii().map(char::from)),
+        }
+    }
+    text
+}
+
 async fn h12_collect_response(
     response: Response<Incoming>,
     max_body_bytes: u64,
     config: &RequestConfig,
 ) -> NetResult<HttpResponse> {
     let status = response.status().as_u16();
-    let reason = response
-        .status()
-        .canonical_reason()
-        .unwrap_or("")
-        .to_string();
+    let reason = response_reason(&response);
     let headers = response
         .headers()
         .iter()
@@ -1296,8 +1314,7 @@ async fn h12_request_with_redirects(
             && matches!(step, RedirectStep::Final)
             && !(200..300).contains(&status)
         {
-            h12_discard_response(response, config).await?;
-            return Err(NetError::http_status(status));
+            return Err(NetError::http_status(&response));
         }
         let mut response = h12_collect_response(response, max_body_bytes, config).await?;
         response.effective_url = request.url.absolute();
@@ -1327,11 +1344,7 @@ async fn h12_write_download_response(
     config: &RequestConfig,
 ) -> NetResult<NetResponse> {
     let status = response.status().as_u16() as i64;
-    let reason = response
-        .status()
-        .canonical_reason()
-        .unwrap_or("")
-        .to_string();
+    let reason = response_reason(&response);
     let headers = response
         .headers()
         .iter()
@@ -1399,8 +1412,7 @@ async fn h12_download_with_redirects(
             && matches!(step, RedirectStep::Final)
             && !(200..300).contains(&status)
         {
-            h12_discard_response(response, config).await?;
-            return Err(NetError::http_status(status));
+            return Err(NetError::http_status(&response));
         }
         let result = h12_write_download_response(
             runtime,
@@ -2404,6 +2416,14 @@ mod download_publication_tests {
 mod body_limit_tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn reason_phrase_uses_safe_text_and_falls_back_without_an_extension() {
+        let mut response = Response::builder().status(404).body(()).unwrap();
+        assert_eq!(response_reason(&response), "Not Found");
+        response.extensions_mut().insert(hyper::ext::ReasonPhrase::from_static(b"Asset\tmissing"));
+        assert_eq!(response_reason(&response), r"Asset\tmissing");
+    }
 
     fn serve(response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

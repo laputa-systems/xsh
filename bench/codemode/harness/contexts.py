@@ -3,7 +3,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from config import CONTEXTS, LANE_BASE, ROOT, TOOLCHAIN
+import boundary
+from config import CONTEXTS, LANE_BASE, ROOT
 
 TOUR = "docs/user-tour.md"
 TOUR_SECTIONS = (
@@ -50,9 +51,9 @@ def split_sections(markdown: str) -> tuple[str, dict[str, str]]:
 
 
 def xsht_api(*selectors: str) -> str:
-    return subprocess.run(
-        [str(TOOLCHAIN / "xsht"), "api", *selectors], capture_output=True, text=True, check=True,
-    ).stdout.strip()
+    completed = boundary.run_xsht(["api", *selectors], boundary.CHECK_TIMEOUT_S)
+    completed.check_returncode()
+    return completed.stdout.strip()
 
 
 def demote(markdown: str) -> str:

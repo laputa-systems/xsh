@@ -64,8 +64,10 @@ proc send_scenario(scenario: Str, socket: Path, options: List[Str]) [fs, io, net
   print (json.encode({pid: pid, sent: counts.sent, again: counts.again, other: counts.other})?)
 }
 
-if args.len() < 2 {
-  eprint "usage: syslog_sender.xsh SCENARIO SOCKET ARGS..."
-  exit 2
+proc main(...argv: List[Str]) {
+  guard argv.len() >= 2 else {
+    eprint "usage: syslog_sender.xsh SCENARIO SOCKET ARGS..."
+    exit 2
+  }
+  send_scenario(argv[0], fp"{argv[1]}", argv[2..])
 }
-send_scenario(args[0], fp"{args[1]}", args[2..])

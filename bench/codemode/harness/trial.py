@@ -13,7 +13,7 @@ from tasks import Task
 
 TRIAL_SCHEMA = "codemode-trial/1"
 LUNA_TRIAL_SCHEMA = "codemode-luna-trial/1"
-LunaAuthor = Callable[[str, Path], tuple[model.Reply, str]]
+LunaAuthor = Callable[[str, Path, Path], tuple[model.Reply, str]]
 
 
 @dataclass(slots=True)
@@ -122,8 +122,9 @@ def run_trial(
             reply, interruptions = model.ask_with_backoff(prompt, directory, directory / f"events-{index}.jsonl", backoff)
         else:
             # The author gets just this prompt and an empty directory, never the trial records or judge files.
+            # The raw provider response stays in the trial directory beside the reply it attests.
             with tempfile.TemporaryDirectory(prefix="sx-luna-author-") as room:
-                reply, source = luna_author(prompt, Path(room))
+                reply, source = luna_author(prompt, Path(room), directory / f"events-{index}.jsonl")
             attestation = model.luna_attestation(reply, source, synthetic=synthetic)
             interruptions = []
         reply_file = directory / f"reply-{index}.md"

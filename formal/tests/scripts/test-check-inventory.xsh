@@ -191,7 +191,7 @@ test test_current_owner_sets_match_frozen_inventory { |ctx|
   assert summary.owners == inventory.owner_specs().len()
   assert summary.owners == 91
   assert set.from(get(recorded, ["core_inventory"]).require(Record)?.keys()) == set.from([spec.id for spec in inventory.owner_specs()])
-  assert summary.fragment_roots == 1390
+  assert summary.fragment_roots == 1391
   assert summary.fragment_roots == items(recorded, ["fragment_roots"]).len()
   let certificates = set.from([text(row, ["id"]) for row in items(recorded, ["artifact_certificates"])])
   assert certificates == set.from([
@@ -409,6 +409,28 @@ test test_source_identity_mutations_fail { |ctx|
       message: "does not match the commit root tree")]
   }
   expect_rejected(root, live, mutations)
+}
+
+test test_frozen_source_commit_must_be_in_the_history_of_head { |ctx|
+  let root = repository(ctx)?
+  let location = root.display()
+  let frozen = frozen_coverage_with_case(ctx, root)?
+  let tree = text(frozen, ["source_identity", "tree"])
+  let objects = (run.text git -C $location rev-parse --path-format=absolute --git-path objects).trim()
+  # The side commit goes to a scratch object store, so the repository is not changed.
+  let overlay: Map[Str] = {
+    GIT_OBJECT_DIRECTORY: test.temp_dir(ctx)?.display(),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+  }
+  let message = env (overlay) {
+    let side = (run.text git -C $location commit-tree $tree -p HEAD -m side).trim()
+    outcome(inventory.validate_coverage(root, with_value(frozen, ["source_identity", "commit"], quoted(side)?)?))
+  }?
+  assert "not in the history of HEAD" in message, message
 }
 
 # ---------------------------------------------------------------------------------------------------------

@@ -184,6 +184,49 @@ export pure product_builds(
   )]
 }
 
+pure xsh_test_targets(ctx: context.Context) -> List[Str] {
+  var targets = [
+    "integration",
+    "ambient_fs_policy",
+    "symbol_plateau",
+    "core_compat_boundaries",
+    "core_compat_extra",
+  ]
+  targets += ["fs_transfer"] when ctx.target.os == "linux"
+  targets
+}
+
+## Compiles every test executable of `rust_plan` without running it, so the
+## `xsh` library's test build overlaps the integration test builds instead of
+## following them. Cargo applies `--lib` to every selected package, so the
+## `xsh` library tests build apart from the other packages' test targets.
+export pure rust_prebuilds(
+  ctx: context.Context,
+  profile: TestProfile,
+  privileged = false,
+) -> Result[List[contract.CommandSpec], Error] {
+  let environment = cargo_environment(ctx)?
+  let build = ["cargo", "test", "--no-run", "--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
+  var xsh_targets = xsh_test_targets(ctx)
+  xsh_targets += ["linux_priv"] when privileged
+  let xsh_selection = collect {
+    for target in xsh_targets {
+      yield @["--test", target]
+    }
+  }
+  let package_selection = collect {
+    for target in ["soundness", "allocator", "fork", "global", "integration"] {
+      yield @["--test", target]
+    }
+  }
+  [
+    stages.command("test-build-xsh", ctx.target.triple, "cargo",
+      [@build, "-p", "xsh", "--lib", @xsh_selection], ctx.root, environment),
+    stages.command("test-build-packages", ctx.target.triple, "cargo",
+      [@build, "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @package_selection], ctx.root, environment),
+  ]
+}
+
 ## Specifies process boundaries once so ordinary tests and coverage run the
 ## same targets. The native corpus is a separate step, avoiding a second full
 ## run through the root integration wrapper.
@@ -195,15 +238,7 @@ export pure rust_plan(
   let environment = cargo_environment(ctx)?
   let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
   var plan = product_builds(ctx, profile, all_products())?
-  var test_targets = [
-    "integration",
-    "ambient_fs_policy",
-    "symbol_plateau",
-    "core_compat_boundaries",
-    "core_compat_extra",
-  ]
-  test_targets += ["fs_transfer"] when ctx.target.os == "linux"
-  for target in test_targets {
+  for target in xsh_test_targets(ctx) {
     plan += [stages.command("test-rust", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh", "--test", target, "--",
         "--skip", "split::", "--skip", "runtime::coverage::"],
@@ -240,11 +275,33 @@ export pure rust_plan(
   plan
 }
 
+## Writes `.work/lexer-corpus.jsonl` and `.work/grammar-corpus.jsonl`, which
+## CI's Lean corpus job checks with `formal/scripts/LexerCorpus.lean` and
+## `GrammarCorpus.lean`. Only the Rust half of CI writes them: together they
+## hold hundreds of megabytes, so they are uploaded rather than committed.
+export pure lean_corpus_writers(
+  ctx: context.Context,
+  profile: TestProfile,
+) -> Result[List[contract.CommandSpec], Error] {
+  let environment = cargo_environment(ctx)?
+  let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
+  [
+    stages.command("write-lean-lexer-corpus", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--lib", "syntax::grammar::lean::tests::write_lean_lexer_corpus",
+        "--", "--ignored", "--exact"], ctx.root, environment),
+    stages.command("write-lean-grammar-corpus", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "integration", "grammar::write_lean_grammar_corpus",
+        "--", "--ignored", "--exact"], ctx.root, environment),
+  ]
+}
+
 ## Executes compiler steps with the existing allocator policy. Test execution
 ## never inherits the allocator selected only for its preceding build.
 export proc run_commands(plan: List[contract.CommandSpec]) [fs, process, env, error, io] -> Result[Unit, Error] {
   for spec in plan {
-    if spec.executable == "cargo" and spec.argv[1] == "test" {
+    if spec.executable == "cargo" and spec.argv[1] == "test" and "--no-run" in spec.argv {
+      cargo_steps.run_build(spec)
+    } else if spec.executable == "cargo" and spec.argv[1] == "test" {
       cargo_steps.run_test(spec)
     } else if spec.executable == "cargo" and spec.argv[1] in ["build", "check"] {
       cargo_steps.run_build(spec)
@@ -335,7 +392,13 @@ export proc full(
   env ({XSH_CARGO_TIMINGS_DIR: cargo_records.display()}) {
     match part {
       Native => run_commands(product_builds(ctx, profile, all_products())?)
-      else => run_commands(rust_plan(ctx, profile, privileged)?)
+      else => {
+        run_commands(rust_prebuilds(ctx, profile, privileged)?)
+        run_commands(rust_plan(ctx, profile, privileged)?)
+        if part == Rust {
+          run_commands(lean_corpus_writers(ctx, profile)?)
+        }
+      }
     }
   }
   return when part == Rust
