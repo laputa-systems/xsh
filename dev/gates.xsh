@@ -1,5 +1,6 @@
 ##! Changed-path verification plans and the complete integration gate.
 use cargo_steps
+use codegen
 use context
 use docker
 use docs as documentation
@@ -627,19 +628,19 @@ export pure asterinas_xshi_target_dir(ctx: context.Context) -> Path {
 
 pure native_gate(ctx: context.Context, profile: tests.TestProfile, filter: Str) -> contract.CommandSpec {
   let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
-  stages.command(f"native-{filter}", ctx.target.triple, xsht, [xsht, "test", filter], ctx.root, {})
+  stages.command(f"native-{filter}", ctx.target.triple, xsht, [xsht, "test", filter], ctx.root, codegen.test_environment())
 }
 
 pure native_exact_ids_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, ids: List[Str]) -> contract.CommandSpec {
   let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
   var argv = [xsht, "test"]
   for id in ids { argv += ["--exact-id", id] }
-  stages.command(f"native-{name}", ctx.target.triple, xsht, argv, ctx.root, {})
+  stages.command(f"native-{name}", ctx.target.triple, xsht, argv, ctx.root, codegen.test_environment())
 }
 
 pure native_exact_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, exact_test: Str) -> contract.CommandSpec {
   let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
-  stages.command(f"native-{name}", ctx.target.triple, xsht, [xsht, "test", "--exact", exact_test], ctx.root, {})
+  stages.command(f"native-{name}", ctx.target.triple, xsht, [xsht, "test", "--exact", exact_test], ctx.root, codegen.test_environment())
 }
 
 pure requires_process_products(area: Area) -> Bool {

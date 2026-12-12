@@ -1,4 +1,5 @@
 ##! Process-execution capability for development lifecycle stages.
+use codegen
 use stage_contract as contract
 
 ## Operational failures produced at the tool and command boundary.
@@ -54,13 +55,36 @@ proc execute_with(spec: contract.CommandSpec, executable: Str, argv: List[Str]) 
   return Err(StageError.Failed(stage: spec.stage, target: spec.target, detail:))
 }
 
+# Runs a step with the backend codegen selected, under `FORGE_BACKEND` when
+# Forge's backend comes from beside `forge` rather than from the environment.
+proc execute_selected(
+  selection: codegen.Selection,
+  executable: Str,
+  argv: List[Str],
+) [process, env, error, io] -> Result[Unit, Error] {
+  if let backend = selection.backend {
+    env ({FORGE_BACKEND: backend}) {
+      execute_with(selection.spec, executable, argv)
+    }
+  } else {
+    execute_with(selection.spec, executable, argv)
+  }
+}
+
 ## Executes one visible direct process boundary and classifies failed status.
-export proc execute(spec: contract.CommandSpec) [process, error, io] -> Result[Unit, Error] {
-  execute_with(spec, spec.executable, spec.argv)
+## A Cargo build runs as `forge` when codegen selects Forge.
+export proc execute(spec: contract.CommandSpec) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let selection = codegen.select(spec)?
+  execute_selected(selection, selection.spec.executable, selection.spec.argv)
 }
 
 ## Executes a command under flock with a 30-minute wait limit.
-export proc execute_with_flock(spec: contract.CommandSpec, lock_file: Path) [process, error, io] -> Result[Unit, Error] {
+export proc execute_with_flock(
+  spec: contract.CommandSpec,
+  lock_file: Path,
+) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let selection = codegen.select(spec)?
+  let spec = selection.spec
   let flock = require_tool("flock")?
   var argv = ["flock", "-w", "1800", "-x", lock_file.display(), spec.executable]
   var skip_executable = true
@@ -71,5 +95,6 @@ export proc execute_with_flock(spec: contract.CommandSpec, lock_file: Path) [pro
       argv += [word]
     }
   }
-  execute_with(spec, flock.display(), argv)
+
+  execute_selected(selection, flock.display(), argv)
 }
