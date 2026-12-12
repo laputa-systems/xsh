@@ -60142,6 +60142,43 @@ pure union_task(source: Str) -> Result[Str] {
         });
     }
 
+    // An integer literal inside the range of a union's bounded member is a
+    // value of that member; a literal outside every member's range is not.
+    #[test]
+    fn a_literal_in_range_verifies_against_a_union_holding_the_bounded_type() {
+        run_with_large_stack(|| {
+            let program = fixture("bounded-union.xsh", r#"type Small = Int range 1..=9
+
+pure describe(item: Union[Str, Small]) -> Str {
+  match item {
+    s is Small => f"small {s}"
+    t is Str => f"str {t}"
+  }
+}
+
+pure four() -> Str {
+  describe(4)
+}
+
+pure twelve() -> Int {
+  12
+}
+"#);
+            FullVerifier::verify(&program).unwrap();
+            let literal = |function: &str, value: i64| {
+                let decoder = function_view_decoder(&program.store, scheme_fixture_root_function(&program, function));
+                function_instruction_indices(&program, function, FullTag::ExprInt).into_iter()
+                    .find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Int(found)) if found == value))
+                    .expect("the literal")
+            };
+            let (four, twelve) = (literal("four", 4), literal("twelve", 12));
+            let mut outside = program.clone();
+            outside.store.data[four] = program.store.data[twelve];
+            outside.store.in_place.take();
+            assert_eq!(FullVerifier::verify(&outside).unwrap_err().message, "ground producer value disagrees with its checked contract");
+        });
+    }
+
     // A bounded integer is stored as an integer, so everything that tests it
     // reads the bounds from its type: the parameter's check, and the schema
     // of the conversion, which the verifier ties to the bounded type.

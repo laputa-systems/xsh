@@ -6113,11 +6113,14 @@ impl<'a> ProducerProof<'a> {
                 && actual.as_ref() == &Type::Path
                 && matches!(literal_target, Type::Validated(validated) if validated.validation() == crate::sema::validated::Validation::RelPath)
                 && self.confined_path_format(&decoder, instruction)?;
-            let bounded_literal = !fits
-                && matches!(literal_target, Type::Validated(validated) if actual.matches_expected(validated.base()) && match (validated.validation(), &view) {
-                    (crate::sema::validated::Validation::Range(range), schema::ExprView::Int(value) | schema::ExprView::UInt(value)) => range.contains(*value),
-                    _ => false,
-                });
+            let literal_in_range = |target: &Type| matches!(target, Type::Validated(validated) if actual.matches_expected(validated.base()) && match (validated.validation(), &view) {
+                (crate::sema::validated::Validation::Range(range), schema::ExprView::Int(value) | schema::ExprView::UInt(value)) => range.contains(*value),
+                _ => false,
+            });
+            let bounded_literal = !fits && match literal_target {
+                Type::Union(members) => members.iter().any(literal_in_range),
+                other => literal_in_range(other),
+            };
             let container = if returned && !actual.is_result() { expected.result_ok().unwrap_or(expected.as_ref()) } else { expected.as_ref() };
             let imported_callable_contract = !fits && decoder.checked_imported_callable_relationship(instruction, actual, container)?;
             let literal_list = matches!(view, schema::ExprView::List(_) | schema::ExprView::ListBuild(_))

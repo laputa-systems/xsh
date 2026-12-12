@@ -20,6 +20,13 @@ pure widen(port: Port) -> Int {
   port
 }
 
+pure describe(item: Union[Str, Port]) -> Str {
+  match item {
+    port is Port => f"port {port}"
+    text is Str => f"text {text}"
+  }
+}
+
 pure pick(first: Port, second: Port?) -> Port {
   second ?? first
 }
@@ -416,4 +423,9 @@ test test_fmt_writes_the_bounds_as_declared { |ctx|
   assert file.read_text()? == "type Port = Int range 1..=65535\n\nexport type Byte = UInt range 0..256\n\ntype Offset = Int range -5..=5\n\ntype Chunk = UInt range 1KiB..=1MiB\n"
   let again = run.capture --text "xsht" fmt --check $file
   assert again.status.exited_with(0), again.stderr
+}
+
+test test_a_literal_in_range_passes_where_a_union_holds_the_bounded_type {
+  assert describe(443) == "port 443"
+  assert describe("x") == "text x"
 }
