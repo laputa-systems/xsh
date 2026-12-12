@@ -81,6 +81,21 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   tracebacks is not a contract: what trace events carry and which span a
   traceback reports are described on `TraceEvent` and `Traceback` in
   `src/trace.rs`, and the `xsht trace` options are in `xsht help trace`.
+- **Native tests** (was section 17). The rules are API data in
+  `crates/xsh-registry`, which `xsht api` prints: the test-file shape and
+  test declarations are the contract of the `core.native-tests` language
+  reference, how a test runs (setup once per file, a fresh evaluator per
+  test, pass, fail and skip) is the contract of the `test` module, and the
+  `test` functions carry their own rules, including the fixture and replay
+  formats of `test.linux_fake` and `test.unix_fake`. `TestContext` lists its
+  fields. `crates/xsh-registry/tests/standard_module_contracts.rs` fails when
+  one of them loses a rule. The rules were checked against the code as they
+  moved, and the old prose was wrong in places (a test file's setup runs
+  once per file, not before each test; the fakes reach the host for more
+  entries than it said). The declaration syntax is `test_declaration` in
+  `Productions.lean`, which the grammar corpus checks on every test file.
+  How to write and run tests is in `docs/TESTING.md`, and the section's
+  example is the API example `docs/snippets/api/native-tests.xsh`.
 
 ## Proposed order
 
@@ -135,7 +150,8 @@ hold that kind of text, not to Lean:
 - 16 Runtime errors and traces is done (see [Done](#done)): the codes are
   Lean data, and the trace and traceback rules are described on the Rust
   types.
-- 17 Native tests goes to `docs/TESTING.md`.
+- 17 Native tests is done (see [Done](#done)): its rules are API data and
+  `docs/TESTING.md` teaches the rest.
 
 ## Other normative documents
 

@@ -7,6 +7,5 @@ test parses_semver { |ctx|
 }
 
 test runs_script [fs, process, error] { |ctx|
-  let result = test.run_script(ctx, "print \"hi\"")?
-  assert result.stdout == "hi\n"
+  test.expect(ctx, "print \"hi\"", status: 0, stdout: ["hi"])?
 }
