@@ -263,3 +263,6 @@ import Xsh.Semantics.Connected.SafetyResultFunction
 import Xsh.Semantics.Connected.SafetyResultTyped
 
 import Xsh.Core.Arith
+import Xsh.Host.Trace
+import Xsh.Host.ExitStatus
+import Xsh.Host.Argv
