@@ -1,8 +1,12 @@
 ##! Turns the `fs.scan` stream into fdu's tree model.
 ##!
 ##! The stream reports one entry record per filesystem object and a closing
-##! `done` record for each scanned directory. Sizes and entry counts are
-##! accumulated here, so the native scan only observes the filesystem.
+##! `done` record for each scanned directory. An entry record carries the
+##! kind, the allocated and apparent sizes, the modification time and the link
+##! count; mount-boundary and directory-alias exclusions, read errors and the
+##! exact root-relative excluded paths are reported too, and symlinks are never
+##! followed. Sizes and entry counts are accumulated here, so the native scan
+##! only observes the filesystem.
 use core.lib.fdu_model as model
 
 pure kind_from(text: Str) -> model.Kind {

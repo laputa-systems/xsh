@@ -2428,3 +2428,15 @@ test test_sort_separated_key_fields_keep_undecodable_bytes { |ctx|
     assert stdout.read_bytes()? == case.expected
   }
 }
+
+test test_sort_help_says_text_order_is_bytewise_in_every_locale { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-help")?
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let result = process.run(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, "--", script, "--help"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+  assert result.exit_code()? == 0, stderr.read_text()?
+  let text = stdout.read_text()?
+  assert "Text comparisons use native byte values in every locale; LC_COLLATE does\nnot change the order. The locale's decimal point, thousands separator and\nmonth names still apply to numeric and month keys.\n" in text, text
+  assert "affects sort order" not in text
+}

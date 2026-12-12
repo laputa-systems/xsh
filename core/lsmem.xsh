@@ -1,4 +1,10 @@
 #!/bin/xsh
+##! lsmem: list memory blocks from `/sys`, or from the tree named by
+##! `--sysroot`, whose operand keeps its raw path bytes. A missing memory sysfs
+##! tree is an error, and a tree with no numeric `memoryN` entry exits 1 with no
+##! output and the error "Failed to read ROOT/sys/devices/system/memory: no
+##! numeric memory entries". Adjacent blocks merge unless `--all` is given or an
+##! attribute chosen with `--split` differs.
 use lib.gnu
 use lib.memory_report as report
 use lib.text_a2 as text

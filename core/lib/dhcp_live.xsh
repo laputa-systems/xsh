@@ -77,6 +77,11 @@ proc event_socket() [process, net, error] -> Result[Int, Error] {
 
 ## Opens every socket the client uses. The caller holds the interface lock, so
 ## a control socket file that exists is stale and is replaced.
+##
+## Replies are read from the packet socket, not the UDP socket: a reply to a
+## client that has no address yet is dropped by reverse-path filtering before
+## a UDP socket sees it. Messages sent before the client has an address go
+## out as raw frames on the packet socket, built in `dhcp_frame`.
 export proc open_sockets(settings: client.Settings, link: client.Link) [fs, process, net, error] -> Result[client.Sockets, Error] {
   let c = linux.net_constants()
   Ok(

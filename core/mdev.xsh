@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! mdev: create and remove device nodes from kernel events. It leaves the
+##! caller's umask unchanged: device and alias parent directories request `0755`,
+##! narrowed by that umask, while rule commands run in a child with umask `000`.
 use lib.monotonic
 
 enum Action { DeviceAdd, DeviceRemove, DeviceOther }

@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! cat: concatenate files. With no display option it copies input bytes
+##! verbatim, NUL and malformed UTF-8 included, even across read chunks; the
+##! numbering, show and squeeze options change only what they ask for.
 use lib.gnu
 use lib.operand_io
 use lib.textio_a1 as tio

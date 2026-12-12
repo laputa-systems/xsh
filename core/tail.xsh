@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! tail: print the last part of files, copying the selected data as bytes.
+##! `--follow=name` cannot follow standard input. Read and write errors are
+##! reported and make the exit status fail, even when other operands print.
 use lib.gnu
 use lib.operand_io
 use lib.proc_launch

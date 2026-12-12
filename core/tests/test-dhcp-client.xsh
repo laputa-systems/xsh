@@ -17,6 +17,9 @@ type Harness = {settings: client.Settings, link: client.Link, context: client.Co
 
 type Outcome = {session: client.Session, world: fake.World}
 
+# The fields of the published status that the trouble test reads.
+type StatusView = {trouble: Str, counters: Map[Str, Int]}
+
 pure fast() -> machine.Timing {
   machine.Timing(
     backoff_initial_ms: 40,
@@ -400,6 +403,39 @@ test test_dhcpc_rejects_seconds_that_cannot_fit_in_milliseconds { |ctx|
     args: ["eth0", "--once", "--seconds", "9223372036854776"],
     env: {XSH_MODULE_PATH: ctx.core_dir},
     stdin: b"",
+    name: "dhcpc",
+  )?
+}
+
+test test_the_status_reports_the_last_trouble_and_its_counter { |ctx|
+  let h = harness(ctx, "trouble")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let result = play(h, rules, [after(1, "send_off", ""), after(4000, "ask", "stop")])?
+  let text = fp"{h.root}/run/eth0.status".read_text()?
+  let status = json.decode(text)?.require(StatusView)?
+  assert status.trouble != "none", text
+  assert status.trouble == result.session.trouble
+  assert (status.counters.get("send_failed") ?? 0) >= 1, text
+}
+
+test test_dhcpc_help_names_its_files_and_how_it_runs { |ctx|
+  let source = fp"{ctx.core_dir}/dhcpc.xsh".read_text()?
+  test.expect(
+    ctx,
+    source,
+    status: 0,
+    args: ["--help"],
+    stdout: [
+      "/var/lib/dhcpc",
+      "/run/dhcpc",
+      "one client per interface",
+      "not as PID 1",
+      "RUN_DIR/INTERFACE.status",
+      "RUN_DIR/INTERFACE.control",
+      "down, up or stop",
+      "only the addresses and routes it configured",
+    ],
+    env: {XSH_MODULE_PATH: ctx.core_dir},
     name: "dhcpc",
   )?
 }

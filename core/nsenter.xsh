@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! nsenter: run a program in the namespaces of another process. It forks only
+##! when it enters a pid or time namespace, and `--no-fork` stops that. A command
+##! that dies from a signal is relayed as the same signal death.
 use lib.gnu
 use lib.proc_target as target_files
 
@@ -23,6 +26,8 @@ Options:
  -r, --root[=<dir>]            set the root directory
  -w, --wd[=<dir>]              set the working directory
  -F, --no-fork                 do not fork before exec'ing <program>
+                               (by default nsenter forks only when it
+                               enters a pid or time namespace)
 
  -h, --help                    display this help
  -V, --version                 display version
@@ -91,9 +96,9 @@ proc check_launch(command: Str) [fs, process, env] {
   }
 }
 
-# A command that died from a signal is reported the way the util-linux tool
-# does: by dying from the same signal, so the caller sees a signal death rather
-# than an exit status. The runtime's own handler is replaced first.
+## A command that died from a signal is reported the way the util-linux tool
+## does: by dying from the same signal, so the caller sees a signal death rather
+## than an exit status. The runtime's own handler is replaced first.
 proc relay_signal(status: Status) [process, error] {
   return when !status.signaled()
   let number = status.signal_number() ?? 0

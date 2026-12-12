@@ -183,3 +183,15 @@ test test_ifup_verbose_reports_typed_actions_and_hook_environment { |ctx|
   assert quiet.stdout == ""
   assert hook_log.read_text()? == "0"
 }
+
+test test_ifup_help_states_the_wait_default_and_the_one_shot_lease { |ctx|
+  test.expect(
+    ctx,
+    fp"{ctx.core_dir}/ifup.xsh".read_text()?,
+    status: 0,
+    args: ["--help"],
+    stdout: ["--wait SECONDS  wait this long for the DHCP client (default 10); without a running dhcpc, a DHCP interface gets one lease that is not renewed\n"],
+    env: {XSH_MODULE_PATH: ctx.core_dir},
+    name: "ifup",
+  )?
+}
