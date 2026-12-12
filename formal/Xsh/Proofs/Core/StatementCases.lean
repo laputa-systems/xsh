@@ -27,6 +27,16 @@ private def failureSource := "let value: Result[Int] = try { assert false; 1 }\n
 private def handlers : List Statement :=
   [.defer .error (.valueBlock [bumpBy "7"]), .defer .exit (.valueBlock [bumpBy "1"])]
 
+-- The witness machine spells vName as "value" and kName as "key".
+private def differenceSource := "pure difference(value: Int, key: Int = 7) -> Int { value - key }\n"
+private def differenceName := name 274 (by decide)
+private def differenceCase (label callSource : String) (arguments : List CallArgument) (expected : Int) : Case :=
+  ⟨label, differenceSource ++ "log += " ++ callSource,
+   [.functionDef .pure differenceName
+      [.mk vName (some (.named intName)) none false, .mk kName (some (.named intName)) (some (code "7")) false]
+      none (some (.named intName)) [.expression (.binary .sub (ident vName) (ident kName))] none false,
+    .assign (.name logVar) .add (.call (ident differenceName) arguments)], 0, expected⟩
+
 /-- Each body starts after the shared counter declaration. The Rust observation
 registers a printer first, so it sees the same counter after all other cleanup. -/
 def cases : List Case := [
@@ -47,7 +57,10 @@ def cases : List Case := [
   ⟨"normal cleanup", cleanup ++ "log += 10", handlers ++ [bumpBy "10"], 0, 11⟩,
   ⟨"final integer", cleanup ++ "100", handlers ++ [.expression (code "100")], 100, 1⟩,
   ⟨"invalid status", "300", [.expression (code "300")], 3, 0⟩,
-  ⟨"final binding", "let held = 5", [letOf heldName (code "5")], 0, 0⟩]
+  ⟨"final binding", "let held = 5", [letOf heldName (code "5")], 0, 0⟩,
+  differenceCase "omitted key" "difference(10)" [.positional (code "10")] 3,
+  differenceCase "reordered named arguments" "difference(key: 1, value: 10)"
+    [.named kName (code "1"), .named vName (code "10")] 9]
 
 theorem statement_cases : cases.all (fun c =>
     scriptEnd (varOf logVar "0" :: c.body) == (some c.status, some c.log)) = true := by
