@@ -999,6 +999,34 @@ It prints the number of sources, how many agree and differ and how many were
 refused at the nesting limit, and exits 1 when any differs. It takes about 20
 seconds for 37,372 sources.
 
+## Host trace corpus
+
+The host trace corpus checks what the runtime does at its boundary with the
+host against the Lean definitions of SPEC sections 10 to 14
+(`formal/Xsh/Host/`). Each case is a script in
+`formal/corpus/host/cases/SET/` whose first line states its section and model,
+as in `# host-trace {"section": "12.3", "model": {"ending": "script", "status": 7}}`.
+`formal/corpus/host/record.xsh` runs each case in an empty directory, records
+its exit status, stdout, stderr, diagnostic codes and the host events of
+`xsht trace --raw --trace-format jsonl`, and writes one line per case to
+`formal/corpus/host/SET.jsonl`. The case's directory reads as `<case>` and the
+`xsh` executable as `xsh`. The corpus is recorded on Linux, so its signal
+numbers are Linux's:
+
+```sh
+xsh formal/corpus/host/record.xsh --xsh target/verification/xsh --xsht target/verification/xsht
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
+.work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
+```
+
+The checker decodes each line and runs the checker of the case's section from
+`formal/scripts/HostTrace/`. It prints the number of cases and every case that
+differs, and exits 1 when any differs; the formal CI job runs it. The native
+test `tests/xsh/host-trace-corpus.xsh` runs `record.xsh --check` and fails
+when a recorded file is stale. To add a section, add its cases, a checker in
+`scripts/HostTrace/` and its line in the `checkers` list of
+`scripts/HostTraceCorpus.lean`, then record again.
+
 ## Soundness fuzzing
 
 `cargo test --profile verification --target "$TARGET" -p xsh-fuzz --test

@@ -124,6 +124,13 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
+      # The host trace corpus is recorded from the runtime by formal/corpus/host/record.xsh
+      # (a native test fails when it is stale); this checks it against the Lean definitions.
+      - name: Check the host trace corpus against the Lean definitions
+        run: |
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
+          .work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
+
       - name: Check the formal coverage inventory
         run: python3 formal/scripts/check-inventory.py
 
