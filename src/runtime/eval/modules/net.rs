@@ -114,9 +114,17 @@ impl Evaluator {
         span: Span,
     ) -> Result<NetDownload, RuntimeError> {
         let dest = record_path(&record, "dest", span)?;
+        Self::net_download_options(record, self.host_path(&dest), span)
+    }
+
+    pub(in crate::runtime::eval) fn net_download_options(
+        record: RecordMap,
+        dest: std::path::PathBuf,
+        span: Span,
+    ) -> Result<NetDownload, RuntimeError> {
         Ok(NetDownload {
             url: record_str(&record, "url", None, span)?,
-            dest: self.host_path(&dest),
+            dest,
             headers: record_headers(&record, span)?,
             timeout: record_duration(&record, "timeout", span)?,
             dns_timeout: record_duration(&record, "dns_timeout", span)?,

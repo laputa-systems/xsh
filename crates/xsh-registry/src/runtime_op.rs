@@ -748,4 +748,5 @@ pub enum RuntimeOp {
     SqliteClose,
     SqliteCloseIfOpen,
     TextPercentDecode,
+    NetDownloadAt,
 }

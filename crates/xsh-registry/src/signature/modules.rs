@@ -1177,6 +1177,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "download_at",
+            sig(
+                vec![param("root", fs_root_type()), param("dest", Type::RelPath), param("request", Type::Record(BTreeMap::new()))],
+                result(net_response_type(false)),
+                false,
+                RuntimeOp::NetDownloadAt,
+            ),
+        ),
+        (
             "download_many",
             sig(
                 vec![param("batch", Type::Record(BTreeMap::new()))],
