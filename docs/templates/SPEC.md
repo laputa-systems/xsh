@@ -6961,3 +6961,9 @@ The grammar is defined once, in `src/syntax/grammar.rs`, and rendered as the
 operator, keyword, literal, stage, and run-form tables from that definition,
 and the test suite checks the productions against the parser in both
 directions (`docs/TESTING.md`).
+
+The normative statement of the grammar is in Lean, in
+`formal/Xsh/Syntax/Grammar/`: the productions and operator table generated from
+that definition, a derivation relation that defines the sentences, and a
+recognizer proved sound against it. `formal/SPEC-PLAN.md` says which other
+sections of this reference move into Lean, and in what order.

@@ -27,6 +27,20 @@ suite, and replay runner have not been introduced. The ledger's bridge cases are
 the fourteen named arithmetic and facts tests; other private bridge fixtures
 are not conformance cases.
 
+## Grammar
+
+[`Xsh/Syntax/Grammar/`](Xsh/Syntax/Grammar) is the normative statement of the
+XSH grammar. `Tokens.lean` and `Productions.lean` are generated from
+`src/syntax/grammar.rs`; do not edit them. `Lookahead.lean` transcribes by hand
+the lookaheads that the Rust grammar computes in code, and records a digest of
+that code, so a Cargo test fails when the code changes. `Language.lean`
+defines the sentences, `Recognizer.lean` proves its recognizer sound
+(`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
+reachable and states the operator table's precedence facts.
+`docs/TESTING.md` (Grammar proofs) has the commands that regenerate the modules
+and compare the recognizer with the parser.
+[`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
+
 ### Checking a candidate arithmetic translation
 
 After building the Lean project, run the private checker from the repository root.
