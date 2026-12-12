@@ -47,6 +47,11 @@ import Xsh.Control.OptionalAccess
 import Xsh.Json.Path
 import Xsh.Json.Compatibility
 import Xsh.Json.Encoding
+import Xsh.Json.Number
+import Xsh.Json.Limits
+import Xsh.Json.Decode
+import Xsh.Json.CodecError
+import Xsh.Json.Text
 import Xsh.Records.Update
 import Xsh.Maps.Literal
 import Xsh.Paths.Components

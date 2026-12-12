@@ -482,8 +482,8 @@ When the shape is genuinely open, match on it with type patterns instead:
 
 `json.read(path)` and `json.write path (value)` do the same at file
 boundaries. Records encode with sorted keys, so output is stable enough to
-diff and commit. [`docs/SPEC.md`](SPEC.md) §14 has the full contract,
-including JSON lines.
+diff and commit. [`docs/SPEC.md`](SPEC.md) §14 links the Lean definitions of
+the full contract, including JSON lines.
 
 ## Effects
 

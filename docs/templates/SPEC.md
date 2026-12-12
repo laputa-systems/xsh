@@ -5555,74 +5555,34 @@ values, or resource handles.
 ## 14. JSON
 
 JSON is a boundary format. Decode it at the edge, check the shape the program
-relies on, and keep the rest of the program in typed values.
+relies on with `.require(T)?` (5.3), and keep the rest of the program in typed
+values. `json.read` and `json.decode` return `Any`, because parsing proves only
+that the text was JSON.
 
-```xsh
-{{.spec.json_require.source}}
-```
+The rules are Lean definitions, and the host trace corpus
+(`formal/corpus/host/cases/json`) checks the runtime against them:
 
-`json.read` and `json.decode` return `Any`, because parsing proves only that
-the text was JSON. `.require(Package)?` is the trust boundary (5.3). Integers
-that fit decode as `Int` and other finite numbers as `Float`. Integer tokens
-outside i64 fail with `CodecError.Overflow`; integral finite floating-point
-numbers normalize to `Int` when exactly representable. Duplicate object keys
-fail with `CodecError.DuplicateKey` rather than replacing an earlier field.
-
-JSON parsing and emission use the vendored Deser codec through direct XSH value
-sinks and borrowed runtime/lowered views. Failures use `CodecError`: `Syntax`,
-`Encoding`, `UnsupportedFormat`, `UnsupportedValue`, `Overflow`, `DuplicateKey`,
-`Limit` and `Options`. Each carries `message`, `format`, optional `input_path`,
-`line`, `column`, `offset` and `value_path`. Coordinates are absent when unknown;
-line/column are one-based and offsets are zero-based. Syntax/encoding, overflow
-and duplicate failures implement `InvalidData`; limits implement `CaptureLimit`.
-
-Supplied JSON input is limited to 64 MiB, scalar strings to 16 MiB, nesting to
-128 containers, each container to 1,000,000 entries, each value to 4,000,000
-events and encoded output to 128 MiB. Exceeding a bound returns `CodecError.Limit`.
-An unsupported value returns `CodecError.UnsupportedValue` before a JSON file
-write changes its destination.
-
-JSON-compatible values are `Null`, `Bool`, representable `Int`, finite
-`Float`, `Str`, lists and sets, `Str`-keyed maps and records of compatible values,
-optional values (absent as `null`), unions of compatible members, and
-Str-backed enums (as their wire strings). Everything else needs explicit conversion: `Path` (`.display()`),
-`Bytes` (`.base64()`), `Digest` (`.hex()`), `Duration`, `Status`, `Result`,
-errors, handles, command plans, ordinary enums, non-`Str`-keyed maps, and
-non-finite floats.
-
-`json.encode` and `json.write` sort record keys in both compact and pretty
-output; `pretty: true` changes indentation. A set is written as an array
-of its elements in key order, so a `Set[Str]` is a sorted array.
-`.require(Set[T])` accepts a set, or an array whose elements are distinct
-values of `T`; an array that repeats an element fails with `schema`, because
-a validation boundary does not drop data. `json.encode_lines` and
-`json.write_lines` emit one compact value per line, each followed by a newline.
-Both apply the codec sequence limits of 1,000,000 items and 128 MiB of total
-encoded output. They build the complete output before returning or writing;
-an encoding failure produces no partial text and leaves the destination intact.
-
-Not every temporary value needs a schema. A record literal is already typed:
-
-```xsh
-{{.spec.json_write.source}}
-```
-
-Programs that operate on unknown JSON (formatters, filters, validators) branch
-on runtime shape with type patterns:
-
-```xsh
-{{.spec.json_scalar_match.source}}
-```
-
-Path helpers address nested values with segment lists of `Str` keys and
-non-negative `Int` indices; `[]` is the root. `json.get(value, path)` returns a
-`Result`, and `json.get(value, path, fallback)` returns the fallback when the
-path is missing. `json.set` updates or inserts at an existing parent, and
-`json.remove` fails when the target is absent. Path errors use `json-path`.
+- [Decode.lean](../formal/Xsh/Json/Decode.lean) defines `json.decode`: the
+  grammar, escapes and surrogate pairs, duplicate keys, and the limits.
+- [Number.lean](../formal/Xsh/Json/Number.lean) defines which numbers decode
+  as `Int`, as `Float` or as `Overflow`.
+- [Limits.lean](../formal/Xsh/Json/Limits.lean) holds the size, nesting,
+  entry, event, output and sequence bounds.
+- [CodecError.lean](../formal/Xsh/Json/CodecError.lean) defines the
+  `CodecError` variants, their facets, the `InvalidData` and `CaptureLimit`
+  groups, and line and column.
+- [Compatibility.lean](../formal/Xsh/Json/Compatibility.lean) defines which
+  values are JSON-compatible and how they project to a JSON tree.
+- [Text.lean](../formal/Xsh/Json/Text.lean) defines the text of
+  `json.encode` and `json.write` (key order, pretty layout, sets),
+  `json.encode_lines`, `.require(Set[T])` on an array, and the path segment
+  arguments.
+- [Path.lean](../formal/Xsh/Json/Path.lean) defines `json.get`, `json.set`
+  and `json.remove`.
 
 Treat `Any` as a short-lived boundary value. Use `.require(T)?` when the
-program knows the shape, and keep dynamic matching inside small helpers.
-
+program knows the shape, and keep dynamic matching (type patterns on `Any`)
+inside small helpers.
 
 ### Structured text codecs
 

@@ -878,7 +878,7 @@ rejected: schema check failed at port: expected Int, found Str
 <span class="hl-keyword">let</span> version <span class="hl-operator">=</span> <span class="hl-keyword">if</span> <span class="hl-keyword">let</span> <span class="hl-punctuation">{</span><span class="hl-property">version</span><span class="hl-punctuation">:</span> v is <span class="hl-type">Int</span><span class="hl-punctuation">,</span> <span class="hl-punctuation">..}</span> <span class="hl-operator">=</span> doc <span class="hl-punctuation">{</span> v <span class="hl-punctuation">}</span> <span class="hl-keyword">else</span> <span class="hl-punctuation">{</span> <span class="hl-number">0</span> <span class="hl-punctuation">}</span>
 <span class="hl-keyword">print</span> <span class="hl-string">f"config version </span><span class="hl-interpolation">{</span>version<span class="hl-interpolation">}</span><span class="hl-string">"</span></code></pre></figure>
 <figure class="console"><figcaption><span class="lang">output</span></figcaption><pre><code>config version 3</code></pre></figure>
-<p><code>json.read(path)</code> and <code>json.write path (value)</code> do the same at file boundaries. Records encode with sorted keys, so output is stable enough to diff and commit. <a href="SPEC.md"><code>docs/SPEC.md</code></a> §14 has the full contract, including JSON lines.</p>
+<p><code>json.read(path)</code> and <code>json.write path (value)</code> do the same at file boundaries. Records encode with sorted keys, so output is stable enough to diff and commit. <a href="SPEC.md"><code>docs/SPEC.md</code></a> §14 links the Lean definitions of the full contract, including JSON lines.</p>
 </section>
 <section class="chapter">
 <h2 id="effects"><a class="anchor" href="#effects">Effects</a></h2>

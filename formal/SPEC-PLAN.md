@@ -62,6 +62,18 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **JSON** (was section 14 up to Structured text codecs: number decoding,
+  duplicate keys, `CodecError`, the limits, JSON-compatible values, key order
+  and set encoding, `encode_lines`, `.require(Set[T])` on an array and the path
+  helpers). `Xsh/Json/Decode.lean` is an executable reference decoder built on
+  `Number.lean` (exact rounding to binary64 and the `Int` normalization) and
+  `Limits.lean`; `CodecError.lean` classifies its failures and computes line
+  and column; `Text.lean` defines the encoder's text, `encode_lines`, the set
+  boundary and path segment arguments, with `Compatibility.lean` and
+  `Path.lean`. The host trace corpus (`corpus/host/cases/json`) runs the
+  runtime on decode, encode, sequence, set and path cases, and
+  `scripts/HostTrace/Json.lean` checks every output line against the
+  definitions, reading the printed JSON back with the Lean decoder.
 
 ## Proposed order
 

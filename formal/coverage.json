@@ -16344,6 +16344,51 @@
       "status": "fragment",
       "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
       "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Json.Number.integer_token_in_range_is_int",
+      "module": "Xsh.Json.Number",
+      "declaration": "Xsh.Json.Number.integer_token_in_range_is_int",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "SPEC 14 number decoding: a JSON integer token is an Int when it fits in i64 and an Overflow otherwise; a token with a fraction or exponent is rounded to binary64 and is an Int when the result is integral and fits in i64, a Float when finite, and an Overflow otherwise.",
+      "boundary": "Numbers only; strings, containers and whitespace are in Xsh.Json.Decode. How a Float is spelled on output is only required to read back to the same bits. Checked against the runtime on the recorded host trace corpus (formal/corpus/host/cases/json), not proved about the Rust implementation."
+    },
+    {
+      "id": "fragment.Xsh.Json.Limits.nesting_bound_is_exact",
+      "module": "Xsh.Json.Limits",
+      "declaration": "Xsh.Json.Limits.nesting_bound_is_exact",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "SPEC 14 decode and encode limits: 64 MiB input, 16 MiB scalar, 128 levels of nesting, 1,000,000 entries per container, 4,000,000 events, 128 MiB output and 1,000,000 sequence items, with the event and depth counts of a value.",
+      "boundary": "The bounds are constants of the model; the runtime's counting is checked on the corpus at the nesting bound only. Checked against the runtime on the recorded host trace corpus (formal/corpus/host/cases/json), not proved about the Rust implementation."
+    },
+    {
+      "id": "fragment.Xsh.Json.Decode.container_past_the_nesting_bound_is_a_limit",
+      "module": "Xsh.Json.Decode",
+      "declaration": "Xsh.Json.Decode.container_past_the_nesting_bound_is_a_limit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "SPEC 14 json.decode as an executable reference decoder: grammar, string escapes and surrogate pairs, number normalization, duplicate keys, nesting and size limits, objects as Map[Str, Any].",
+      "boundary": "The exact failure offset is not modelled; only the classification and the line and column of a reported offset are. Checked against the runtime on the recorded host trace corpus (formal/corpus/host/cases/json), not proved about the Rust implementation."
+    },
+    {
+      "id": "fragment.Xsh.Json.CodecError.decode_failures_are_classified",
+      "module": "Xsh.Json.CodecError",
+      "declaration": "Xsh.Json.CodecError.decode_failures_are_classified",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "SPEC 14 CodecError: its variants and names, the facets each carries, the invalid-data and capture-limit groups, and line and column from a byte offset.",
+      "boundary": "Messages are not modelled. Checked against the runtime on the recorded host trace corpus (formal/corpus/host/cases/json), not proved about the Rust implementation."
+    },
+    {
+      "id": "fragment.Xsh.Json.Text.encode_lines_is_each_value_and_a_newline",
+      "module": "Xsh.Json.Text",
+      "declaration": "Xsh.Json.Text.encode_lines_is_each_value_and_a_newline",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "SPEC 14 encoder text: compact and pretty layout, key order, set encoding, encode_lines framing and bounds, require(Set[T]) duplicate rejection, and path segment arguments and get with a fallback.",
+      "boundary": "Float spelling is a parameter, constrained only to read back to the same bits. Checked against the runtime on the recorded host trace corpus (formal/corpus/host/cases/json), not proved about the Rust implementation."
     }
   ],
   "artifact_certificates": [
