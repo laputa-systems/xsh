@@ -1435,7 +1435,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
       continue
     }
-    if changed_path.starts_with(".github/workflows/") or changed_path in ["dev/check_workflows.py", "dev/test_check_workflows.py"] {
+    if changed_path.starts_with(".github/workflows/") or changed_path in [".github/forge.env", ".github/tools.lock.json", "dev/check_workflows.py", "dev/test_check_workflows.py"] {
       selected_ids += [workflows_case_id] when workflows_case_id not in selected_ids
       continue
     }

@@ -11,6 +11,8 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: 0
+  # Releases ship LLVM-built binaries. Forge builds everything else.
+  XSH_CODEGEN: llvm
 
 jobs:
   preflight:
