@@ -84,6 +84,7 @@ test test_setpriv_help_and_version_exit_zero { |ctx|
   for option in ["--dump", "--nnp", "--ambient-caps", "--inh-caps", "--bounding-set", "--reuid", "--regid", "--clear-groups", "--keep-groups", "--init-groups", "--list-caps", "--groups", "--securebits", "--pdeathsig", "--ptracer", "--reset-env"] {
     assert help.stdout.find(option) != null, option
   }
+  assert help.stdout.find("Settings are applied in this order: bounding set, securebits, no_new_privs,\nsupplementary groups, GIDs, UIDs, inheritable capabilities, ambient\ncapabilities, parent-death signal, then ptracer.\n") != null, help.stdout
   let version = setpriv(ctx, ["--version"])?
   assert version.status == 0
   assert version.stdout.starts_with("setpriv")
@@ -473,4 +474,28 @@ test test_setpriv_securebits_are_edited_from_the_current_flags { |ctx|
   let locked = setpriv(ctx, chain)?
   assert locked.status == 127
   assert locked.stderr.find("setpriv: set process securebits failed: Operation not permitted") != null
+}
+
+# The kernel clears the parent-death signal on every credential change, so
+# setpriv sets it after the UIDs and GIDs.
+test test_setpriv_parent_death_signal_survives_a_credential_change { |ctx|
+  privileged_or_skip()
+  let child = shared_script(ctx, "state.xsh", STATE_SCRIPT)?
+  let result = setpriv(ctx, ["--reuid=65534", "--regid=65534", "--clear-groups", "--pdeathsig=TERM", ctx.xsh_bin.display(), child])?
+  if result.status == 126 { test.skip("the unprivileged user cannot reach the xsh binary") }
+  assert result.status == 0, result.stderr
+  assert result.stdout.find("pdeathsig=15\n") != null, result.stdout
+}
+
+# Editing the bounding set and the securebits needs CAP_SETPCAP, which a UID
+# change away from root removes, so both come before the UIDs.
+test test_setpriv_bounding_set_and_securebits_apply_before_dropping_root { |ctx|
+  privileged_or_skip()
+  let child = shared_script(ctx, "state.xsh", STATE_SCRIPT)?
+  if ! (0 in linux.privileges()?.bounding) { test.skip("CAP_CHOWN is not in the bounding set") }
+  let result = setpriv(ctx, ["--bounding-set=-chown", "--securebits=+no_setuid_fixup", "--reuid=65534", "--regid=65534", "--clear-groups", ctx.xsh_bin.display(), child])?
+  if result.status == 126 { test.skip("the unprivileged user cannot reach the xsh binary") }
+  assert result.status == 0, result.stderr
+  assert result.stdout.find("bounding=[0]") == null and result.stdout.find("bounding=[0,") == null, result.stdout
+  assert result.stdout.find("securebits=[\"no_setuid_fixup\"]") != null, result.stdout
 }

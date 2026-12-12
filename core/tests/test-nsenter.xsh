@@ -125,6 +125,46 @@ test test_nsenter_fork_puts_the_command_in_the_entered_pid_namespace { |ctx|
   assert lines[1] == inside
 }
 
+test test_nsenter_without_a_pid_or_time_namespace_does_not_fork { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let holder = hold(ctx, ["-U", "-r", "-n"])?
+  defer holder.release.write("")
+  # The command prints the parent of its parent: the test itself when
+  # nsenter started the command directly, nsenter when it forked first.
+  let grandparent = "read -r _ _ _ up _ < /proc/$PPID/stat; echo $up"
+  let direct = nsenter(ctx, ["-t", f"{holder.pid}", "-U", "--preserve-credentials", "-n", "sh", "-c", grandparent])?
+  assert direct.status == 0, direct.stderr
+  assert direct.stdout == f"{process.current_pid()?}\n", direct.stdout
+  let pid_holder = hold(ctx, ["-U", "-r", "-p", "-f"])?
+  defer pid_holder.release.write("")
+  let forked = nsenter(ctx, ["-t", f"{pid_holder.pid}", "-U", "--preserve-credentials", "-p", "sh", "-c", grandparent])?
+  assert forked.status == 0, forked.stderr
+  assert forked.stdout != f"{process.current_pid()?}\n", forked.stdout
+}
+
+test test_nsenter_forks_to_enter_a_time_namespace_unless_told_not_to { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let probe = run_applet(ctx, "unshare", ["-r", "-T", "true"])?
+  if probe.status != 0 {
+    test.skip(f"the kernel has no time namespaces: {probe.stderr.trim()}")
+    return
+  }
+  let holder = hold(ctx, ["-U", "-r", "-T"])?
+  defer holder.release.write("")
+  let inside = link(holder.pid, "time")?
+  assert inside != fp"/proc/self/ns/time".readlink()?.display()
+  # The command prints its time namespace and the parent of its parent: the
+  # test itself when nsenter started the command directly.
+  let show = "readlink /proc/$$/ns/time; read -r _ _ _ up _ < /proc/$PPID/stat; echo $up"
+  let forked = nsenter(ctx, ["-t", f"{holder.pid}", "-U", "--preserve-credentials", "-T", "sh", "-c", show])?
+  assert forked.status == 0, forked.stderr
+  assert forked.stdout.lines()[0] == inside, forked.stdout
+  assert forked.stdout.lines()[1] != f"{process.current_pid()?}", forked.stdout
+  let kept = nsenter(ctx, ["-t", f"{holder.pid}", "-U", "--preserve-credentials", "-T", "-F", "sh", "-c", show])?
+  assert kept.status == 0, kept.stderr
+  assert kept.stdout == f"{inside}\n{process.current_pid()?}\n", kept.stdout
+}
+
 test test_nsenter_resets_credentials_when_entering_a_user_namespace { |ctx|
   guard require_user_namespaces(ctx) else { return }
   # The holder's namespace denies setgroups, which dropping the groups needs.
@@ -219,4 +259,10 @@ test test_target_files_name_the_namespaces_root_and_cwd_of_a_process {
   assert target_files.namespace_file(own, "net").readlink()? == fp"/proc/self/ns/net".readlink()?
   assert fs.stat(target_files.root_dir(own), follow_symlinks: true)?.kind == "dir"
   assert fs.stat(target_files.cwd_dir(own), follow_symlinks: true)?.kind == "dir"
+}
+
+test test_nsenter_help_states_when_it_forks { |ctx|
+  let help = nsenter(ctx, ["--help"])?
+  assert help.status == 0, help.stderr
+  assert " -F, --no-fork                 do not fork before exec'ing <program>\n                               (by default nsenter forks only when it\n                               enters a pid or time namespace)\n" in help.stdout, help.stdout
 }
