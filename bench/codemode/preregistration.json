@@ -7,9 +7,15 @@
     "reasoning": "medium"
   },
   "aids": {
-    "xsh": "contexts/luna.md",
-    "ts": "contexts/typescript-sx.md",
-    "frozen": "the aids' SHA-256 at the commit that adds the pre split; no aid edit after the first scored call"
+    "xsh": {
+      "file": "contexts/luna.md",
+      "sha256": "0f772ead895c194f89182c56633a9e5e743287cbc17259977d3ee84457c265ea"
+    },
+    "ts": {
+      "file": "contexts/typescript-sx.md",
+      "sha256": "debbecd44799ac1462290ca745413903f7a2d4ef234c3c83c40674947152bd12"
+    },
+    "frozen": "no aid edit after this registration; a run whose aid digests differ is not this study"
   },
   "tasks": {
     "split": "pre",

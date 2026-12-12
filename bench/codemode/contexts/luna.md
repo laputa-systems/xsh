@@ -19,7 +19,8 @@ up exact signatures with `xsht api api:fs.walk`, `xsht api method:Path.write_ato
   Both branches of an `if` must have the same type.
 - A binding or parameter cannot take a standard module's name: `path`, `map`, `set`,
   `time`, `user`, `group`, `hash`, `bytes`, `json`, `fs`, `env` and `process` are taken
-  (`xsht api summary` lists every module).
+  (`xsht api summary` lists every module). Keywords are reserved as well: `stream`, `type`,
+  `match`, `run`, `retry`, `loop` and `spawn` cannot name a binding either.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
 - Booleans combine with `and`, `or` and prefix `!`: `if !done`,

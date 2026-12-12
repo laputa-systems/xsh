@@ -84,13 +84,20 @@ digest; and `luna-smoke` held 46 of 46 controls.
 On 2026-12-12 the boundary was rebaselined on `468300e4`. That revision adds
 `parse.not-prefix`, which names `!` when a program uses `not` as prefix
 negation: both XSH failures in the first Luna dev run had that cause. The XSH arm
-moved from `selected.md` to `luna.md`, which adds two lines: prefix `!`, and
-labeled library arguments (`Path.rename(to: ...)`, `csv.encode(..., headers: ...,
-columns: ...)`). The labeled-argument line comes from the HY4 diagnostics. `selected.md` stays frozen
+moved from `selected.md` to `luna.md`, which adds three lines: prefix `!`; labeled
+library arguments (`Path.rename(to: ...)`, `csv.encode(..., headers: ..., columns: ...)`),
+from the HY4 diagnostics; and reserved keywords such as `stream` as binding names, from
+the rerun below. `selected.md` stays frozen
 with its historical evidence. On this Mac (native arm64), on the rebaselined
-toolchain: `verify-guide luna.md` held 54 of 54 checks and `selected.md` 50 of
+toolchain: `verify-guide luna.md` held 55 of 55 checks and `selected.md` 50 of
 50; all 40 references passed; all 86 wrong programs were rejected; isolation
-held; and `luna-smoke` held 46 of 46 controls.
+held; and `luna-smoke` held 46 of 46 controls. The six dev pairs were then rerun with the
+first two lines in place. All six pairs were attested. XSH was correct first shot
+on 4 of 6 and TypeScript on 5 of 6; both arms were correct within three on 6 of 6.
+The XSH misses were `stream` bound as a name, which gave the third line, and `+=` on a
+`let`, which the guide already covers. TypeScript's miss was implicit `any`.
+Tokens per solve were 2.05 times TypeScript's. `luna.md` is now frozen by digest in
+the preregistration.
 
 [preregistration.json](preregistration.json) fixes the next matrix before its tasks exist:
 12 native and 12 shared-capability fresh tasks, three samples per arm with

@@ -12,7 +12,7 @@ conditions intact. Its XSH arm, `xsh-luna`, reads `luna.md`.
 | `candidate.md` | `xsh-candidate` | The compact guide written before the first development run |
 | `revised.md` | `xsh-revised` | The one evidence-driven revision |
 | `selected.md` | `xsh-selected` | The guide selected on development evidence, frozen before held-out runs |
-| `luna.md` | `xsh-luna` | `selected.md` plus prefix `!` and labeled-argument lines from Luna and HY4 development failures; frozen for the preregistered matrix |
+| `luna.md` | `xsh-luna` | `selected.md` plus prefix `!`, labeled-argument and reserved-keyword lines from Luna and HY4 development failures; frozen by digest in `preregistration.json` |
 
 `bench/codemode/codemode context` rebuilds `baseline.md` from its rule and fails if the
 committed file differs. It checks `selected.md` against the held-out manifest and

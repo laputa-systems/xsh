@@ -393,6 +393,14 @@
       "claims": [
         "passing a labeled parameter by position is check.named-arg"
       ]
+    },
+    {
+      "file": "keyword-binding.xsh",
+      "expect": "reject",
+      "code": "parse.expected-ident",
+      "claims": [
+        "keywords such as stream cannot name a binding"
+      ]
     }
   ],
   "api": [
