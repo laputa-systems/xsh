@@ -158,23 +158,53 @@ test ssh_known_hosts_refuses_unknown_changed_and_revoked_keys { |ctx|
   assert ssh.connect({...base, known_hosts: changed}) is Err(.HostKeyMismatch {..})
   let revoked = known_hosts_file(root, "revoked", [known_hosts_line("A", "", "A")?, known_hosts_line("A", "@revoked ", "A")?])?
   assert ssh.connect({...base, known_hosts: revoked}) is Err(.HostKeyRevoked {..})
-  let hashed = known_hosts_file(root, "hashed", ["|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA=="])?
-  assert ssh.connect({...base, known_hosts: hashed}) is Err(.TrustMaterial {..})
+  for name in ["unknown", "changed", "revoked"] {
+    assert "ssh-ed25519" in fp"{root}/{name}".read_text()?, "a refused connect changed the known_hosts file"
+  }
 }
 
+## Option and trust-material checks run before any connection, so these hosts are never contacted.
+const unreachable_pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
 test ssh_connect_requires_exactly_one_trust_and_identity {
-  let fixture = open_fixture("A") ?? { |_|
-    test.skip("fixture environment is absent")
-    return
+  let host = "127.0.0.1"
+  let key = p"/nonexistent/key"
+  let agent = p"/nonexistent/agent.sock"
+  let refused: List[Record] = [
+    {host: host, port: 22, user: "nobody", key: key},
+    {host: host, port: 22, user: "nobody", host_key: unreachable_pin},
+    {host: host, port: 22, user: "nobody", key: key, host_key: unreachable_pin, known_hosts: key},
+    {host: host, port: 22, user: "nobody", key: key, agent: agent, agent_identity: unreachable_pin, host_key: unreachable_pin},
+    {host: host, port: 22, user: "nobody", key: key, agent_identity: unreachable_pin, host_key: unreachable_pin},
+    {host: host, port: 22, user: "nobody", agent: agent, host_key: unreachable_pin},
+    {host: host, port: 0, user: "nobody", key: key, host_key: unreachable_pin},
+    {host: host, port: 22, user: "nobody", key: key, host_key: unreachable_pin, timeout_ms: 0},
+  ]
+  for options in refused {
+    match ssh.connect(options) {
+      Err(.Options {..} as error) => assert ssh.certainty(error) == .NotSubmitted
+      Err(other) => assert false, other.message
+      Ok(_) => assert false, "connected without valid options"
+    }
   }
-  let missing_trust = {host: fixture.host, port: fixture.port, user: fixture.username, key: fixture.key}
-  assert ssh.connect(missing_trust) is Err(.Options {..})
-  let missing_identity = {host: fixture.host, port: fixture.port, user: fixture.username, host_key: fixture.host_key}
-  assert ssh.connect(missing_identity) is Err(.Options {..})
-  let both_trusts = {host: fixture.host, port: fixture.port, user: fixture.username, key: fixture.key, host_key: fixture.host_key, known_hosts: fixture.key}
-  assert ssh.connect(both_trusts) is Err(.Options {..})
-  let both_identities = {host: fixture.host, port: fixture.port, user: fixture.username, key: fixture.key, agent: fixture.key, host_key: fixture.host_key}
-  assert ssh.connect(both_identities) is Err(.Options {..})
+}
+
+test ssh_unusable_trust_material_is_refused_before_connecting { |ctx|
+  let root = test.temp_dir(ctx, name: "trust-material")?
+  let listed = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEhJZW5lZ2VyZ2VyZ2VyZ2VyZ2VyZ2VyZ2VyZ2VyZ2Vy"
+  let base = {host: "127.0.0.1", port: 22, user: "nobody", key: p"/nonexistent/key"}
+  let files = [
+    known_hosts_file(root, "hashed", ["|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA=="])?,
+    known_hosts_file(root, "authority", [f"@cert-authority 127.0.0.1 {listed}"])?,
+    known_hosts_file(root, "malformed", ["127.0.0.1 ssh-ed25519"])?,
+    fp"{root}/missing",
+  ]
+  for file in files {
+    assert ssh.connect({...base, known_hosts: file}) is Err(.TrustMaterial {..})
+  }
+  for pin in ["SHA256:bad", f"{unreachable_pin}=", "AAAA"] {
+    assert ssh.connect({...base, host_key: pin}) is Err(.TrustMaterial {..})
+  }
 }
 
 test ssh_info_reports_the_authenticated_host_and_algorithms {
@@ -297,6 +327,8 @@ test ssh_certainty_displays_as_its_wire_string {
       let certainty = ssh.certainty(error)
       assert f"{certainty}" == "not-submitted"
       assert f"certainty {certainty}" == "certainty not-submitted"
+      let submitted: ssh.Certainty = .Submitted
+      assert f"{submitted}" == "submitted"
     }
   }
 }

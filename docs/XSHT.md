@@ -356,6 +356,10 @@ syntax and output options.
 or every built-in enum of a module (`enum:archive`). The answer lists each
 variant with its purpose.
 
+`error:FAMILY` selects a built-in error family (`error:SshError`). The answer
+lists its fields and each variant, with the variant's purpose where the
+registry documents one.
+
 `xsht ir-tags` and `xsh::ir::full_instruction_tag_names()` expose the
 full-instruction tag names in schema order.
 

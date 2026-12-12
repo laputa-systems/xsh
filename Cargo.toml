@@ -139,6 +139,7 @@ syn = { version = "2", features = ["full", "visit"] }
 walkdir = "2"
 rustls = { version = "0.23.41", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4.0"
+zeroize = "1"
 
 [build-dependencies]
 xsh-registry = { path = "crates/xsh-registry" }
