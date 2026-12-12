@@ -43,10 +43,14 @@ Next: qualify the live author. `model.ask_luna` calls `pi` with the registered
 Luna route, keeps the raw provider events beside the reply, and attests the
 provider, model and reasoning effort from them, with the same 8,192
 output-token and 180-second limits on both arms (`luna-trials`; budget breaches
-and missing evidence never score). It still needs the owner's provider
-route, credential, network allowance and authorization to spend. Then run one
-matched development pair before scaling the dev set. Live model availability and
-comparative scores remain unverified.
+and missing evidence never score). Spend is authorized. Still missing on the
+run machine: the provider credential and route, network allowance, and the
+frozen boundary itself (no `xsh`/`xsht` toolchain or TypeScript image there
+yet; rebuild per the [Setup](../bench/codemode/README.md#setup) recipe).
+Resume: rebuild the boundary, export the credential, run one matched
+development pair (`luna-trials --out .work/codemode-runs/luna-dev
+--task <id>`), and confirm it attests in `luna-report` before scaling the dev
+set. Live model availability and comparative scores remain unverified.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
