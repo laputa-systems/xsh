@@ -182,7 +182,7 @@ shorthand or punning.
 A newline or `;` ends a statement. An expression continues onto a following
 line, after any blank or comment lines, only when that line begins with one of
 the continuation tokens listed in the
-[grammar reference](reference/grammar.md#line-continuation) (`.name`, `|>`,
+[Lean grammar](../formal/Xsh/Syntax/Grammar/Productions.lean) (`.name`, `|>`,
 and the binary operators other than `-` and `/`), none of which can begin a
 statement.
 
@@ -2056,11 +2056,11 @@ narrowed value selects the variant.
 
 ## 6. Expressions
 
-The complete grammar is in the [grammar reference](reference/grammar.md).
+The complete grammar is defined in Lean, in [`Productions.lean`](../formal/Xsh/Syntax/Grammar/Productions.lean).
 
 ### 6.1 Precedence and grouping
 
-The [precedence table](reference/grammar.md#operator-precedence) lists every
+The [precedence table](../formal/Xsh/Syntax/Grammar/Productions.lean) (`binaryOperators` and the precedence definitions) orders every
 operator from tightest to loosest: postfix forms, then prefix `!` and `-`,
 the conversion `as` (6.11), multiplicative, additive, ordering and membership, equality and `is`, `and`,
 and loosest `or` and the right-associative `??`. A `|>` pipeline is looser
@@ -6953,17 +6953,3 @@ Spellings borrowed from shells and Python that have an XSH equivalent
 (`elif`, `function`/`def`, `local x=1`, `x++`, `c ? a : b`, `[ -f x ]`,
 `} catch`) are `parse.foreign-syntax` errors that name the XSH form; `'...'`
 strings and `$(...)` substitutions are `lex.unexpected-character`.
-
-## Appendix A. Grammar
-
-The grammar is defined once, in `src/syntax/grammar.rs`, and rendered as the
-[grammar reference](reference/grammar.md) by `make docs`. The parser reads its
-operator, keyword, literal, stage, and run-form tables from that definition,
-and the test suite checks the productions against the parser in both
-directions (`docs/TESTING.md`).
-
-The normative statement of the grammar is in Lean, in
-`formal/Xsh/Syntax/Grammar/`: the productions and operator table generated from
-that definition, a derivation relation that defines the sentences, and a
-recognizer proved sound against it. `formal/SPEC-PLAN.md` says which other
-sections of this reference move into Lean, and in what order.
