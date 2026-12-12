@@ -1428,18 +1428,8 @@ holds a `Path` is that `Path` value.
 {{.spec.union_types.source}}
 ```
 
-A union is kept exactly as written. The checker never flattens, reorders,
-deduplicates, or widens one, so each shape that would need such a rewrite is
-`check.union-type` instead:
-
-- fewer than two members;
-- a member that fits another member, which covers a repeated member, `Int`
-  with `UInt`, an error family with `Error`, and a record with a schema it
-  satisfies;
-- `Any` (it already accepts every value), `Null` or `T?` (write
-  `Union[A, B]?`), another union, including one reached through an alias (list
-  its members), a `Stream` (a type test cannot inspect a stream's items), or a
-  callable type (a type test cannot inspect a callable's signature).
+[`Union.admissible`](../formal/Xsh/Typing/Union.lean) defines which written
+member lists form a union.
 
 ```xsh
 {{.spec.union_members.source}}
@@ -1471,13 +1461,13 @@ binding, parameter, or return) is `check.type-mismatch`. Narrow first (5.4):
 {{.spec.union_narrow.source}}
 ```
 
-At run time a value belongs to the first member, in the order written, that
-accepts it. `value is Union[A, B]` on an `Any`, `.require(Union[A, B])`, and a
-union slot inside a schema given to `.require` all ask members in that order.
+[`Union.classify_some_iff`](../formal/Xsh/Validation/Core/Union.lean) characterizes
+first-member selection for values. `value is Union[A, B]` on an `Any`,
+`.require(Union[A, B])`, and a union slot inside a schema given to `.require` all ask members in that order.
 The order matters only where a member converts: a Str-backed enum listed
-after `Str` never converts a string, because `Str` accepts it first. The
-checker uses the same order to say which member a statically typed value
-fits.
+after `Str` never converts a string, because `Str` accepts it first.
+[`Union.firstAccepting`](../formal/Xsh/Typing/Union.lean) selects the member
+for a statically typed value.
 
 `xsht lint` reports a `List[Any]` binding whose every write is a list literal
 of a few concrete scalar or collection types and names its union

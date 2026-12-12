@@ -11297,6 +11297,24 @@
       "boundary": "This is a property of the Lean definition. It does not show the reverse direction is rejected, and the Rust checker's agreement is checked only on the pairs of the typing corpus."
     },
     {
+      "id": "fragment.Xsh.Typing.Union.admissible_iff",
+      "module": "Xsh.Typing.Union",
+      "declaration": "Xsh.Typing.Union.admissible_iff",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A resolved member list is admissible exactly when it has at least two members, each member is allowed, and all pairs are compatible.",
+      "boundary": "The theorem concerns Lean value types. The typing corpus compares ordinary resolved types with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Union.firstAccepting_iff",
+      "module": "Xsh.Typing.Union",
+      "declaration": "Xsh.Typing.Union.firstAccepting_iff",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Static selection returns a member exactly when it accepts the actual type and every member before that occurrence rejects it.",
+      "boundary": "The theorem concerns Lean value types. The typing corpus compares ordinary resolved types with Rust."
+    },
+    {
       "id": "fragment.Xsh.Typing.Connected.composed_generated_constraints_are_solved",
       "module": "Xsh.Typing.Connected.Generation",
       "declaration": "Xsh.Typing.Connected.composed_generated_constraints_are_solved",
