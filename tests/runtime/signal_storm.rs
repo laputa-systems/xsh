@@ -644,13 +644,13 @@ const SLOW_BUT_PROGRESSING: &str = r#"proc main(...argv: List[Str]) [fs, io, tim
 fn signal_storm_liveness_fails_a_hung_run_and_keeps_a_slow_one() {
     let plan = |seed| Plan { seed, scenario: Scenario::HandlesAndPipeline, first: None, second: None, close_stdout_after: None };
     let short = Liveness { stall: Duration::from_secs(1), cap: EXIT_CAP };
-    let hung = plan(9_000_030);
+    let hung = plan(9_000_040);
     let failure = std::panic::catch_unwind(|| execute_with(&hung, HUNG, short))
         .expect_err("a run with no progress must fail");
     let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(hung.seed)));
     let message = failure.downcast_ref::<String>().expect("panic message");
     assert!(message.contains("no progress for"), "{message}");
-    let slow = plan(9_000_031);
+    let slow = plan(9_000_041);
     let outcome = execute_with(&slow, SLOW_BUT_PROGRESSING, short);
     let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(slow.seed)));
     assert_eq!(outcome.exit.code(), Some(0), "{outcome:?}");
