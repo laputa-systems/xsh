@@ -1303,16 +1303,14 @@ test test_batch_automatic_checks_use_retained_repository_gates {
 }
 
 pure cargo_flag_values(argv: List[Str], flag: Str) -> List[Str] {
-  var values: List[Str] = []
   var expects_value = false
-  for word in argv {
-    break when word == "--"
-    if expects_value {
-      values += [word]
+  collect {
+    for word in argv {
+      break when word == "--"
+      yield word when expects_value
+      expects_value = word == flag
     }
-    expects_value = word == flag
   }
-  values
 }
 
 test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_library_tests {

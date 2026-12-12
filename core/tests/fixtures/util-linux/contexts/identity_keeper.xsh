@@ -36,8 +36,10 @@ proc outer(command: List[Str]) [fs, process, env, error] -> Result[Int, Error] {
   Err(error.failure("the command was never observed to finish"))
 }
 
-if args.len() < 3 or args[0] != "outer" or args[1] != "--" {
-  eprint "usage: identity_keeper.xsh outer -- COMMAND..."
-  exit 2
+proc main(...argv: List[Str]) [fs, process, env, io, error] {
+  if argv.len() < 3 or argv[0] != "outer" or argv[1] != "--" {
+    eprint "usage: identity_keeper.xsh outer -- COMMAND..."
+    exit 2
+  }
+  exit outer(argv[2..])?
 }
-exit outer(args[2..])?
