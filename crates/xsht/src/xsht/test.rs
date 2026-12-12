@@ -106,6 +106,9 @@ fn route_witness_config() -> Result<Option<RouteWitnessConfig>, String> {
 enum TestTerminal { Passed, Failed, Skipped, TimedOut, Cancelled, NotExecuted }
 
 impl TestTerminal {
+    /// Every outcome, in the order of the final summary's counts.
+    const ALL: [Self; 6] = [Self::Passed, Self::Failed, Self::Skipped, Self::TimedOut, Self::Cancelled, Self::NotExecuted];
+
     fn name(self) -> &'static str {
         match self {
             Self::Passed => "passed", Self::Failed => "failed", Self::Skipped => "skipped",
@@ -197,6 +200,14 @@ struct TestRunLedger {
     finished: bool,
 }
 
+/// The `event` of each schema-1 test lifecycle record, in stream order.
+const RUN_STARTED: &str = "run_started";
+const CASE_STARTED: &str = "case_started";
+const CASE_FINISHED: &str = "case_finished";
+const RUN_FINISHED: &str = "run_finished";
+#[cfg(test)]
+const EVENT_KINDS: [&str; 4] = [RUN_STARTED, CASE_STARTED, CASE_FINISHED, RUN_FINISHED];
+
 fn json_string(value: impl Into<String>) -> xsh::host::json::Value {
     xsh::host::json::Value::from(value.into())
 }
@@ -223,7 +234,7 @@ impl TestRunLedger {
         };
         let selected = cases.keys().cloned().map(json_string).collect::<xsh::host::json::Value>();
         let mut ledger = Self { run_id: run_id.to_owned(), cases, output, finished: false };
-        ledger.emit("run_started", [("selected", selected), ("workers", json_number(workers as u64))])?;
+        ledger.emit(RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
         Ok(ledger)
     }
 
@@ -254,7 +265,7 @@ impl TestRunLedger {
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test started: {id}"))?;
         if !matches!(state, CaseLifecycle::Pending) { return Err(format!("test started more than once: {id}")); }
         *state = CaseLifecycle::Running;
-        self.emit("case_started", [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])
+        self.emit(CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])
     }
 
     fn finish(&mut self, id: &str, outcome: &TestOutcome) -> Result<(), String> {
@@ -275,7 +286,7 @@ impl TestRunLedger {
             return Err(format!("test has an invalid terminal transition: {id}"));
         }
         *state = CaseLifecycle::Finished(terminal);
-        self.emit("case_finished", [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
+        self.emit(CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
     }
 
     fn settle(&mut self, reason: &str) -> Result<(), String> {
@@ -314,9 +325,8 @@ impl TestRunLedger {
             _ => {}
         }
         self.finished = true;
-        let counts = [TestTerminal::Passed, TestTerminal::Failed, TestTerminal::Skipped, TestTerminal::TimedOut, TestTerminal::Cancelled, TestTerminal::NotExecuted]
-            .into_iter().zip(counts).map(|(terminal, count)| (terminal.name(), json_number(count)));
-        self.emit("run_finished", [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
+        let counts = TestTerminal::ALL.into_iter().zip(counts).map(|(terminal, count)| (terminal.name(), json_number(count)));
+        self.emit(RUN_FINISHED, [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
     }
 }
 
@@ -2648,6 +2658,23 @@ mod tests {
         assert_eq!(normalized.status, 130);
         assert_eq!(normalized.stdout, [1]);
         assert_eq!(normalized.stderr, [2]);
+    }
+
+    /// `xsht help test` names every lifecycle event, every outcome and the
+    /// exact-IDs file limit the runner enforces.
+    #[test]
+    fn test_help_names_the_event_schema_and_limits() {
+        let help = crate::xsht::help::command_help("test").expect("test help");
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for kind in super::EVENT_KINDS {
+            assert!(help.contains(&format!("`{kind}`")), "test help lacks event {kind}");
+        }
+        for terminal in super::TestTerminal::ALL {
+            assert!(help.contains(&format!("`{}`", terminal.name())), "test help lacks outcome {}", terminal.name());
+        }
+        let mib = super::EXACT_IDS_FILE_MAX_BYTES / (1024 * 1024);
+        assert_eq!(mib * 1024 * 1024, super::EXACT_IDS_FILE_MAX_BYTES);
+        assert!(help.contains(&format!("at most {mib} MiB")), "test help lacks the exact-IDs file limit");
     }
 
     #[test]

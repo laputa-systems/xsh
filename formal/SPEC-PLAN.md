@@ -133,7 +133,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
 | `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | No, hand prose | The JSON v1 report as a schema in code with a round-trip test; the applets' native tests | When the schema and tests exist |
-| `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
+| `docs/XSHT.md` | Deleted | `xsht help COMMAND` sections and `xsht help config` (`crates/xsht/src/help_text.rs`), tied to the code by `crates/xsht` tests; Rust doc comments on `CheckedCallableContract` | Done |
 
 These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it
 will point at the Lean, not at `SPEC.md`), `docs/ARCHITECTURE.md`,

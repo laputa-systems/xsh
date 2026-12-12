@@ -799,3 +799,19 @@ test test_tail_redirected_initial_output_stays_buffered_during_terminal_read { |
   assert stdout.read_bytes()? == b""
   assert stderr.read_text()? == "tail: warning: following standard input indefinitely is ineffective\n"
 }
+
+test test_tail_write_error_is_reported_and_fails { |ctx|
+  if ! p"/dev/full".exists() {
+    test.skip("/dev/full is not available")
+  }
+
+  let root = test.temp_dir(ctx, name: "tail-write-full")?
+  fp"{root}/one".write(b"1\n")
+  let err = fp"{root}/stderr"
+  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/tail.xsh".display(), "one"]
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, {XSH_EXECUTION_PHRASE: "", LC_ALL: "C"}, b"", p"/dev/full", err)
+  let status = process.run(plan)?
+
+  assert status.exit_code()? == 1
+  assert err.read_text()? == "tail: write error: No space left on device\n", err.read_text()?
+}

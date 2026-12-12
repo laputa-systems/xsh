@@ -570,6 +570,9 @@ pure storage_wire(value: disks.Panel) -> Any {
 }
 
 ## Encodes raw counters as canonical decimal strings while keeping typed arithmetic in Int.
+## Wide counters (process `start_ticks`, network byte counters, and storage byte
+## and sector counters) are strings so that a JSON reader that stores numbers
+## as IEEE doubles does not lose precision.
 export pure encode_wire_json(value: Model) -> Result[Str, Error] {
   let wire: Any = {
     source_id: value.source_id,

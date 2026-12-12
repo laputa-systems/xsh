@@ -18,6 +18,8 @@ pub mod format;
 pub mod grep;
 #[path = "help.rs"]
 pub(crate) mod help;
+#[path = "help_text.rs"]
+pub(crate) mod help_text;
 #[path = "lint.rs"]
 pub mod lint;
 #[path = "table.rs"]

@@ -379,8 +379,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 substring. Use `--exact PATH::TEST_NAME` to select one native test. Listing or
 running an unmatched exact selector exits 2. Repeat `--exact-id ID` to freeze a
 set across modules and add `--events-jsonl PATH` for the schema-1 result stream;
-both are specified in [XSHT](XSHT.md#native-tests). The `xsht test` options are
-in `xsht help test`.
+`xsht help test` specifies both.
 
 Use `xsht grep` or text search to find native coverage for a symbol. Rust test
 names are Cargo filter strings. For example:
@@ -438,11 +437,12 @@ runs them with `--ignored` from the ordinary build, and `profile_parity` compare
 builds that exist only on aarch64 Linux and macOS. The `oxish-client` connect, exec,
 stream and agent harnesses and the native `tests/xsh/ssh-` tests need disposable
 OpenSSH servers: run them through `crates/oxish-client/fixture/ssh-fixture.sh exec
-COMMAND` (Docker, loopback only). The `authentication`, `descriptors`, `hostile`,
-`known_hosts`, `protocol` and `review_probes` harnesses use a scripted peer but need `ssh-keygen`;
-the `private_key_wipe` allocator probe also needs it. The gate image lacks
-`ssh-keygen`; run these harnesses with `cargo test -p oxish-client --test NAME` on
-a host with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
+COMMAND` (Docker, loopback only). The scripted-peer harnesses (`authentication`,
+`descriptors`, `hostile`, `policy`, `protocol`, `review_probes`, `wipe`,
+`private_key_wipe`) need no server and no OpenSSH binary and are Change cases. The
+`known_hosts` harness compares host matching with OpenSSH's `ssh-keygen -F`, which the
+gate image lacks; run it with `cargo test -p oxish-client --test known_hosts` on a host
+with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
 harness needs the GNU tar and bsdtar oracle image built by
 `dev/reference/oracle.sh`.
 `split::` runs in its resource-limited container, and the `runtime::coverage`
@@ -1581,6 +1581,9 @@ setup outside it. Whole-profile peak RSS was 182,596–183,788 KiB per process;
 the 1k-to-2k process-join median ratios were 1.97–2.01. Evidence is under
 `.work/tmp/resume-btop/`. These are absolute qualification results, not a
 comparison with the earlier unqualified measurements.
+
+Only this Linux x86_64 release profile is qualified. Linux ARM64 is not
+qualified, and live battery readings are tested only with fixtures.
 
 ## Generated docs
 

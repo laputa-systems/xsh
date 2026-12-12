@@ -23,6 +23,8 @@ Options:
  -r, --root[=<dir>]            set the root directory
  -w, --wd[=<dir>]              set the working directory
  -F, --no-fork                 do not fork before exec'ing <program>
+                               (by default nsenter forks only when it
+                               enters a pid or time namespace)
 
  -h, --help                    display this help
  -V, --version                 display version

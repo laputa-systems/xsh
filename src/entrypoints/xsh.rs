@@ -96,7 +96,8 @@ fn parse_run(args: Vec<OsString>) -> Result<Option<RunOptions>, String> {
             | "--trace-format"
             | "--trace-file"
             | "--syscalls"
-            | "--trace-top-syscalls" => return Err(trace_moved_message()),
+            | "--trace-top-syscalls"
+            | "--trace-limit" => return Err(trace_moved_message()),
             "run" | "check" | "fmt" | "lint" | "ast" | "trace" => {
                 return Err("xsh does not take subcommands; use xsht for tools".to_string());
             }

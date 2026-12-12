@@ -123,3 +123,16 @@ test test_dircolors_directory_operand_reports_read_error { |ctx|
   assert bad.stdout == ""
   assert bad.stderr == "dircolors: /: read error: Is a directory\n", bad.stderr
 }
+
+test test_dircolors_rejects_a_database_that_is_not_utf8 { |ctx|
+  let root = test.temp_dir(ctx, name: "dircolors-bad-contents")?
+  let database = test.temp_file(ctx, name: "colors-not-utf8.txt", contents: b"NORMAL 00\n*.t\xff 32\n")?
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let script = fp"{ctx.core_dir}/dircolors.xsh"
+  let words: List[Union[Str, Path]] = [ctx.xsh_bin, script, "-b", database]
+  let status = process.run(process.command_argv(ctx.xsh_bin, words, root, {LC_ALL: "C", SHELL: "bash"}, b"", stdout, stderr))?
+  assert status.exit_code()? == 1
+  assert stdout.read_text()? == ""
+  assert stderr.read_text()? == "dircolors: database is not UTF-8\n", stderr.read_text()?
+}

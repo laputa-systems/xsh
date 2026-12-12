@@ -23,7 +23,8 @@ and column three contains lines common to both files.
       --help        display this help and exit
       --version     output version information and exit
 
-Note, comparisons honor the rules specified by 'LC_COLLATE'.
+Comparisons use native byte values in every locale; LC_COLLATE does not
+change the merge order or the sorted-order checks.
 
 Examples:
   comm -12 file1 file2  Print only lines present in both file1 and file2.

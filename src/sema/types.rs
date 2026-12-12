@@ -672,7 +672,9 @@ impl std::ops::Deref for ModuleType {
 pub enum ModuleExportType {
     Value { ty: Type, optional: bool },
     Callable { kind: CallableKind, sig: CallableType, optional: bool },
-    /// A quantified callable whose scheme is authenticated against its child module.
+    /// A quantified callable whose scheme is authenticated against its child
+    /// module. Its scheme is not part of the export type: `field_type` gives
+    /// only `Type::Function(kind)`.
     GenericCallable { kind: CallableKind, optional: bool },
 }
 
@@ -695,6 +697,9 @@ impl ModuleExportType {
         }
     }
 
+    /// The type of the export as a module field. Every export has one, so
+    /// this is always `Some`: a value's type, or `Type::Function(kind)` for a
+    /// callable or a generic callable, whose signature or scheme it omits.
     pub fn field_type(&self) -> Option<Type> {
         match self {
             Self::Value { ty, .. } => Some(ty.clone()),

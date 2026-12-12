@@ -490,3 +490,36 @@ test test_mdev_foreground_daemon_reloads_and_terminates { |ctx|
   }
   assert completed.status.exited_with(0)
 }
+
+test test_mdev_umask_narrows_parent_directories_and_rule_commands_get_000 { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("mdev is Linux-only")
+    return
+  }
+
+  let root = test.temp_dir(ctx, name: "mdev-umask")?
+  let dev_root = fp"{root}/dev"
+  let sysfs_root = fp"{root}/sys"
+  let device_dir = fp"{sysfs_root}/devices/virtual/block/sdb"
+  let conf = fp"{root}/mdev.conf"
+  let log = fp"{root}/umask.log"
+  device_dir.mkdir()
+  fp"{device_dir}/dev".write("8:16\n")
+  fp"{device_dir}/uevent".write("DEVNAME=sdb\nSUBSYSTEM=block\n")
+  let uid = (run.text id -u).trim()
+  let gid = (run.text id -g).trim()
+  conf.write(f"SUBSYSTEM=block;(sd[a-z]) {uid}:{gid} 640 >deep/disk/%1 @umask > \"$LOG\"\n")
+  let script = fp"{ctx.core_dir}/mdev.xsh"
+
+  env ({XSH_MDEV_DEV_ROOT: dev_root, XSH_MDEV_SYSFS: sysfs_root, XSH_MDEV_CONF: conf, XSH_MDEV_TEST_PLAIN_FILES: "1", DEVPATH: "/devices/virtual/block/sdb", DEVNAME: "sdb", SUBSYSTEM: "block", ACTION: "add", LOG: log}) {
+    # The caller's umask is 027; mdev keeps it for itself.
+    let added = run.capture --text sh -c "umask 027; exec \"$0\" \"$1\" --" ${ctx.xsh_bin} $script
+    assert added.status.exited_with(0), added.stderr
+  }
+  # Parent directories request 0755, narrowed by the caller's umask.
+  assert fp"{dev_root}/deep".metadata()?.mode % 4096 == 0o750
+  assert fp"{dev_root}/deep/disk".metadata()?.mode % 4096 == 0o750
+  assert fp"{dev_root}/deep/disk/sdb".read_text()? == "b 8:16\n"
+  # The rule command runs with umask 000.
+  assert log.read_text()?.trim() == "0000", log.read_text()?
+}

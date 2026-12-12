@@ -1,11 +1,11 @@
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
 
 # Runs core/comm.xsh by its real path inside `root`, capturing both streams.
-proc comm_run(ctx: TestContext, root: Path, args: List[Str], input = b"") [fs, process, error] -> Result[Ran] {
+proc comm_run(ctx: TestContext, root: Path, args: List[Str], input = b"", vars: Record = {XSH_EXECUTION_PHRASE: "", LC_ALL: "C"}) [fs, process, error] -> Result[Ran] {
   let out = fp"{root}/.out"
   let err = fp"{root}/.err"
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/comm.xsh".display()].extend(args)
-  let plan = process.command_argv(ctx.xsh_bin, argv, root, {XSH_EXECUTION_PHRASE: "", LC_ALL: "C"}, input, out, err)
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, vars, input, out, err)
   let status = process.run(plan)?
   Ok({status: status.exit_code()?, stdout: out.read_bytes()?, stderr: err.read_text()?})
 }
@@ -146,4 +146,31 @@ test test_comm_zero_records_keep_undecodable_bytes_and_an_unterminated_tail { |c
   fp"{root}/a".write(b"\0a\xff\0b\xfe")
   fp"{root}/b".write(b"a\xff\0c\0")
   assert comm_run(ctx, root, ["-z", "a", "b"])?.stdout == b"\0\t\ta\xff\0b\xfe\0\tc\0"
+}
+
+test test_comm_lc_collate_changes_neither_merge_nor_order_checks { |ctx|
+  let root = test.temp_dir(ctx, name: "comm-collate")?
+  fp"{root}/upper-first".write("B\na\n")
+  fp"{root}/a".write("a\n")
+  fp"{root}/lower-first".write("a\nB\n")
+  let vars = {XSH_EXECUTION_PHRASE: "", LC_ALL: "", LC_COLLATE: "en_US.UTF-8"}
+  # Bytewise, "B" sorts before "a", so the merge pairs the two "a" lines.
+  let merged = comm_run(ctx, root, ["-12", "upper-first", "a"], vars:)?
+  assert merged.status == 0, merged.stderr
+  assert merged.stdout == b"a\n"
+  let sorted = comm_run(ctx, root, ["--check-order", "-3", "upper-first", "a"], vars:)?
+  assert sorted.status == 0, sorted.stderr
+  assert sorted.stdout == b"B\n"
+  let unsorted = comm_run(ctx, root, ["--check-order", "lower-first", "a"], vars:)?
+  assert unsorted.status == 1
+  assert unsorted.stderr == "comm: file 1 is not in sorted order\n", unsorted.stderr
+}
+
+test test_comm_help_says_comparisons_are_bytewise { |ctx|
+  let root = test.temp_dir(ctx, name: "comm-help")?
+  let help = comm_run(ctx, root, ["--help"])?
+  assert help.status == 0
+  let text = help.stdout.utf8()?
+  assert "Comparisons use native byte values in every locale; LC_COLLATE does not\nchange the merge order or the sorted-order checks.\n" in text, text
+  assert "honor the rules specified by" not in text
 }

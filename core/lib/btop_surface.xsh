@@ -2,7 +2,9 @@
 ##!
 ##! Surface geometry, clipping, widgets, and commit tracking come from
 ##! [tui_surface](tui_surface.xsh). This module keeps the monitor's per-row
-##! palette roles and renders them at the captured color depth.
+##! palette roles and renders them at the captured color depth. The monitor
+##! keeps the row-surface path, not cell screens, because it redraws a large
+##! grid on every tick and cell screens cost too much for that.
 use btop_color as color
 use btop_terminal as terminal
 use tui_surface as surface

@@ -3136,7 +3136,7 @@ run time where a pattern would not match, and a `starts_with` test followed
 by a slice states the prefix twice. The opt-in `lint.prefer-text-pattern`
 notes both shapes and rewrites neither, because a pattern's last hole keeps
 any further separator where `split` makes another piece.
-See the [XSHT lint notes](XSHT.md#lint) for how notes differ from warnings.
+See `xsht help lint` for how notes differ from warnings.
 
 ### 6.11 Conversion
 
@@ -3491,8 +3491,8 @@ pure describe(titles: Map[Str], key: Str) -> Str {
 `lint.empty-sentinel` notes a `Str?` or `Result[Str]` bound through
 `?? ""` whose binding a later statement of the same block compares with `""`
 or asks `.is_empty()`. It offers no rewrite, because the two programs differ
-when the value is present and empty. See the [XSHT lint notes](XSHT.md#lint)
-for how notes differ from warnings.
+when the value is present and empty. See `xsht help lint` for how notes differ
+from warnings.
 
 ### 8.5 Results as values
 
@@ -4980,7 +4980,7 @@ stay the types of callables whose signature is not known until run time.
 of a private function when every call in the module passes a function with
 one signature, and names the callable type. It offers no fix: the body's
 `.call(...)` and what it does with the dynamic result change with the type.
-See the [XSHT lint notes](XSHT.md#lint) for how notes differ from warnings.
+See `xsht help lint` for how notes differ from warnings.
 
 ```xsh
 type Builder = proc(root: Path) [fs, error] -> Result[Unit]
@@ -5299,8 +5299,7 @@ not applied by `--fix`, because it is not the same value in three cases: an
 unset variable no longer leaves a trailing empty entry (which a search treats
 as the current directory), a value that is not UTF-8 is kept instead of
 dropped, and a directory that contains `:` fails instead of becoming two
-entries. See the [XSHT lint notes](XSHT.md#lint) for how notes differ from
-warnings.
+entries. See `xsht help lint` for how notes differ from warnings.
 
 In statement position a scope returns `Result[Unit]`. In value position it
 returns `Result[T]` of the body's tail. A `Result` tail stays nested.
@@ -7634,8 +7633,8 @@ with `template:LINE:COLUMN:`, 1-based, with the column counted in characters.
 
 ## 16. Runtime errors and traces
 
-For command usage and configuration, see [XSHT](XSHT.md) and `xsh --help`, `xsht help`
-and `xsht help COMMAND`.
+For command usage and configuration, see `xsh --help`, `xsht help`,
+`xsht help COMMAND` and `xsht help config`.
 
 ### Traces and tracebacks
 

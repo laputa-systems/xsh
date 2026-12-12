@@ -84,7 +84,9 @@ test test_xsh_rejects_tool_subcommands { |ctx|
 }
 
 test test_xsh_rejects_trace_options { |ctx|
-  for option in [["--raw"], ["--trace-format", "jsonl"]] {
+  # Every `xsht trace` option, so `xsht help trace` can say that `xsh` rejects them.
+  let options = [["--trace"], ["--raw"], ["--trace-format", "jsonl"], ["--trace-file", "trace.txt"], ["--syscalls"], ["--trace-top-syscalls", "8"], ["--trace-limit", "10"]]
+  for option in options {
     let output = run.capture --text ${ctx.xsh_bin} @option tests/fixtures/runtime/cli-simple.xsh
     assert output.status.exited_with(2), output.stderr
     assert "trace options moved to `xsht trace`" in output.stderr, output.stderr
