@@ -1,7 +1,6 @@
 use super::DeferKind;
 use super::lowered_run::indexed_run::cleanup_policy::{failure_is_recorded, next_due_defer};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 
 const HEADER: &str = "cleanup-order-v1";
 const ROWS: usize = 14762;
@@ -22,11 +21,8 @@ fn indices(text: &str, bound: usize) -> Vec<usize> {
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_cleanup_order() {
-    let path = std::env::var_os("XSH_CLEANUP_ORDER_CASES").expect("XSH_CLEANUP_ORDER_CASES is required");
-    let file = std::fs::File::open(path).expect("cannot open cleanup order corpus");
-    let mut lines = BufReader::new(file).lines();
+    let mut lines = crate::lean_corpus::lines("CleanupOrderCases", "XSH_CLEANUP_ORDER_CASES");
     assert_eq!(lines.next().expect("missing header").expect("invalid header"), HEADER);
     let mut seen = BTreeSet::new();
     let mut count = 0;

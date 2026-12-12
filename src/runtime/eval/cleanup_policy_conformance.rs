@@ -2,7 +2,6 @@ use super::DeferKind;
 use super::lowered_run::indexed_run::cleanup_policy::{cleanup_disposition, failure_is_recorded, CleanupFailures, Disposition};
 use crate::runtime::value::RuntimeError;
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 
 const HEADER: &str = "cleanup-policy-v1";
 const ROWS: usize = 349;
@@ -23,12 +22,9 @@ fn indices(text: &str, bound: usize) -> Vec<usize> {
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_cleanup_policy() {
     super::run_eval(|| {
-        let path = std::env::var_os("XSH_CLEANUP_CASES").expect("XSH_CLEANUP_CASES is required");
-        let file = std::fs::File::open(path).expect("cannot open cleanup policy corpus");
-        let mut lines = BufReader::new(file).lines();
+        let mut lines = crate::lean_corpus::lines("CleanupPolicyCases", "XSH_CLEANUP_CASES");
         assert_eq!(lines.next().expect("missing header").expect("invalid header"), HEADER);
         let mut seen = BTreeSet::new();
         let mut count = 0;
