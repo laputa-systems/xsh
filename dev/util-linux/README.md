@@ -20,21 +20,31 @@ evidence only. The other 36 vectors remain exact comparisons.
 ## Checks
 
 ```sh
-python3 dev/util-linux/check.py inventory --check
-python3 dev/util-linux/check.py harness --self-test
-python3 dev/util-linux/check.py source --check core/lsmem.xsh core/tests/test-lsmem.xsh
+xsh dev/util-linux/check.xsh -- inventory --check
+xsh dev/util-linux/check.xsh -- harness --self-test
+xsh dev/util-linux/check.xsh -- source --check core/lsmem.xsh core/tests/test-lsmem.xsh
 ```
 
 The inventory check compares installed package paths and exact reference
-banners. The harness self-test covers lease and cleanup controls, TERM during a
-container, and native comparison. Signal controls distinguish SIGTERM from its
-shell exit-status convention. Missing evidence fails; it cannot produce an
-empty pass.
+banners. The harness self-test sends TERM during a container and checks that
+the owned container is gone before the lease is released, then runs the native
+comparison controls. Signal controls distinguish SIGTERM from its shell
+exit-status convention. Missing evidence fails; it cannot produce an empty
+pass. `dev/tests/test-util-linux-check.xsh` covers the adapter itself: lease
+and cleanup controls, selection, output parsing, budgets and product
+qualification.
+
+The adapter is `dev/util_linux.xsh`, with its lease protocol in
+`dev/leases.xsh`. The exit status is 0 on success, 1 on a failure, 2 for a
+refused command line, 75 when another run holds a lease, and 128 plus the
+signal number when TERM or INT stops it. `leases.py` keeps the same protocol
+for the Python performance harnesses in `dev/performance/` that import it; the
+two implementations share the lock files and the cleanup markers.
 
 Native comparisons preserve stdout and stderr bytes, arguments, status, and
 fixture state. Reference and candidate see the same fixture. Only version
 banners are checked independently. The native contract and regression
-selectors live in `core/tests/` and `dev/util-linux/acceptance.py`.
+selectors live in `core/tests/`.
 
 ## Parity
 
@@ -43,9 +53,9 @@ command runs natively in XSH. The installed utility is a test oracle and is
 never the implementation. `coverage/` maps each command's behaviors to cases.
 
 ```sh
-python3 dev/util-linux/check.py parity --command lslocks --case NAME
-python3 dev/util-linux/check.py parity --commands lslocks,lsipc
-python3 dev/util-linux/check.py parity --all --require-positive-boundaries
+xsh dev/util-linux/check.xsh -- parity --command lslocks --case NAME
+xsh dev/util-linux/check.xsh -- parity --commands lslocks,lsipc
+xsh dev/util-linux/check.xsh -- parity --all --require-positive-boundaries
 ```
 
 Private native cases run with 5 seconds per case for each command, and at
@@ -63,7 +73,7 @@ inode IDs, mapped by fixture identity. The exceptions are:
   directory with no numeric entries.
 - The thirteen `lsipc` invocations that crash the reference.
 
-Parity, source checks, the harness self-test and `baseline --check` run
+Parity, source checks and the harness self-test run
 qualified verification products from
 `.work/protected-products/util-linux-runtime-SOURCE` in the original checkout.
 `SOURCE` is the latest commit that changed a Rust input: `src`, `crates`,
@@ -79,7 +89,7 @@ and qualify them:
 
 ```sh
 cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh -p xsht --bin xsh --bin xsht --bin xsh-test-helper
-python3 dev/util-linux/check.py qualify-runtime --products "$PWD/target/x86_64-unknown-linux-musl/verification"
+xsh dev/util-linux/check.xsh -- qualify-runtime --products "$PWD/target/x86_64-unknown-linux-musl/verification"
 ```
 
 `qualify-runtime` copies the three products into the directory for the current
@@ -142,53 +152,18 @@ it does not fail the review.
 
 ## Acceptance
 
-`baseline --check` compares reference and candidate version output and samples
-candidate peak RSS. Resource checks hold existing commands to the XSH
-baseline product's peak RSS plus max(10%, 8 MiB); new cohort commands report
-their RSS and CPU against the C reference without a limit, since the
-interpreter alone exceeds that allowance over C. Resource and close checks build an isolated release
-candidate from the clean source checkout. Verification products qualify
-functional checks but cannot qualify release measurements.
+The cohort's release acceptance is complete. `resources --check` passed on
+`ad9bb05a4`, and `close --check` passed on 2026-11-18 at `a105f3d73`, with an
+independent review of that commit and the release baseline built from
+`c21b814c1`: 227 parity selectors, 5 positive boundaries and 13 required
+gates. The `baseline`, `prepare-baseline`, `resources` and `close` modes and
+the release-build and batch machinery behind them were removed when the adapter
+moved to XSH; Git history before that change has them. The checks above and
+parity remain.
 
-Prepare a baseline from a clean XSH checkout before changing the candidate. The output directory must not exist. The adapter builds in the pinned image and records the source, image, target, release profile and product hashes.
-
-```sh
-python3 -B dev/util-linux/check.py prepare-baseline --output "$PWD/.work/tmp/util-baseline" --laputa-corpus PATH
-```
-
-Resource and close commands require that baseline and an explicit clean Laputa checkout:
-
-```sh
-python3 dev/util-linux/check.py resources --check --laputa-corpus PATH --baseline-products "$PWD/.work/tmp/util-baseline"
-python3 dev/util-linux/check.py close --check --laputa-corpus PATH --baseline-products "$PWD/.work/tmp/util-baseline"
-```
-
-`PATH` must be an absolute canonical Git root with a non-symlink `pm/`
-directory. The checkout must remain clean at the same commit and tree through
-the command. These commands have no sibling-checkout fallback.
-
-Close runs the cohort, positive boundary cases, focused regressions, and
-resource checks. It also requires source-bound results from native, host,
-repository, documentation, review, and cleanup gates. An independent reviewer
-must provide a result bound to the frozen commit and tree through
-`independent_review(result)` during the same invocation. The adapter consumes
-the result once and does not save a review receipt.
-
-`close --check` passed on 2026-11-18 at `a105f3d73`, with an independent review of
-that commit and the release baseline built from `c21b814c1`: 227 parity
-selectors, 5 positive boundaries and 13 required gates.
-
-Timed operations use `perf-gate-ready` before and after each timing pair. A busy
-host defers timing and prevents closure. Docker work holds the shared
-performance guard and exclusive native guard; lock acquisition is nonblocking.
-Unresolved container cleanup retains its scratch and fails the command.
-
-`native_batch` groups at most four exact functional selectors in one bounded
-container. Every selector must pass exactly once with zero skips.
-`native_private_batch` runs at most four declared cases in fresh IPC, mount,
-and PID namespaces; each case must also pass with zero skips. These batches
-provide functional evidence, not per-case resource samples. Full cohort
-acceptance still requires every integrated comparison and closing gate.
+Docker work holds the shared performance guard and the exclusive native
+guard; lock acquisition is nonblocking. Unresolved container cleanup retains
+its scratch, fences the native lease and fails the command.
 
 The private boundary proof also requires fresh procfs and two unprivileged
 identities with zero effective capabilities. The five cohort commands report

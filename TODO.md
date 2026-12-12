@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 408
+Next: 424
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -998,3 +998,39 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Add a minimal TLS listener, for example `net.tls_accept(fd, cert_chain: Path, key: Path)` returning a stream that `unix.read_fd`/`unix.write_fd` or a new stream type can use, enough for a one-route HTTP/1.1 fixture. Then port `server.py` to XSH.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-420 · P4 · Files have no exclusive create
+
+- **Area:** stdlib, filesystem
+- **Where:** `Path.write`, `fs` module (no `O_CREAT | O_EXCL` form); found in `write_marker` in `dev/leases.xsh`
+- **Problem:** A program cannot create a file only when no entry has its name. Python's `os.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)` did this in one call for the util-linux cleanup marker. The XSH port writes a sibling from `fs.temp_sibling`, syncs it, publishes it with `fs.rename_noreplace` and syncs the directory, which costs a second name and a rename and leaves a temporary file behind if the process dies between the write and the rename.
+- **Recommendation:** Add an exclusive mode to `Path.write` (for example `create: .New`) that fails with `EEXIST` when any entry, a dangling symlink included, has the name, and never follows a symlink. Test it against an existing file, a dangling symlink and a race between two writers; then use it in `write_marker`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-421 · P4 · Path kind tests fail on a missing path
+
+- **Area:** stdlib, filesystem
+- **Where:** `Path.is_dir`, `Path.is_file`, `Path.is_symlink` (contract: "A path that does not exist is an error"); `entry_kind` in `dev/leases.xsh`
+- **Problem:** Python's `is_dir`, `is_file` and `is_symlink` answer `False` for a missing path, and ported code reads them that way. In XSH each one fails with `No such file or directory`, so a literal port such as `marker.exists()? or marker.is_symlink()?` fails on the common case where the marker is absent; the P5 port met this in its first differential run. `exists()` answers `false`, but it follows symlinks, so it cannot see a dangling one. Reproduction (XSH 0.0.1, `308d42e`): `p"/tmp/none".is_symlink()` returns `Err("/tmp/none: No such file or directory (os error 2)")`.
+- **Recommendation:** Add one query that reports absence as a value, for example `Path.kind(follow: Bool = false) -> Result[Str?, Error]` that returns null for `ENOENT` and `ENOTDIR`, and point the porting guide at it. Keep the existing predicates strict. Then replace `leases.entry_kind`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-422 · P4 · A held FsLock cannot read or write the file it locks
+
+- **Area:** stdlib, filesystem
+- **Where:** `fs.lock` and `FsLock` (only `path` and `shared` are readable); `mark_cleanup_unresolved` in `dev/leases.xsh`
+- **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
+- **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-423 · P4 · `lint.prefer-record-constructor` suggests a spread with an override that the checker rejects
+
+- **Area:** Lint
+- **Where:** the `lint.prefer-record-constructor` rule and the checker's `check.named-arg` and `check.record-constructor` rules for record constructors
+- **Problem:** For `let changed: Row = {...base, size: 2}` with `type Row = {name: Str, size: Int}`, lint warns "schema record can use its named constructor". The constructor form `Row(...base, size: 2)` fails `xsht check` with "parameter `size` supplied more than once" and "duplicate constructor field". So a typed record literal that overrides a spread field cannot satisfy both tools. The P5 port met this in `dev/tests/test-util-linux-check.xsh` and replaced each spread with a helper that builds the whole record. Reproduction (XSH 0.0.1, `308d42e`): the two forms above, in a `main` that prints `changed.size`; the literal form prints `2`.
+- **Recommendation:** Either let a named argument after a spread replace the spread field, as the record literal does, or stop the lint from suggesting the constructor when the literal overrides a spread field. Add a lint test for the override case.
+- **Fix with:** none
+- **Effort:** S

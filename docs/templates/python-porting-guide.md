@@ -337,6 +337,48 @@ the pinned test image, the util-linux ones inside private namespaces.
   naming its ticket: `syslog_sender.py` now only passes descriptors
   (XSH-406). A kept TLS server is probed with `net.request` and
   `ca_certificate:` instead of a second Python process (XSH-407).
+## Port a container adapter with leases and signals
+The util-linux acceptance adapter (`dev/util-linux/check.xsh` over
+`dev/util_linux.xsh` and `dev/leases.xsh`, campaign slice P5) ran containers
+under `flock` leases and cleaned up on SIGTERM. It was ported with XSH 0.0.1 on
+Linux x86_64.
+- **Move signal handling to the entry script.** Python installed a SIGTERM
+  handler that raised an exception, so `finally` blocks removed the container.
+  In XSH, `Canceled` cannot be caught in `main`: with no hook the run exits 3
+  after its defers. Declare `on TERM [io] { ...; exit 143 }` in the entry
+  script; the hook runs first, then the defers, which may still start
+  processes. Hooks cannot be declared in an imported module, so keep the
+  logic in a module and the hooks in a thin entry script. Write the cleanup
+  in a `defer` that acts only while a state variable says the run is still in
+  flight.
+- **Path kind tests fail on a missing path.** Python's `is_dir`, `is_file` and
+  `is_symlink` answer `False`; XSH's fail with `No such file or directory`
+  (XSH-421). `exists()` answers `false` but follows symlinks. Use one helper
+  that calls `fs.stat(path, follow_symlinks: false)` and maps `ENOENT` and
+  `ENOTDIR` to null, as `leases.entry_kind` does.
+- **Python `flock` and `fs.lock` coordinate.** Both take `flock(2)` on the
+  same file, so a Python holder makes the XSH port report busy and the
+  reverse; test both directions. Nonblocking contention is a failure with
+  `errno` 11. There is no exclusive create (XSH-420): publish a new file with
+  `fs.temp_sibling` and `fs.rename_noreplace`. A held `FsLock` cannot write
+  its file (XSH-422), so a write by path must recheck the device and inode.
+- **Match `argparse` usage errors per subcommand.** A subcommand's error
+  prints that subcommand's usage, wrapped at 78 columns when not on a
+  terminal, under the program name `check.py MODE`; unrecognized arguments are
+  reported by the top-level parser. A mutually exclusive group names the
+  second option that appears, not the second that was declared. Compare every
+  usage error with the Python entry point before you delete it.
+- **Replace `unittest.mock.patch` with a seam.** Put the executable in the
+  runtime record (`Runtime.docker`), and in the test point it at a shell
+  script that logs its arguments and answers from a file of queued
+  responses. For a clock or a dispatcher, pass a named `proc`; XSH has no
+  closures, so keep the fake's state in a file whose path the test sets in an
+  `env` scope.
+- **A slow oracle needs a local image.** When the pinned image takes longer
+  than a timeout or lacks the pinned package version, derive an image with
+  `docker create` and `docker commit` from the local copy, with no network,
+  and route `docker` through a wrapper on `PATH` for both implementations.
+  Say which results came from the derived image.
 
 ## How to update this guide
 

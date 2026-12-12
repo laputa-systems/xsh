@@ -333,8 +333,8 @@ Util-linux `resources --check` passed on `ad9bb05a4` against a release
 baseline prepared from the base commit. Existing commands stayed within
 1.4 MiB of the baseline product's peak RSS. New cohort commands peaked at
 33–100 MiB against 11–16 MiB for the C reference under the same fixtures;
-these are reported, not limited. See
-[util-linux acceptance](../dev/util-linux/README.md) for the commands.
+these are reported, not limited. The resource check was removed after it
+passed; see [util-linux acceptance](../dev/util-linux/README.md#acceptance).
 
 ## Historical P0 loop measurements
 
@@ -630,7 +630,7 @@ container gets no added capability and no device, and `/proc` stays masked and i
 paths stay read-only. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
 namespace, or credential transitions that depend on one), so they are declared outside every
 lane. The private `lsipc` and `lslocks` cases run through
-`dev/util-linux/check.py parity`, which sets up their IPC, mount and PID namespaces.
+`dev/util-linux/check.xsh parity`, which sets up their IPC, mount and PID namespaces.
 A native file whose every test is declared outside the unprivileged lane is a reported gap
 that names these scenarios, not a case. A single native file with only some tests outside the
 lane is incomplete, exit 2, whether it is requested by path or by `--case native-FILE`: planning

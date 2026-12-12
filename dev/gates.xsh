@@ -544,6 +544,9 @@ pure cargo_caller_tests(changed_path: Str) -> List[Str] {
     "dev/ci_container.xsh" => ["dev/tests/test-ci-container.xsh"]
     ".github/forge.env" => ["dev/tests/test-check-workflows.xsh", "dev/tests/test-ci-container.xsh"]
     ".github/tools.lock.json" => ["dev/tests/test-check-workflows.xsh"]
+    "dev/util_linux.xsh" => ["dev/tests/test-util-linux-check.xsh"]
+    "dev/leases.xsh" => ["dev/tests/test-util-linux-check.xsh"]
+    "dev/util-linux/check.xsh" => ["dev/tests/test-util-linux-check.xsh"]
     else => {
       if changed_path.starts_with(".github/workflows/") {
         ["dev/tests/test-check-workflows.xsh"]

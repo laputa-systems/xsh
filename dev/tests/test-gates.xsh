@@ -701,6 +701,21 @@ test test_route_differential_source_selects_its_native_test {
   }
 }
 
+# The util-linux adapter, its lease module and its entry script select the
+# adapter's native test.
+test test_util_linux_adapter_selects_its_native_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/util_linux.xsh", "dev/leases.xsh", "dev/util-linux/check.xsh", "dev/tests/test-util-linux-check.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty(), changed_path
+    assert selection.native_files == ["dev/tests/test-util-linux-check.xsh"], changed_path
+
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == ["dev/tests/test-util-linux-check.xsh"], changed_path
+  }
+}
+
 test test_cargo_callers_select_their_exact_native_tests_and_products {
   let ctx = fixtures.linux_context(p"/repo")?
   let cases = [
