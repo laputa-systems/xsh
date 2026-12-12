@@ -1,7 +1,7 @@
 import scripts.HostTrace.Decode
 import scripts.HostTrace.Argv
 import scripts.HostTrace.ExitStatus
-import scripts.HostTrace.Json
+import scripts.HostTrace.Codec
 
 /-!
 Checks the host trace corpus against the Lean definitions of sections 10 to
@@ -19,7 +19,7 @@ open HostTrace
 def checkers : List (String × (Case → Except String Unit)) := [
   ("11.4", Argv.check),
   ("12.3", ExitStatus.check),
-  ("14", Json.check)
+  ("14", Codec.check)
 ]
 
 def checkCase (case : Case) : Except String Unit :=
