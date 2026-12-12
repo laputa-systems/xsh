@@ -247,8 +247,9 @@ arguments select. The script's stdout and stderr stay undecorated;
 diagnostics go to stderr. `process.script_path()` returns the script operand
 as written, also a relative path or a symlink alias. The summary lists sites
 by exclusive time. Method and module sites name the called operation, and the
-call graph keeps the names of functions in dynamic modules. `--quiet` cannot
-be used with `--compare`. A failed report write exits 4.
+call graph keeps the names of functions in dynamic modules. `--quiet` keeps
+the script output and requested reports, and cannot be used with `--compare`.
+A failed report write exits 4.
 
 `--json` writes the `xsht-profile/1` format. `--folded` writes stack paths with
 exclusive nanoseconds. The report's largest-inclusive-child walk is a dominant
