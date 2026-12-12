@@ -932,6 +932,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-net/tests/explicit_dns.rs", stage: "test-net-explicit-dns", words: ["-p", "xsh-net", "--test", "explicit_dns"], debug: true},
     {path: "crates/graviola-cpu/src/lib.rs", stage: "test-graviola-cpu-unit", words: ["-p", "graviola-cpu", "--lib"], debug: true},
     {path: "crates/xsh-registry/tests/api_reference.rs", stage: "test-registry-reference", words: ["-p", "xsh-registry", "--test", "api_reference"], debug: true},
+    {path: "crates/xsh-registry/tests/standard_module_contracts.rs", stage: "test-registry-module-contracts", words: ["-p", "xsh-registry", "--test", "standard_module_contracts"], debug: true},
     {path: "crates/xsh-registry/src/errors.rs", stage: "test-registry-runtime-codes", words: ["-p", "xsh", "--lib", "trace::lean::"], debug: true},
     {path: "crates/xsh-fuzz/src/driver.rs", stage: "test-effect-oracle", words: ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true},
     {path: "crates/xsht/src/lint.rs", stage: "test-tooling-unit", words: ["-p", "xsht", "--lib", "--skip", "sugar_expansion_tests", "--skip", "desugar_tests"], debug: true},

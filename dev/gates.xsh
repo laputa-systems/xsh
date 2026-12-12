@@ -747,6 +747,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
     Api => [
       rust_gate(ctx, profile, "test-modules-unit", [@root_lib, "modules::", "--", "--skip", "modules::linux::real::netlink::tests::live_raw_reply_capture_or_replay_uses_the_network_decoder"], debug: true)?,
       rust_gate(ctx, profile, "test-registry-reference", ["-p", "xsh-registry", "--test", "api_reference"], debug: true)?,
+      rust_gate(ctx, profile, "test-registry-module-contracts", ["-p", "xsh-registry", "--test", "standard_module_contracts"], debug: true)?,
       # `formal/Xsh/Runtime/Codes.lean` is generated from the error vocabulary in `errors.rs`.
       rust_gate(ctx, profile, "test-registry-runtime-codes", [@root_lib, "trace::lean::"], debug: true)?,
     ]
