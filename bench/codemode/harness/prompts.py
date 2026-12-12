@@ -40,6 +40,11 @@ CONDITIONS = {
     "ts": Condition("ts", "ts", None),
 }
 
+LUNA_CONDITIONS = {
+    "xsh-selected": CONDITIONS["xsh-selected"],
+    "ts": Condition("ts", "ts", "typescript-sx.md"),
+}
+
 
 def context_text(condition: Condition) -> str | None:
     if condition.context is None:

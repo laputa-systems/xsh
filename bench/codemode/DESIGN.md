@@ -86,10 +86,21 @@ Model access stays on the host. Every program is checked and run in a container:
 
 ## Freeze
 
-The toolchain is `xsh` and `xsht` built once with `--profile verification` from the
+The toolchain is `xsh` and `xsht` built with `--profile verification` from the
 lane base `c68ac9594`, copied to `.work/codemode-runs/toolchain`, and pinned by
 SHA-256 in `harness/config.py`; every run refuses a binary or image that differs.
 A trial refuses a task or context whose digest changed since its manifest was written.
+
+The first freeze (`08d7fe15…`, `a4a5c9be…`) was built on a musl host and never
+archived, and its build is not reproducible: mimalloc embeds the build clock. The
+current freeze is the same source built statically for musl inside the pinned
+`xsh-test` image, offline, at fixed mount paths and with `SOURCE_DATE_EPOCH` set to
+the lane base's commit time ([Setup](README.md#setup)). Independent builds give the
+same SHA-256, so any host with Docker can rebuild and verify it. The held-out and
+development manifests in `results/` keep the first freeze's digests.
+
+The TypeScript image is pinned by its base image's layers and the SHA-256 of
+`/opt/ts`, not by its image ID, which carries build timestamps.
 
 ## Defect policy
 
