@@ -410,7 +410,7 @@ python3 dev/performance/corpus/typing/apply_witness_fixture.py \
   "$scratch/original/xsh" "$scratch/reduced-1040/xsh"
 python3 dev/performance/corpus/typing/validate.py \
   "$scratch/original" "$scratch/reduced-1040" --retain "$scratch/retained-1040.tsv"
-python3 dev/performance/corpus/typing/view_digest.py \
+xsh dev/performance/corpus/typing/view_digest.xsh -- \
   "$scratch/original" "$scratch/reduced-1040"
 ```
 
@@ -588,8 +588,8 @@ bash dev/performance/corpus/check.sh "$XSH_SOURCE" "$LAPUTA_SOURCE" \
 Each exact test must report `1 passed; 0 failed; 0 skipped`. Run the adapter
 tests with `XSH_LAPUTA_CORPUS="$LAPUTA_ROOT" python3 dev/performance/corpus/test_check.py`
 and `test_check_views.py`, and the witness tests with
-`PYTHONDONTWRITEBYTECODE=1 python3 dev/performance/corpus/test_frozen_witnesses.py`.
-`frozen_witnesses.py` writes one minimal source record per retained site of the
+`xsht test dev/tests/test-frozen-witnesses.xsh`.
+`frozen_witnesses.xsh` writes one minimal source record per retained site of the
 frozen views and edits neither view.
 
 
