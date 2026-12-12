@@ -31,6 +31,7 @@ run)
   if [ -e "$state/run-sleep" ]; then
     trap 'echo terminated >> "$state/log"; exit 143' TERM
     sleep "$(cat "$state/run-sleep")" &
+    : > "$state/run-ready"
     wait $!
   fi
   exit "$(cat "$state/run-status" 2>/dev/null || echo 0)"
@@ -568,9 +569,10 @@ test test_interrupted_operation_cleans_up_and_keeps_an_unverified_quarantine [fs
       stderr: fp"{ctx.temp_root}/errors")
     let child = spawn plan?
     for _ in range(100) {
-      break when "run" in logged_calls(fake)? and fake.scratch.glob("*")?.len() == 1
+      break when fp"{fake.state}/run-ready".exists()
       time.sleep(100 * 1ms)
     }
+    assert fp"{fake.state}/run-ready".exists()?, "client did not start"
     process.kill(child.pid, signal: "TERM")
     guard let done = process.wait_timeout([child], 30 * 1s)? else { return test.fail("the run did not stop") }
     assert done.status.exit_code()? == 143, fp"{ctx.temp_root}/errors".read_text()?
@@ -578,11 +580,11 @@ test test_interrupted_operation_cleans_up_and_keeps_an_unverified_quarantine [fs
     let errors = fp"{ctx.temp_root}/errors".read_text()?
     if sticky {
       assert errors.starts_with("cleanup unresolved; owned cidfile retained at "), errors
-      assert logged_calls(fake)? == ["run", @CLEANUP_CALLS]
+      assert logged_calls(fake)? == ["run", "terminated", @CLEANUP_CALLS]
       assert scratch_names(fake)? == ["ADAPTER", "ADAPTER/container.cid"]
     } else {
       assert errors == "", errors
-      assert logged_calls(fake)? == ["run", @CLEANUP_CALLS, "verified"]
+      assert logged_calls(fake)? == ["run", "terminated", @CLEANUP_CALLS, "verified"]
       assert scratch_names(fake)? == []
     }
     for entry in ctx.temp_root.glob("*")? {

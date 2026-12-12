@@ -415,6 +415,20 @@ proc return_code(status: Status) [error] -> Result[Int, Error] {
   status.exit_code()
 }
 
+# Return to XSH between waits so the caller's signal hook can interrupt a
+# long-running client and run the owned-container cleanup immediately.
+proc wait_client(child: ProcessHandle, timeout_seconds: Int) [process, time, error] -> Result[Int?, Error] {
+  let deadline = time.monotonic()? + timeout_seconds * 1000000000
+  var remaining = timeout_seconds * 1000
+  while remaining > 0 {
+    let slice_ms = if remaining < 100 { remaining } else { 100 }
+    if let done = process.wait_timeout([child], time.millis(slice_ms))? { return return_code(done.status) }
+    remaining = (deadline - time.monotonic()? + 999999) / 1000000
+  }
+  if let done = process.wait_timeout([child], 0ms)? { return return_code(done.status) }
+  Ok(null)
+}
+
 type Reaped = {cleanup: ProcessCleanup, status: Int?}
 
 # Python's `terminate_process_group`: TERM to the client's process group, a
@@ -584,10 +598,10 @@ export proc checked_docker(
   match launched {
     Ok(started) => {
       child = started
-      match process.wait_timeout([started], time.seconds(timeout_seconds)) {
+      match wait_client(started, timeout_seconds) {
         Ok(done) => {
           if let finished = done {
-            status = return_code(finished.status)?
+            status = finished
           } else {
             primary = DockerRunError.Timeout(message: f"Command {names_repr_unsorted(command)} timed out after {timeout_seconds} seconds",
               seconds: timeout_seconds, notes: NO_NOTES, cleanup_failure: null)

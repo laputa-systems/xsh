@@ -233,12 +233,13 @@ test test_analysis_ports_select_their_native_suites {
       }
       assert plan.unresolved.is_empty() and plan.cases.len() == expected.len(), changed
       assert tests.Xsht in plan.products and tests.Xsh in plan.products
-      var selected = []
-      for entry in plan.cases {
-        if let .RunCommand(spec) = entry.execution {
-          assert spec.argv[1] == "test"
-          selected += [spec.argv[2]]
-        } else { test.fail(changed) }
+      let selected = collect {
+        for entry in plan.cases {
+          if let .RunCommand(spec) = entry.execution {
+            assert spec.argv[1] == "test"
+            yield spec.argv[2]
+          } else { test.fail(changed) }
+        }
       }
       assert (selected |> sort()) == [f"dev/tests/test-performance-{stem}.xsh" for stem in expected]
     }
