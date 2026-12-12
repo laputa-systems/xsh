@@ -1,0 +1,14 @@
+-- Generated from formal/tests/spec/*.xsh by
+-- `cargo test -p xsh --lib syntax::spec_trees::write_spec_trees -- --ignored --exact`; do not edit.
+import Xsh.Conformance.Spec.Case
+import Xsh.Conformance.Spec.Trees.Durations
+
+namespace Xsh.Conformance.Spec.Trees
+
+open Xsh.Conformance.Spec.Case
+
+/-- Each case file, in stem order. -/
+def files : List CaseFile := [
+  Trees.Durations.file]
+
+end Xsh.Conformance.Spec.Trees

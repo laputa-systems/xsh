@@ -7,4 +7,6 @@ pub mod lexer;
 pub mod literal;
 pub mod node;
 pub mod parser;
+#[cfg(test)]
+mod spec_trees;
 pub mod token;

@@ -16,3 +16,11 @@ root = "scripts.LexerCorpus"
 [[lean_exe]]
 name = "grammar-corpus"
 root = "scripts.GrammarCorpus"
+
+[[lean_exe]]
+name = "diagnostic-corpus"
+root = "scripts.DiagnosticCorpus"
+
+[[lean_exe]]
+name = "spec-cases"
+root = "scripts.SpecCases"
