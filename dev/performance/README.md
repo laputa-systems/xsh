@@ -16,7 +16,7 @@ them with ordinary readiness-checked interleaved measurements. Their code is in
 Git history at `d03e90f45`.
 
 The [workload and oracle matrix](MATRIX.md) maps production activities to
-workloads, checks, held-out cases, and gaps.
+workloads, checks, held-out cases, and gaps. Run `xsh dev/performance/cli/matrix.xsh -- --check` to check local references.
 
 ## Owned containers
 
@@ -225,10 +225,10 @@ P0 qualification as unqualified.
 
 ## Source census
 
-Run `python3 -B dev/performance/census.py --repo . --repo ../../../../laputa --json .work/tmp/census.json`
+Run `xsh dev/performance/cli/census.xsh -- --repo . --repo ../../../../laputa --json .work/tmp/census.json`
 to inventory tracked XSH sources. Each repository uses its verification or
 debug `xsht`, falling back to `xsht` on PATH. The ordered role rules are in
-the table at the top of `census.py`.
+the table at the top of `census.xsh`.
 
 The JSON contains `tool_version`, repository roots, HEADs and parsers, file
 paths, roles and matching rules, parse statuses, SHA-256 digests, static imports
@@ -237,7 +237,7 @@ and summary counts. Unresolved static imports have a null resolved path.
 
 ## M1 profile fidelity
 
-Run `python3 -B -m dev.performance.m1 --laputa-root ../laputa` to profile
+Run `xsh dev/performance/cli/m1.xsh -- --laputa-root ../laputa` to profile
 Laputa's source fetch (`pm.xsh -- sources fetch --all`) over a warm source
 cache with the verification `xsh` and `xsht`. Plain and profiled runs are
 interleaved (`--repeats`, default 3). Before sampling, the adapter derives the
@@ -254,7 +254,7 @@ Core workload timings use ordinary processes and the shared status, output, time
 
 ## Abstraction costs
 
-Run `python3 -B -m dev.performance.abstraction --repeats 7` from the XSH
+Run `xsh dev/performance/cli/abstraction.xsh -- --repeats 7` from the XSH
 checkout. The runner uses `target/verification/xsh` and `xsht`; `--xsh` and
 `--xsht` select other products. `--json PATH` writes the ranked rows. `--size`
 selects the input size from 1 to 1,000,000, defaulting to the original 200,000.
@@ -497,7 +497,7 @@ musl, `instructions:u` over the process tree):
 
 ## Fingerprinting and confined hashing
 
-`python3 -B -m dev.performance.fingerprint --xsh PATH` measures the hashing
+`xsh dev/performance/cli/fingerprint.xsh -- --xsh PATH` measures the hashing
 shapes of usr's ownership fingerprint and Laputa's confined per-file digests
 (XSH-241). It generates its fixtures under `.work/tmp` and deletes them
 afterwards: one 150 MiB file with a 16 MiB control, 2,400 files of 64 KiB,
@@ -506,8 +506,7 @@ dangling and outside links, and a standalone sparse file. `--shape` and
 `--row` select cases, `--repeats` sets the rotating samples (default 3, after
 one discarded warm-up round) and `--json PATH` writes them.
 
-`fingerprint_oracle.py` is the independent streaming oracle. It uses only the
-standard library, feeds SHA-256 in 64 KiB chunks and implements the canonical
+`fingerprint_oracle.xsh` is the independent streaming oracle. It uses `find`, `stat` and `readlink` to describe entries, streams headers and file bodies through `sha256sum`, and implements the canonical
 encoding `D <label> <mode>\n`, `F <label> <mode> <size>\n<bytes>` and
 `L <label> <mode> <target>\n`: pre-order, children sorted by raw name bytes,
 `lstat`, mode `& 0o7777` in bare octal, and header only for a sparse claim.

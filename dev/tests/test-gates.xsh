@@ -59,7 +59,8 @@ proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error
   dev.mkdir()
   fp"{dev}/gate_source.xsh".write(fp"{repository}/dev/gate_source.xsh".read_bytes()?)
   fp"{dev}/performance".mkdir()
-  fp"{dev}/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
+  fp"{dev}/performance/cli".mkdir()
+  fp"{dev}/performance/cli/results.xsh".write(fp"{repository}/dev/performance/cli/results.xsh".read_bytes()?)
   fp"{root}/.gitignore".write(".work/\ntarget/\ntools/\nstdout\nstderr\nready\nchild\ncargo-calls\nharness-calls\n")
   let _ = run.capture --text git -C $root init --quiet
   let _ = run.capture --text git -C $root add .
@@ -217,6 +218,21 @@ test test_result_reconciler_changes_select_its_tests {
   let result_tests = gates.plan_paths(ctx, tests.Verification, ["dev/performance/test_results.py"], [], gates.Change)?
   assert [entry.id for entry in result_tests.cases] == ["verification/results"]
   assert result_tests.products.is_empty()
+}
+
+test test_analysis_ports_select_their_native_suites {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for name in ["abstraction", "census", "check", "fingerprint", "m1", "matrix", "rank", "resources", "results", "stats_shape"] {
+    let file = f"dev/tests/test-performance-{name.replace("_", with: "-")}.xsh"
+    for changed in [f"dev/performance/{name}.xsh", file] {
+      let plan = gates.plan_paths(ctx, tests.Verification, [changed], [], gates.Change)?
+      assert plan.unresolved.is_empty() and plan.cases.len() == 1, changed
+      assert tests.Xsht in plan.products and tests.Xsh in plan.products
+      if let .RunCommand(spec) = plan.cases[0].execution {
+        assert spec.argv[1..] == ["test", file]
+      } else { test.fail(changed) }
+    }
+  }
 }
 
 test test_the_source_observer_selects_its_native_test {
@@ -474,7 +490,7 @@ test test_native_gate_rejects_source_changes_during_execution { |ctx|
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   fp"{root}/dev/gate_source.xsh".write(fp"{repository}/dev/gate_source.xsh".read_bytes()?)
   fp"{root}/dev/performance".mkdir()
-  fp"{root}/dev/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
+  fp"{root}/dev/performance/cli/results.xsh".write(fp"{repository}/dev/performance/cli/results.xsh".read_bytes()?)
   fp"{root}/tests".mkdir()
   fp"{root}/tests/xsh".mkdir()
   let input = fp"{root}/input.txt"
@@ -2034,8 +2050,8 @@ if args[0] == "test" {{
   exit 7
 }}
 """, mode: 0o755)
-  let results = fp"{root}/dev/performance/results.py"
-  results.write("import time\ntime.sleep(1.25)\n" + results.read_text()?)
+  let results = fp"{root}/dev/performance/cli/results.xsh"
+  results.write(results.read_text()?.replace("net, error]", with: "net, time, error]").replace("let outcome =", with: "time.sleep(1250ms)?\n  let outcome ="))
   let failed = test.expect(ctx, request_source, status: 1, args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
@@ -2044,7 +2060,7 @@ if args[0] == "test" {{
   assert "Cargo diagnostics limited to 16 messages" in failed.stdout, failed.stdout
   assert "error: distinct compiler diagnostic 16" not in failed.stdout, failed.stdout
   assert "raw_status=3" in failed.stdout, failed.stdout
-  fp"{root}/dev/performance/results.py".write("import time\ntime.sleep(30)\n")
+  fp"{root}/dev/performance/cli/results.xsh".write("time.sleep(30s)?\n")
   let slow = test.expect(ctx, request_source, status: 1, args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
@@ -2055,7 +2071,7 @@ if args[0] == "test" {{
   let ready = fp"{root}/ready"
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
-  fp"{root}/dev/performance/results.py".write(f"import pathlib,time\npathlib.Path({json.encode(ready.display())?}).write_text('ready')\ntime.sleep(30)\n")
+  fp"{root}/dev/performance/cli/results.xsh".write(f"p{json.encode(ready.display())?}.write(\"ready\")?\ntime.sleep(30s)?\n")
   let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, fp"{repository}/dev/main.xsh", "--", "internal", "gate-lane", "--case", "test-route-witness-unit"],
     cwd: root, env: {{PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", TARGET: "x86_64-unknown-linux-musl", CARGO_TARGET_DIR: fp"{root}/target".display()}}, stdout:, stderr:, timeout: 60s)
   let handle = spawn command?
@@ -2068,7 +2084,7 @@ if args[0] == "test" {{
     assert finished.status.shell_code()? == 130, stdout.read_text()? + stderr.read_text()?
     assert "cargo preparation failed: test-route-witness-unit raw_status=3" in stdout.read_text()?, stdout.read_text()?
   }} else {{ test.fail("cancelled diagnostic reader did not finish") }}
-  fp"{root}/dev/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
+  fp"{root}/dev/performance/cli/results.xsh".write(fp"{repository}/dev/performance/cli/results.xsh".read_bytes()?)
   fp"{root}/dev/gate_case.xsh".write("exit 130\n")
   test.expect(ctx, request_source, status: 130, stdout: ["raw_status=130"], args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",

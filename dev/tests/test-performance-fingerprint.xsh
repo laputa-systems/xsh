@@ -160,7 +160,7 @@ test test_generated_blocks_rotate_the_byte_ramp { |ctx|
   let fixtures = fingerprint.generate(test.temp_dir(ctx, name: "payload")?, ["single-16"])?
   let payload = fp"{fixtures[0].root}/payload"
   assert fs.stat(payload)?.size == 16 * fingerprint.MIB
-  let head = payload.read_prefix(3)?
+  let head = bytes.read_at(payload, 0, 3)?
   assert head == bytes.from_ints([0, 1, 2])?
   let rotated = fingerprint.block(255)?
   assert rotated.len() == 65536

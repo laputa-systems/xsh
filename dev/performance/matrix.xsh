@@ -169,7 +169,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "fingerprint-{tree,manifest}",
-    location: "dev/performance/fingerprint.py:130",
+    location: "dev/performance/fingerprint.xsh:384",
     activity: "usr sync ownership fingerprint and Laputa pm confined per-file SHA-256 (XSH-241)",
     regime: "one 150 MiB file with a 16 MiB control, 2,400 files of 64 KiB, a metadata tree with modes, directories and internal, dangling and outside links, and a standalone sparse file",
     oracle: "an independent streaming SHA-256 oracle over the canonical encoding checks the exact digest or ordered manifest, exit and stderr; mode, content and link-target witnesses must change every consumer row with the oracle",
