@@ -1027,6 +1027,12 @@ when a recorded file is stale. To add a section, add its cases, a checker in
 `scripts/HostTrace/` and its line in the `checkers` list of
 `scripts/HostTraceCorpus.lean`, then record again.
 
+A signal case (`cases/signals/`) signals the script from a child, as in
+`run sh -c r"kill -USR1 $PPID; sleep 1"`. When the forwarded signal must end
+the child, end the child with `exec sleep 1`: `dash` waits for its own child
+before it acts on `SIGINT`, so the grace period can run out and the recorded
+status becomes `SIGKILL`'s.
+
 ## Soundness fuzzing
 
 `cargo test --profile verification --target "$TARGET" -p xsh-fuzz --test
