@@ -88,6 +88,19 @@ pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 7] = [
     ("src/sema/check/expr.rs", "            ArenaExprKind::Int(value) => {", "            ArenaExprKind::Str(value) => {"),
 ];
 
+/// The hand-written Lean definition of diagnostic positions and excerpts.
+pub const DIAGNOSTIC_MODULE: &str = "formal/Xsh/Syntax/Diagnostic/Render.lean";
+
+/// The spans of the Rust renderer that `Render.lean` defines, like
+/// `LEXER_SPANS`.
+pub const DIAGNOSTIC_SPANS: [(&str, &str, &str); 5] = [
+    ("src/diagnostic.rs", "impl MachineSpan {", "const SGR_RESET"),
+    ("src/diagnostic.rs", "    pub fn render(&self, diagnostics", "fn severity_sgr("),
+    ("src/diagnostic.rs", "fn underline_width(", "fn non_empty("),
+    ("src/source.rs", "    fn line_starts(&self)", "    pub fn id(&self)"),
+    ("src/source.rs", "    pub fn line_text(", "    pub fn inferred_span_end("),
+];
+
 /// The hand-written Lean definition of documentation blocks.
 pub const DOC_BLOCKS_MODULE: &str = "formal/Xsh/Syntax/Grammar/DocBlocks.lean";
 
@@ -134,6 +147,13 @@ pub fn literal_digest(root: &std::path::Path) -> String {
 #[cfg(test)]
 pub fn number_literal_digest(root: &std::path::Path) -> String {
     spans_digest(root, &NUMBER_LITERAL_SPANS)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `Render.lean`, read
+/// from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn diagnostic_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &DIAGNOSTIC_SPANS)
 }
 
 /// The BLAKE3 digest of the Rust text that implements `DocBlocks.lean`, read
@@ -475,9 +495,10 @@ pub fn productions_terms(grammar: &Grammar) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DOC_BLOCKS_MODULE, LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE, NUMBER_LITERAL_MODULE,
-        PRODUCTIONS_MODULE, TOKENS_MODULE, doc_blocks_digest, lexer_digest, literal_digest, normalized,
-        number_literal_digest, productions_terms, tokens_module, transcribed_digest,
+        DIAGNOSTIC_MODULE, DOC_BLOCKS_MODULE, LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE,
+        NUMBER_LITERAL_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, diagnostic_digest, doc_blocks_digest,
+        lexer_digest, literal_digest, normalized, number_literal_digest, productions_terms, tokens_module,
+        transcribed_digest,
     };
     use crate::syntax::grammar::grammar;
 
@@ -572,6 +593,16 @@ mod tests {
         assert!(
             lean.contains(&format!("\"{digest}\"")),
             "the Rust reading of number literals or width specs changed (digest {digest}); it implements {NUMBER_LITERAL_MODULE}, so change that definition to match, record the new digest in numberLiteralRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
+    #[test]
+    fn lean_diagnostic_render_names_the_current_rust_renderer() {
+        let lean = std::fs::read_to_string(path(DIAGNOSTIC_MODULE)).unwrap();
+        let digest = diagnostic_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust diagnostic renderer changed (digest {digest}); it implements {DIAGNOSTIC_MODULE}, so change that definition to match, record the new digest in renderRustDigest and rerun the diagnostic corpus (docs/TESTING.md, Grammar proofs)"
         );
     }
 

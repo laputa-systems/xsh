@@ -8,6 +8,7 @@ import Xsh.Core.MembershipControls
 import Xsh.Core.ContractSubstitution
 import Xsh.Foundation
 import Xsh.Syntax.Core
+import Xsh.Syntax.Diagnostic.Render
 import Xsh.Syntax.Foundation.ResolvedIdentity
 import Xsh.Syntax.Grammar.DocBlocks
 import Xsh.Syntax.Grammar.Lexer
