@@ -36,13 +36,13 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+      - uses: laputa-systems/buildlib/setup@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           tools: cpython kache
           lock: .github/tools.lock.json
 
       - id: kache
-        uses: laputa-systems/buildlib/kache-restore@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           target: aarch64-unknown-linux-musl
 
@@ -67,7 +67,7 @@ jobs:
           XSH_CI_TEST_PART: ${{ matrix.part }}
         run: python3 dev/ci_container.py test
 
-      - uses: laputa-systems/buildlib/kache-save@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         if: matrix.part == 'rust'
         with:
           key: ${{ steps.kache.outputs.key }}

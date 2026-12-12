@@ -4,6 +4,8 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Python to XSH (planned 2026-12-12).** Next: run P0, the dead-code pass, then P1, following [the campaign](#campaign-python-to-xsh). Parked branch: `port/dev-python-1`.
+
 **SX clean-room authoring (resumed 2026-12-11).** Use the [existing Code Mode harness](../bench/codemode/README.md)
 and preserve the [historical SX report](../bench/codemode/results/REPORT.md) and frozen
 guide/corpus. That pilot used HY4, requested medium but reported max. The compact guide
@@ -235,6 +237,71 @@ The performance execution order below takes priority over the older slice depend
 | IFC-2 | Functional cores: extend cleanup boundary only where it removes runner complexity | `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`, `formal/` | accepted pilot boundaries and deadline shielding | `cargo dev gate src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `formal/scripts/check-inventory.py`; preserve cleanup ordering and failure precedence. |
 | L2 | Performance / semantic soundness: bring forward `MODE-EQUIV`, `STREAM-CURSOR` or `CLEAN-ORDER` | `formal/` | dependent optimization slice | `formal/scripts/check-inventory.py` and `leanchecker --fresh`; close the relevant obligation in `formal/coverage.json`. |
 | MG1 | Performance: migrate excluded lint rules | corpus `.xsh`, `xsht-config.ini` | after M2; complete 2026-11-28 (`583023955`) | `xsht lint --only RULE` and `cargo dev test linux`; rule reports nothing and native suite passes. |
+
+## Campaign: Python to XSH
+
+### Goal and state
+
+Repository tooling runs on XSH, not Python. A tool written in XSH tests the language every time it runs. Python tooling also adds an interpreter whose version varies by host: `4d007acfd` had to add `from __future__ import annotations` because the macOS host ships Python 3.9. Planned 2026-12-12; no slice has landed. At planning time the tree held 221 Python files with about 54,000 lines (`git ls-files '*.py'`).
+
+Parked start: branch `port/dev-python-1` (`5df4cff16`) holds an unverified first attempt at slice P1, parked as one WIP commit. It adds `dev/route_differential.xsh`, `dev/tests/test-release.xsh`, `release.xsh` subcommands and edits to `release.yml`, `gates.xsh` and `TESTING.md`. Its native tests were never run, and it deletes no Python. Rebase it onto master and verify it, or discard it and redo P1.
+
+### Bootstrap layering
+
+- **Tooling inside the build** (gates, docs, release packaging, checks, performance harnesses) runs through `cargo dev`. That alias already builds XSH from source and runs `dev/main.xsh`, so it needs no new bootstrap. New entry points become `cargo dev` subcommands or XSH modules under `dev/`.
+- **Host-side orchestration that runs before or outside the build** (the host half of `dev/ci_container.py`, setup steps in `.github/workflows/*.yml`) gets a thin POSIX `sh` bootstrap. Copy the pattern of `~/usr/bootstrap/xsh-run` and `xsh-runtime.lock`: a lock file pins a released XSH per target by URL, size, SHA-256 and source revision; the script verifies it, fetches it on a miss, and runs an XSH entry. Pin the release that `repomod release` cut. A broken tree then cannot break the tooling that reports on it, and CI does not compile XSH just to orchestrate.
+- No Python may remain as glue: no `python3 -c`, and no Python called from XSH.
+
+### Keep-or-port decisions
+
+Port by default. Keep a file only when Python is the subject or the oracle, and record each kept file and its reason in this section when its slice runs:
+
+- `bench/consolidation/python/*` and the Python side of `bench/codemode` are comparison baselines for "XSH versus Python". They stay, and only their drivers (`run.py`, `prepare.py`, `fixtures.py`, the harness) port. Confirm against `bench/codemode/README.md` before touching the harness, since it is an active experiment (Status: SX clean-room authoring).
+- `core/tests/fixtures/http-tls/server.py` needs a TLS server. Port it if the XSH stdlib can serve TLS; otherwise keep it and file the capability gap.
+- `core/tests/fixtures/util-linux/*` and `core/tests/data/lslocks-*.py` hold SysV IPC objects, POSIX/OFD locks, non-dumpable processes and terminals for `lsipc`, `lslocks` and the contexts tests. Port each one whose syscall XSH exposes. For the rest, file the missing host boundary as a ticket instead of keeping a permanent exception.
+- `support/kmod/*` and `tests/kmod/*` run inside `Dockerfile.test`'s build stage before XSH exists. Port them last, using a prebuilt pinned XSH in the image, or keep them with that reason.
+
+### Shrink before porting
+
+Port only what still earns its keep. Every slice starts by deleting, and P0 runs before any port:
+
+- **P0, dead-code pass.** Build the reachability set:
+  - Roots are the entry points named in `dev/*.xsh` (gate cases and stages), `.github/workflows/*.yml`, `Dockerfile.test`, `scripts/`, `*.sh`, `xsht-config.ini` and Rust tests.
+  - Close the set over Python imports.
+  - `unittest discover` patterns count as roots only for the module their tests cover.
+
+  A file outside the set is deleted along with its tests, unless an open item in this roadmap or `TODO.md` names it as its reproduction command.
+
+  A tool that only docs reference (a README or `TESTING.md` command) is deleted when the result it produced is already recorded and no open item needs to rerun it. Otherwise it stays in its slice.
+
+  A rough scan on 2026-12-12 found these candidates, to verify one by one:
+  - **No reference outside Python:** `bench/codemode/probes/*_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py`, `dev/reference/locale_metadata.py`, `scripts/ir-layout.py`, `support/kmod/generate-oid-table.py`, `tools/test-execution-report.py`, and `bench/consolidation/python/{directory,spawn,startup}.py`. The last three may be loaded by a directory glob.
+  - **Referenced only from docs:** `dev/performance/compression/{backend,gzip_levels,report}.py`, `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py` (XSH-149 names it), and `tools/copied-product-smoke.py`.
+
+  Repeat the scan for `dev/performance/**` harness by harness against the open roadmap items. Many served closed measurements whose numbers are already in this roadmap or `TESTING.md`.
+- **Tests follow their subject.** A Python unit test of Python glue disappears with the glue. Port only the behavior it pinned, as a native test of the replacement.
+- **Merge before translating.** Where several harnesses share helpers (process launching, receipts, result tables in `dev/performance`), port the shared helper once into an XSH module and make the remaining harnesses thin callers. Do not translate each copy.
+- **Reuse existing XSH modules.** `dev/stage.xsh`, `dev/gates.xsh`, `dev/release.xsh` and `dev/bench.xsh` already own staging, gate cases, packaging and benchmarks. Extend them rather than adding parallel modules.
+
+### Slices
+
+Each slice ports its group's tests too, into native `xsht` tests, and deletes the Python in the same change. Update the `dev/gates.xsh` case and changed-path mappings and the matching `dev/tests/test-gates.xsh` assertions, then the docs that quote the old command (`rg -n 'python3' docs/ dev/*.xsh .github/`). Acceptance for every slice: `cargo dev gate` on the changed paths, the slice's own native tests, `xsht lint` with 0 findings, and `rg` showing no remaining reference to the removed files. Slices that touch the same files run serially.
+
+| ID | Group | Files / lines | Notes |
+|---|---|---|---|
+| P0 | Dead-code pass over all 221 files | 221 / ~54,000 | See "Shrink before porting". Acceptance: every deleted file is shown to be unreachable, or its result is already recorded with no open item that reruns it; `cargo dev gate` on the gate files touched; and every count in the table below refreshed. |
+| P1 | Release and CI glue: `dev/release_*`, `dev/test_release_runner_*`, `dev/route_differential.py`, `dev/ci_container.py`, `dev/check_workflows.py`, `dev/gate_source.py`, `dev/unlock_cargo_lock.py` with their tests | 14 / 1,480 | Release steps become `cargo dev release` subcommands; `release_archive.py` needs deterministic tar.xz (uid/gid/mtime 0, mode 0755) and SHA-256 from XSH or core commands. The host half of `ci_container.py` is the first user of the `sh` bootstrap. Verify with a real `release.yml` dispatch, since the Darwin leg runs only there. |
+| P2 | Repository contract checks: `dev/checks/*`, `core/tests/origins/*` | 7 / 845 | Called from `dev/tests/test-repository-contracts.xsh`; they become XSH modules that the test calls directly. |
+| P3 | Test data generators: `core/tests/data/{awk,sed,patch,checksum}/*` | 11 / 4,724 | Generated outputs are committed; the port must regenerate byte-identical files (`git diff --exit-code` after regeneration). |
+| P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 13 / 2,127 | Apply the keep-or-port rules above. |
+| P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830 | `check.py` is a gate lane (`dev/gate_lane.xsh`). |
+| P6 | Formal inventory: `formal/scripts/*`, `formal/tests/*` | 5 / 5,348 | `check-inventory.py` parses `xsh-lean.md` and `formal/coverage.json` and is the inventory's verification owner. Keep its output and exit codes identical, and compare old and new on the current tree before deleting. |
+| P7 | Performance harnesses: `dev/performance/**` | 85 / 19,785 | The largest group; split it by harness (`check`, `focused`, `results`/`resources`, `closure_rows`/`worker_dag`, corpus, compression, the rest). Commands quoted in this roadmap and `TESTING.md` (for example `python3 -B -m dev.performance.stats_shape`) change with each harness. Each must reproduce a recorded result before its Python goes. |
+| P8 | Bench drivers: `bench/consolidation`, `bench/stdlib-port`, the `bench/codemode` harness | 58 / 9,037 | Baselines stay (see above). |
+| P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, `support/kmod`, `tests/kmod` | 15 / 1,637 | `scripts/setup-dev` installs `python3`; drop it here. |
+| P10 | Remove the interpreter | — | Remove `cpython` from `.github/tools.lock.json` and the `buildlib/setup` `tools: cpython` inputs, and drop `python3` from `scripts/setup-dev`. Remove the Python notes in `TESTING.md` (native macOS section) and `DEVELOPMENT.md`. Acceptance: `git ls-files '*.py'` lists only the kept files named in this section, and CI, Lint and a Release dispatch pass. |
+
+XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `TODO.md` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
 
 ## Campaign: performance and profiling
 
