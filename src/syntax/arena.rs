@@ -1449,6 +1449,11 @@ fn doc_comment_blocks(
 /// an unoptimized build, and is several times what hand-written code reaches.
 pub const MAX_NESTING_DEPTH: u32 = 128;
 
+/// The widest width an f-string width spec may ask for. The arena packs a
+/// width spec into one `u32` with two bits for its alignment, so the parser
+/// rejects a wider width as `parse.fmt-spec`.
+pub const MAX_FORMAT_WIDTH: usize = (1 << 30) - 1;
+
 /// Measures nesting while a tree is built.
 ///
 /// The parser, and the parsers it starts for interpolations, share one meter
@@ -6909,11 +6914,12 @@ fn raw_format_spec(spec: Option<&FormatSpec>) -> u32 {
     let Some(spec) = spec else {
         return ARENA_ABSENT;
     };
-    let width = raw_index(spec.width);
+    const _: () = assert!(MAX_FORMAT_WIDTH as u64 <= (ARENA_ABSENT >> 2) as u64);
     assert!(
-        width <= ARENA_ABSENT >> 2,
+        spec.width <= MAX_FORMAT_WIDTH,
         "format width exceeded compact arena encoding"
     );
+    let width = spec.width as u32;
     let kind = match spec.kind {
         FormatSpecKind::RightAlign => 0,
         FormatSpecKind::LeftAlign => 1,
