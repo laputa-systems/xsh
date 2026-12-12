@@ -65,7 +65,7 @@ jobs:
       - name: Ensure Linux tests pass
         env:
           XSH_CI_TEST_PART: ${{ matrix.part }}
-        run: python3 dev/ci_container.py test
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
       - uses: laputa-systems/buildlib/forge-save@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         if: matrix.part == 'rust'
@@ -104,11 +104,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The audit script lists modules with rg and reads coverage.json with jaq;
-      # the inventory check and its tests run on cpython.
+      # The audit script lists modules with rg and reads coverage.json with jaq.
       - uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         with:
-          tools: cpython rg jaq
+          tools: rg jaq
           lock: .github/tools.lock.json
 
       # The release is pinned by checksum; bump it together with formal/lean-toolchain.
@@ -137,6 +136,14 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
+      # Compares Assignability.fits (SPEC 5.2) with the checker's verdicts in the
+      # committed typing corpus, which the Rust test typing_corpus_is_current keeps current.
+      - name: Check assignability against the typing corpus
+        run: |
+          TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache" \
+            lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+          .work/formal-build/bin/typing-corpus formal/corpus/typing.json
+
       # Each scripts/*Cases.lean prints a corpus that a production_matches_lean_
       # Rust test reads from formal/corpora; this fails when the Lean model and
       # the committed corpus disagree.
@@ -150,11 +157,9 @@ jobs:
           lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
           .work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
 
+      # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory
-        run: python3 formal/scripts/check-inventory.py
-
-      - name: Test the inventory checker
-        run: python3 -B -m unittest formal/tests/inventory/test_check_inventory.py
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-inventory.xsh
 
   lean-corpora:
     name: Check the Rust lexer and grammar against the Lean definitions

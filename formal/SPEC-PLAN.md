@@ -72,6 +72,53 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   exit statuses and that a failure takes precedence over a chosen status. The
   host trace corpus (`formal/corpus/host/`, recorded from the runtime by
   `record.xsh`) checks both against the runtime.
+- **Assignability** (was 5.2). `Xsh/Typing/Assignability.lean` defines
+  `fits`, `stored`, `invariant`, `returnFits`, `signatureFits` and the module
+  contract rules `contractReturnFits`, `contractParameterFits`,
+  `contractSignatureFits` and `exportFits`, transcribed from the checker in
+  `src/sema/types.rs`, and proves that `fits` is reflexive and that each
+  validated type fits its base. The typing corpus `corpus/typing.json` holds
+  the checker's verdict on every pair of types it compares while it checks
+  the repository's sources, and on every pair of a set of generated types; the
+  `typing-corpus` executable checks `fits` against it in CI, and a Cargo test
+  (`typing_corpus_is_current`) fails when the checker answers a committed pair
+  differently. Left out of the corpus until the Lean types can express them:
+  `SqliteDb`, which `PrimitiveType` lacks (4.1), and a statically imported
+  module held to a module contract, where the checker instantiates
+  generalized exports by the module's origin, which the Lean module type does
+  not carry (4.9). A pure callable's effects are not part of the Lean type;
+  the corpus has pure callables whose recorded effects are unknown, and none
+  of their verdicts depends on them.
+- **Literal text** (was the string rules of 2.6: f-string braces and
+  restrictions, the `${` rule, block layout of triple-quoted strings, and the
+  path, environment and regex text rules).
+  `Xsh/Syntax/Grammar/Literal.lean` defines `readLiteral`, from a quoted
+  token to its text, bytes, environment name or f-string parts, with
+  diagnostics. The Rust parser implements it by hand. The lexer corpus
+  compares the two on every quoted literal of its sources and on literal edge
+  cases, and a digest of the Rust code makes CI flag a change.
+- **Number literals and width specs** (was the size rule of 2.6, the width
+  spec rules of 2.6 and the size range rule of 4.2).
+  `Xsh/Syntax/Grammar/NumberLiteral.lean` defines `readNumber`, from a number
+  token to its `Int`, byte count, binary64 or milliseconds, or the check
+  diagnostic of one out of range, reusing `Values/IntegerOps`,
+  `Values/DurationOps` and `Values/FloatLiterals`, and `splitWidthSpec` and
+  `parseWidthSpec`, from an f-string part to its width spec. The Rust parser
+  and checker implement them by hand. The lexer corpus compares the two on
+  every number token and f-string part of its sources and on edge cases, and
+  a digest of the Rust code makes CI flag a change.
+- **Diagnostic positions and documentation blocks** (was the span, line,
+  column and excerpt rules of 2.1 and the documentation-block rules of 2.2).
+  `Xsh/Syntax/Diagnostic/Render.lean` defines `location`, `machineSpan`, the
+  excerpt window and the plain rendering of a diagnostic, and proves that the
+  excerpt and marker lines fit in 160 scalar values. The Rust renderer
+  implements it by hand; the diagnostic corpus compares the two on the
+  diagnostics of every repository source, of mutated windows and of edge
+  cases, and on labels drawn from every token and line of the repository.
+  `Xsh/Syntax/Grammar/DocBlocks.lean` defines the documentation blocks, what
+  they document and their diagnostics, over `lex` and the parser's top-level
+  statements. The Rust parser and checker implement it by hand; the lexer
+  corpus compares the two. Digests of the Rust code make CI flag a change.
 - **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
   `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
   `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
@@ -87,14 +134,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 Each step depends on the steps before it.
 
-1. **The rest of section 2.** Literal values: what a number, duration or size
-   literal stands for (connecting `lexNumber` to `Values/FloatLiterals`,
-   `Values/IntegerOps` and `Values/DurationOps`), the parts of an f-string
-   (`{{`, width specs, the dollar-sign rules), block layout of triple-quoted
-   strings, and the path, glob, environment and regex literal rules. Also the
-   documentation-block rules of 2.2, the nesting limit and diagnostic
-   rendering of 2.1, and the reserved and contextual names of 2.3 and 2.4.
-   Needs: a corpus of decoded literal values from the Rust parser.
+1. **The rest of section 2.** The bare path rule, the nesting limit of 2.1,
+   and the reserved and contextual names of 2.3 and 2.4. The `$name` rule of
+   f-strings is a check over bindings and moves with step 2, and the
+   documentation-block rules, which read the parser's top-level statements,
+   move onto its syntax trees then.
 2. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
    `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
    The parser's remaining context rules go here too: the one `_` hole of a
@@ -106,7 +150,8 @@ Each step depends on the steps before it.
 3. **Types (4.1, 4.6 to 4.13, 5).** `Typing/Core`, `Typing/Connected` and
    `Validation/Core` hold judgments for fragments. Make one judgment the
    definition per section, starting with the sections that have none:
-   assignability (5.2), narrowing (5.4) and union types (4.12).
+   narrowing (5.4) and union types (4.12). Assignability (5.2) is done, and
+   its typing corpus is where the other sections' checker verdicts go.
    Needs: a checker corpus that records the Rust checker's verdicts.
 4. **Values and expressions (4.2 to 4.5, 6.2 to 6.11).** `Semantics/CoreEval`,
    `Values/` and `Proofs/Core` already cite most of these. Fill the gaps:
@@ -150,7 +195,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | `docs/reference/lints.md` | Deleted | The lint catalogue in `crates/xsht`; `xsht lint --list` | Done |
 | `docs/SPEC-INTERACTIVE.md` | No, hand prose | Lean over an abstract terminal trace: the `xshi` line language reuses the Lean lexer and grammar; editing and history become a state machine | After steps 1 and 2, when its sections have moved |
 | `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 2 gives Lean syntax trees |
-| `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
+| `docs/CORE.md` | Deleted | Each applet's `--help` and `##` doc comments, checked by its native tests in `core/tests/` | Done |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
 | `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | Deleted | `system-report --help` and `btop --help`; the JSON v1 schema with its constants and doc comments in `core/lib/system_report.xsh`; the native tests in `tests/xsh/system-report.xsh` and `core/tests/test-btop-*.xsh` | Done |
 | `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
