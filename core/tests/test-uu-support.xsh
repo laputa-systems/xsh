@@ -1,6 +1,14 @@
 use support.requires
 use support.uu
 
+# The applet reports which of its capability sets hold CAP_SYS_TIME (25). As
+# root an exec can also restore it from the bounding set, so that counts too.
+const CLOCK_PROBE = """let state = linux.privileges()?
+let root = unix.id()?.euid == 0
+print f"effective={25 in state.effective} permitted={25 in state.permitted} inheritable={25 in state.inheritable} ambient={25 in state.ambient} root_bounding={root and 25 in state.bounding}"
+"""
+const CLOCK_DENIED = "effective=false permitted=false inheritable=false ambient=false root_bounding=false\n"
+
 test test_uu_support_append_creates_and_preserves_exact_bytes { |ctx|
   let s = uu.scene(ctx)?
   uu.append(s, "created", "é\0\n")
@@ -298,4 +306,43 @@ test test_uu_support_unknown_applet_remains_missing { |ctx|
   let result = uu.invoke(s, "uu-no-such-applet", [])?
   uu.fails(result)
   uu.stderr_contains(result, "uu-no-such-applet.xsh")
+}
+
+# A scene whose core directory holds only a copy of the launcher and the
+# CLOCK_PROBE applet.
+proc clock_probe_scene(ctx: TestContext) [fs, error] -> Result[uu.Scene, Error] {
+  let s = uu.scene(ctx)?
+  s.root.chmod(0o755)
+  uu.mkdir(s, "tests/support")
+  fp"{s.ctx.core_dir}/tests/support/uu-launch.xsh".copy(to: uu.at(s, "tests/support/uu-launch.xsh"))
+  uu.write(s, "clock-probe.xsh", CLOCK_PROBE)
+  Ok(uu.Scene({...ctx, core_dir: s.root}, s.root))
+}
+
+# A runner with CAP_SYS_TIME, such as root on a VM, must not pass it to an
+# applet: the transcribed `date --set` cases would then move the host clock.
+test test_uu_support_applets_cannot_set_the_system_clock { |ctx|
+  requires.linux_kernel("capability sets are a Linux facility")
+  let s = clock_probe_scene(ctx)?
+  let r = uu.invoke(s, "clock-probe", [])?
+  uu.succeeds(r)
+  uu.stdout_only(r, CLOCK_DENIED)
+}
+
+# Root of a new user namespace holds every capability there, CAP_SYS_TIME
+# included, so this checks the launcher's removal from any runner.
+test test_uu_support_applets_cannot_set_the_system_clock_as_namespace_root { |ctx|
+  requires.linux_kernel("capability sets are a Linux facility")
+  let s = clock_probe_scene(ctx)?
+  let out = uu.at(s, ".probe-stdout")
+  let err = uu.at(s, ".probe-stderr")
+  let argv = uu.argv(s, "clock-probe", [])?
+  let plan = process.command_argv(s.ctx.xsh_bin, argv, s.root, {}, b"", out, err, timeout: 60s)
+  match linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true) {
+    Ok(status) => {
+      assert status.shell_code()? == 0, err.read_text()?
+      assert out.read_text()? == CLOCK_DENIED, out.read_text()?
+    }
+    Err(failure) => test.skip(f"the kernel refuses a private user namespace: {failure.message}")
+  }
 }
