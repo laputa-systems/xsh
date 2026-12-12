@@ -265,8 +265,29 @@ fn wait_ready(
             Err(error) => return Err(host(error.into(), span)),
         }
         match rp::waitid(rp::WaitId::Pid(pid), rp::WaitIdOptions::NOHANG | rp::WaitIdOptions::EXITED | rp::WaitIdOptions::NOWAIT) {
-            Ok(Some(_)) => return Ok(false),
+            Ok(Some(_)) => return notified_before_exit(reader, eof, span),
             Ok(None) | Err(rio::Errno::INTR) => {}
+            Err(error) => return Err(host(error.into(), span)),
+        }
+    }
+}
+
+fn notified_before_exit(reader: &std::os::fd::OwnedFd, eof: bool, span: Span) -> Result<bool, RuntimeError> {
+    if eof {
+        return Ok(false);
+    }
+    loop {
+        let mut descriptors = [rustix::event::PollFd::new(reader, rustix::event::PollFlags::IN)];
+        match rustix::event::poll(&mut descriptors, Some(&rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 })) {
+            Ok(0) => return Ok(false),
+            Ok(_) => {}
+            Err(rio::Errno::INTR) => continue,
+            Err(error) => return Err(host(error.into(), span)),
+        }
+        let mut byte = [0];
+        match rio::read(reader, &mut byte) {
+            Ok(read) => return Ok(read == 1),
+            Err(rio::Errno::INTR) => {}
             Err(error) => return Err(host(error.into(), span)),
         }
     }
@@ -298,6 +319,18 @@ mod tests {
             confinement: None,
             rooted_executable: None,
         }
+    }
+
+    #[test]
+    fn a_notification_written_before_the_exit_is_read_after_it() {
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let (reader, writer) = rustix::pipe::pipe().unwrap();
+        assert!(!notified_before_exit(&reader, false, span).unwrap());
+        rio::write(&writer, b"x").unwrap();
+        assert!(notified_before_exit(&reader, false, span).unwrap());
+        drop(writer);
+        assert!(!notified_before_exit(&reader, false, span).unwrap());
+        assert!(!notified_before_exit(&reader, true, span).unwrap());
     }
 
     #[test]
