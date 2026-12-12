@@ -192,6 +192,7 @@ inductive ProcessError where
   | io
   | redirection
   | invalidTarget
+  | invalidSignal
   | unknown
   deriving DecidableEq, Repr
 

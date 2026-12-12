@@ -1,6 +1,7 @@
 import Xsh.Host.Argv
 import Xsh.Host.Process
 import Xsh.Host.ProcessCapture
+import Xsh.Host.ProcessSpawn
 import Xsh.Host.ExitStatus
 import scripts.HostTrace.Decode
 
@@ -56,6 +57,30 @@ Section 11.5 and 11.6 cases:
   runs a child with the words that prints `N`, then a child without them.
   The first launch's overlay must be the words, and the children must print
   `lookupEnv` of `overlay` and of the parent.
+
+Section 11.7 to 11.9 cases:
+
+* `"check": "handles"`: spawned handles and what is done with them,
+  `{"handles": {"a": {"exit": 4}, "b": {"error": "timeout"}}, "ops":
+  [["wait", "a"], ["cancel", "a"], ["cancel-signal", "a"], ["wait-all", "a",
+  "b"]]}`. A handle's entry is what waiting for its child gives. The case
+  prints `ok` or the error's kind for each operation, in order; `wait`,
+  `cancel` and `waitAll` decide which.
+* `"check": "scope-exit"`: a scope owning `{"owned": ["handle", "root"],
+  "defers": 2}`. Each defer prints `defer:I`, then `NAME:live` or `NAME:done`
+  for each owned resource, and after the scope the case prints each resource
+  again. `scopeExit` decides which steps came before each defer.
+* `"check": "release"`: `{"placement": "branch", "later": "cancel"}`, a
+  consuming operation and a later use of the same local: `useAfterRelease`
+  decides `check.use-after-release`.
+* `"check": "plan-args"`: `{"args": ["cwd", "cwd"]}`: `planArgs` decides
+  `check.named-arg`.
+* `"check": "plan-spawn"`: `{"args": ["same_group", "detach"]}`, a plan that
+  is spawned: `spawnConflict` decides whether it fails with `Spawn` before
+  starting.
+* `"check": "plan-child"`: `{"argv": ["custom0", "-c", "..."], "exit": 4}`: the
+  child prints its `argv[0]` and exits; the case prints the code
+  `process.run` gives. `planChild` and `runPlan` decide both lines.
 -/
 
 namespace HostTrace.Processes
@@ -96,10 +121,11 @@ def errorOf : String → ProcessError
   | "invalid-utf8" | "InvalidUtf8" => .invalidUtf8
   | "pipeline-failure" | "PipelineFailure" => .pipelineFailure
   | "exec-failure" | "exec-format" | "ExecFailure" => .execFailure
-  | "spawn" | "Spawn" => .spawn
+  | "spawn" | "spawn-options" | "Spawn" => .spawn
   | "io" | "Io" => .io
   | "redirection" | "Redirection" => .redirection
   | "nul-target" | "empty-command" | "InvalidTarget" => .invalidTarget
+  | "invalid-signal" | "InvalidSignal" => .invalidSignal
   | _ => .unknown
 
 /-- The variant a failure that is not a completion is reported as. -/
@@ -353,6 +379,142 @@ def checkEnv (case : Case) : Except String Unit := do
   unless text case.observation.stdout == expected do
     throw s!"the children printed {text case.observation.stdout}, expected {expected}"
 
+/-- The kind a script prints for an error. -/
+def kindOf : ProcessError → String
+  | .unknown => "unknown"
+  | .timeout => "timeout"
+  | .canceled => "canceled"
+  | .invalidSignal => "invalid-signal"
+  | .nonzeroExit => "nonzero-exit"
+  | .signal => "signal"
+  | other => reprStr other
+
+def outcomeOf (json : Json) : Except String (Except ProcessError ChildStatus) := do
+  if let .ok code := json.getObjValAs? Nat "exit" then return .ok (.exited code)
+  if let .ok signal := json.getObjValAs? Nat "signal" then return .ok (.signaled signal)
+  return .error (errorOf (← json.getObjValAs? String "error"))
+
+def shown {α : Type} : Except ProcessError α → String
+  | .ok _ => "ok"
+  | .error error => kindOf error
+
+def checkHandles (case : Case) : Except String Unit := do
+  let declared ← (← case.model.getObjVal? "handles").getObj?
+  let names := declared.toList.map Prod.fst
+  let index := fun (name : String) => (names.idxOf? name).getD names.length
+  let mut handles : Handles := fun _ => .consumed
+  for (name, json) in declared.toList do
+    let outcome ← outcomeOf json
+    let id := index name
+    let previous := handles
+    handles := fun other => if other = id then .live outcome else previous other
+  let mut printed : List String := []
+  for op in (← case.model.getObjValAs? (Array (Array String)) "ops").toList do
+    match op.toList with
+    | ["wait", name] =>
+      let (after, outcome) := wait handles (index name)
+      handles := after
+      printed := printed ++ [shown outcome]
+    | ["cancel", name] =>
+      let (after, outcome) := cancel handles (index name)
+      handles := after
+      printed := printed ++ [shown outcome]
+    | ["cancel-signal", name] =>
+      let (after, outcome) := cancel handles (index name) .unknown
+      handles := after
+      printed := printed ++ [shown outcome]
+    | "wait-all" :: listed =>
+      let (after, outcome) := waitAll handles (listed.map index)
+      handles := after
+      printed := printed ++ [shown outcome]
+    | other => throw s!"unknown operation {other}"
+  let expected := String.join (printed.map (· ++ "\n"))
+  unless text case.observation.stdout == expected do
+    throw s!"printed {text case.observation.stdout}, expected {expected}"
+  unless case.observation.exitCode == 0 do
+    throw s!"exit status {case.observation.exitCode}, expected 0"
+
+def resourceOf : String → Except String Resource
+  | "handle" => pure (.handle false)
+  | "root" => pure (.root true)
+  | "stream" => pure .stream
+  | other => throw s!"unknown resource {other}"
+
+def checkScopeExit (case : Case) : Except String Unit := do
+  let names := (← case.model.getObjValAs? (Array String) "owned").toList
+  let owned ← names.zipIdx.mapM fun (name, id) => do
+    return ({ id, resource := ← resourceOf name } : Owned)
+  let count ← case.model.getObjValAs? Nat "defers"
+  let defers := List.replicate count ({ kind := .always, outcome := .ok } : Xsh.Core.CleanupOrder.Action)
+  let steps := scopeExit owned [] defers false
+  let position := fun (step : Step) => (steps.idxOf? step).getD steps.length
+  let stepOf := fun (item : Owned) => (stop item).orElse fun _ => close item
+  let states := fun (before : Nat) => names.zip owned |>.map fun (name, item) =>
+    let done := (stepOf item).any fun step => position step < before
+    s!"{name}:{if done then "done" else "live"}\n"
+  let mut expected := ""
+  for step in steps do
+    if let .runDefer index := step then
+      expected := expected ++ s!"defer:{index}\n" ++ String.join (states (position step))
+  expected := expected ++ String.join (states steps.length)
+  unless text case.observation.stdout == expected do
+    throw s!"printed {text case.observation.stdout}, expected {expected}"
+
+def placementOf : String → Except String Placement
+  | "direct" => pure .direct | "branch" => pure .branch | "loop" => pure .loop
+  | "comprehension" => pure .comprehension | "deferred" => pure .deferred
+  | "short-circuit" => pure .shortCircuit | "comparison" => pure .comparisonOperand
+  | "pipeline" => pure .pipeline | "function" => pure .otherFunction
+  | other => throw s!"unknown placement {other}"
+
+def checkRelease (case : Case) : Except String Unit := do
+  let placement ← placementOf (← case.model.getObjValAs? String "placement")
+  let later ← case.model.getObjValAs? String "later"
+  let rejected := case.observation.diagnostics.contains "check.use-after-release"
+  if useAfterRelease placement (later == "cancel") then
+    unless rejected do throw "the later use was not reported as check.use-after-release"
+    unless case.observation.exitCode == Ending.rejected.code do
+      throw s!"exit status {case.observation.exitCode}, expected a rejection"
+  else
+    if rejected then throw "check.use-after-release, but the release is not established"
+
+def checkPlanArgs (case : Case) : Except String Unit := do
+  let names := (← case.model.getObjValAs? (Array String) "args").toList
+  let rejected := case.observation.diagnostics.contains "check.named-arg"
+  match planArgs names with
+  | .ok _ => if rejected then throw "check.named-arg on valid plan arguments"
+  | .error reason =>
+    unless rejected do throw s!"{repr reason} was not reported as check.named-arg"
+
+def checkPlanSpawn (case : Case) : Except String Unit := do
+  let names := (← case.model.getObjValAs? (Array String) "args").toList
+  let args ← match planArgs names with
+    | .ok args => pure args
+    | .error reason => throw s!"the model's arguments are invalid: {repr reason}"
+  let launched := !(launches case.observation.events).isEmpty
+  if spawnConflict args then
+    if launched then throw "conflicting options, but a process started"
+    let some message := (String.fromUTF8? ⟨case.observation.stderr.toArray⟩)
+      | throw "stderr is not UTF-8"
+    unless (message.splitOn "spawn-options").length > 1 do
+      throw "the conflict was not reported as spawn-options"
+    unless case.observation.exitCode == Ending.runtimeFailure.code do
+      throw s!"exit status {case.observation.exitCode}, expected a runtime failure"
+  else
+    unless launched do throw "nothing started"
+
+def checkPlanChild (case : Case) : Except String Unit := do
+  let argv := (← case.model.getObjValAs? (Array String) "argv").toList.map utf8
+  let code ← case.model.getObjValAs? Nat "exit"
+  let (_, received) := planChild (utf8 "sh") argv
+  let some argv0 := received.head? | throw "empty argv"
+  let status ← match runPlan (.ok (.exited code)) with
+    | .ok (.exited code) => pure s!"{code}"
+    | _ => throw "unreachable"
+  let expected := s!"{text argv0}\n{status}\n"
+  unless text case.observation.stdout == expected do
+    throw s!"printed {text case.observation.stdout}, expected {expected}"
+
 def check (case : Case) : Except String Unit := do
   match ← case.model.getObjValAs? String "check" with
   | "outcome" => checkOutcome case
@@ -367,6 +529,12 @@ def check (case : Case) : Except String Unit := do
   | "redirect" => checkRedirect case
   | "stdin" => checkStdin case
   | "env" => checkEnv case
+  | "handles" => checkHandles case
+  | "scope-exit" => checkScopeExit case
+  | "release" => checkRelease case
+  | "plan-args" => checkPlanArgs case
+  | "plan-spawn" => checkPlanSpawn case
+  | "plan-child" => checkPlanChild case
   | other => throw s!"unknown check {other}"
 
 end HostTrace.Processes

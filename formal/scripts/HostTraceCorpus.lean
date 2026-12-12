@@ -22,6 +22,9 @@ def checkers : List (String × (Case → Except String Unit)) := [
   ("11.3", Processes.check),
   ("11.5", Processes.check),
   ("11.6", Processes.check),
+  ("11.7", Processes.check),
+  ("11.8", Processes.check),
+  ("11.9", Processes.check),
   ("11.4", Argv.check),
   ("12.3", ExitStatus.check)
 ]
