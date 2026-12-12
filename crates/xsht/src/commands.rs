@@ -234,7 +234,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options_end_at_first_argument: false,
         details: &[],
         notes: &[],
-        examples: &["xsht help check"],
+        examples: &["xsht help check", "xsht help config"],
     },
     CommandSpec {
         name: "check",
