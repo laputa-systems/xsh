@@ -62,6 +62,16 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
+  `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
+  `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
+  expansion to a core `Statement`, mirroring the Rust `expand_*` functions,
+  and a renderer that prints a statement as `xsht desugar` does. Its golden
+  cases prove `render (expand surface) = text` by `decide +kernel`; a test in
+  `crates/xsht` reads them and fails when `xsht desugar` of a case's source
+  prints anything else, and a digest of the Rust expansions makes CI flag a
+  change. The spec snippets the blocks showed are deleted; their programs are
+  inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
 
 ## Proposed order
 

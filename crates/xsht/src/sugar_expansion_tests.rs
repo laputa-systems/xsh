@@ -22,20 +22,20 @@ enum Core {
     /// Hand-written with the core forms the sugar stands for. This is the
     /// independent statement of a form's meaning.
     Written(&'static str),
-    /// What `xsht desugar` prints for the sugar program, which is the text
-    /// the specification shows beside the snippet.
+    /// What `xsht desugar` prints for the sugar program.
     Desugared,
 }
 
 /// The programs each form is tested on. The match is exhaustive, so a new
 /// form cannot be added without cases. The first case of a form is the
-/// snippet the specification shows for it, beside its desugared form; at
-/// least one other case states the expansion by hand.
+/// example the specification showed for it beside its desugared form, before
+/// `formal/Xsh/Syntax/Sugar.lean` became the definition; at least one other
+/// case states the expansion by hand.
 fn cases(form: SugarForm) -> &'static [Case] {
     match form {
         SugarForm::When => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/47-when.xsh"),
+                sugar: "pure first_cached(cached: Str?) -> Str {\n  # begin example\n  return cached when cached != null\n  # end example\n  \"miss\"\n}\n\nprint first_cached(\"hit\")\n",
                 core: Core::Desugared,
             },
             Case {
@@ -51,7 +51,7 @@ fn cases(form: SugarForm) -> &'static [Case] {
                 ),
             },
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/69-guarded-statements.xsh"),
+                sugar: "proc stage(src: Path, tmp: Path, verbose: Bool) -> Result[Int] {\n  var copied = 0\n  # begin example\n  print f\"copying {src}\" when verbose\n  tmp.remove() when tmp.exists()\n  copied = 1 unless src == tmp\n  # end example\n  Ok(copied)\n}\n\nprint ${stage(p\"/tmp/guarded-src\", p\"/tmp/guarded-tmp\", true)?}\n",
                 core: Core::Desugared,
             },
             // An expression statement, each assignment, and both printing
@@ -65,7 +65,7 @@ fn cases(form: SugarForm) -> &'static [Case] {
         ],
         SugarForm::Unless => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/48-unless.xsh"),
+                sugar: "type Entry = {kind: Str, size: Int}\n\npure files(entries: List[Entry]) -> Int {\n  var count = 0\n  for entry in entries {\n    # begin example\n    continue unless entry.kind == \"file\"\n    # end example\n    count += 1\n  }\n\n  count\n}\n\nprint files([Entry(kind: \"file\", size: 1), Entry(kind: \"dir\", size: 0)])\n",
                 core: Core::Desugared,
             },
             Case {
@@ -77,11 +77,11 @@ fn cases(form: SugarForm) -> &'static [Case] {
         ],
         SugarForm::Guard => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/49-guard-else.xsh"),
+                sugar: "pure label(name: Str?) -> Str {\n  # begin example\n  guard name != null else {\n    return \"anonymous\"\n  }\n  # end example\n\n  name.trim()\n}\n\nprint label(\" ada \")\n",
                 core: Core::Desugared,
             },
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/69-guard-fail.xsh"),
+                sugar: "pure port(raw: Int) -> Result[Int] {\n  # begin example\n  guard raw > 0 else { fail f\"port {raw} is not positive\" }\n  # end example\n  Ok(raw)\n}\n\nprint ${port(8080)?}\n",
                 core: Core::Desugared,
             },
             Case {
@@ -101,7 +101,7 @@ fn cases(form: SugarForm) -> &'static [Case] {
         ],
         SugarForm::Fail => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/61-fail.xsh"),
+                sugar: "pure port(value: Int) -> Result[Int] {\n  if value < 1 or value > 65535 {\n    # begin example\n    fail f\"port {value} is out of range\"\n    # end example\n  }\n\n  Ok(value)\n}\n\nmatch port(70000) {\n  Ok(value) => print $value\n  Err(problem) => print $problem.message\n}\n",
                 core: Core::Desugared,
             },
             // Under each postfix guard, as a match arm's statement, as the
@@ -115,7 +115,7 @@ fn cases(form: SugarForm) -> &'static [Case] {
         ],
         SugarForm::Atomically => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/61-atomically.xsh"),
+                sugar: "proc save_image(tag: Str, image: Path) [fs, process, error] {\n  # begin example\n  atomically replace image as partial {\n    run docker save --output $partial $tag\n    fs.fsync(partial)\n  }\n  # end example\n}\n\nlet root = fs.tempdir()?\nlet image = fp\"{root.host_path()?}/image.tar\"\nprint f\"{image.exists()?}\"\n",
                 core: Core::Desugared,
             },
             // At the top level, nested, with a body that defers and leaves
@@ -139,7 +139,7 @@ fn cases(form: SugarForm) -> &'static [Case] {
         ],
         SugarForm::ForIndex => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/50-for-index.xsh"),
+                sugar: "proc number(names: List[Str]) [io] {\n  # begin example\n  for i, name in names {\n    print f\"{i + 1}. {name}\"\n  }\n  # end example\n}\n\nnumber([\"build\", \"test\"])\n",
                 core: Core::Desugared,
             },
             // Nested, with a destructured item, a pipeline as the source, an
@@ -153,7 +153,7 @@ fn cases(form: SugarForm) -> &'static [Case] {
         ],
         SugarForm::WaitUntil => &[
             Case {
-                sugar: include_str!("../../../docs/snippets/spec/72-wait-until.xsh"),
+                sugar: "proc await_socket(socket: Path) [fs, time, error] {\n  # begin example\n  wait until socket.exists() within 30s every 250ms\n  # end example\n}\n\nproc await_lease(lease: Path, patience: Duration) [fs, time, error] {\n  wait until ! lease.exists() within patience backoff 100ms..5s\n}\n\nlet root = fs.tempdir()?\nlet marker = fp\"{root.host_path()?}/ready\"\nmarker.write(\"\")\nawait_socket(marker)\nlet late = try { await_lease(marker, 20ms)? }\nprint f\"{late is Err(is Timeout)}\"\n",
                 core: Core::Desugared,
             },
             // With the default interval, a fixed one, and a backoff; nested
@@ -441,5 +441,104 @@ fn every_form_expands_to_its_stated_core_program() {
                 case.sugar
             );
         }
+    }
+}
+
+/// One golden case of `formal/Xsh/Syntax/Sugar.lean`.
+struct LeanCase {
+    name: String,
+    source: String,
+    text: String,
+}
+
+/// The value of a one-line Lean string literal.
+fn lean_string(literal: &str) -> String {
+    let inner = literal
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("not a one-line Lean string: {literal}"));
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            other => panic!("unsupported Lean escape \\{other:?} in {literal}"),
+        }
+    }
+    out
+}
+
+/// The golden cases of `Sugar.lean`: each `def NAME : Golden where` with its
+/// `source :=` and `text :=` lines, each proved by `theorem NAME_renders`.
+fn lean_cases() -> Vec<LeanCase> {
+    let lean = include_str!("../../../formal/Xsh/Syntax/Sugar.lean");
+    let mut cases = Vec::new();
+    let mut lines = lean.lines();
+    while let Some(line) = lines.next() {
+        let Some(name) = line
+            .strip_prefix("def ")
+            .and_then(|rest| rest.strip_suffix(" : Golden where"))
+        else {
+            continue;
+        };
+        let mut field = |key: &str| {
+            let line = lines.next().unwrap_or_default();
+            let value = line
+                .strip_prefix(&format!("  {key} := "))
+                .unwrap_or_else(|| panic!("case {name} has no `{key} :=` line where expected"));
+            lean_string(value)
+        };
+        let source = field("source");
+        let _surface = lines.next();
+        let mut text_line = lines.next().unwrap_or_default();
+        // A surface tree may take more than one line.
+        while !text_line.starts_with("  text := ") {
+            text_line = lines
+                .next()
+                .unwrap_or_else(|| panic!("case {name} has no `text :=` line"));
+        }
+        let text = lean_string(text_line.strip_prefix("  text := ").unwrap_or_default());
+        assert!(
+            lean.contains(&format!(
+                "theorem {name}_renders : {name}.rendered = {name}.text := by"
+            )),
+            "case {name} has no theorem {name}_renders"
+        );
+        cases.push(LeanCase {
+            name: name.to_string(),
+            source,
+            text,
+        });
+    }
+    cases
+}
+
+/// `Sugar.lean` defines every sugar form by its expansion and proves what
+/// `xsht desugar` prints for each of its golden cases. The formatter must
+/// print exactly that text for each case's source.
+#[test]
+fn lean_sugar_cases_are_what_xsht_desugar_prints() {
+    let cases = lean_cases();
+    assert!(cases.len() >= SugarForm::ALL.len(), "too few Lean cases");
+    for case in cases {
+        let output = Formatter::new().desugar_source(SourceId::new(0), &case.source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{}: {:?}",
+            case.name,
+            output.diagnostics
+        );
+        assert_eq!(
+            output.formatted, case.text,
+            "`xsht desugar` of Lean case {} differs from the text Sugar.lean proves",
+            case.name
+        );
     }
 }
