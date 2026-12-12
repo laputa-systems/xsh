@@ -1,0 +1,217 @@
+use fixtures
+use release
+use targets
+
+const tag = "release-fixture"
+
+type Asset = {name: Str, payload: Str}
+
+proc fake_tool(directory: Path, name: Str, body: Str) [fs, error] {
+  fp"{directory}/{name}".write(f"#!/bin/sh\n{body}\n", mode: 0o755)
+}
+
+proc runner_fixture(root: Path) [fs, error] -> Result[Path, Error] {
+  let tools = fp"{root}/fixture-bin"
+  tools.mkdir()
+  tools
+}
+
+test test_platform_archives_are_deterministic_executable_and_listed_for_sha256sum { |ctx|
+  let dist = test.temp_dir(ctx, name: "release-archive")?
+  var originals: List[Asset] = [
+    {name: f"core-{tag}.tar.xz", payload: "core"},
+    {name: f"core-{tag}.sha256", payload: "sidecar"},
+  ]
+  for triple in targets.release_triples {
+    let suffix = targets.release_suffix(triple)?
+    for product in targets.products {
+      let name = f"{product}-{tag}-{suffix}"
+      originals += [{name: name, payload: name}, {name: f"{name}.sha256", payload: "sidecar"}]
+    }
+  }
+  for asset in originals {
+    fp"{dist}/{asset.name}".write(asset.payload)
+  }
+
+  release.package_archives(dist, tag)?
+
+  var expected_sums = ""
+  for triple in targets.release_triples {
+    let suffix = targets.release_suffix(triple)?
+    let archive_path = fp"{dist}/xsh-{tag}-{triple}.tar.xz"
+    let members = archive.list(archive_path, .Tar, compression: .Xz)? |> collect()
+    assert [member.path.display() for member in members] == ["xsh", "xshi", "xsht"], f"{triple} members"
+    for member in members {
+      assert member.kind == .File, f"{member.path} kind"
+      assert member.mode == 0o755, f"{member.path} mode"
+      assert member.uid == 0 and member.gid == 0, f"{member.path} owner"
+      assert member.modified == 0, f"{member.path} mtime"
+    }
+
+    let extracted = test.temp_dir(ctx, name: f"release-archive-{triple}")?
+    archive.extract(archive_path, fp"{extracted}/out", .Tar, compression: .Xz)?
+    for member in members {
+      let product = member.path.display()
+      assert fp"{extracted}/out/{product}".read_text()? == f"{product}-{tag}-{suffix}", f"{triple} {product} content"
+    }
+    expected_sums += f"{hash.sha256(archive_path)?.hex()}  xsh-{tag}-{triple}.tar.xz\n"
+  }
+
+  assert fp"{dist}/SHA256SUMS".read_text()? == expected_sums
+  if process.which("sha256sum") is Ok(_) {
+    cd (dist) {
+      run sha256sum -c SHA256SUMS
+    }
+  }
+
+  for asset in originals {
+    assert fp"{dist}/{asset.name}".read_text()? == asset.payload, f"{asset.name} changed"
+  }
+}
+
+test test_archives_are_byte_identical_for_the_same_inputs { |ctx|
+  let first = test.temp_dir(ctx, name: "release-archive-first")?
+  let second = test.temp_dir(ctx, name: "release-archive-second")?
+  for dist in [first, second] {
+    for triple in targets.release_triples {
+      let suffix = targets.release_suffix(triple)?
+      for product in targets.products {
+        fp"{dist}/{product}-{tag}-{suffix}".write(f"{product}-{suffix}")
+      }
+    }
+    release.package_archives(dist, tag)?
+  }
+
+  assert fp"{first}/SHA256SUMS".read_text()? == fp"{second}/SHA256SUMS".read_text()?
+}
+
+test test_archives_need_a_release_tag_and_every_product { |ctx|
+  let dist = test.temp_dir(ctx, name: "release-archive-incomplete")?
+  match release.package_archives(dist, " ") {
+    Ok(_) => test.fail("an empty tag was accepted")
+    Err(error) => assert "missing release tag" in error.message, error.message
+  }
+
+  match release.package_archives(dist, tag) {
+    Ok(_) => test.fail("archives were built without products")
+    Err(_) => {}
+  }
+  assert ! fp"{dist}/SHA256SUMS".exists()?
+}
+
+test test_linux_runner_relaxes_apparmor_only_when_the_kernel_has_it { |ctx|
+  for present in [false, true] {
+    let root = test.temp_dir(ctx, name: f"linux-runner-{present}")?
+    let tools = runner_fixture(root)?
+    let log = fp"{root}/calls"
+    let flag = fp"{root}/apparmor_restrict_unprivileged_userns"
+    flag.write("1\n") when present
+    fake_tool(tools, "sudo", "echo \"sudo $*\" >> \"$LOG\"")?
+    fake_tool(tools, "cargo", "echo \"cargo $*\" >> \"$LOG\"")?
+    let lifecycle = fixtures.linux_aarch64_context(root)?
+
+    env ({PATH: tools.display(), LOG: log.display()}) {
+      release.test_runner_linux(lifecycle, apparmor_flag: flag)?
+    }
+
+    let cargo = "cargo dev test linux --ci --target aarch64-unknown-linux-musl"
+    let sudo = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
+    let expected = if present { [sudo, cargo] } else { [cargo] }
+    assert log.read_text()?.trim().split("\n") == expected, f"apparmor present: {present}"
+  }
+}
+
+test test_linux_runner_stops_before_the_suite_when_sysctl_fails { |ctx|
+  let root = test.temp_dir(ctx, name: "linux-runner-sysctl-failure")?
+  let tools = runner_fixture(root)?
+  let flag = fp"{root}/apparmor_restrict_unprivileged_userns"
+  flag.write("1\n")
+  fake_tool(tools, "sudo", "exit 1")?
+  fake_tool(tools, "cargo", "echo ran >> \"$LOG\"")?
+  let lifecycle = fixtures.linux_aarch64_context(root)?
+
+  let outcome = env ({PATH: tools.display(), LOG: fp"{root}/calls".display()}) {
+    release.test_runner_linux(lifecycle, apparmor_flag: flag)
+  }
+  assert outcome is Err(_)
+  assert ! fp"{root}/calls".exists()?
+}
+
+const darwin_cargo = """set -eu
+test "$*" = "dev test macos --ci --target aarch64-apple-darwin"
+test "$(cd "$TMPDIR" && pwd -P)" = "$TMPDIR"
+timeout
+printf '%s\\n' "$(command -v timeout)" > "$RESULT"
+"""
+
+test test_darwin_runner_links_gtimeout_as_timeout_below_the_resolved_scratch { |ctx|
+  let root = test.temp_dir(ctx, name: "darwin-runner-gtimeout")?
+  let tools = runner_fixture(root)?
+  let result = fp"{root}/observed-timeout"
+  fake_tool(tools, "gtimeout", "exit 0")?
+  fake_tool(tools, "cargo", darwin_cargo)?
+  let lifecycle = fixtures.darwin_context(root)?
+
+  env ({PATH: tools.display(), RESULT: result.display()}) {
+    release.test_runner_darwin(lifecycle)?
+  }
+
+  let scratch = fp"{root}/.work/tmp".resolve()?
+  let shim = fp"{result.read_text()?.trim()}"
+  assert shim.name() == "timeout"
+  assert shim.parent().parent() == scratch, f"{shim} is not below {scratch}"
+  assert shim.resolve()? == fp"{tools}/gtimeout".resolve()?
+}
+
+test test_darwin_runner_keeps_a_timeout_the_host_already_has { |ctx|
+  let root = test.temp_dir(ctx, name: "darwin-runner-native-timeout")?
+  let tools = runner_fixture(root)?
+  let result = fp"{root}/observed-timeout"
+  fake_tool(tools, "timeout", "exit 0")?
+  fake_tool(tools, "brew", "echo unexpected >> \"$RESULT.brew\"")?
+  fake_tool(tools, "cargo", darwin_cargo)?
+  let lifecycle = fixtures.darwin_context(root)?
+
+  env ({PATH: tools.display(), RESULT: result.display()}) {
+    release.test_runner_darwin(lifecycle)?
+  }
+
+  assert result.read_text()?.trim() == fp"{tools}/timeout".display()
+  assert ! fp"{result}.brew".exists()?
+}
+
+test test_darwin_runner_installs_coreutils_when_gtimeout_is_missing { |ctx|
+  let root = test.temp_dir(ctx, name: "darwin-runner-brew")?
+  let tools = runner_fixture(root)?
+  let result = fp"{root}/observed-timeout"
+  fake_tool(tools, "brew", """test "$*" = "install coreutils"
+printf '#!/bin/sh\\nexit 0\\n' > "$TOOLS/gtimeout"
+chmod 755 "$TOOLS/gtimeout"
+""")?
+  fake_tool(tools, "cargo", darwin_cargo)?
+  let lifecycle = fixtures.darwin_context(root)?
+
+  env ({PATH: tools.display(), RESULT: result.display(), TOOLS: tools.display()}) {
+    release.test_runner_darwin(lifecycle)?
+  }
+
+  assert fp"{tools}/gtimeout".exists()?
+  assert fp"{result.read_text()?.trim()}".name() == "timeout"
+}
+
+test test_darwin_runner_fails_when_coreutils_still_lack_gtimeout { |ctx|
+  let root = test.temp_dir(ctx, name: "darwin-runner-brew-without-gtimeout")?
+  let tools = runner_fixture(root)?
+  fake_tool(tools, "brew", "exit 0")?
+  fake_tool(tools, "cargo", "echo ran >> \"$RESULT\"")?
+  let lifecycle = fixtures.darwin_context(root)?
+
+  let outcome = env ({PATH: tools.display(), RESULT: fp"{root}/ran".display()}) {
+    release.test_runner_darwin(lifecycle)
+  }
+  match outcome {
+    Ok(_) => test.fail("the suite ran without GNU timeout")
+    Err(error) => assert "GNU timeout is missing" in error.message, error.message
+  }
+  assert ! fp"{root}/ran".exists()?
+}

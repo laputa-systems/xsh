@@ -225,7 +225,7 @@ export proc validate_artifacts(ctx: context.Context, tag: Str) [fs, error] -> Re
   }
 
   let expected_files: List[Str] = collect {
-    for triple in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "aarch64-apple-darwin"] {
+    for triple in targets.release_triples {
       let suffix = targets.release_suffix(triple)?
 
       for product in targets.products {
@@ -279,5 +279,132 @@ export proc validate_artifacts(ctx: context.Context, tag: Str) [fs, error] -> Re
         ),
       )
     }
+  }
+}
+
+## Bundles each target's validated binaries into a deterministic platform
+## archive and lists the archives in `SHA256SUMS`, in `sha256sum -c` format.
+## Entries carry mode 0755 and zero owner and time; the per-product release
+## assets are left unchanged.
+export proc package_archives(artifact_dir: Path, tag: Str) [fs, error] -> Result[Unit, Error] {
+  if tag.trim() == "" {
+    return Err(
+      stages.StageError.Failed(stage: "release-archive", target: "", detail: "missing release tag"),
+    )
+  }
+
+  let entries: List[Path] = [fp"{product}" for product in targets.products |> sort]
+  var listing = ""
+  for triple in targets.release_triples {
+    let suffix = targets.release_suffix(triple)?
+    let archive_path = fp"{artifact_dir}/xsh-{tag}-{triple}.tar.xz"
+    let handle = fs.tempdir()?
+    let stage = handle.host_path()?
+
+    for product in targets.products {
+      fs.install(fp"{artifact_dir}/{product}-{tag}-{suffix}", fp"{stage}/{product}", 0o755, overwrite: true)
+    }
+
+    archive.create(archive_path, stage, entries, .Tar, compression: .Xz, collision: .Replace)
+    listing += checksum_line(archive_path)?
+  }
+
+  fp"{artifact_dir}/SHA256SUMS".write(listing)
+}
+
+const apparmor_userns_flag = p"/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+
+## Runs the native release suite on a hosted Linux runner. Ubuntu's AppArmor
+## blocks the unprivileged user namespaces the suite creates, so the
+## restriction is lifted first when the kernel has it.
+export proc test_runner_linux(
+  ctx: context.Context,
+  apparmor_flag: Path = apparmor_userns_flag,
+) [fs, process, error, io] -> Result[Unit, Error] {
+  let triple = ctx.target.triple
+  if apparmor_flag.is_file()? {
+    stages.execute(
+      stages.command(
+        "release-test-apparmor",
+        triple,
+        "sudo",
+        ["sudo", "sysctl", "-w", "kernel.apparmor_restrict_unprivileged_userns=0"],
+        ctx.root,
+        {},
+      ),
+    )?
+  }
+
+  stages.execute(
+    stages.command(
+      "release-test-linux",
+      triple,
+      "cargo",
+      ["cargo", "dev", "test", "linux", "--ci", "--target", triple],
+      ctx.root,
+      {},
+    ),
+  )
+}
+
+proc homebrew_gnu_timeout(ctx: context.Context) [fs, process, error, io] -> Result[Path, Error] {
+  if let Ok(found) = process.which("gtimeout") {
+    return found
+  }
+
+  stages.execute(
+    stages.command(
+      "release-test-coreutils",
+      ctx.target.triple,
+      "brew",
+      ["brew", "install", "coreutils"],
+      ctx.root,
+      {},
+    ),
+  )?
+
+  if let Ok(found) = process.which("gtimeout") {
+    return found
+  }
+
+  Err(
+    stages.StageError.Failed(
+      stage: "release-test-coreutils",
+      target: ctx.target.triple,
+      detail: "GNU timeout is missing after installing Homebrew coreutils",
+    ),
+  )
+}
+
+## Runs the native release suite on the hosted macOS runner. The suite needs
+## GNU `timeout`, which macOS lacks, so a `timeout` link to Homebrew's
+## `gtimeout` goes first on PATH. TMPDIR is the resolved `.work/tmp`, because
+## the path checks in the suite fail below a symlinked temporary root.
+export proc test_runner_darwin(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let triple = ctx.target.triple
+  let requested = fp"{ctx.root}/.work/tmp"
+  requested.mkdir(parents: true)
+  let scratch = requested.resolve()?
+  let handle = fs.tempdir_in(scratch)?
+  let tools = handle.host_path()?
+  var search_path = env.get_or("PATH", "")?
+
+  if process.which("timeout") is Err(_) {
+    let gnu = homebrew_gnu_timeout(ctx)?
+    fp"{tools}/timeout".symlink(to: gnu)
+    search_path = f"{tools}:{search_path}"
+  }
+
+  env ({PATH: search_path, TMPDIR: scratch.display()}) {
+    stages.execute(
+      stages.command(
+        "release-test-macos",
+        triple,
+        "cargo",
+        ["cargo", "dev", "test", "macos", "--ci", "--target", triple],
+        ctx.root,
+        {},
+      ),
+    )
   }
 }

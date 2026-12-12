@@ -669,17 +669,16 @@ test test_workflow_files_select_the_workflow_checker {
   }
 }
 
-# The route differential tool's Python contract is its own Change case.
-test test_route_differential_files_select_their_python_contract {
-  let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/route_differential.py", "dev/test_route_differential.py"] {
-    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in plan.cases] == ["verification/route-differential"]
-    if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.test_route_differential"]
-    } else {
-      test.fail("route differential owner did not select its contract test")
-    }
+test test_route_differential_source_selects_its_native_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/route_differential.xsh", "dev/tests/test-route-differential.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty()
+    assert selection.native_files == ["dev/tests/test-route-differential.xsh"]
+
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == ["dev/tests/test-route-differential.xsh"]
   }
 }
 
