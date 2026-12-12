@@ -266,6 +266,10 @@ def fits (actual expected : ValueType Declaration) : Bool :=
   | .nonEmpty source, .nonEmpty target => fits (.list source) (.list target)
   | .nominal declaration source, .nominal target' target =>
       declaration == target' && fits (.record source) (.record target)
+  -- A range is the same validation over `Int` and `UInt`.
+  | .boundedInteger source, .boundedInteger target =>
+      source.low == target.low && source.high == target.high &&
+        fits (IntegerBaseType source.base) (IntegerBaseType target.base)
   -- A union fits another when each of its members does; it never fits a
   -- single member.
   | .union first second rest, .union first' second' rest' =>
@@ -429,6 +433,9 @@ def contractReturnFits (actual expected : ValueType Declaration) : Bool :=
   | .nonEmpty source, .nonEmpty target => contractReturnFits (.list source) (.list target)
   | .nominal declaration source, .nominal target' target =>
       declaration == target' && contractReturnFits (.record source) (.record target)
+  | .boundedInteger source, .boundedInteger target =>
+      source.low == target.low && source.high == target.high &&
+        contractReturnFits (IntegerBaseType source.base) (IntegerBaseType target.base)
   | .union first second rest, .union first' second' rest' =>
       (membersSized (.union first second rest)).all fun ⟨member, _⟩ =>
         contractReturnFits member (.union first' second' rest')
@@ -503,6 +510,30 @@ termination_by 5 * (actual.size + expected.size) + 9
 decreasing_by all_goals size_decreasing
 
 end
+
+/-- Every type fits itself. -/
+theorem fits_refl (type : ValueType Declaration) : fits processError type type = true := by
+  rw [fits.eq_def, if_pos rfl]
+
+/-- A validated list fits the list it validates. -/
+theorem nonEmpty_fits_base (element : ValueType Declaration) :
+    fits processError (.nonEmpty element) (.list element) = true := by
+  rw [fits.eq_def]; simp [isValidated, validationTag, fits_refl]
+
+/-- A relative path fits `Path`. -/
+theorem relativePath_fits_base : fits processError (.relativePath : ValueType Declaration) (.primitive .path) = true := by
+  rw [fits.eq_def]; simp [isValidated, validationTag, fits_refl]
+
+/-- A nominal record fits the record type it validates. -/
+theorem nominal_fits_base (declaration : Declaration) (fields : RecordType Declaration) :
+    fits processError (.nominal declaration fields) (.record fields) = true := by
+  rw [fits.eq_def]; simp [isValidated, validationTag, fits_refl]
+
+/-- A bounded integer fits its base. -/
+theorem boundedInteger_fits_base (bounds : Xsh.Validation.BoundedSpec) :
+    fits processError (.boundedInteger bounds : ValueType Declaration) (IntegerBaseType bounds.base) = true := by
+  obtain ⟨base, low, high, nonempty, lowIn, highIn⟩ := bounds
+  cases base <;> (rw [fits.eq_def]; simp [IntegerBaseType, isValidated, validationTag, fits_refl])
 
 end
 

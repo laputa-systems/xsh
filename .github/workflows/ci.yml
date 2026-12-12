@@ -124,6 +124,14 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
+      # Compares Assignability.fits (SPEC 5.2) with the checker's verdicts in the
+      # committed typing corpus, which the Rust test typing_corpus_is_current keeps current.
+      - name: Check assignability against the typing corpus
+        run: |
+          TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache" \
+            lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+          .work/formal-build/bin/typing-corpus formal/corpus/typing.json
+
       - name: Check the formal coverage inventory
         run: python3 formal/scripts/check-inventory.py
 

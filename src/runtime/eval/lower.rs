@@ -12094,4 +12094,99 @@ mod checked_type_fact_tests {
         )
         .is_ok()
     }
+
+    /// The typing corpus `formal/corpus/typing.json` holds what
+    /// `Type::matches_expected` answers for every pair of types it compares
+    /// while the repository's sources are checked, and for every pair of the
+    /// generated types (`crate::sema::types::typing_corpus`). The Lean
+    /// `typing-corpus` check reads it in CI. This test fails when the checker
+    /// now answers a committed pair the other way, or a generated pair is
+    /// missing: rewrite the corpus with
+    /// `XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib typing_corpus_is_current`
+    /// and rerun the Lean check. Pairs from sources added since the corpus was
+    /// written are reported but do not fail it, so a new source needs no new
+    /// corpus.
+    #[test]
+    fn typing_corpus_is_current() {
+        use crate::sema::types::typing_corpus;
+        use std::collections::BTreeSet;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut paths = Vec::new();
+        for dir in ["core", "dev", "examples", "showcase", "stdlib", "tests"] {
+            let path = root.join(dir);
+            super::super::indexed::tests::collect_xsh_paths(root, &path, &mut paths)
+                .unwrap_or_else(|error| panic!("cannot collect {}: {error}", path.display()));
+        }
+        paths.sort();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let recorded = std::sync::Mutex::new(BTreeSet::new());
+        let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    std::thread::Builder::new()
+                        .stack_size(64 * 1024 * 1024)
+                        .spawn_scoped(scope, || {
+                            typing_corpus::start();
+                            while let Some(path) = paths.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                                lower_corpus_program(path);
+                            }
+                            recorded.lock().unwrap().extend(typing_corpus::finish());
+                        })
+                        .unwrap()
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        });
+        let mut recorded = recorded.into_inner().unwrap();
+        let generated = crate::symbol::SymbolOwner::new().with_current(|| {
+            let types = typing_corpus::generated_types();
+            typing_corpus::start();
+            for actual in &types {
+                for expected in &types {
+                    actual.matches_expected(expected);
+                }
+            }
+            let generated = typing_corpus::finish();
+            assert!(generated.len() >= types.len() * types.len() / 2, "only {} generated pairs", generated.len());
+            generated
+        });
+        recorded.extend(generated.iter().cloned());
+        let path = root.join("formal/corpus/typing.json");
+        let header = format!("{{\"processError\":\"{}\",\"pairs\":[", crate::symbol::Name::PROCESS_ERROR);
+        if std::env::var_os("XSH_WRITE_TYPING_CORPUS").is_some() {
+            let lines: Vec<_> = recorded.iter().map(String::as_str).collect();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{header}\n{}\n]}}\n", lines.join(",\n"))).unwrap();
+            eprintln!("wrote {} pairs to {}", recorded.len(), path.display());
+            return;
+        }
+        let committed = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let mut lines = committed.lines();
+        assert_eq!(lines.next(), Some(header.as_str()), "the corpus header is out of date");
+        let committed: BTreeSet<&str> = lines
+            .filter(|line| line.starts_with('['))
+            .map(|line| line.strip_suffix(',').unwrap_or(line))
+            .collect();
+        let flipped = |line: &str| match line.strip_suffix(",true]") {
+            Some(pair) => format!("{pair},false]"),
+            None => format!("{},true]", line.strip_suffix(",false]").unwrap_or(line)),
+        };
+        let changed: Vec<_> = recorded.iter().filter(|line| committed.contains(flipped(line).as_str())).collect();
+        let missing: Vec<_> = generated.iter().filter(|line| !committed.contains(line.as_str())).collect();
+        let new = recorded.iter().filter(|line| !committed.contains(line.as_str())).count();
+        eprintln!("{} pairs recorded, {} committed, {new} not yet in the corpus", recorded.len(), committed.len());
+        assert!(
+            changed.is_empty() && missing.is_empty(),
+            "the typing corpus is out of date: {} pairs changed verdict, {} generated pairs are missing (first: {:?}); \
+             rewrite it with XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib typing_corpus_is_current \
+             and check it with the Lean typing-corpus executable",
+            changed.len(),
+            missing.len(),
+            changed.first().or(missing.first()),
+        );
+    }
 }

@@ -16,3 +16,7 @@ root = "scripts.LexerCorpus"
 [[lean_exe]]
 name = "grammar-corpus"
 root = "scripts.GrammarCorpus"
+
+[[lean_exe]]
+name = "typing-corpus"
+root = "scripts.TypingCorpus"

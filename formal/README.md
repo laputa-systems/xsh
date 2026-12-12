@@ -49,6 +49,28 @@ regenerate the token module, compare the recognizer with the parser and
 compare the Lean lexer with the Rust lexer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
 
+## Assignability
+
+[`Xsh/Typing/Assignability.lean`](Xsh/Typing/Assignability.lean) defines which
+type a value may stand where another is expected (`fits`, with `stored`,
+`invariant`, the callable rules and the module contract rules), transcribed
+from the checker in `src/sema/types.rs`. The checker implements it by hand.
+[`corpus/typing.json`](corpus/typing.json) holds the checker's verdict on
+every pair of types it compares while it checks the repository's sources and
+on every pair of a set of generated types; the encoding is described in
+`src/sema/types/typing_corpus.rs`. Build and run the check from the
+repository root:
+
+```sh
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+.work/formal-build/bin/typing-corpus formal/corpus/typing.json
+```
+
+It exits 0 when every verdict agrees. The Cargo test
+`typing_corpus_is_current` fails when the checker answers a committed pair
+differently; `XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib
+typing_corpus_is_current` rewrites the corpus.
+
 ### Checking a candidate arithmetic translation
 
 After building the Lean project, run the private checker from the repository root.

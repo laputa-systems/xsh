@@ -2109,83 +2109,17 @@ invents a union.
 
 ### 5.2 Assignability
 
-- Identical types match. Every concrete value fits `Any`.
-- `List`, `Map`, `Stream`, and `Set` are invariant in their parameters:
-  `List[Str]` is not `List[Any]`, `Stream[Int]` is not `Stream[UInt]`, and
-  `Set[Int]` is not `Set[UInt]`. A validated type in a parameter is the
-  exception (below). A set is never a list or a map of the same elements;
-  `.to_list()` and `list.to_set()` convert.
-- `null` and `T` both fit `T?`.
-- A value fits `Union[A, B, ...]` when it fits a member. A union fits another
-  union when each of its members fits one of the other's, whatever the order.
-  A union never fits one of its own members; narrow it first (5.4).
-  Invariance is unchanged: `List[Str]` is not `List[Union[Str, Path]]`. A list
-  literal or comprehension written where the union list is expected has that
-  element type.
-- A validated type (4.13) fits its base and whatever its base fits:
-  `NonEmpty[T]` fits `List[T]`, and a bounded integer (4.2) fits `Int`, or
-  `UInt` when that is its base. Two bounded types with different bounds are
-  different types, and neither fits the other. The base never fits the validated type; only a
-  judged literal, `.require`, a type test, or a preserving operation produces
-  it. The element type stays invariant (`NonEmpty[Str]` is not
-  `NonEmpty[Any]`). In a `Union`, a validated
-  type and its base cannot both be members. `RelPath` fits `Path`, so every
-  parameter that takes a path takes a `RelPath`; a `Path` fits `RelPath`
-  only through a judged literal, `.require(RelPath)`, or a type test. A
-  `nominal type` (4.7) fits its record schema; a record fits it only through
-  the constructor or `.require`.
-- That rule is general: it holds at any depth inside another type. A type
-  fits an expected type that differs from it only by having the base where it
-  has a validated type, so `List[RelPath]` fits `List[Path]`, `RelPath?` fits
-  `Path?`, `Map[RelPath]` fits `Map[Path]`, `Stream[RelPath]` fits
-  `Stream[Path]`, `Result[RelPath, E]` fits `Result[Path, E]`,
-  `List[NonEmpty[Str]]` fits `List[List[Str]]`, and the same holds for a
-  record field and for a union member inside a collection. This is the one
-  exception to the invariance of `List`, `Map`, and `Stream`, and it needs no
-  conversion: a validated value is stored as a value of its base, and a
-  collection is a value, so nothing added through the wider type reaches the
-  holder of the narrower one. It never runs the other way: `List[Path]` does
-  not fit `List[RelPath]`; validate the elements. Because the two are one
-  shape at run time, a `Union` cannot list `List[RelPath]` beside
-  `List[Path]`.
-
-  ```xsh
-  pure names(files: List[Path]) -> List[Str] {
-  [file.name() for file in files]
-}
-
-proc manifest(tree: Path, files: List[Path]) [error] -> Result[List[RelPath]] {
-  Ok(files |> map .strip_prefix(tree)? |> sort-by .display())
-}
-
-proc listing(tree: Path, files: List[Path]) [error] -> Result[List[Str]] {
-  # A list of RelPaths is a list of paths wherever one is expected.
-  let rels = manifest(tree, files)?
-  Ok(names(rels))
-}
-  ```
-
-- A record fits a schema when it has at least the schema's fields with fitting
-  types. Erased `Record` accepts any record but cannot satisfy a named schema;
-  `{}` is an exact empty record.
-- Enums, error families, and other nominal types match only themselves (or,
-  for errors, `Error` and the facets they implement).
-- `Result[T, E]` fits `Result[T, F]` when `E` fits `F`.
-- A callable type (9.4) accepts a function, or a value of another callable
-  type, of the same kind (`pure` or `proc`) with the same parameter labels and
-  types in order and the same return type. Only effects may differ: the
-  function may need fewer effects than the type's clause allows. Of the
-  return type, two things may differ, neither of which needs a conversion
-  where the call returns: a validated type may stand where its base is
-  written, at any depth, and the error of a `Result` may be narrower, so a
-  function returning `Result[T, BuildError]` fits a type that returns
-  `Result[T]`. The value position does not otherwise vary (`Int` is not
-  `UInt`, and a wider record is not a narrower one), and parameter types do
-  not vary at all. A value of a
-  callable type fits `Proc` or `Pure` of its kind; a `Proc`, a `Pure`, or an
-  `Any` never fits a callable type.
-- Equality may compare `T` with `T?` in either order; it yields `Bool` and does
-  not narrow or validate.
+[Assignability.lean](../formal/Xsh/Typing/Assignability.lean) defines which
+type a value may stand where another is expected. `fits` is the relation at
+every binding, argument, return and field. `stored` is the relation inside a
+structure, where a validated type may stand for its base at any depth, and
+`invariant` is the relation of a map key. `returnFits` and `signatureFits`
+are the rules for callable types (9.4), and `contractReturnFits`,
+`contractParameterFits`, `contractSignatureFits` and `exportFits` the rules
+for module contracts (4.9). The `typing-corpus` check compares `fits` with
+the checker's verdict on every pair of types the checker compares in the
+repository's sources and on a set of generated pairs
+([typing.json](../formal/corpus/typing.json)).
 
 ### 5.3 `Any` and dynamic boundaries
 
@@ -2393,6 +2327,9 @@ pure require_tool(entries: List[Entry], file: Path) -> Result[Entry, ProofError]
 const entries: List[Entry] = [Entry(p"usr/bin/xsh", .Binary), {path: p"usr/share", kind: .Tree(3)}]
 const linked: Kind? = .Symlink
 ```
+
+A list literal or comprehension written where a list of a union is expected
+has that element type.
 
 Where the expected type of an expression is known, a leading-dot name selects
 a variant of that type: `.Symlink` is a payload-free variant and
