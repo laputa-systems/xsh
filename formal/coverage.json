@@ -16344,6 +16344,15 @@
       "status": "fragment",
       "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
       "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Sugar.lower_is_sugar_of_expand",
+      "module": "Xsh.Syntax.Sugar",
+      "declaration": "Xsh.Syntax.Sugar.lower_is_sugar_of_expand",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Each sugar form (when, unless, guard, for index, fail, wait until, atomically replace) is read as Statement.sugar with the expansion its total expand function builds; golden cases prove by decide +kernel the text xsht desugar prints for each expansion.",
+      "boundary": "The expansions are hand transcriptions of the Rust expand functions, guarded by a BLAKE3 digest of that Rust and by a Cargo test that compares xsht desugar with the golden texts; that the parser builds each surface tree from its source is checked only on those cases, and no meaning of the core statements is stated here."
     }
   ],
   "artifact_certificates": [

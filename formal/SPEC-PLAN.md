@@ -69,6 +69,16 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   exit statuses and that a failure takes precedence over a chosen status. The
   host trace corpus (`formal/corpus/host/`, recorded from the runtime by
   `record.xsh`) checks both against the runtime.
+- **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
+  `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
+  `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
+  expansion to a core `Statement`, mirroring the Rust `expand_*` functions,
+  and a renderer that prints a statement as `xsht desugar` does. Its golden
+  cases prove `render (expand surface) = text` by `decide +kernel`; a test in
+  `crates/xsht` reads them and fails when `xsht desugar` of a case's source
+  prints anything else, and a digest of the Rust expansions makes CI flag a
+  change. The spec snippets the blocks showed are deleted; their programs are
+  inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
 
 ## Proposed order
 
