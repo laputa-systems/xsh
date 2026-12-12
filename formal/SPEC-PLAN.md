@@ -79,6 +79,16 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   not carry (4.9). A pure callable's effects are not part of the Lean type;
   the corpus has pure callables whose recorded effects are unknown, and none
   of their verdicts depends on them.
+- **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
+  `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
+  `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
+  expansion to a core `Statement`, mirroring the Rust `expand_*` functions,
+  and a renderer that prints a statement as `xsht desugar` does. Its golden
+  cases prove `render (expand surface) = text` by `decide +kernel`; a test in
+  `crates/xsht` reads them and fails when `xsht desugar` of a case's source
+  prints anything else, and a digest of the Rust expansions makes CI flag a
+  change. The spec snippets the blocks showed are deleted; their programs are
+  inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
 
 ## Proposed order
 
