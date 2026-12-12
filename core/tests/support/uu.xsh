@@ -13,7 +13,9 @@
 ##! symlinks outside that working directory and retain their invoked names.
 ##! Only PATH, LD_PRELOAD, and LLVM_PROFILE_FILE
 ##! are inherited before caller overrides. Runs use a private scratch directory
-##! that is also the working directory. Each assertion names what it checked so
+##! that is also the working directory. On Linux the launcher removes
+##! CAP_SYS_TIME before the applet starts, so a run cannot change the host clock
+##! even when the runner is root. Each assertion names what it checked so
 ##! a failure points at the transcribed line.
 
 ## A scratch directory and the test context it belongs to.

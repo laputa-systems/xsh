@@ -951,11 +951,15 @@ also share a target directory, Cargo can consider the first checkout's
 binary fresh for the second if the second source has an older timestamp.
 A successful build can then run the wrong binary.
 
-`date --set` and the ignored BTRFS reflink test change host-like kernel state.
+The ignored Rust `date --set` cases and the ignored BTRFS reflink test change
+host-like kernel state.
 Run them only in a disposable QEMU TCG guest with no network or host devices.
 Use an emulated 2020 CMOS clock and pass a fresh 256-bit nonce in both the boot
 arguments and environment. The tests also check QEMU identity and guest root.
-Stage GNU parity tools inside that guest.
+Stage GNU parity tools inside that guest. The native `date --set` cases
+expect the refusal an unprivileged runner gets. The uutils harness launcher
+removes `CAP_SYS_TIME` before each applet starts, so these cases run safely
+as root on any Linux host.
 
 The traceroute source-route cases require `CAP_NET_RAW` and loopback-only
 networking. The two infinite `/dev/zero` split cases run in a separate
