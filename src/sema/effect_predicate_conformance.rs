@@ -1,6 +1,5 @@
 use super::{Effect, EffectContract, EffectPredicate, EffectSet};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 
 const HEADER: &str = "effect-predicate-v1 fs net process env time error io scope=17";
 const ROWS: usize = 2 * 128 * 128 * 4 + 16 * 16 * 3 + 16 * 128;
@@ -40,11 +39,8 @@ fn contract(text: &str) -> Contract {
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_effect_predicates() {
-    let path = std::env::var_os("XSH_EFFECT_PREDICATE_CASES").expect("XSH_EFFECT_PREDICATE_CASES is required");
-    let file = std::fs::File::open(path).expect("cannot open effect predicate corpus");
-    let mut lines = BufReader::new(file).lines();
+    let mut lines = crate::lean_corpus::lines("EffectPredicateCases", "XSH_EFFECT_PREDICATE_CASES");
     assert_eq!(lines.next().expect("missing header").expect("invalid header"), HEADER);
     let mut count = 0;
     let mut outcomes = [[false; 3]; 4];

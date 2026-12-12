@@ -1411,7 +1411,7 @@ checks are evidence about the selected traces, not a universal Rust refinement.
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ProfileCases.lean > "$TMPDIR/profile-cases.txt"
-XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
+XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
 ```
 After building from the repository root, replay the module in a fresh kernel
 environment with:
@@ -2414,7 +2414,7 @@ planned.
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ArithCases.lean > "$TMPDIR/arith-cases.txt"
-XSH_ARITH_CASES="$TMPDIR/arith-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::arith_conformance::production_matches_lean_int_arithmetic
+XSH_ARITH_CASES="$TMPDIR/arith-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --exact runtime::eval::arith_conformance::production_matches_lean_int_arithmetic
 ```
 
 Both exit 0. Five altered corpora, with a wrong remainder, a missing row, a
@@ -2473,6 +2473,24 @@ python3 formal/scripts/check-inventory.py
 python3 formal/tests/inventory/test_check_inventory.py
 ```
 
+Each `scripts/*Cases.lean` prints a corpus that a `production_matches_lean_*`
+Rust test compares the production code against. The corpora are committed
+under [`corpora/`](corpora) (the largest gzipped), and the Rust tests read them
+in every `cargo test -p xsh --lib` run. CI's formal job regenerates each one and
+fails when it differs from the committed file. After changing a model that a
+corpus prints, refresh the committed files and rerun the Rust tests:
+
+```sh
+formal/scripts/check-corpora.sh --write
+cargo test --locked -p xsh --lib production_matches_lean_
+```
+
+The `XSH_*_CASES` variables in the commands below point a test at another file,
+such as an altered control corpus, instead of the committed one. The lexer and
+grammar corpora hold every repository source and are too large to commit: CI's
+Rust job writes them and the `lean-corpora` job checks them (see
+[Testing](../docs/TESTING.md), Grammar proofs).
+
 After building the model, generate the effect decision corpus from the
 repository root:
 
@@ -2489,11 +2507,11 @@ corpus path to its location inside that container:
 XSH_EFFECT_PREDICATE_CASES="$TMPDIR/effect-predicate-cases.txt" \
   cargo test --locked --profile verification --target x86_64-unknown-linux-musl \
   -p xsh --lib sema::effects::effect_predicate_conformance::production_matches_lean_effect_predicates \
-  -- --ignored --exact
+  -- --exact
 ```
 
 The test rejects incomplete closed-mask coverage, malformed rows and a changed
-expected result. Ordinary Rust tests do not require Lean or the corpus.
+expected result. Ordinary Rust tests read the committed corpus and do not require Lean.
 
 Generate and compare the deadline-selection corpus in the same environment:
 
@@ -2503,7 +2521,7 @@ LEAN_PATH="$repo_root/.work/formal-build/lib/lean" \
 XSH_DEADLINE_POLICY_CASES="$TMPDIR/deadline-policy-cases.txt" \
   cargo test --locked --profile verification --target x86_64-unknown-linux-musl \
   -p xsh --lib runtime::eval::deadline_policy_conformance::production_matches_lean_deadline_policy \
-  -- --ignored --exact
+  -- --exact
 ```
 
 The deadline comparison requires every admitted input exactly once. Nine
@@ -2696,8 +2714,8 @@ PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/f
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipPreparedCases.lean > "$TMPDIR/membership-prepared-cases.txt"
 wc -l "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
 sha256sum "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
-XSH_MEMBERSHIP_CASES="$TMPDIR/membership-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --ignored --exact
-XSH_MEMBERSHIP_PREPARED_CASES="$TMPDIR/membership-prepared-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_prepared_membership -- --ignored --exact
+XSH_MEMBERSHIP_CASES="$TMPDIR/membership-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --exact
+XSH_MEMBERSHIP_PREPARED_CASES="$TMPDIR/membership-prepared-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_prepared_membership -- --exact
 cargo test --locked --profile verification -p xsh --lib runtime::eval::type_view
 ```
 
@@ -2722,7 +2740,7 @@ for name, content in [('wrong', wrong), ('missing', missing), ('duplicate', dupl
     (p / ('membership-' + name + '.txt')).write_text('\n'.join(content) + '\n')
 PYCONTROL
 for name in wrong missing duplicate outside malformed extra; do
-  XSH_MEMBERSHIP_CASES="$TMPDIR/membership-$name.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --ignored --exact > "$TMPDIR/membership-$name.log" 2>&1
+  XSH_MEMBERSHIP_CASES="$TMPDIR/membership-$name.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --exact > "$TMPDIR/membership-$name.log" 2>&1
   status=$?
   printf '%s exit=%s\n' "$name" "$status"
   rg 'model/source disagreement|incomplete corpus|duplicate input|out-of-domain type|malformed row|corpus exceeds bound' "$TMPDIR/membership-$name.log"
@@ -2791,7 +2809,7 @@ Host verification used the build environment above:
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectCases.lean > "$TMPDIR/effect-cases.txt"
-XSH_EFFECT_CASES="$TMPDIR/effect-cases.txt" cargo test --locked --profile verification -p xsh --lib sema::effects_conformance -- --ignored
+XSH_EFFECT_CASES="$TMPDIR/effect-cases.txt" cargo test --locked --profile verification -p xsh --lib sema::effects_conformance
 ```
 
 Both exited 0. The corpus has 16,761 rows (SHA-256 `c74bc152a80e735d165fdd58d04e7ddc1d317a1e2b3512ab25695b96b6a231b3`).
@@ -2820,7 +2838,7 @@ managed/unmanaged plain/forced failures:
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/CleanupPolicyCases.lean > "$TMPDIR/cleanup-cases.txt"
-XSH_CLEANUP_CASES="$TMPDIR/cleanup-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_policy_conformance::production_matches_lean_cleanup_policy -- --ignored --exact
+XSH_CLEANUP_CASES="$TMPDIR/cleanup-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_policy_conformance::production_matches_lean_cleanup_policy -- --exact
 ```
 
 Both exit 0 over 349 rows. Four altered corpora, with a flipped report list,
@@ -2868,7 +2886,7 @@ actions over three kinds and three outcomes, with both initial flags:
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/CleanupOrderCases.lean > "$TMPDIR/cleanup-order-cases.txt"
-XSH_CLEANUP_ORDER_CASES="$TMPDIR/cleanup-order-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_order_conformance::production_matches_lean_cleanup_order -- --ignored --exact
+XSH_CLEANUP_ORDER_CASES="$TMPDIR/cleanup-order-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_order_conformance::production_matches_lean_cleanup_order -- --exact
 ```
 
 Both exit 0 over 14,762 rows. An altered expected trace exits 101 with

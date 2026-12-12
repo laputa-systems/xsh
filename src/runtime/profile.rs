@@ -559,13 +559,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual Lean-generated production/model differential check"]
     fn production_matches_lean_profile_transitions() {
         use std::collections::{BTreeMap, BTreeSet};
-        use std::io::{BufRead, BufReader};
-        let path = std::env::var_os("XSH_PROFILE_CASES").expect("XSH_PROFILE_CASES is required");
-        let file = std::fs::File::open(path).expect("cannot open profile corpus");
-        let mut lines = BufReader::new(file).lines();
+        let mut lines = crate::lean_corpus::lines("ProfileCases", "XSH_PROFILE_CASES");
         assert_eq!(lines.next().expect("missing header").expect("invalid header"), "profile-transitions-v1");
         let mut names = BTreeSet::new();
         let mut states = [ProfileState::default(), ProfileState::default()];

@@ -1,7 +1,6 @@
 use super::effects::{effect_covers, effect_predicate_implies, EffectContract, EffectPredicate, EffectSet};
 use crate::syntax::node::Effect;
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 
 type Contract = EffectContract<u32>;
 
@@ -49,10 +48,8 @@ fn encode(contract: Contract) -> String {
 }
 
 #[test]
-#[ignore = "manual Lean-generated production/model differential check"]
 fn production_matches_lean_effect_algebra() {
-    let path = std::env::var_os("XSH_EFFECT_CASES").expect("XSH_EFFECT_CASES is required");
-    let mut lines = BufReader::new(std::fs::File::open(path).expect("cannot open effect corpus")).lines();
+    let mut lines = crate::lean_corpus::lines("EffectCases", "XSH_EFFECT_CASES");
     assert_eq!(lines.next().expect("missing header").unwrap(), "effect-algebra-v1");
     let contracts = contracts();
     let predicates = predicates(&contracts);

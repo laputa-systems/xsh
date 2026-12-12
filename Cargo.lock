@@ -2611,6 +2611,7 @@ dependencies = [
  "diffy",
  "directories",
  "fastrand",
+ "flate2",
  "futures-rustls",
  "graviola",
  "graviola-cpu",
