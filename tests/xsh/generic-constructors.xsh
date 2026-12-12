@@ -179,6 +179,47 @@ text
 """
 }
 
+test test_generic_constructor_constants_bind_parameters_from_constant_references { |ctx|
+  let executed = test.expect(
+    ctx,
+    r"""type Box[T] = {value: T}
+type Pair[T] = {left: T, right: T}
+const n = 3
+const names: List[Str] = ["first", "second"]
+const boxed = Box(value: n)
+const listed = Box(value: names)
+const nested = Box(value: boxed)
+const projected = Pair(left: boxed.value, right: n)
+print ${boxed.value}
+print ${listed.value[1]}
+print ${nested.value.value}
+print ${projected.left + projected.right}
+""",
+    status: 0,
+  )?
+  assert executed.stdout == """3
+second
+3
+6
+"""
+  let sources = [
+    """type Pair[T] = {left: T, right: T}
+const n = 3
+const s = "x"
+const value = Pair(left: n, right: s)
+""",
+    """type Box[T] = {value: T}
+const n = 3
+const value: Box[Str] = Box(value: n)
+""",
+  ]
+  for source in sources {
+    let rejected = test.run_script(ctx, source)?
+    assert ! rejected.success, rejected.stderr
+    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+  }
+}
+
 test test_generic_constructor_retains_both_typed_map_parameters { |ctx|
   let executed = test.expect(
     ctx,
