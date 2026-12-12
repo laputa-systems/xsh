@@ -129,6 +129,29 @@ match mine {
 }
 """
 
+const EXPORTED_FAMILY = """##! A module that exports its own error family.
+
+## Family.
+export error E = A
+
+## Fails with the module's family.
+export pure f() -> Result[Int, E] {
+  Err(E.A("x"))
+}
+"""
+
+const SAME_FAMILY_CONTRACT = """error E = A
+
+type P = module {
+  export pure f() -> Result[Int, E]
+}
+
+match module.load(Path(args[0]))?.require(P) {
+  Ok(_) => print "required"
+  Err(failure) => print $failure.message
+}
+"""
+
 type LoaderRun = {status: Int, stdout: Str, stderr: Str}
 
 type StoredImage = {path: Path, ino: Int, mtime_ns: Int}
@@ -258,5 +281,25 @@ test test_private_error_families_do_not_enter_the_importer_namespace { |ctx|
     let dynamic = run.capture --text XSH_PREPARED_CACHE=$setting env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $loader $module_file
     assert dynamic.status.ok, dynamic.stderr
     assert dynamic.stdout == loaded, dynamic.stdout + dynamic.stderr
+  }
+}
+
+# A loader's own `error E` is a different family from a loaded module's
+# exported `E`, so a contract that names the loader's family refuses the
+# module at `require` instead of letting its failure match the loader's arms.
+test test_a_contract_family_does_not_meet_a_loaded_module_family_of_the_same_name { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-family")?
+  let cache = fp"{root}/cache"
+  let module_file = fp"{root}/fam.xsh"
+  module_file.write(EXPORTED_FAMILY)
+  let loader = fp"{root}/loader.xsh"
+  loader.write(SAME_FAMILY_CONTRACT)
+  let xsh = ctx.xsh_bin
+  let refused = "module does not satisfy its contract: mismatched export `f`: expected `export pure f() -> Result[Int, E]`, found `export pure f() -> Result[Int, fam.E]` (the return type is Result[Int, fam.E], the contract declares Result[Int, E])"
+  for setting in ["off", cache.display(), cache.display()] {
+    let loaded = run.capture --text XSH_PREPARED_CACHE=$setting env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $loader $module_file
+    assert loaded.status.ok, loaded.stderr
+    assert refused in loaded.stdout, loaded.stdout + loaded.stderr
+    assert "required" not in loaded.stdout, loaded.stdout
   }
 }
