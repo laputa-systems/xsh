@@ -1582,6 +1582,9 @@ the 1k-to-2k process-join median ratios were 1.97–2.01. Evidence is under
 `.work/tmp/resume-btop/`. These are absolute qualification results, not a
 comparison with the earlier unqualified measurements.
 
+Only this Linux x86_64 release profile is qualified. Linux ARM64 is not
+qualified, and live battery readings are tested only with fixtures.
+
 ## Generated docs
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
