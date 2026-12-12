@@ -1,183 +1,1438 @@
 {
-  "generated_by": "dev/checks/check_inventory.py",
-  "upstream": {
-    "repository": "https://github.com/uutils/coreutils",
-    "commit": "e7c9f3194280835c4487c2945c68d5f01ccacc8d",
-    "entry_feature_set": "feat_os_unix"
+  "generated_by": "dev/checks/inventory.xsh",
+  "linux_surface": {
+    "commands": [
+      {
+        "command": "lscpu",
+        "domain": "linux.device",
+        "native_tests": "core/tests/test-lscpu.xsh",
+        "optional": false,
+        "phase": "3A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/lscpu.xsh"
+      },
+      {
+        "command": "rfkill",
+        "domain": "linux.device",
+        "native_tests": "core/tests/test-rfkill.xsh",
+        "optional": false,
+        "phase": "3A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/rfkill.xsh"
+      },
+      {
+        "command": "lspci",
+        "domain": "linux.pci",
+        "native_tests": "core/tests/test-lspci.xsh",
+        "optional": false,
+        "phase": "3A",
+        "present": true,
+        "reference": "pciutils",
+        "xsh_implementation": "core/lspci.xsh"
+      },
+      {
+        "command": "lsusb",
+        "domain": "linux.usb",
+        "native_tests": "core/tests/test-lsusb.xsh",
+        "optional": false,
+        "phase": "3A",
+        "present": true,
+        "reference": "usbutils",
+        "xsh_implementation": "core/lsusb.xsh"
+      },
+      {
+        "command": "sensors",
+        "domain": "linux.sensor",
+        "native_tests": "core/tests/test-sensors.xsh",
+        "optional": false,
+        "phase": "3A",
+        "present": true,
+        "reference": "lm-sensors",
+        "xsh_implementation": "core/sensors.xsh"
+      },
+      {
+        "command": "swapon",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/swapon.xsh"
+      },
+      {
+        "command": "swapoff",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/swapoff.xsh"
+      },
+      {
+        "command": "mkswap",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/mkswap.xsh"
+      },
+      {
+        "command": "dmesg",
+        "domain": "linux.device",
+        "native_tests": "core/tests/test-dmesg.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/dmesg.xsh"
+      },
+      {
+        "command": "sysctl",
+        "domain": "linux.sysctl",
+        "native_tests": "core/tests/test-sysctl.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/sysctl.xsh"
+      },
+      {
+        "command": "hwclock",
+        "domain": "linux.clock",
+        "native_tests": "core/tests/test-hwclock.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/hwclock.xsh"
+      },
+      {
+        "command": "flock",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-flock.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/flock.xsh"
+      },
+      {
+        "command": "setsid",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-setsid.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/setsid.xsh"
+      },
+      {
+        "command": "pivot_root",
+        "domain": "linux.mount",
+        "native_tests": "core/tests/test-pivot_root.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/pivot_root.xsh"
+      },
+      {
+        "command": "switch_root",
+        "domain": "linux.mount",
+        "native_tests": "core/tests/test-switch_root.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/switch_root.xsh"
+      },
+      {
+        "command": "reboot",
+        "domain": "linux.power",
+        "native_tests": "core/tests/test-reboot.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/reboot.xsh"
+      },
+      {
+        "command": "poweroff",
+        "domain": "linux.power",
+        "native_tests": "core/tests/test-poweroff.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/poweroff.xsh"
+      },
+      {
+        "command": "halt",
+        "domain": "linux.power",
+        "native_tests": "core/tests/test-halt.xsh",
+        "optional": false,
+        "phase": "3B",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/halt.xsh"
+      },
+      {
+        "command": "lsmod",
+        "domain": "linux.module",
+        "native_tests": "core/tests/test-lsmod.xsh",
+        "optional": false,
+        "phase": "3C",
+        "present": true,
+        "reference": "kmod",
+        "xsh_implementation": "core/lsmod.xsh"
+      },
+      {
+        "command": "modinfo",
+        "domain": "linux.module",
+        "native_tests": "core/tests/test-modinfo.xsh",
+        "optional": false,
+        "phase": "3C",
+        "present": true,
+        "reference": "kmod",
+        "xsh_implementation": "core/modinfo.xsh"
+      },
+      {
+        "command": "modprobe",
+        "domain": "linux.module",
+        "native_tests": "core/tests/test-modprobe.xsh",
+        "optional": false,
+        "phase": "3C",
+        "present": true,
+        "reference": "kmod",
+        "xsh_implementation": "core/modprobe.xsh"
+      },
+      {
+        "command": "insmod",
+        "domain": "linux.module",
+        "native_tests": "core/tests/test-insmod.xsh",
+        "optional": false,
+        "phase": "3C",
+        "present": true,
+        "reference": "kmod",
+        "xsh_implementation": "core/insmod.xsh"
+      },
+      {
+        "command": "rmmod",
+        "domain": "linux.module",
+        "native_tests": "core/tests/test-rmmod.xsh",
+        "optional": false,
+        "phase": "3C",
+        "present": true,
+        "reference": "kmod",
+        "xsh_implementation": "core/rmmod.xsh"
+      },
+      {
+        "command": "depmod",
+        "domain": "linux.module",
+        "native_tests": "core/tests/test-depmod.xsh",
+        "optional": false,
+        "phase": "3C",
+        "present": true,
+        "reference": "kmod",
+        "xsh_implementation": "core/depmod.xsh"
+      },
+      {
+        "command": "ps",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/ps.xsh"
+      },
+      {
+        "command": "pgrep",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/pgrep.xsh"
+      },
+      {
+        "command": "pkill",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/pkill.xsh"
+      },
+      {
+        "command": "pidof",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-bb-pidof.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/pidof.xsh"
+      },
+      {
+        "command": "free",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/free.xsh"
+      },
+      {
+        "command": "top",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/top.xsh"
+      },
+      {
+        "command": "watch",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/watch.xsh"
+      },
+      {
+        "command": "vmstat",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "procps-ng",
+        "xsh_implementation": "core/vmstat.xsh"
+      },
+      {
+        "command": "killall",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "psmisc",
+        "xsh_implementation": "core/killall.xsh"
+      },
+      {
+        "command": "pstree",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-pstree.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "psmisc",
+        "xsh_implementation": "core/pstree.xsh"
+      },
+      {
+        "command": "fuser",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "psmisc",
+        "xsh_implementation": "core/fuser.xsh"
+      },
+      {
+        "command": "lsof",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": false,
+        "phase": "3D",
+        "present": true,
+        "reference": "lsof",
+        "xsh_implementation": "core/lsof.xsh"
+      },
+      {
+        "command": "iostat",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": true,
+        "phase": "3D",
+        "present": true,
+        "reference": "sysstat",
+        "xsh_implementation": "core/iostat.xsh"
+      },
+      {
+        "command": "pidstat",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-procps.xsh",
+        "optional": true,
+        "phase": "3D",
+        "present": true,
+        "reference": "sysstat",
+        "xsh_implementation": "core/pidstat.xsh"
+      },
+      {
+        "command": "ip",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-ip.xsh",
+        "optional": false,
+        "phase": "3E",
+        "present": true,
+        "reference": "iproute2",
+        "xsh_implementation": "core/ip.xsh"
+      },
+      {
+        "command": "ss",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-ss.xsh",
+        "optional": false,
+        "phase": "3E",
+        "present": true,
+        "reference": "iproute2",
+        "xsh_implementation": "core/ss.xsh"
+      },
+      {
+        "command": "ping",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-ping.xsh",
+        "optional": false,
+        "phase": "3E",
+        "present": true,
+        "reference": "iputils",
+        "xsh_implementation": "core/ping.xsh"
+      },
+      {
+        "command": "ping6",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-ping6.xsh",
+        "optional": false,
+        "phase": "3E",
+        "present": true,
+        "reference": "iputils",
+        "xsh_implementation": "core/ping6.xsh"
+      },
+      {
+        "command": "ifconfig",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-ifconfig.xsh",
+        "optional": true,
+        "phase": "3E",
+        "present": true,
+        "reference": "net-tools",
+        "xsh_implementation": "core/ifconfig.xsh"
+      },
+      {
+        "command": "route",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-route.xsh",
+        "optional": true,
+        "phase": "3E",
+        "present": true,
+        "reference": "net-tools",
+        "xsh_implementation": "core/route.xsh"
+      },
+      {
+        "command": "arp",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-arp.xsh",
+        "optional": true,
+        "phase": "3E",
+        "present": true,
+        "reference": "net-tools",
+        "xsh_implementation": "core/arp.xsh"
+      },
+      {
+        "command": "udevadm",
+        "domain": "linux.device",
+        "native_tests": "core/tests/test-udevadm.xsh",
+        "optional": false,
+        "phase": "3F",
+        "present": true,
+        "reference": "eudev",
+        "xsh_implementation": "core/udevadm.xsh"
+      },
+      {
+        "command": "login",
+        "domain": "linux.accounts",
+        "native_tests": "core/tests/test-login.xsh",
+        "optional": false,
+        "phase": "3G",
+        "present": true,
+        "reference": "shadow",
+        "xsh_implementation": "core/login.xsh"
+      },
+      {
+        "command": "getent",
+        "domain": "linux.accounts",
+        "native_tests": "core/tests/test-getent.xsh",
+        "optional": false,
+        "phase": "3G",
+        "present": true,
+        "reference": "glibc",
+        "xsh_implementation": "core/getent.xsh"
+      },
+      {
+        "command": "grep",
+        "domain": "xsh.search",
+        "native_tests": "core/tests/test-grep.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "gnu-grep",
+        "xsh_implementation": "core/grep.xsh"
+      },
+      {
+        "command": "egrep",
+        "domain": "xsh.search",
+        "native_tests": "core/tests/test-egrep.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "gnu-grep",
+        "xsh_implementation": "core/egrep.xsh"
+      },
+      {
+        "command": "fgrep",
+        "domain": "xsh.search",
+        "native_tests": "core/tests/test-fgrep.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "gnu-grep",
+        "xsh_implementation": "core/fgrep.xsh"
+      },
+      {
+        "command": "find",
+        "domain": "xsh.search",
+        "native_tests": "core/tests/test-find.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "findutils",
+        "xsh_implementation": "core/find.xsh"
+      },
+      {
+        "command": "xargs",
+        "domain": "xsh.search",
+        "native_tests": "core/tests/test-xargs.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "findutils",
+        "xsh_implementation": "core/xargs.xsh"
+      },
+      {
+        "command": "sed",
+        "domain": "xsh.text",
+        "native_tests": "core/tests/test-sed.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "gnu-sed",
+        "xsh_implementation": "core/sed.xsh"
+      },
+      {
+        "command": "awk",
+        "domain": "xsh.text",
+        "native_tests": "core/tests/test-awk.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "gawk",
+        "xsh_implementation": "core/awk.xsh"
+      },
+      {
+        "command": "cmp",
+        "domain": "xsh.text",
+        "native_tests": "core/tests/test-cmp.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "diffutils",
+        "xsh_implementation": "core/cmp.xsh"
+      },
+      {
+        "command": "diff",
+        "domain": "xsh.text",
+        "native_tests": "core/tests/test-diff.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "diffutils",
+        "xsh_implementation": "core/diff.xsh"
+      },
+      {
+        "command": "patch",
+        "domain": "xsh.text",
+        "native_tests": "core/tests/test-patch.xsh",
+        "optional": false,
+        "phase": "4",
+        "present": true,
+        "reference": "patch",
+        "xsh_implementation": "core/patch.xsh"
+      },
+      {
+        "command": "gzip",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "gzip",
+        "xsh_implementation": "core/gzip.xsh"
+      },
+      {
+        "command": "gunzip",
+        "domain": "compression",
+        "native_tests": "core/tests/test-gunzip.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "gzip",
+        "xsh_implementation": "core/gunzip.xsh"
+      },
+      {
+        "command": "zcat",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "gzip",
+        "xsh_implementation": "core/zcat.xsh"
+      },
+      {
+        "command": "bzip2",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "bzip2",
+        "xsh_implementation": "core/bzip2.xsh"
+      },
+      {
+        "command": "bunzip2",
+        "domain": "compression",
+        "native_tests": "core/tests/test-bunzip2.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "bzip2",
+        "xsh_implementation": "core/bunzip2.xsh"
+      },
+      {
+        "command": "bzcat",
+        "domain": "compression",
+        "native_tests": "core/tests/test-bb-bzcat.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "bzip2",
+        "xsh_implementation": "core/bzcat.xsh"
+      },
+      {
+        "command": "xz",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "xz",
+        "xsh_implementation": "core/xz.xsh"
+      },
+      {
+        "command": "unxz",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "xz",
+        "xsh_implementation": "core/unxz.xsh"
+      },
+      {
+        "command": "xzcat",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "xz",
+        "xsh_implementation": "core/xzcat.xsh"
+      },
+      {
+        "command": "lzma",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "xz",
+        "xsh_implementation": "core/lzma.xsh"
+      },
+      {
+        "command": "unlzma",
+        "domain": "compression",
+        "native_tests": "core/tests/test-unlzma.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "xz",
+        "xsh_implementation": "core/unlzma.xsh"
+      },
+      {
+        "command": "lzcat",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "xz",
+        "xsh_implementation": "core/lzcat.xsh"
+      },
+      {
+        "command": "zstd",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "zstd",
+        "xsh_implementation": "core/zstd.xsh"
+      },
+      {
+        "command": "unzstd",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "zstd",
+        "xsh_implementation": "core/unzstd.xsh"
+      },
+      {
+        "command": "zstdcat",
+        "domain": "compression",
+        "native_tests": "core/tests/test-compress.xsh",
+        "optional": false,
+        "phase": "5",
+        "present": true,
+        "reference": "zstd",
+        "xsh_implementation": "core/zstdcat.xsh"
+      },
+      {
+        "command": "file",
+        "domain": "xsh.misc",
+        "native_tests": "core/tests/test-file.xsh",
+        "optional": false,
+        "phase": "6",
+        "present": true,
+        "reference": "file",
+        "xsh_implementation": "core/file.xsh"
+      },
+      {
+        "command": "ldd",
+        "domain": "xsh.misc",
+        "native_tests": "core/tests/test-ldd.xsh",
+        "optional": false,
+        "phase": "6",
+        "present": true,
+        "reference": "glibc",
+        "xsh_implementation": "core/ldd.xsh"
+      },
+      {
+        "command": "clear",
+        "domain": "xsh.misc",
+        "native_tests": "core/tests/test-clear.xsh",
+        "optional": false,
+        "phase": "6",
+        "present": true,
+        "reference": "ncurses",
+        "xsh_implementation": "core/clear.xsh"
+      },
+      {
+        "command": "reset",
+        "domain": "xsh.misc",
+        "native_tests": "core/tests/test-reset.xsh",
+        "optional": false,
+        "phase": "6",
+        "present": true,
+        "reference": "ncurses",
+        "xsh_implementation": "core/reset.xsh"
+      },
+      {
+        "command": "lsblk",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/lsblk.xsh"
+      },
+      {
+        "command": "blkid",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/blkid.xsh"
+      },
+      {
+        "command": "findmnt",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/findmnt.xsh"
+      },
+      {
+        "command": "mount",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/mount.xsh"
+      },
+      {
+        "command": "umount",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/umount.xsh"
+      },
+      {
+        "command": "losetup",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/losetup.xsh"
+      },
+      {
+        "command": "blockdev",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/blockdev.xsh"
+      },
+      {
+        "command": "wipefs",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/wipefs.xsh"
+      },
+      {
+        "command": "partx",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/partx.xsh"
+      },
+      {
+        "command": "partprobe",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/partprobe.xsh"
+      },
+      {
+        "command": "fstrim",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/fstrim.xsh"
+      },
+      {
+        "command": "fsfreeze",
+        "domain": "linux.block",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/fsfreeze.xsh"
+      },
+      {
+        "command": "sfdisk",
+        "domain": "linux.partition",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/sfdisk.xsh"
+      },
+      {
+        "command": "fdisk",
+        "domain": "linux.partition",
+        "native_tests": "core/tests/test-storage.xsh",
+        "optional": false,
+        "phase": "7A",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/fdisk.xsh"
+      },
+      {
+        "command": "mkfs.fat",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-mkfs.fat.xsh",
+        "optional": false,
+        "phase": "7B",
+        "present": true,
+        "reference": "dosfstools",
+        "xsh_implementation": "core/mkfs.fat.xsh"
+      },
+      {
+        "command": "mkfs.vfat",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-mkfs.fat.xsh",
+        "optional": false,
+        "phase": "7B",
+        "present": true,
+        "reference": "dosfstools",
+        "xsh_implementation": "core/mkfs.fat.xsh"
+      },
+      {
+        "command": "fsck.fat",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-fsck.fat.xsh",
+        "optional": false,
+        "phase": "7B",
+        "present": true,
+        "reference": "dosfstools",
+        "xsh_implementation": "core/fsck.fat.xsh"
+      },
+      {
+        "command": "fsck.vfat",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-fsck.fat.xsh",
+        "optional": false,
+        "phase": "7B",
+        "present": true,
+        "reference": "dosfstools",
+        "xsh_implementation": "core/fsck.fat.xsh"
+      },
+      {
+        "command": "fatlabel",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-fatlabel.xsh",
+        "optional": false,
+        "phase": "7B",
+        "present": true,
+        "reference": "dosfstools",
+        "xsh_implementation": "core/fatlabel.xsh"
+      },
+      {
+        "command": "lsattr",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-lsattr.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "e2fsprogs",
+        "xsh_implementation": "core/lsattr.xsh"
+      },
+      {
+        "command": "chattr",
+        "domain": "linux.fs",
+        "native_tests": "core/tests/test-chattr.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "e2fsprogs",
+        "xsh_implementation": "core/chattr.xsh"
+      },
+      {
+        "command": "getfattr",
+        "domain": "linux.xattr",
+        "native_tests": "core/tests/test-getfattr.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "attr",
+        "xsh_implementation": "core/getfattr.xsh"
+      },
+      {
+        "command": "setfattr",
+        "domain": "linux.xattr",
+        "native_tests": "core/tests/test-setfattr.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "attr",
+        "xsh_implementation": "core/setfattr.xsh"
+      },
+      {
+        "command": "getfacl",
+        "domain": "linux.acl",
+        "native_tests": "core/tests/test-getfacl.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "acl",
+        "xsh_implementation": "core/getfacl.xsh"
+      },
+      {
+        "command": "setfacl",
+        "domain": "linux.acl",
+        "native_tests": "core/tests/test-setfacl.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "acl",
+        "xsh_implementation": "core/setfacl.xsh"
+      },
+      {
+        "command": "getcap",
+        "domain": "linux.capability",
+        "native_tests": "core/tests/test-getcap.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "libcap",
+        "xsh_implementation": "core/getcap.xsh"
+      },
+      {
+        "command": "setcap",
+        "domain": "linux.capability",
+        "native_tests": "core/tests/test-setcap.xsh",
+        "optional": false,
+        "phase": "7C",
+        "present": true,
+        "reference": "libcap",
+        "xsh_implementation": "core/setcap.xsh"
+      },
+      {
+        "command": "smartctl",
+        "domain": "linux.storage_health",
+        "native_tests": "core/tests/test-smartctl.xsh",
+        "optional": false,
+        "phase": "8",
+        "present": true,
+        "reference": "smartmontools",
+        "xsh_implementation": "core/smartctl.xsh"
+      },
+      {
+        "command": "nvme",
+        "domain": "linux.nvme",
+        "native_tests": "core/tests/test-nvme.xsh",
+        "optional": false,
+        "phase": "8",
+        "present": true,
+        "reference": "nvme-cli",
+        "xsh_implementation": "core/nvme.xsh"
+      },
+      {
+        "command": "nsenter",
+        "domain": "linux.namespace",
+        "native_tests": "core/tests/test-nsenter.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/nsenter.xsh"
+      },
+      {
+        "command": "unshare",
+        "domain": "linux.namespace",
+        "native_tests": "core/tests/test-unshare.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/unshare.xsh"
+      },
+      {
+        "command": "lsns",
+        "domain": "linux.namespace",
+        "native_tests": "core/tests/test-lsns.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/lsns.xsh"
+      },
+      {
+        "command": "taskset",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-taskset.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/taskset.xsh"
+      },
+      {
+        "command": "chrt",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-chrt.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/chrt.xsh"
+      },
+      {
+        "command": "ionice",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-ionice.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/ionice.xsh"
+      },
+      {
+        "command": "prlimit",
+        "domain": "linux.process",
+        "native_tests": "core/tests/test-prlimit.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/prlimit.xsh"
+      },
+      {
+        "command": "setpriv",
+        "domain": "linux.capability",
+        "native_tests": "core/tests/test-setpriv.xsh",
+        "optional": false,
+        "phase": "9",
+        "present": true,
+        "reference": "util-linux",
+        "xsh_implementation": "core/setpriv.xsh"
+      },
+      {
+        "command": "ethtool",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-ethtool.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "ethtool",
+        "xsh_implementation": "core/ethtool.xsh"
+      },
+      {
+        "command": "iw",
+        "domain": "linux.wifi",
+        "native_tests": "core/tests/test-iw.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "iw",
+        "xsh_implementation": "core/iw.xsh"
+      },
+      {
+        "command": "traceroute",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-traceroute.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "traceroute",
+        "xsh_implementation": "core/traceroute.xsh"
+      },
+      {
+        "command": "tracepath",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-tracepath.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "iputils",
+        "xsh_implementation": "core/tracepath.xsh"
+      },
+      {
+        "command": "dig",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-dig.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "bind",
+        "xsh_implementation": "core/dig.xsh"
+      },
+      {
+        "command": "nslookup",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-nslookup.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "bind",
+        "xsh_implementation": "core/nslookup.xsh"
+      },
+      {
+        "command": "nc",
+        "domain": "linux.net",
+        "native_tests": "core/tests/test-nc.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "netcat-openbsd",
+        "xsh_implementation": "core/nc.xsh"
+      },
+      {
+        "command": "curl",
+        "domain": "xsh.net",
+        "native_tests": "core/tests/test-curl.xsh",
+        "optional": false,
+        "phase": "10",
+        "present": true,
+        "reference": "curl",
+        "xsh_implementation": "core/curl.xsh"
+      },
+      {
+        "command": "wget",
+        "domain": "xsh.net",
+        "native_tests": "core/tests/test-wget.xsh",
+        "optional": true,
+        "phase": "10",
+        "present": true,
+        "reference": "curl",
+        "xsh_implementation": "core/wget.xsh"
+      },
+      {
+        "command": "cpio",
+        "domain": "archive",
+        "native_tests": "core/tests/test-cpio.xsh",
+        "optional": false,
+        "phase": "11",
+        "present": true,
+        "reference": "cpio",
+        "xsh_implementation": "core/cpio.xsh"
+      },
+      {
+        "command": "efibootmgr",
+        "domain": "linux.efi",
+        "native_tests": "core/tests/test-efibootmgr.xsh",
+        "optional": false,
+        "phase": "11",
+        "present": true,
+        "reference": "efibootmgr",
+        "xsh_implementation": "core/efibootmgr.xsh"
+      }
+    ],
+    "totals": {
+      "commands": 125,
+      "missing": [],
+      "optional": 6,
+      "present": 125
+    }
   },
   "totals": {
-    "upstream_utilities": 108,
-    "in_scope": 106,
     "capability_gated": 2,
+    "in_scope": 106,
+    "missing_in_scope": [],
     "present": 106,
     "present_in_scope": 106,
-    "missing_in_scope": []
+    "upstream_utilities": 108
+  },
+  "upstream": {
+    "commit": "e7c9f3194280835c4487c2945c68d5f01ccacc8d",
+    "entry_feature_set": "feat_os_unix",
+    "repository": "https://github.com/uutils/coreutils"
   },
   "utilities": [
     {
-      "utility": "arch",
       "capability": null,
-      "xsh_implementation": "core/arch.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-arch.xsh",
-      "uutils_test_count": 4,
       "excluded_tests": [
         "test_arch::test_arch_help"
-      ]
+      ],
+      "native_tests": "core/tests/test-arch.xsh",
+      "present": true,
+      "utility": "arch",
+      "uutils_test_count": 4,
+      "xsh_implementation": "core/arch.xsh"
     },
     {
-      "utility": "base32",
       "capability": null,
-      "xsh_implementation": "core/base32.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-base32.xsh",
-      "uutils_test_count": 16,
       "excluded_tests": [
         "test_base32::test_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-base32.xsh",
+      "present": true,
+      "utility": "base32",
+      "uutils_test_count": 16,
+      "xsh_implementation": "core/base32.xsh"
     },
     {
-      "utility": "base64",
       "capability": null,
-      "xsh_implementation": "core/base64.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-base64.xsh",
-      "uutils_test_count": 25,
       "excluded_tests": [
         "test_base64::test_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-base64.xsh",
+      "present": true,
+      "utility": "base64",
+      "uutils_test_count": 25,
+      "xsh_implementation": "core/base64.xsh"
     },
     {
-      "utility": "basename",
       "capability": null,
-      "xsh_implementation": "core/basename.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-basename.xsh",
-      "uutils_test_count": 29,
       "excluded_tests": [
         "test_basename::test_help",
         "test_basename::test_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-basename.xsh",
+      "present": true,
+      "utility": "basename",
+      "uutils_test_count": 29,
+      "xsh_implementation": "core/basename.xsh"
     },
     {
-      "utility": "basenc",
       "capability": null,
-      "xsh_implementation": "core/basenc.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-basenc.xsh",
-      "uutils_test_count": 38,
       "excluded_tests": [
         "test_basenc::test_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-basenc.xsh",
+      "present": true,
+      "utility": "basenc",
+      "uutils_test_count": 38,
+      "xsh_implementation": "core/basenc.xsh"
     },
     {
-      "utility": "cat",
       "capability": null,
-      "xsh_implementation": "core/cat.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-cat.xsh",
+      "present": true,
+      "utility": "cat",
       "uutils_test_count": 54,
-      "excluded_tests": []
+      "xsh_implementation": "core/cat.xsh"
     },
     {
-      "utility": "cksum",
       "capability": null,
-      "xsh_implementation": "core/cksum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-cksum.xsh",
+      "present": true,
+      "utility": "cksum",
       "uutils_test_count": 132,
-      "excluded_tests": []
+      "xsh_implementation": "core/cksum.xsh"
     },
     {
-      "utility": "b2sum",
       "capability": null,
-      "xsh_implementation": "core/b2sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-b2sum.xsh",
+      "present": true,
+      "utility": "b2sum",
       "uutils_test_count": 15,
-      "excluded_tests": []
+      "xsh_implementation": "core/b2sum.xsh"
     },
     {
-      "utility": "md5sum",
       "capability": null,
-      "xsh_implementation": "core/md5sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-md5sum.xsh",
+      "present": true,
+      "utility": "md5sum",
       "uutils_test_count": 40,
-      "excluded_tests": []
+      "xsh_implementation": "core/md5sum.xsh"
     },
     {
-      "utility": "nice",
       "capability": null,
-      "xsh_implementation": "core/nice.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-nice.xsh",
+      "present": true,
+      "utility": "nice",
       "uutils_test_count": 13,
-      "excluded_tests": []
+      "xsh_implementation": "core/nice.xsh"
     },
     {
-      "utility": "sha1sum",
       "capability": null,
-      "xsh_implementation": "core/sha1sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sha1sum.xsh",
+      "present": true,
+      "utility": "sha1sum",
       "uutils_test_count": 10,
-      "excluded_tests": []
+      "xsh_implementation": "core/sha1sum.xsh"
     },
     {
-      "utility": "sha224sum",
       "capability": null,
-      "xsh_implementation": "core/sha224sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sha224sum.xsh",
+      "present": true,
+      "utility": "sha224sum",
       "uutils_test_count": 8,
-      "excluded_tests": []
+      "xsh_implementation": "core/sha224sum.xsh"
     },
     {
-      "utility": "sha256sum",
       "capability": null,
-      "xsh_implementation": "core/sha256sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sha256sum.xsh",
+      "present": true,
+      "utility": "sha256sum",
       "uutils_test_count": 13,
-      "excluded_tests": []
+      "xsh_implementation": "core/sha256sum.xsh"
     },
     {
-      "utility": "sha384sum",
       "capability": null,
-      "xsh_implementation": "core/sha384sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sha384sum.xsh",
+      "present": true,
+      "utility": "sha384sum",
       "uutils_test_count": 8,
-      "excluded_tests": []
+      "xsh_implementation": "core/sha384sum.xsh"
     },
     {
-      "utility": "sha512sum",
       "capability": null,
-      "xsh_implementation": "core/sha512sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sha512sum.xsh",
+      "present": true,
+      "utility": "sha512sum",
       "uutils_test_count": 8,
-      "excluded_tests": []
+      "xsh_implementation": "core/sha512sum.xsh"
     },
     {
-      "utility": "comm",
       "capability": null,
-      "xsh_implementation": "core/comm.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-comm.xsh",
-      "uutils_test_count": 48,
       "excluded_tests": [
         "test_comm::test_comm_arg_error"
-      ]
+      ],
+      "native_tests": "core/tests/test-comm.xsh",
+      "present": true,
+      "utility": "comm",
+      "uutils_test_count": 48,
+      "xsh_implementation": "core/comm.xsh"
     },
     {
-      "utility": "cp",
       "capability": null,
-      "xsh_implementation": "core/cp.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-cp.xsh",
-      "uutils_test_count": 398,
       "excluded_tests": [
         "test_cp::test_copy_dir_preserve_permissions",
         "test_cp::test_copy_dir_preserve_permissions_inaccessible_file",
@@ -194,112 +1449,112 @@
         "test_cp::test_cp_reflink_bad",
         "test_cp::test_cp_reflink_insufficient_permission",
         "test_cp::test_progressbar_inexistent_source"
-      ]
+      ],
+      "native_tests": "core/tests/test-cp.xsh",
+      "present": true,
+      "utility": "cp",
+      "uutils_test_count": 398,
+      "xsh_implementation": "core/cp.xsh"
     },
     {
-      "utility": "csplit",
       "capability": null,
-      "xsh_implementation": "core/csplit.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-csplit.xsh",
-      "uutils_test_count": 105,
       "excluded_tests": [
         "test_csplit::repeat_everything",
         "test_csplit::test_line_num_range_with_up_to_match3"
-      ]
+      ],
+      "native_tests": "core/tests/test-csplit.xsh",
+      "present": true,
+      "utility": "csplit",
+      "uutils_test_count": 105,
+      "xsh_implementation": "core/csplit.xsh"
     },
     {
-      "utility": "cut",
       "capability": null,
-      "xsh_implementation": "core/cut.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-cut.xsh",
-      "uutils_test_count": 83,
       "excluded_tests": [
         "test_cut::diagnostics::test_snippet_finds_fields_merged_value",
         "test_cut::diagnostics::test_snippet_ignores_a_file_named_like_the_list",
         "test_cut::diagnostics::test_snippet_points_at_the_bound_that_is_not_a_number",
         "test_cut::diagnostics::test_snippet_points_at_the_inverted_range",
         "test_cut::diagnostics::test_snippet_points_at_the_zero_bound"
-      ]
+      ],
+      "native_tests": "core/tests/test-cut.xsh",
+      "present": true,
+      "utility": "cut",
+      "uutils_test_count": 83,
+      "xsh_implementation": "core/cut.xsh"
     },
     {
-      "utility": "date",
       "capability": null,
-      "xsh_implementation": "core/date.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-date.xsh",
+      "present": true,
+      "utility": "date",
       "uutils_test_count": 173,
-      "excluded_tests": []
+      "xsh_implementation": "core/date.xsh"
     },
     {
-      "utility": "dd",
       "capability": null,
-      "xsh_implementation": "core/dd.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-dd.xsh",
-      "uutils_test_count": 155,
       "excluded_tests": [
         "test_dd::test_nocache_eof_fadvise_zero_length"
-      ]
+      ],
+      "native_tests": "core/tests/test-dd.xsh",
+      "present": true,
+      "utility": "dd",
+      "uutils_test_count": 155,
+      "xsh_implementation": "core/dd.xsh"
     },
     {
-      "utility": "dir",
       "capability": null,
-      "xsh_implementation": "core/ls.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-dir.xsh",
-      "uutils_test_count": 12,
       "excluded_tests": [
         "test_dir::diagnostics::test_snippet_points_at_the_unknown_unit_of_block_size",
         "test_dir::test_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-dir.xsh",
+      "present": true,
+      "utility": "dir",
+      "uutils_test_count": 12,
+      "xsh_implementation": "core/ls.xsh"
     },
     {
-      "utility": "dircolors",
       "capability": null,
-      "xsh_implementation": "core/dircolors.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-dircolors.xsh",
+      "present": true,
+      "utility": "dircolors",
       "uutils_test_count": 20,
-      "excluded_tests": []
+      "xsh_implementation": "core/dircolors.xsh"
     },
     {
-      "utility": "dirname",
       "capability": null,
-      "xsh_implementation": "core/dirname.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-dirname.xsh",
+      "present": true,
+      "utility": "dirname",
       "uutils_test_count": 23,
-      "excluded_tests": []
+      "xsh_implementation": "core/dirname.xsh"
     },
     {
-      "utility": "echo",
       "capability": null,
-      "xsh_implementation": "core/echo.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-echo.xsh",
-      "uutils_test_count": 65,
       "excluded_tests": [
         "test_echo::full_version_argument"
-      ]
+      ],
+      "native_tests": "core/tests/test-echo.xsh",
+      "present": true,
+      "utility": "echo",
+      "uutils_test_count": 65,
+      "xsh_implementation": "core/echo.xsh"
     },
     {
-      "utility": "expand",
       "capability": null,
-      "xsh_implementation": "core/expand.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-expand.xsh",
+      "present": true,
+      "utility": "expand",
       "uutils_test_count": 46,
-      "excluded_tests": []
+      "xsh_implementation": "core/expand.xsh"
     },
     {
-      "utility": "expr",
       "capability": null,
-      "xsh_implementation": "core/expr.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-expr.xsh",
-      "uutils_test_count": 172,
       "excluded_tests": [
         "test_expr::diagnostics::test_snippet_points_at_the_dangling_operator",
         "test_expr::diagnostics::test_snippet_points_at_the_non_integer_operand",
@@ -307,55 +1562,55 @@
         "test_expr::diagnostics::test_snippet_points_at_the_unexpected_argument",
         "test_expr::diagnostics::test_unclosed_parenthesis_points_at_the_last_operand",
         "test_expr::test_exit_with_3_write_error"
-      ]
+      ],
+      "native_tests": "core/tests/test-expr.xsh",
+      "present": true,
+      "utility": "expr",
+      "uutils_test_count": 172,
+      "xsh_implementation": "core/expr.xsh"
     },
     {
-      "utility": "factor",
       "capability": null,
-      "xsh_implementation": "core/factor.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-factor.xsh",
-      "uutils_test_count": 25,
       "excluded_tests": [
         "test_factor::test_invalid_negative_arg_shows_tip"
-      ]
+      ],
+      "native_tests": "core/tests/test-factor.xsh",
+      "present": true,
+      "utility": "factor",
+      "uutils_test_count": 25,
+      "xsh_implementation": "core/factor.xsh"
     },
     {
-      "utility": "false",
       "capability": null,
-      "xsh_implementation": "core/false.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-false.xsh",
-      "uutils_test_count": 7,
       "excluded_tests": [
         "test_false::test_full"
-      ]
+      ],
+      "native_tests": "core/tests/test-false.xsh",
+      "present": true,
+      "utility": "false",
+      "uutils_test_count": 7,
+      "xsh_implementation": "core/false.xsh"
     },
     {
-      "utility": "fmt",
       "capability": null,
-      "xsh_implementation": "core/fmt.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-fmt.xsh",
+      "present": true,
+      "utility": "fmt",
       "uutils_test_count": 39,
-      "excluded_tests": []
+      "xsh_implementation": "core/fmt.xsh"
     },
     {
-      "utility": "fold",
       "capability": null,
-      "xsh_implementation": "core/fold.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-fold.xsh",
+      "present": true,
+      "utility": "fold",
       "uutils_test_count": 101,
-      "excluded_tests": []
+      "xsh_implementation": "core/fold.xsh"
     },
     {
-      "utility": "head",
       "capability": null,
-      "xsh_implementation": "core/head.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-head.xsh",
-      "uutils_test_count": 73,
       "excluded_tests": [
         "test_head::diagnostics::test_snippet_points_at_the_unknown_unit",
         "test_head::diagnostics::test_snippet_preserves_obsolete_option_spelling",
@@ -363,58 +1618,58 @@
         "test_head::test_all_but_last_bytes_huge_count_does_not_panic",
         "test_head::test_all_but_last_lines_huge_count_does_not_panic",
         "test_head::test_head_invalid_num"
-      ]
+      ],
+      "native_tests": "core/tests/test-head.xsh",
+      "present": true,
+      "utility": "head",
+      "uutils_test_count": 73,
+      "xsh_implementation": "core/head.xsh"
     },
     {
-      "utility": "hostid",
       "capability": null,
-      "xsh_implementation": "core/hostid.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-hostid.xsh",
+      "present": true,
+      "utility": "hostid",
       "uutils_test_count": 3,
-      "excluded_tests": []
+      "xsh_implementation": "core/hostid.xsh"
     },
     {
-      "utility": "join",
       "capability": null,
-      "xsh_implementation": "core/join.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-join.xsh",
-      "uutils_test_count": 46,
       "excluded_tests": [
         "test_join::diagnostics::test_snippet_points_at_the_failing_field_of_a_list",
         "test_join::diagnostics::test_snippet_points_inside_a_glued_short_option"
-      ]
+      ],
+      "native_tests": "core/tests/test-join.xsh",
+      "present": true,
+      "utility": "join",
+      "uutils_test_count": 46,
+      "xsh_implementation": "core/join.xsh"
     },
     {
-      "utility": "link",
       "capability": null,
-      "xsh_implementation": "core/link.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-link.xsh",
+      "present": true,
+      "utility": "link",
       "uutils_test_count": 8,
-      "excluded_tests": []
+      "xsh_implementation": "core/link.xsh"
     },
     {
-      "utility": "ln",
       "capability": null,
-      "xsh_implementation": "core/ln.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-ln.xsh",
-      "uutils_test_count": 60,
       "excluded_tests": [
         "test_ln::test_hard_logical_dir_fail",
         "test_ln::test_ln_seen_file",
         "test_ln::test_symlink_missing_destination"
-      ]
+      ],
+      "native_tests": "core/tests/test-ln.xsh",
+      "present": true,
+      "utility": "ln",
+      "uutils_test_count": 60,
+      "xsh_implementation": "core/ln.xsh"
     },
     {
-      "utility": "ls",
       "capability": null,
-      "xsh_implementation": "core/ls.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-ls.xsh",
-      "uutils_test_count": 219,
       "excluded_tests": [
         "test_ls::diagnostics::test_snippet_points_at_the_unknown_unit_of_block_size",
         "test_ls::diagnostics::test_snippet_underlines_a_zero_block_size",
@@ -428,49 +1683,49 @@
         "test_ls::test_ls_time_styles",
         "test_ls::test_no_extra_stat_without_recursion",
         "test_ls::test_time_style_unambiguous_prefixes"
-      ]
+      ],
+      "native_tests": "core/tests/test-ls.xsh",
+      "present": true,
+      "utility": "ls",
+      "uutils_test_count": 219,
+      "xsh_implementation": "core/ls.xsh"
     },
     {
-      "utility": "mkdir",
       "capability": null,
-      "xsh_implementation": "core/mkdir.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-mkdir.xsh",
-      "uutils_test_count": 50,
       "excluded_tests": [
         "test_mkdir::diagnostics::test_snippet_points_at_the_bad_operator",
         "test_mkdir::diagnostics::test_snippet_points_into_the_second_clause",
         "test_mkdir::test_no_arg",
         "test_mkdir::test_version_no_path"
-      ]
+      ],
+      "native_tests": "core/tests/test-mkdir.xsh",
+      "present": true,
+      "utility": "mkdir",
+      "uutils_test_count": 50,
+      "xsh_implementation": "core/mkdir.xsh"
     },
     {
-      "utility": "mktemp",
       "capability": null,
-      "xsh_implementation": "core/mktemp.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-mktemp.xsh",
-      "uutils_test_count": 47,
       "excluded_tests": [
         "test_mktemp::test_non_utf8_template"
-      ]
+      ],
+      "native_tests": "core/tests/test-mktemp.xsh",
+      "present": true,
+      "utility": "mktemp",
+      "uutils_test_count": 47,
+      "xsh_implementation": "core/mktemp.xsh"
     },
     {
-      "utility": "mv",
       "capability": null,
-      "xsh_implementation": "core/mv.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-mv.xsh",
+      "present": true,
+      "utility": "mv",
       "uutils_test_count": 141,
-      "excluded_tests": []
+      "xsh_implementation": "core/mv.xsh"
     },
     {
-      "utility": "nl",
       "capability": null,
-      "xsh_implementation": "core/nl.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-nl.xsh",
-      "uutils_test_count": 67,
       "excluded_tests": [
         "test_nl::test_invalid_join_blank_lines",
         "test_nl::test_invalid_line_increment",
@@ -479,15 +1734,15 @@
         "test_nl::test_invalid_starting_line_number",
         "test_nl::test_number_width_too_large",
         "test_nl::test_number_width_zero"
-      ]
+      ],
+      "native_tests": "core/tests/test-nl.xsh",
+      "present": true,
+      "utility": "nl",
+      "uutils_test_count": 67,
+      "xsh_implementation": "core/nl.xsh"
     },
     {
-      "utility": "numfmt",
       "capability": null,
-      "xsh_implementation": "core/numfmt.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-numfmt.xsh",
-      "uutils_test_count": 194,
       "excluded_tests": [
         "test_numfmt::diagnostics::test_snippet_blames_the_suffix_not_the_zero_in_a_unit_size",
         "test_numfmt::diagnostics::test_snippet_ignores_an_option_value_with_the_number_text",
@@ -519,46 +1774,46 @@
         "test_numfmt::test_delimiter_with_padding_and_fields",
         "test_numfmt::test_numfmt_negative_treated_as_option",
         "test_numfmt::test_transform_with_suffix_and_delimiter"
-      ]
+      ],
+      "native_tests": "core/tests/test-numfmt.xsh",
+      "present": true,
+      "utility": "numfmt",
+      "uutils_test_count": 194,
+      "xsh_implementation": "core/numfmt.xsh"
     },
     {
-      "utility": "od",
       "capability": null,
-      "xsh_implementation": "core/od.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-od.xsh",
-      "uutils_test_count": 80,
       "excluded_tests": [
         "test_od::diagnostics::test_snippet_points_at_the_unknown_unit_of_read_bytes",
         "test_od::diagnostics::test_snippet_points_inside_a_width_value",
         "test_od::diagnostics::test_snippet_underlines_a_hexadecimal_offset_that_does_not_parse"
-      ]
+      ],
+      "native_tests": "core/tests/test-od.xsh",
+      "present": true,
+      "utility": "od",
+      "uutils_test_count": 80,
+      "xsh_implementation": "core/od.xsh"
     },
     {
-      "utility": "paste",
       "capability": null,
-      "xsh_implementation": "core/paste.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-paste.xsh",
+      "present": true,
+      "utility": "paste",
       "uutils_test_count": 27,
-      "excluded_tests": []
+      "xsh_implementation": "core/paste.xsh"
     },
     {
-      "utility": "pathchk",
       "capability": null,
-      "xsh_implementation": "core/pathchk.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-pathchk.xsh",
+      "present": true,
+      "utility": "pathchk",
       "uutils_test_count": 9,
-      "excluded_tests": []
+      "xsh_implementation": "core/pathchk.xsh"
     },
     {
-      "utility": "pr",
       "capability": null,
-      "xsh_implementation": "core/pr.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-pr.xsh",
-      "uutils_test_count": 84,
       "excluded_tests": [
         "test_pr::test_invalid_expand_tab_arguments",
         "test_pr::test_negative_expand_tabs",
@@ -571,26 +1826,26 @@
         "test_pr::test_zero_length",
         "test_pr::test_zero_page_width",
         "test_pr::test_zero_pages"
-      ]
+      ],
+      "native_tests": "core/tests/test-pr.xsh",
+      "present": true,
+      "utility": "pr",
+      "uutils_test_count": 84,
+      "xsh_implementation": "core/pr.xsh"
     },
     {
-      "utility": "printenv",
       "capability": null,
-      "xsh_implementation": "core/printenv.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-printenv.xsh",
-      "uutils_test_count": 9,
       "excluded_tests": [
         "test_printenv::test_invalid_option_exit_code"
-      ]
+      ],
+      "native_tests": "core/tests/test-printenv.xsh",
+      "present": true,
+      "utility": "printenv",
+      "uutils_test_count": 9,
+      "xsh_implementation": "core/printenv.xsh"
     },
     {
-      "utility": "printf",
       "capability": null,
-      "xsh_implementation": "core/printf.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-printf.xsh",
-      "uutils_test_count": 153,
       "excluded_tests": [
         "test_printf::diagnostics::test_snippet_keeps_an_operand_that_draws_like_the_report",
         "test_printf::diagnostics::test_snippet_points_at_a_format_that_looks_like_an_option",
@@ -599,100 +1854,100 @@
         "test_printf::diagnostics::test_snippet_points_at_the_incomplete_hex_escape",
         "test_printf::diagnostics::test_snippet_points_inside_a_quoted_format",
         "test_printf::test_large_width_format"
-      ]
+      ],
+      "native_tests": "core/tests/test-printf.xsh",
+      "present": true,
+      "utility": "printf",
+      "uutils_test_count": 153,
+      "xsh_implementation": "core/printf.xsh"
     },
     {
-      "utility": "ptx",
       "capability": null,
-      "xsh_implementation": "core/ptx.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-ptx.xsh",
-      "uutils_test_count": 50,
       "excluded_tests": [
         "test_ptx::test_failed_write_is_reported",
         "test_ptx::test_unicode_padding_alignment"
-      ]
+      ],
+      "native_tests": "core/tests/test-ptx.xsh",
+      "present": true,
+      "utility": "ptx",
+      "uutils_test_count": 50,
+      "xsh_implementation": "core/ptx.xsh"
     },
     {
-      "utility": "pwd",
       "capability": null,
-      "xsh_implementation": "core/pwd.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-pwd.xsh",
+      "present": true,
+      "utility": "pwd",
       "uutils_test_count": 14,
-      "excluded_tests": []
+      "xsh_implementation": "core/pwd.xsh"
     },
     {
-      "utility": "readlink",
       "capability": null,
-      "xsh_implementation": "core/readlink.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-readlink.xsh",
+      "present": true,
+      "utility": "readlink",
       "uutils_test_count": 27,
-      "excluded_tests": []
+      "xsh_implementation": "core/readlink.xsh"
     },
     {
-      "utility": "realpath",
       "capability": null,
-      "xsh_implementation": "core/realpath.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-realpath.xsh",
+      "present": true,
+      "utility": "realpath",
       "uutils_test_count": 33,
-      "excluded_tests": []
+      "xsh_implementation": "core/realpath.xsh"
     },
     {
-      "utility": "rm",
       "capability": null,
-      "xsh_implementation": "core/rm.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-rm.xsh",
-      "uutils_test_count": 80,
       "excluded_tests": [
         "test_rm::test_preserve_root_rejects_unknown_value"
-      ]
+      ],
+      "native_tests": "core/tests/test-rm.xsh",
+      "present": true,
+      "utility": "rm",
+      "uutils_test_count": 80,
+      "xsh_implementation": "core/rm.xsh"
     },
     {
-      "utility": "rmdir",
       "capability": null,
-      "xsh_implementation": "core/rmdir.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-rmdir.xsh",
-      "uutils_test_count": 17,
       "excluded_tests": [
         "test_rmdir::test_no_arg",
         "test_rmdir::test_verbose_nested_failure"
-      ]
+      ],
+      "native_tests": "core/tests/test-rmdir.xsh",
+      "present": true,
+      "utility": "rmdir",
+      "uutils_test_count": 17,
+      "xsh_implementation": "core/rmdir.xsh"
     },
     {
-      "utility": "seq",
       "capability": null,
-      "xsh_implementation": "core/seq.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-seq.xsh",
-      "uutils_test_count": 79,
       "excluded_tests": [
         "test_seq::diagnostics::test_plain_message_when_stderr_is_a_pipe",
         "test_seq::diagnostics::test_snippet_points_at_the_failing_conversion",
         "test_seq::diagnostics::test_snippet_points_inside_a_glued_short_option",
         "test_seq::diagnostics::test_snippet_underlines_a_format_with_no_directive"
-      ]
+      ],
+      "native_tests": "core/tests/test-seq.xsh",
+      "present": true,
+      "utility": "seq",
+      "uutils_test_count": 79,
+      "xsh_implementation": "core/seq.xsh"
     },
     {
-      "utility": "shred",
       "capability": null,
-      "xsh_implementation": "core/shred.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-shred.xsh",
+      "present": true,
+      "utility": "shred",
       "uutils_test_count": 31,
-      "excluded_tests": []
+      "xsh_implementation": "core/shred.xsh"
     },
     {
-      "utility": "shuf",
       "capability": null,
-      "xsh_implementation": "core/shuf.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-shuf.xsh",
-      "uutils_test_count": 78,
       "excluded_tests": [
         "test_shuf::test_range_permute_no_overflow_0_max",
         "test_shuf::test_seed_args_no_repeat",
@@ -701,30 +1956,30 @@
         "test_shuf::test_seed_range_no_repeat",
         "test_shuf::test_seed_range_repeat",
         "test_shuf::write_errors_are_reported"
-      ]
+      ],
+      "native_tests": "core/tests/test-shuf.xsh",
+      "present": true,
+      "utility": "shuf",
+      "uutils_test_count": 78,
+      "xsh_implementation": "core/shuf.xsh"
     },
     {
-      "utility": "sleep",
       "capability": null,
-      "xsh_implementation": "core/sleep.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-sleep.xsh",
-      "uutils_test_count": 25,
       "excluded_tests": [
         "test_sleep::test_invalid_duration::case_7_single_quote",
         "test_sleep::test_sleep_no_argument",
         "test_sleep::test_sleep_when_input_has_only_whitespace_then_error::case_2_only_tab",
         "test_sleep::test_sleep_when_input_has_only_whitespace_then_error::case_3_only_newline",
         "test_sleep::test_sleep_when_input_has_trailing_whitespace_then_error::case_2_mixed_newlines_spaces_tabs"
-      ]
+      ],
+      "native_tests": "core/tests/test-sleep.xsh",
+      "present": true,
+      "utility": "sleep",
+      "uutils_test_count": 25,
+      "xsh_implementation": "core/sleep.xsh"
     },
     {
-      "utility": "sort",
       "capability": null,
-      "xsh_implementation": "core/sort.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-sort.xsh",
-      "uutils_test_count": 217,
       "excluded_tests": [
         "test_sort::diagnostics::test_snippet_ignores_a_file_that_ends_like_the_key",
         "test_sort::diagnostics::test_snippet_ignores_the_program_name_as_a_key",
@@ -752,48 +2007,48 @@
         "test_sort::test_separator_attached_equals_multi_char",
         "test_sort::test_tmp_files_are_private",
         "test_sort::test_tmp_files_deleted_on_sigint"
-      ]
+      ],
+      "native_tests": "core/tests/test-sort.xsh",
+      "present": true,
+      "utility": "sort",
+      "uutils_test_count": 217,
+      "xsh_implementation": "core/sort.xsh"
     },
     {
-      "utility": "split",
       "capability": null,
-      "xsh_implementation": "core/split.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-split.xsh",
-      "uutils_test_count": 135,
       "excluded_tests": [
         "test_split::diagnostics::test_snippet_points_at_the_unknown_unit",
         "test_split::diagnostics::test_snippet_points_inside_a_line_bytes_value"
-      ]
+      ],
+      "native_tests": "core/tests/test-split.xsh",
+      "present": true,
+      "utility": "split",
+      "uutils_test_count": 135,
+      "xsh_implementation": "core/split.xsh"
     },
     {
-      "utility": "sum",
       "capability": null,
-      "xsh_implementation": "core/sum.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sum.xsh",
+      "present": true,
+      "utility": "sum",
       "uutils_test_count": 13,
-      "excluded_tests": []
+      "xsh_implementation": "core/sum.xsh"
     },
     {
-      "utility": "tac",
       "capability": null,
-      "xsh_implementation": "core/tac.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-tac.xsh",
-      "uutils_test_count": 33,
       "excluded_tests": [
         "test_tac::test_failed_write_is_reported",
         "test_tac::test_non_utf8_regex_separator"
-      ]
+      ],
+      "native_tests": "core/tests/test-tac.xsh",
+      "present": true,
+      "utility": "tac",
+      "uutils_test_count": 33,
+      "xsh_implementation": "core/tac.xsh"
     },
     {
-      "utility": "tail",
       "capability": null,
-      "xsh_implementation": "core/tail.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-tail.xsh",
-      "uutils_test_count": 170,
       "excluded_tests": [
         "test_tail::diagnostics::test_snippet_points_at_the_unknown_unit",
         "test_tail::test_args_sleep_interval_when_illegal_argument_then_usage_error::case_03_space_in_primes",
@@ -813,26 +2068,26 @@
         "test_tail::test_obsolete_encoding_unix",
         "test_tail::test_retry_descriptor_gives_up_on_untailable",
         "test_tail::test_retry_follow_name_waits_for_creation"
-      ]
+      ],
+      "native_tests": "core/tests/test-tail.xsh",
+      "present": true,
+      "utility": "tail",
+      "uutils_test_count": 170,
+      "xsh_implementation": "core/tail.xsh"
     },
     {
-      "utility": "tee",
       "capability": null,
-      "xsh_implementation": "core/tee.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-tee.xsh",
-      "uutils_test_count": 35,
       "excluded_tests": [
         "test_tee::test_short_help_is_long_help"
-      ]
+      ],
+      "native_tests": "core/tests/test-tee.xsh",
+      "present": true,
+      "utility": "tee",
+      "uutils_test_count": 35,
+      "xsh_implementation": "core/tee.xsh"
     },
     {
-      "utility": "test",
       "capability": null,
-      "xsh_implementation": "core/test.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-test.xsh",
-      "uutils_test_count": 126,
       "excluded_tests": [
         "test_test::diagnostics::test_bracket_form_reports_under_its_own_name",
         "test_test::diagnostics::test_dash_t_advises_about_descriptors_not_comparisons",
@@ -843,27 +2098,27 @@
         "test_test::diagnostics::test_snippet_points_at_the_offending_argument",
         "test_test::test_bracket_syntax_version",
         "test_test::test_invalid_utf8_integer_compare"
-      ]
+      ],
+      "native_tests": "core/tests/test-test.xsh",
+      "present": true,
+      "utility": "test",
+      "uutils_test_count": 126,
+      "xsh_implementation": "core/test.xsh"
     },
     {
-      "utility": "touch",
       "capability": null,
-      "xsh_implementation": "core/touch.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-touch.xsh",
-      "uutils_test_count": 66,
       "excluded_tests": [
         "test_touch::test_touch_invalid_timestamp_leading_multibyte_char",
         "test_touch::test_touch_set_date_wrong_format"
-      ]
+      ],
+      "native_tests": "core/tests/test-touch.xsh",
+      "present": true,
+      "utility": "touch",
+      "uutils_test_count": 66,
+      "xsh_implementation": "core/touch.xsh"
     },
     {
-      "utility": "tr",
       "capability": null,
-      "xsh_implementation": "core/tr.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-tr.xsh",
-      "uutils_test_count": 174,
       "excluded_tests": [
         "test_tr::diagnostics::test_snippet_ignores_the_program_name_as_a_set",
         "test_tr::diagnostics::test_snippet_points_at_the_backwards_range",
@@ -873,143 +2128,143 @@
         "test_tr::diagnostics::test_snippet_underlines_the_whole_set_when_the_set_is_at_fault",
         "test_tr::test_octal_escape_ambiguous_followed_by_non_utf8",
         "test_tr::test_repeat_lengths_beyond_usize"
-      ]
+      ],
+      "native_tests": "core/tests/test-tr.xsh",
+      "present": true,
+      "utility": "tr",
+      "uutils_test_count": 174,
+      "xsh_implementation": "core/tr.xsh"
     },
     {
-      "utility": "true",
       "capability": null,
-      "xsh_implementation": "core/true.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-true.xsh",
-      "uutils_test_count": 7,
       "excluded_tests": [
         "test_true::test_full"
-      ]
+      ],
+      "native_tests": "core/tests/test-true.xsh",
+      "present": true,
+      "utility": "true",
+      "uutils_test_count": 7,
+      "xsh_implementation": "core/true.xsh"
     },
     {
-      "utility": "truncate",
       "capability": null,
-      "xsh_implementation": "core/truncate.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-truncate.xsh",
+      "present": true,
+      "utility": "truncate",
       "uutils_test_count": 49,
-      "excluded_tests": []
+      "xsh_implementation": "core/truncate.xsh"
     },
     {
-      "utility": "tsort",
       "capability": null,
-      "xsh_implementation": "core/tsort.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-tsort.xsh",
+      "present": true,
+      "utility": "tsort",
       "uutils_test_count": 25,
-      "excluded_tests": []
+      "xsh_implementation": "core/tsort.xsh"
     },
     {
-      "utility": "tty",
       "capability": null,
-      "xsh_implementation": "core/tty.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-tty.xsh",
-      "uutils_test_count": 11,
       "excluded_tests": [
         "test_tty::test_write_error"
-      ]
+      ],
+      "native_tests": "core/tests/test-tty.xsh",
+      "present": true,
+      "utility": "tty",
+      "uutils_test_count": 11,
+      "xsh_implementation": "core/tty.xsh"
     },
     {
-      "utility": "uname",
       "capability": null,
-      "xsh_implementation": "core/uname.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-uname.xsh",
-      "uutils_test_count": 14,
       "excluded_tests": [
         "test_uname::test_uname_operating_system"
-      ]
+      ],
+      "native_tests": "core/tests/test-uname.xsh",
+      "present": true,
+      "utility": "uname",
+      "uutils_test_count": 14,
+      "xsh_implementation": "core/uname.xsh"
     },
     {
-      "utility": "unexpand",
       "capability": null,
-      "xsh_implementation": "core/unexpand.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-unexpand.xsh",
+      "present": true,
+      "utility": "unexpand",
       "uutils_test_count": 44,
-      "excluded_tests": []
+      "xsh_implementation": "core/unexpand.xsh"
     },
     {
-      "utility": "uniq",
       "capability": null,
-      "xsh_implementation": "core/uniq.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-uniq.xsh",
-      "uutils_test_count": 38,
       "excluded_tests": [
         "test_uniq::uniq_basic_dedup_cases"
-      ]
+      ],
+      "native_tests": "core/tests/test-uniq.xsh",
+      "present": true,
+      "utility": "uniq",
+      "uutils_test_count": 38,
+      "xsh_implementation": "core/uniq.xsh"
     },
     {
-      "utility": "unlink",
       "capability": null,
-      "xsh_implementation": "core/unlink.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-unlink.xsh",
+      "present": true,
+      "utility": "unlink",
       "uutils_test_count": 7,
-      "excluded_tests": []
+      "xsh_implementation": "core/unlink.xsh"
     },
     {
-      "utility": "vdir",
       "capability": null,
-      "xsh_implementation": "core/ls.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-vdir.xsh",
-      "uutils_test_count": 12,
       "excluded_tests": [
         "test_vdir::diagnostics::test_snippet_points_at_the_unknown_unit_of_block_size",
         "test_vdir::test_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-vdir.xsh",
+      "present": true,
+      "utility": "vdir",
+      "uutils_test_count": 12,
+      "xsh_implementation": "core/ls.xsh"
     },
     {
-      "utility": "wc",
       "capability": null,
-      "xsh_implementation": "core/wc.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-wc.xsh",
+      "present": true,
+      "utility": "wc",
       "uutils_test_count": 60,
-      "excluded_tests": []
+      "xsh_implementation": "core/wc.xsh"
     },
     {
-      "utility": "yes",
       "capability": null,
-      "xsh_implementation": "core/yes.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-yes.xsh",
+      "present": true,
+      "utility": "yes",
       "uutils_test_count": 10,
-      "excluded_tests": []
+      "xsh_implementation": "core/yes.xsh"
     },
     {
-      "utility": "df",
       "capability": null,
-      "xsh_implementation": "core/df.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-df.xsh",
+      "present": true,
+      "utility": "df",
       "uutils_test_count": 66,
-      "excluded_tests": []
+      "xsh_implementation": "core/df.xsh"
     },
     {
-      "utility": "du",
       "capability": null,
-      "xsh_implementation": "core/du.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-du.xsh",
+      "present": true,
+      "utility": "du",
       "uutils_test_count": 121,
-      "excluded_tests": []
+      "xsh_implementation": "core/du.xsh"
     },
     {
-      "utility": "env",
       "capability": null,
-      "xsh_implementation": "core/env.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-env.xsh",
-      "uutils_test_count": 102,
       "excluded_tests": [
         "test_env::diagnostics::test_plain_message_when_stderr_is_a_pipe",
         "test_env::diagnostics::test_snippet_follows_the_string_when_it_is_glued_to_the_option",
@@ -1029,105 +2284,105 @@
         "test_env::test_env_version",
         "test_env::test_split_string_into_args_debug_output_whitespace_handling",
         "test_env::test_split_string_into_args_s_escaped_c_not_allowed"
-      ]
+      ],
+      "native_tests": "core/tests/test-env.xsh",
+      "present": true,
+      "utility": "env",
+      "uutils_test_count": 102,
+      "xsh_implementation": "core/env.xsh"
     },
     {
-      "utility": "hostname",
       "capability": null,
-      "xsh_implementation": "core/hostname.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-hostname.xsh",
+      "present": true,
+      "utility": "hostname",
       "uutils_test_count": 5,
-      "excluded_tests": []
+      "xsh_implementation": "core/hostname.xsh"
     },
     {
-      "utility": "kill",
       "capability": null,
-      "xsh_implementation": "core/kill.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-kill.xsh",
+      "present": true,
+      "utility": "kill",
       "uutils_test_count": 58,
-      "excluded_tests": []
+      "xsh_implementation": "core/kill.xsh"
     },
     {
-      "utility": "nohup",
       "capability": null,
-      "xsh_implementation": "core/nohup.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-nohup.xsh",
-      "uutils_test_count": 13,
       "excluded_tests": [
         "test_nohup::test_nohup_help_and_version"
-      ]
+      ],
+      "native_tests": "core/tests/test-nohup.xsh",
+      "present": true,
+      "utility": "nohup",
+      "uutils_test_count": 13,
+      "xsh_implementation": "core/nohup.xsh"
     },
     {
-      "utility": "nproc",
       "capability": null,
-      "xsh_implementation": "core/nproc.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-nproc.xsh",
+      "present": true,
+      "utility": "nproc",
       "uutils_test_count": 7,
-      "excluded_tests": []
+      "xsh_implementation": "core/nproc.xsh"
     },
     {
-      "utility": "more",
       "capability": null,
-      "xsh_implementation": "core/more.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-more.xsh",
-      "uutils_test_count": 11,
       "excluded_tests": [
         "test_more::test_invalid_file_perms"
-      ]
+      ],
+      "native_tests": "core/tests/test-more.xsh",
+      "present": true,
+      "utility": "more",
+      "uutils_test_count": 11,
+      "xsh_implementation": "core/more.xsh"
     },
     {
-      "utility": "sync",
       "capability": null,
-      "xsh_implementation": "core/sync.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-sync.xsh",
+      "present": true,
+      "utility": "sync",
       "uutils_test_count": 17,
-      "excluded_tests": []
+      "xsh_implementation": "core/sync.xsh"
     },
     {
-      "utility": "timeout",
       "capability": null,
-      "xsh_implementation": "core/timeout.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-timeout.xsh",
-      "uutils_test_count": 33,
       "excluded_tests": [
         "test_timeout::test_invalid_multi_byte_characters",
         "test_timeout::test_invalid_time_interval::case_2_single_quote"
-      ]
+      ],
+      "native_tests": "core/tests/test-timeout.xsh",
+      "present": true,
+      "utility": "timeout",
+      "uutils_test_count": 33,
+      "xsh_implementation": "core/timeout.xsh"
     },
     {
-      "utility": "uptime",
       "capability": null,
-      "xsh_implementation": "core/uptime.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-uptime.xsh",
-      "uutils_test_count": 16,
       "excluded_tests": [
         "test_uptime::test_uptime_with_extra_argument"
-      ]
+      ],
+      "native_tests": "core/tests/test-uptime.xsh",
+      "present": true,
+      "utility": "uptime",
+      "uutils_test_count": 16,
+      "xsh_implementation": "core/uptime.xsh"
     },
     {
-      "utility": "whoami",
       "capability": null,
-      "xsh_implementation": "core/whoami.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-whoami.xsh",
+      "present": true,
+      "utility": "whoami",
       "uutils_test_count": 5,
-      "excluded_tests": []
+      "xsh_implementation": "core/whoami.xsh"
     },
     {
-      "utility": "chgrp",
       "capability": null,
-      "xsh_implementation": "core/chgrp.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-chgrp.xsh",
-      "uutils_test_count": 32,
       "excluded_tests": [
         "test_chgrp::test_help",
         "test_chgrp::test_help_ref",
@@ -1135,15 +2390,15 @@
         "test_chgrp::test_permission_denied",
         "test_chgrp::test_ref_help",
         "test_chgrp::test_subdir_permission_denied"
-      ]
+      ],
+      "native_tests": "core/tests/test-chgrp.xsh",
+      "present": true,
+      "utility": "chgrp",
+      "uutils_test_count": 32,
+      "xsh_implementation": "core/chgrp.xsh"
     },
     {
-      "utility": "chmod",
       "capability": null,
-      "xsh_implementation": "core/chmod.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-chmod.xsh",
-      "uutils_test_count": 63,
       "excluded_tests": [
         "test_chmod::diagnostics::test_plain_message_when_stderr_is_a_pipe",
         "test_chmod::diagnostics::test_quiet_stays_quiet",
@@ -1158,1437 +2413,182 @@
         "test_chmod::test_chmod_recursive",
         "test_chmod::test_chmod_recursive_correct_exit_code",
         "test_chmod::test_no_operands"
-      ]
+      ],
+      "native_tests": "core/tests/test-chmod.xsh",
+      "present": true,
+      "utility": "chmod",
+      "uutils_test_count": 63,
+      "xsh_implementation": "core/chmod.xsh"
     },
     {
-      "utility": "chown",
       "capability": null,
-      "xsh_implementation": "core/chown.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-chown.xsh",
-      "uutils_test_count": 34,
       "excluded_tests": [
         "test_chown::test_chown_fail_id",
         "test_chown::test_chown_only_colon"
-      ]
+      ],
+      "native_tests": "core/tests/test-chown.xsh",
+      "present": true,
+      "utility": "chown",
+      "uutils_test_count": 34,
+      "xsh_implementation": "core/chown.xsh"
     },
     {
-      "utility": "chroot",
       "capability": null,
-      "xsh_implementation": "core/chroot.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-chroot.xsh",
-      "uutils_test_count": 21,
       "excluded_tests": [
         "test_chroot::test_enter_chroot_fails",
         "test_chroot::test_missing_operand"
-      ]
+      ],
+      "native_tests": "core/tests/test-chroot.xsh",
+      "present": true,
+      "utility": "chroot",
+      "uutils_test_count": 21,
+      "xsh_implementation": "core/chroot.xsh"
     },
     {
-      "utility": "groups",
       "capability": null,
-      "xsh_implementation": "core/groups.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-groups.xsh",
+      "present": true,
+      "utility": "groups",
       "uutils_test_count": 4,
-      "excluded_tests": []
+      "xsh_implementation": "core/groups.xsh"
     },
     {
-      "utility": "id",
       "capability": null,
-      "xsh_implementation": "core/id.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-id.xsh",
-      "uutils_test_count": 22,
       "excluded_tests": [
         "test_id::test_id_pretty_print_password_record"
-      ]
+      ],
+      "native_tests": "core/tests/test-id.xsh",
+      "present": true,
+      "utility": "id",
+      "uutils_test_count": 22,
+      "xsh_implementation": "core/id.xsh"
     },
     {
-      "utility": "install",
       "capability": null,
-      "xsh_implementation": "core/install.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-install.xsh",
-      "uutils_test_count": 124,
       "excluded_tests": [
         "test_install::test_install_basic_try_reflink"
-      ]
+      ],
+      "native_tests": "core/tests/test-install.xsh",
+      "present": true,
+      "utility": "install",
+      "uutils_test_count": 124,
+      "xsh_implementation": "core/install.xsh"
     },
     {
-      "utility": "logname",
       "capability": null,
-      "xsh_implementation": "core/logname.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-logname.xsh",
-      "uutils_test_count": 4,
       "excluded_tests": [
         "test_logname::test_help"
-      ]
+      ],
+      "native_tests": "core/tests/test-logname.xsh",
+      "present": true,
+      "utility": "logname",
+      "uutils_test_count": 4,
+      "xsh_implementation": "core/logname.xsh"
     },
     {
-      "utility": "mkfifo",
       "capability": null,
-      "xsh_implementation": "core/mkfifo.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-mkfifo.xsh",
+      "present": true,
+      "utility": "mkfifo",
       "uutils_test_count": 16,
-      "excluded_tests": []
+      "xsh_implementation": "core/mkfifo.xsh"
     },
     {
-      "utility": "mknod",
       "capability": null,
-      "xsh_implementation": "core/mknod.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-mknod.xsh",
+      "present": true,
+      "utility": "mknod",
       "uutils_test_count": 17,
-      "excluded_tests": []
+      "xsh_implementation": "core/mknod.xsh"
     },
     {
-      "utility": "stat",
       "capability": null,
-      "xsh_implementation": "core/stat.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-stat.xsh",
-      "uutils_test_count": 52,
       "excluded_tests": [
         "test_stat::test_printf_incomplete_hex"
-      ]
+      ],
+      "native_tests": "core/tests/test-stat.xsh",
+      "present": true,
+      "utility": "stat",
+      "uutils_test_count": 52,
+      "xsh_implementation": "core/stat.xsh"
     },
     {
-      "utility": "stty",
       "capability": null,
-      "xsh_implementation": "core/stty.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-stty.xsh",
-      "uutils_test_count": 86,
       "excluded_tests": [
         "test_stty::save_and_all",
         "test_stty::test_stdin_not_tty_fails"
-      ]
+      ],
+      "native_tests": "core/tests/test-stty.xsh",
+      "present": true,
+      "utility": "stty",
+      "uutils_test_count": 86,
+      "xsh_implementation": "core/stty.xsh"
     },
     {
-      "utility": "stdbuf",
       "capability": null,
-      "xsh_implementation": "core/stdbuf.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-stdbuf.xsh",
-      "uutils_test_count": 21,
       "excluded_tests": [
         "test_stdbuf::diagnostics::test_snippet_points_at_the_unknown_unit",
         "test_stdbuf::diagnostics::test_snippet_points_inside_a_long_option_value",
         "test_stdbuf::test_stdbuf_no_buffer_option_fails",
         "test_stdbuf::test_stdbuf_no_command_fails_with_125"
-      ]
+      ],
+      "native_tests": "core/tests/test-stdbuf.xsh",
+      "present": true,
+      "utility": "stdbuf",
+      "uutils_test_count": 21,
+      "xsh_implementation": "core/stdbuf.xsh"
     },
     {
-      "utility": "pinky",
       "capability": null,
-      "xsh_implementation": "core/pinky.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-pinky.xsh",
+      "present": true,
+      "utility": "pinky",
       "uutils_test_count": 8,
-      "excluded_tests": []
+      "xsh_implementation": "core/pinky.xsh"
     },
     {
-      "utility": "users",
       "capability": null,
-      "xsh_implementation": "core/users.xsh",
-      "present": true,
+      "excluded_tests": [],
       "native_tests": "core/tests/test-users.xsh",
+      "present": true,
+      "utility": "users",
       "uutils_test_count": 5,
-      "excluded_tests": []
+      "xsh_implementation": "core/users.xsh"
     },
     {
-      "utility": "who",
       "capability": null,
-      "xsh_implementation": "core/who.xsh",
-      "present": true,
-      "native_tests": "core/tests/test-who.xsh",
-      "uutils_test_count": 27,
       "excluded_tests": [
         "test_who::test_piped_to_dev_full",
         "test_who::test_short_list_piped_to_dev_full",
         "test_who::test_too_many_args"
-      ]
+      ],
+      "native_tests": "core/tests/test-who.xsh",
+      "present": true,
+      "utility": "who",
+      "uutils_test_count": 27,
+      "xsh_implementation": "core/who.xsh"
     },
     {
+      "capability": "selinux",
+      "excluded_tests": [],
+      "native_tests": null,
+      "present": false,
       "utility": "chcon",
-      "capability": "selinux",
-      "xsh_implementation": null,
-      "present": false,
-      "native_tests": null,
       "uutils_test_count": 24,
-      "excluded_tests": []
+      "xsh_implementation": null
     },
     {
-      "utility": "runcon",
       "capability": "selinux",
-      "xsh_implementation": null,
-      "present": false,
+      "excluded_tests": [],
       "native_tests": null,
+      "present": false,
+      "utility": "runcon",
       "uutils_test_count": 8,
-      "excluded_tests": []
+      "xsh_implementation": null
     }
-  ],
-  "linux_surface": {
-    "totals": {
-      "commands": 125,
-      "present": 125,
-      "optional": 6,
-      "missing": []
-    },
-    "commands": [
-      {
-        "command": "lscpu",
-        "phase": "3A",
-        "domain": "linux.device",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/lscpu.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-lscpu.xsh"
-      },
-      {
-        "command": "rfkill",
-        "phase": "3A",
-        "domain": "linux.device",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/rfkill.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-rfkill.xsh"
-      },
-      {
-        "command": "lspci",
-        "phase": "3A",
-        "domain": "linux.pci",
-        "reference": "pciutils",
-        "optional": false,
-        "xsh_implementation": "core/lspci.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-lspci.xsh"
-      },
-      {
-        "command": "lsusb",
-        "phase": "3A",
-        "domain": "linux.usb",
-        "reference": "usbutils",
-        "optional": false,
-        "xsh_implementation": "core/lsusb.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-lsusb.xsh"
-      },
-      {
-        "command": "sensors",
-        "phase": "3A",
-        "domain": "linux.sensor",
-        "reference": "lm-sensors",
-        "optional": false,
-        "xsh_implementation": "core/sensors.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-sensors.xsh"
-      },
-      {
-        "command": "swapon",
-        "phase": "3B",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/swapon.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "swapoff",
-        "phase": "3B",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/swapoff.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "mkswap",
-        "phase": "3B",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/mkswap.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "dmesg",
-        "phase": "3B",
-        "domain": "linux.device",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/dmesg.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-dmesg.xsh"
-      },
-      {
-        "command": "sysctl",
-        "phase": "3B",
-        "domain": "linux.sysctl",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/sysctl.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-sysctl.xsh"
-      },
-      {
-        "command": "hwclock",
-        "phase": "3B",
-        "domain": "linux.clock",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/hwclock.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-hwclock.xsh"
-      },
-      {
-        "command": "flock",
-        "phase": "3B",
-        "domain": "linux.process",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/flock.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-flock.xsh"
-      },
-      {
-        "command": "setsid",
-        "phase": "3B",
-        "domain": "linux.process",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/setsid.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-setsid.xsh"
-      },
-      {
-        "command": "pivot_root",
-        "phase": "3B",
-        "domain": "linux.mount",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/pivot_root.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-pivot_root.xsh"
-      },
-      {
-        "command": "switch_root",
-        "phase": "3B",
-        "domain": "linux.mount",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/switch_root.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-switch_root.xsh"
-      },
-      {
-        "command": "reboot",
-        "phase": "3B",
-        "domain": "linux.power",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/reboot.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-reboot.xsh"
-      },
-      {
-        "command": "poweroff",
-        "phase": "3B",
-        "domain": "linux.power",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/poweroff.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-poweroff.xsh"
-      },
-      {
-        "command": "halt",
-        "phase": "3B",
-        "domain": "linux.power",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/halt.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-halt.xsh"
-      },
-      {
-        "command": "lsmod",
-        "phase": "3C",
-        "domain": "linux.module",
-        "reference": "kmod",
-        "optional": false,
-        "xsh_implementation": "core/lsmod.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-lsmod.xsh"
-      },
-      {
-        "command": "modinfo",
-        "phase": "3C",
-        "domain": "linux.module",
-        "reference": "kmod",
-        "optional": false,
-        "xsh_implementation": "core/modinfo.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-modinfo.xsh"
-      },
-      {
-        "command": "modprobe",
-        "phase": "3C",
-        "domain": "linux.module",
-        "reference": "kmod",
-        "optional": false,
-        "xsh_implementation": "core/modprobe.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-modprobe.xsh"
-      },
-      {
-        "command": "insmod",
-        "phase": "3C",
-        "domain": "linux.module",
-        "reference": "kmod",
-        "optional": false,
-        "xsh_implementation": "core/insmod.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-insmod.xsh"
-      },
-      {
-        "command": "rmmod",
-        "phase": "3C",
-        "domain": "linux.module",
-        "reference": "kmod",
-        "optional": false,
-        "xsh_implementation": "core/rmmod.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-rmmod.xsh"
-      },
-      {
-        "command": "depmod",
-        "phase": "3C",
-        "domain": "linux.module",
-        "reference": "kmod",
-        "optional": false,
-        "xsh_implementation": "core/depmod.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-depmod.xsh"
-      },
-      {
-        "command": "ps",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/ps.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "pgrep",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/pgrep.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "pkill",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/pkill.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "pidof",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/pidof.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-bb-pidof.xsh"
-      },
-      {
-        "command": "free",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/free.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "top",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/top.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "watch",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/watch.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "vmstat",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "procps-ng",
-        "optional": false,
-        "xsh_implementation": "core/vmstat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "killall",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "psmisc",
-        "optional": false,
-        "xsh_implementation": "core/killall.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "pstree",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "psmisc",
-        "optional": false,
-        "xsh_implementation": "core/pstree.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-pstree.xsh"
-      },
-      {
-        "command": "fuser",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "psmisc",
-        "optional": false,
-        "xsh_implementation": "core/fuser.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "lsof",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "lsof",
-        "optional": false,
-        "xsh_implementation": "core/lsof.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "iostat",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "sysstat",
-        "optional": true,
-        "xsh_implementation": "core/iostat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "pidstat",
-        "phase": "3D",
-        "domain": "linux.process",
-        "reference": "sysstat",
-        "optional": true,
-        "xsh_implementation": "core/pidstat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-procps.xsh"
-      },
-      {
-        "command": "ip",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "iproute2",
-        "optional": false,
-        "xsh_implementation": "core/ip.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ip.xsh"
-      },
-      {
-        "command": "ss",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "iproute2",
-        "optional": false,
-        "xsh_implementation": "core/ss.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ss.xsh"
-      },
-      {
-        "command": "ping",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "iputils",
-        "optional": false,
-        "xsh_implementation": "core/ping.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ping.xsh"
-      },
-      {
-        "command": "ping6",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "iputils",
-        "optional": false,
-        "xsh_implementation": "core/ping6.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ping6.xsh"
-      },
-      {
-        "command": "ifconfig",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "net-tools",
-        "optional": true,
-        "xsh_implementation": "core/ifconfig.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ifconfig.xsh"
-      },
-      {
-        "command": "route",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "net-tools",
-        "optional": true,
-        "xsh_implementation": "core/route.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-route.xsh"
-      },
-      {
-        "command": "arp",
-        "phase": "3E",
-        "domain": "linux.net",
-        "reference": "net-tools",
-        "optional": true,
-        "xsh_implementation": "core/arp.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-arp.xsh"
-      },
-      {
-        "command": "udevadm",
-        "phase": "3F",
-        "domain": "linux.device",
-        "reference": "eudev",
-        "optional": false,
-        "xsh_implementation": "core/udevadm.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-udevadm.xsh"
-      },
-      {
-        "command": "login",
-        "phase": "3G",
-        "domain": "linux.accounts",
-        "reference": "shadow",
-        "optional": false,
-        "xsh_implementation": "core/login.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-login.xsh"
-      },
-      {
-        "command": "getent",
-        "phase": "3G",
-        "domain": "linux.accounts",
-        "reference": "glibc",
-        "optional": false,
-        "xsh_implementation": "core/getent.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-getent.xsh"
-      },
-      {
-        "command": "grep",
-        "phase": "4",
-        "domain": "xsh.search",
-        "reference": "gnu-grep",
-        "optional": false,
-        "xsh_implementation": "core/grep.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-grep.xsh"
-      },
-      {
-        "command": "egrep",
-        "phase": "4",
-        "domain": "xsh.search",
-        "reference": "gnu-grep",
-        "optional": false,
-        "xsh_implementation": "core/egrep.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-egrep.xsh"
-      },
-      {
-        "command": "fgrep",
-        "phase": "4",
-        "domain": "xsh.search",
-        "reference": "gnu-grep",
-        "optional": false,
-        "xsh_implementation": "core/fgrep.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-fgrep.xsh"
-      },
-      {
-        "command": "find",
-        "phase": "4",
-        "domain": "xsh.search",
-        "reference": "findutils",
-        "optional": false,
-        "xsh_implementation": "core/find.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-find.xsh"
-      },
-      {
-        "command": "xargs",
-        "phase": "4",
-        "domain": "xsh.search",
-        "reference": "findutils",
-        "optional": false,
-        "xsh_implementation": "core/xargs.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-xargs.xsh"
-      },
-      {
-        "command": "sed",
-        "phase": "4",
-        "domain": "xsh.text",
-        "reference": "gnu-sed",
-        "optional": false,
-        "xsh_implementation": "core/sed.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-sed.xsh"
-      },
-      {
-        "command": "awk",
-        "phase": "4",
-        "domain": "xsh.text",
-        "reference": "gawk",
-        "optional": false,
-        "xsh_implementation": "core/awk.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-awk.xsh"
-      },
-      {
-        "command": "cmp",
-        "phase": "4",
-        "domain": "xsh.text",
-        "reference": "diffutils",
-        "optional": false,
-        "xsh_implementation": "core/cmp.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-cmp.xsh"
-      },
-      {
-        "command": "diff",
-        "phase": "4",
-        "domain": "xsh.text",
-        "reference": "diffutils",
-        "optional": false,
-        "xsh_implementation": "core/diff.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-diff.xsh"
-      },
-      {
-        "command": "patch",
-        "phase": "4",
-        "domain": "xsh.text",
-        "reference": "patch",
-        "optional": false,
-        "xsh_implementation": "core/patch.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-patch.xsh"
-      },
-      {
-        "command": "gzip",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "gzip",
-        "optional": false,
-        "xsh_implementation": "core/gzip.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "gunzip",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "gzip",
-        "optional": false,
-        "xsh_implementation": "core/gunzip.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-gunzip.xsh"
-      },
-      {
-        "command": "zcat",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "gzip",
-        "optional": false,
-        "xsh_implementation": "core/zcat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "bzip2",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "bzip2",
-        "optional": false,
-        "xsh_implementation": "core/bzip2.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "bunzip2",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "bzip2",
-        "optional": false,
-        "xsh_implementation": "core/bunzip2.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-bunzip2.xsh"
-      },
-      {
-        "command": "bzcat",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "bzip2",
-        "optional": false,
-        "xsh_implementation": "core/bzcat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-bb-bzcat.xsh"
-      },
-      {
-        "command": "xz",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "xz",
-        "optional": false,
-        "xsh_implementation": "core/xz.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "unxz",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "xz",
-        "optional": false,
-        "xsh_implementation": "core/unxz.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "xzcat",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "xz",
-        "optional": false,
-        "xsh_implementation": "core/xzcat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "lzma",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "xz",
-        "optional": false,
-        "xsh_implementation": "core/lzma.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "unlzma",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "xz",
-        "optional": false,
-        "xsh_implementation": "core/unlzma.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-unlzma.xsh"
-      },
-      {
-        "command": "lzcat",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "xz",
-        "optional": false,
-        "xsh_implementation": "core/lzcat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "zstd",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "zstd",
-        "optional": false,
-        "xsh_implementation": "core/zstd.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "unzstd",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "zstd",
-        "optional": false,
-        "xsh_implementation": "core/unzstd.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "zstdcat",
-        "phase": "5",
-        "domain": "compression",
-        "reference": "zstd",
-        "optional": false,
-        "xsh_implementation": "core/zstdcat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-compress.xsh"
-      },
-      {
-        "command": "file",
-        "phase": "6",
-        "domain": "xsh.misc",
-        "reference": "file",
-        "optional": false,
-        "xsh_implementation": "core/file.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-file.xsh"
-      },
-      {
-        "command": "ldd",
-        "phase": "6",
-        "domain": "xsh.misc",
-        "reference": "glibc",
-        "optional": false,
-        "xsh_implementation": "core/ldd.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ldd.xsh"
-      },
-      {
-        "command": "clear",
-        "phase": "6",
-        "domain": "xsh.misc",
-        "reference": "ncurses",
-        "optional": false,
-        "xsh_implementation": "core/clear.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-clear.xsh"
-      },
-      {
-        "command": "reset",
-        "phase": "6",
-        "domain": "xsh.misc",
-        "reference": "ncurses",
-        "optional": false,
-        "xsh_implementation": "core/reset.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-reset.xsh"
-      },
-      {
-        "command": "lsblk",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/lsblk.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "blkid",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/blkid.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "findmnt",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/findmnt.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "mount",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/mount.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "umount",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/umount.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "losetup",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/losetup.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "blockdev",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/blockdev.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "wipefs",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/wipefs.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "partx",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/partx.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "partprobe",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/partprobe.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "fstrim",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/fstrim.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "fsfreeze",
-        "phase": "7A",
-        "domain": "linux.block",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/fsfreeze.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "sfdisk",
-        "phase": "7A",
-        "domain": "linux.partition",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/sfdisk.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "fdisk",
-        "phase": "7A",
-        "domain": "linux.partition",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/fdisk.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-storage.xsh"
-      },
-      {
-        "command": "mkfs.fat",
-        "phase": "7B",
-        "domain": "linux.fs",
-        "reference": "dosfstools",
-        "optional": false,
-        "xsh_implementation": "core/mkfs.fat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-mkfs.fat.xsh"
-      },
-      {
-        "command": "mkfs.vfat",
-        "phase": "7B",
-        "domain": "linux.fs",
-        "reference": "dosfstools",
-        "optional": false,
-        "xsh_implementation": "core/mkfs.fat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-mkfs.fat.xsh"
-      },
-      {
-        "command": "fsck.fat",
-        "phase": "7B",
-        "domain": "linux.fs",
-        "reference": "dosfstools",
-        "optional": false,
-        "xsh_implementation": "core/fsck.fat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-fsck.fat.xsh"
-      },
-      {
-        "command": "fsck.vfat",
-        "phase": "7B",
-        "domain": "linux.fs",
-        "reference": "dosfstools",
-        "optional": false,
-        "xsh_implementation": "core/fsck.fat.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-fsck.fat.xsh"
-      },
-      {
-        "command": "fatlabel",
-        "phase": "7B",
-        "domain": "linux.fs",
-        "reference": "dosfstools",
-        "optional": false,
-        "xsh_implementation": "core/fatlabel.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-fatlabel.xsh"
-      },
-      {
-        "command": "lsattr",
-        "phase": "7C",
-        "domain": "linux.fs",
-        "reference": "e2fsprogs",
-        "optional": false,
-        "xsh_implementation": "core/lsattr.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-lsattr.xsh"
-      },
-      {
-        "command": "chattr",
-        "phase": "7C",
-        "domain": "linux.fs",
-        "reference": "e2fsprogs",
-        "optional": false,
-        "xsh_implementation": "core/chattr.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-chattr.xsh"
-      },
-      {
-        "command": "getfattr",
-        "phase": "7C",
-        "domain": "linux.xattr",
-        "reference": "attr",
-        "optional": false,
-        "xsh_implementation": "core/getfattr.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-getfattr.xsh"
-      },
-      {
-        "command": "setfattr",
-        "phase": "7C",
-        "domain": "linux.xattr",
-        "reference": "attr",
-        "optional": false,
-        "xsh_implementation": "core/setfattr.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-setfattr.xsh"
-      },
-      {
-        "command": "getfacl",
-        "phase": "7C",
-        "domain": "linux.acl",
-        "reference": "acl",
-        "optional": false,
-        "xsh_implementation": "core/getfacl.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-getfacl.xsh"
-      },
-      {
-        "command": "setfacl",
-        "phase": "7C",
-        "domain": "linux.acl",
-        "reference": "acl",
-        "optional": false,
-        "xsh_implementation": "core/setfacl.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-setfacl.xsh"
-      },
-      {
-        "command": "getcap",
-        "phase": "7C",
-        "domain": "linux.capability",
-        "reference": "libcap",
-        "optional": false,
-        "xsh_implementation": "core/getcap.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-getcap.xsh"
-      },
-      {
-        "command": "setcap",
-        "phase": "7C",
-        "domain": "linux.capability",
-        "reference": "libcap",
-        "optional": false,
-        "xsh_implementation": "core/setcap.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-setcap.xsh"
-      },
-      {
-        "command": "smartctl",
-        "phase": "8",
-        "domain": "linux.storage_health",
-        "reference": "smartmontools",
-        "optional": false,
-        "xsh_implementation": "core/smartctl.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-smartctl.xsh"
-      },
-      {
-        "command": "nvme",
-        "phase": "8",
-        "domain": "linux.nvme",
-        "reference": "nvme-cli",
-        "optional": false,
-        "xsh_implementation": "core/nvme.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-nvme.xsh"
-      },
-      {
-        "command": "nsenter",
-        "phase": "9",
-        "domain": "linux.namespace",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/nsenter.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-nsenter.xsh"
-      },
-      {
-        "command": "unshare",
-        "phase": "9",
-        "domain": "linux.namespace",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/unshare.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-unshare.xsh"
-      },
-      {
-        "command": "lsns",
-        "phase": "9",
-        "domain": "linux.namespace",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/lsns.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-lsns.xsh"
-      },
-      {
-        "command": "taskset",
-        "phase": "9",
-        "domain": "linux.process",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/taskset.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-taskset.xsh"
-      },
-      {
-        "command": "chrt",
-        "phase": "9",
-        "domain": "linux.process",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/chrt.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-chrt.xsh"
-      },
-      {
-        "command": "ionice",
-        "phase": "9",
-        "domain": "linux.process",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/ionice.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ionice.xsh"
-      },
-      {
-        "command": "prlimit",
-        "phase": "9",
-        "domain": "linux.process",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/prlimit.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-prlimit.xsh"
-      },
-      {
-        "command": "setpriv",
-        "phase": "9",
-        "domain": "linux.capability",
-        "reference": "util-linux",
-        "optional": false,
-        "xsh_implementation": "core/setpriv.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-setpriv.xsh"
-      },
-      {
-        "command": "ethtool",
-        "phase": "10",
-        "domain": "linux.net",
-        "reference": "ethtool",
-        "optional": false,
-        "xsh_implementation": "core/ethtool.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-ethtool.xsh"
-      },
-      {
-        "command": "iw",
-        "phase": "10",
-        "domain": "linux.wifi",
-        "reference": "iw",
-        "optional": false,
-        "xsh_implementation": "core/iw.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-iw.xsh"
-      },
-      {
-        "command": "traceroute",
-        "phase": "10",
-        "domain": "linux.net",
-        "reference": "traceroute",
-        "optional": false,
-        "xsh_implementation": "core/traceroute.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-traceroute.xsh"
-      },
-      {
-        "command": "tracepath",
-        "phase": "10",
-        "domain": "linux.net",
-        "reference": "iputils",
-        "optional": false,
-        "xsh_implementation": "core/tracepath.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-tracepath.xsh"
-      },
-      {
-        "command": "dig",
-        "phase": "10",
-        "domain": "linux.net",
-        "reference": "bind",
-        "optional": false,
-        "xsh_implementation": "core/dig.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-dig.xsh"
-      },
-      {
-        "command": "nslookup",
-        "phase": "10",
-        "domain": "linux.net",
-        "reference": "bind",
-        "optional": false,
-        "xsh_implementation": "core/nslookup.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-nslookup.xsh"
-      },
-      {
-        "command": "nc",
-        "phase": "10",
-        "domain": "linux.net",
-        "reference": "netcat-openbsd",
-        "optional": false,
-        "xsh_implementation": "core/nc.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-nc.xsh"
-      },
-      {
-        "command": "curl",
-        "phase": "10",
-        "domain": "xsh.net",
-        "reference": "curl",
-        "optional": false,
-        "xsh_implementation": "core/curl.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-curl.xsh"
-      },
-      {
-        "command": "wget",
-        "phase": "10",
-        "domain": "xsh.net",
-        "reference": "curl",
-        "optional": true,
-        "xsh_implementation": "core/wget.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-wget.xsh"
-      },
-      {
-        "command": "cpio",
-        "phase": "11",
-        "domain": "archive",
-        "reference": "cpio",
-        "optional": false,
-        "xsh_implementation": "core/cpio.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-cpio.xsh"
-      },
-      {
-        "command": "efibootmgr",
-        "phase": "11",
-        "domain": "linux.efi",
-        "reference": "efibootmgr",
-        "optional": false,
-        "xsh_implementation": "core/efibootmgr.xsh",
-        "present": true,
-        "native_tests": "core/tests/test-efibootmgr.xsh"
-      }
-    ]
-  }
+  ]
 }

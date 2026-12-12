@@ -22,12 +22,17 @@ Records carry the kernel-reported sender (pid, uid, gid) apart from the tag,
 host and time the sender claims. Delivery is not lossless: the kernel drops
 datagrams from a full socket queue without telling the receiver, and the
 receiver drops by rate, size, descriptor passing and an unwritable sink, and
-counts each. The service never writes to /dev/log itself.
+counts each. Records carry no wall-clock time. The service never writes to
+/dev/log itself.
 """
 
 const DEFAULT_SOCKET = "/dev/log"
+## Largest datagram accepted, in bytes; a longer one is dropped and counted.
 const DATAGRAM_LIMIT = 8192
 const BATCH_LIMIT = 16
+## A failed write to standard output is reported on stderr at most once per
+## this interval, and the sink is checked this often: when the file it writes
+## to has been removed, the service stops so the supervisor can reopen it.
 const REPORT_INTERVAL_US = 1000000
 const SOL_SOCKET = 1
 const SCM_CREDENTIALS = 2

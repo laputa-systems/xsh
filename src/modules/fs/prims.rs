@@ -988,11 +988,20 @@ fn stop_if_canceled(canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Resul
 
 fn wait_readable_or_canceled(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
     use rustix::event::{PollFd, PollFlags, poll};
+    use std::os::fd::AsFd;
     let wake = crate::runtime::process::signal_wake_reader()?;
+    // Darwin's poll misses a FIFO's blocked writer and its end of file (see
+    // src/modules/unix/poll.rs); poll in slices there and confirm with select.
+    let timeout = crate::modules::unix::poll::fifo_poll_slice(input.as_fd()).map(|wait| {
+        rustix::time::Timespec {
+            tv_sec: wait.as_secs() as i64,
+            tv_nsec: i64::from(wait.subsec_nanos()),
+        }
+    });
     loop {
         stop_if_canceled(canceled)?;
         let mut descriptors = [PollFd::new(input, PollFlags::IN), PollFd::new(&wake, PollFlags::IN)];
-        match poll(&mut descriptors, None) {
+        match poll(&mut descriptors, timeout.as_ref()) {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
@@ -1001,6 +1010,9 @@ fn wait_readable_or_canceled(input: &File, canceled: &mut dyn FnMut() -> Option<
             continue;
         }
         if !descriptors[0].revents().is_empty() {
+            return Ok(());
+        }
+        if crate::modules::unix::poll::fifo_readiness_missed_by_poll(input.as_fd()).is_some() {
             return Ok(());
         }
     }

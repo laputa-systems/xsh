@@ -1,26 +1,30 @@
-proc check_repository_contract(script: Str, args: List[Str] = []) [process, error] {
-  let command = process.command_argv("python3", ["python3", script, @args])
-  let status = process.run(command)?
-  assert status.exited_with(0), f"repository contract failed: {script}"
+use checks.applets
+use checks.exclusions
+use checks.inventory
+use checks.origins
+
+proc uutils_root() [env] -> Path? {
+  let root = env.get("UUTILS_ROOT") ?? ""
+  if root == "" { null } else { fp"{root}" }
 }
 
 test test_core_options_do_not_gain_discard_buckets {
-  check_repository_contract("dev/checks/check_ignored_options.py")
+  print (applets.ignored_options(p".")?)
 }
 
 test test_core_kernel_state_uses_typed_domain_apis {
-  check_repository_contract("dev/checks/check_kernel_reads.py")
+  print (applets.kernel_reads(p".")?)
 }
 
 test test_native_origin_exclusions_are_exact_and_explained {
-  check_repository_contract("dev/checks/check_exclusions.py")
+  print (exclusions.check(p".", uutils_root: uutils_root())?)
 }
 
 test test_command_inventory_matches_sources_and_pinned_scope { |ctx|
   test.timeout(ctx, 600s)
-  check_repository_contract("dev/checks/check_inventory.py", ["--check"])
+  print (inventory.check(p".", uutils_root: uutils_root())?)
 }
 
 test test_native_origins_cover_the_frozen_behavior {
-  check_repository_contract("core/tests/origins/check_origins.py", ["--strict"])
+  print (origins.check(p".")?)
 }

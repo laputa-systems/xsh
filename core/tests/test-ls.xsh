@@ -916,3 +916,28 @@ test test_ls_capability_colors_precede_executables_and_suffixes { |ctx|
     assert "\u{1b}[30;41mcap.txt" in record.text, record.text
   }
 }
+
+test test_ls_quoting_styles_escape_malformed_bytes_and_q_shows_a_question_mark { |ctx|
+  requires.raw_filenames(ctx)
+  let work = sandbox(ctx)?
+  (bytes.concat([work.bytes(), b"/a\xffb"]) as Path).write("")
+  for locale in ["C", "C.UTF-8"] {
+    let vars = {LC_ALL: locale, TZ: "UTC"}
+    assert ls_in(ctx, work, ["--quoting-style=escape"], vars)?.text == "a\\377b\n", locale
+    assert ls_in(ctx, work, ["--quoting-style=c"], vars)?.text == "\"a\\377b\"\n", locale
+    assert ls_in(ctx, work, ["--quoting-style=shell-escape"], vars)?.text == "'a'$'\\377''b'\n", locale
+    assert ls_in(ctx, work, ["--quoting-style=literal"], vars)?.out == b"a\xffb\n", locale
+    assert ls_in(ctx, work, ["-q"], vars)?.text == "a?b\n", locale
+    assert ls_in(ctx, work, ["--quoting-style=literal", "-q"], vars)?.text == "a?b\n", locale
+  }
+}
+
+test test_ls_sorts_names_bytewise_whatever_the_collating_locale { |ctx|
+  let work = sandbox(ctx)?
+  for name in ["b", "B", "a", "_x"] {
+    fp"{work}/{name}".write("")
+  }
+  for vars in [{LC_ALL: "C", TZ: "UTC"}, {LC_ALL: "C.UTF-8", TZ: "UTC"}, {LC_ALL: "", LC_COLLATE: "en_US.UTF-8", TZ: "UTC"}] {
+    assert ls_in(ctx, work, [], vars)?.text == "B\n_x\na\nb\n", vars.LC_ALL
+  }
+}

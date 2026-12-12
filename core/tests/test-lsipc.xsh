@@ -340,16 +340,109 @@ proc known_reference_sigsegv_candidate_success(s: uu.Scene, args: List[Str]) [fs
   Ok(candidate)
 }
 
-proc merged_columns_json(s: uu.Scene, output: Bytes) [fs, process, env, error] -> Result[Str, Error] {
-  let document = uu.at(s, "merged-columns.json")
-  document.write(output)
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/merged_json.py"
-  let folded = run.capture --text python3 -I $script $document
-  assert folded.status.exited_with(0), folded.stderr
-  folded.stdout
+## One parsed JSON value as compact text and the offset just past it.
+type JsonPiece = {text: Str, next: Int}
+
+pure json_space(data: Bytes, start: Int) -> Int {
+  var index = start
+  while (data.byte_at(index) ?? 0) in [9, 10, 13, 32] { index += 1 }
+  index
 }
 
-proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args: List[Str], candidate: ul.Observed) [fs, process, env, error] {
+proc json_string_end(data: Bytes, start: Int) [error] -> Result[Int, Error] {
+  assert data.byte_at(start) == 34, "expected a JSON string"
+  var index = start + 1
+  while true {
+    let byte = data.byte_at(index) ?? -1
+    assert byte >= 0, "unterminated JSON string"
+    if byte == 92 { index += 2; continue }
+    return Ok(index + 1) when byte == 34
+    index += 1
+  }
+  Err(error.failure("unterminated JSON string"))
+}
+
+proc json_member(data: Bytes, start: Int, close: Int) [error] -> Result[Int, Error] {
+  let next = json_space(data, start)
+  let byte = data.byte_at(next) ?? -1
+  return Ok(next + 1) when byte == close or byte == 44
+  Err(error.failure(f"expected `,` or the end of a JSON container at byte {next}"))
+}
+
+## Parses one JSON value and returns it as compact text in which each object
+## holds each key once.
+proc fold_json_value(data: Bytes, start: Int) [error] -> Result[JsonPiece, Error] {
+  let index = json_space(data, start)
+  let byte = data.byte_at(index) ?? -1
+  if byte == 34 {
+    let end = json_string_end(data, index)?
+    return Ok({text: data[index..end] as Str, next: end})
+  }
+  if byte == 91 {
+    var items = []
+    var next = json_space(data, index + 1)
+    return Ok({text: "[]", next: next + 1}) when data.byte_at(next) == 93
+    while true {
+      let item: JsonPiece = fold_json_value(data, next)?
+      items += [item.text]
+      next = json_member(data, item.next, 93)?
+      return Ok({text: "[" + items.join(",") + "]", next: next}) when data.byte_at(next - 1) == 93
+    }
+  }
+  if byte == 123 {
+    var keys = []
+    var members: Map[Str] = {}
+    var next = json_space(data, index + 1)
+    return Ok({text: "{}", next: next + 1}) when data.byte_at(next) == 125
+    while true {
+      let key_start = json_space(data, next)
+      let key_end = json_string_end(data, key_start)?
+      let key = data[key_start..key_end] as Str
+      let name = json.decode(key)?.require(Str)?
+      let colon = json_space(data, key_end)
+      assert data.byte_at(colon) == 58, f"expected `:` after JSON key at byte {colon}"
+      let value: JsonPiece = fold_json_value(data, colon + 1)?
+      if name in keys {
+        assert (members.get(name) ?? "") == value.text, f"repeated key {key} carries different values"
+      } else {
+        keys += [name]
+        members[name] = value.text
+      }
+      next = json_member(data, value.next, 125)?
+      if data.byte_at(next - 1) == 125 {
+        let text = [json.encode(member)? + ":" + (members.get(member) ?? "") for member in keys].join(",")
+        return Ok({text: "{" + text + "}", next: next})
+      }
+    }
+  }
+  var end = index
+  while ! ((data.byte_at(end) ?? 44) in [9, 10, 13, 32, 44, 93, 125]) { end += 1 }
+  assert end > index, f"expected a JSON value at byte {index}"
+  let scalar = data[index..end] as Str
+  let _ = json.decode(scalar)?
+  Ok({text: scalar, next: end})
+}
+
+## lsipc repeats a column key in one JSON object when two selected classes share
+## the column. Folds each repeated key whose values are equal and rejects one
+## whose values differ, so the result decodes as JSON.
+proc merged_columns_json(output: Bytes) [error] -> Result[Str, Error] {
+  let folded: JsonPiece = fold_json_value(output, 0)?
+  assert json_space(output, folded.next) == output.len(), "trailing data after the JSON document"
+  Ok(folded.text)
+}
+
+test test_lsipc_merged_columns_json_folds_equal_repeated_keys { |_|
+  let document = b"""{"posix-messages": [{"name": "/a", "perms": "rw", "name": "/a"}, {"n": [1, -2.5e3, true, null, "x\\\"y"]}], "e": {}, "l": []}"""
+  let folded = merged_columns_json(document)?
+  assert folded == """{"posix-messages":[{"name":"/a","perms":"rw"},{"n":[1,-2.5e3,true,null,"x\\\"y"]}],"e":{},"l":[]}""", folded
+  let _ = json.decode(folded)?
+  for invalid in [b"""{"a": 1, "a": 2}""", b"""{"a": 1} x""", b"""{"a" 1}""", b"""[1 2]""", b"""{"a": tru}""", b"""["open"""] {
+    assert try { merged_columns_json(invalid)? } is Err(_), invalid as Str
+  }
+}
+
+proc assert_posix_selector_pair_candidate(fixture: IpcKeeper, args: List[Str], candidate: ul.Observed) [fs, process, env, error] {
   let selectors = [args[0], args[1]]
   let json_output = args.len() == 3 and args[2] == "--json"
   let has_posix_mqueues = "--posix-mqueues" in selectors
@@ -379,7 +472,7 @@ proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args:
   }
 
   if json_output {
-    let document = json.decode(merged_columns_json(s, candidate.stdout)?)?.require(Record)?
+    let document = json.decode(merged_columns_json(candidate.stdout)?)?.require(Record)?
     let table = if has_posix_semaphores { "posix-semaphores" } else if has_posix_shmems { "posix-sharedmemory" } else { "posix-messages" }
     assert document.keys() == [table]
     let rows = json.get(document, [table])?.require(List[Any])?
@@ -868,7 +961,7 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let posix_pair = args[0].starts_with("--posix-") and args[1].starts_with("--posix-")
     if posix_pair {
       let accepted = known_reference_sigsegv_candidate_success(s, args)?
-      assert_posix_selector_pair_candidate(s, fixture, args, accepted)
+      assert_posix_selector_pair_candidate(fixture, args, accepted)
     } else {
       let accepted = run_both(s, args)?
       ul.compare(accepted.reference, accepted.candidate)
@@ -878,7 +971,7 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let reversed_args = [args[1], args[0]]
     if posix_pair {
       let reversed = known_reference_sigsegv_candidate_success(s, reversed_args)?
-      assert_posix_selector_pair_candidate(s, fixture, reversed_args, reversed)
+      assert_posix_selector_pair_candidate(fixture, reversed_args, reversed)
     } else {
       let reversed = run_both(s, reversed_args)?
       ul.compare(reversed.reference, reversed.candidate)
@@ -888,7 +981,7 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let json_args = args.extend(["--json"])
     if posix_pair {
       let json_output = known_reference_sigsegv_candidate_success(s, json_args)?
-      assert_posix_selector_pair_candidate(s, fixture, json_args, json_output)
+      assert_posix_selector_pair_candidate(fixture, json_args, json_output)
     } else {
       let json_output = run_both(s, json_args)?
       ul.compare(json_output.reference, json_output.candidate)
@@ -898,7 +991,7 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let reversed_json_args = [args[1], args[0], "--json"]
     if posix_pair {
       let reversed_json = known_reference_sigsegv_candidate_success(s, reversed_json_args)?
-      assert_posix_selector_pair_candidate(s, fixture, reversed_json_args, reversed_json)
+      assert_posix_selector_pair_candidate(fixture, reversed_json_args, reversed_json)
     } else {
       let reversed_json = run_both(s, reversed_json_args)?
       ul.compare(reversed_json.reference, reversed_json.candidate)
