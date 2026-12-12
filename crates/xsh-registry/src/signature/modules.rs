@@ -5294,7 +5294,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "TestContext" => (
             "Carries native-test resources and assertion context.",
-            "The context is owned by one native test invocation and must not escape that test's lifecycle.",
+            "The context is owned by one native test invocation and must not escape that test's lifecycle. Its fields are `name` (the test's name), `file` (the test file), `temp_root` (the test's temporary directory, removed after the test), `core_dir` (the directory two levels above the test file) and `xsh_bin` (the xsh binary the harness runs).",
             &["test", "native-tests", "ownership"],
         ),
         "Uname" => (

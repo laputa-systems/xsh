@@ -1036,7 +1036,7 @@ fn core_doc(item: &str) -> ReferenceDoc {
         ),
         "native-tests" => (
             "Defines native XSH test declarations and harness context.",
-            "Top-level test NAME [effects]? { |ctx| ... } declarations check as Result[Unit], accept zero or one immutable TestContext parameter, and register without execution. The native-tests feature enables declarations and test-only host helpers.",
+            "Top-level test NAME [effects]? { |ctx| ... } declarations check as Result[Unit], accept zero or one immutable TestContext parameter, and register without execution. The parameter may be `_` or omitted. Without an effect clause a test is unrestricted. A test file is shaped like a module: its top level may hold only use, const, let, type, enum, error, proc, pure, stream, test and export declarations, and commands, var, assignment, control flow, assert, defer and exit are rejected (check.test-top-level). Test names share the top-level namespace, so a clash with another declaration is an error, but a test is not callable, exportable (check.test-export) or nestable (parse.test-nested), and importing or running a file never executes its tests. The native-tests feature enables declarations and test-only host helpers.",
         ),
         "command-interpolation" => (
             "Defines explicit command and argv interpolation.",
