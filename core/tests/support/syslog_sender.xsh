@@ -65,7 +65,7 @@ proc send_scenario(scenario: Str, socket: Path, options: List[Str]) [fs, io, net
 }
 
 proc main(...argv: List[Str]) {
-  if argv.len() < 2 {
+  guard argv.len() >= 2 else {
     eprint "usage: syslog_sender.xsh SCENARIO SOCKET ARGS..."
     exit 2
   }
