@@ -2935,26 +2935,15 @@ change the iteration. A pipeline as the source is consumed item by item (see
 13.2). The loop binding is immutable.
 
 `for index, item in source { ... }` also binds each item's position, counting
-from zero. It is sugar, defined by its expansion:
-
-```xsh
-{{.spec.for_index.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.for_index.desugared}}
-```
-
-So the source is a `List` or a `Stream`, the input of a structured pipeline
-(13.1), evaluated once and consumed item by item; the index is an `Int`; both
-bindings are immutable and in scope for the block only; and `break` and
-`continue` target the loop. Diagnostics about the source are those of the
-pipeline input (`check.stream-input`), so a `Map`, `Str`, or `Bytes` has no
-index form. The item takes any loop binding, including a record destructuring
-(`for i, {name, size} in entries`); the index is a name
-(`parse.for-index`):
+from zero. It is sugar, defined by its expansion, `expandForIndex` in
+[Sugar.lean](../formal/Xsh/Syntax/Sugar.lean). So the source is a `List` or a
+`Stream`, the input of a structured pipeline (13.1), evaluated once and
+consumed item by item; the index is an `Int`; both bindings are immutable and
+in scope for the block only; and `break` and `continue` target the loop.
+Diagnostics about the source are those of the pipeline input
+(`check.stream-input`), so a `Map`, `Str`, or `Bytes` has no index form. The
+item takes any loop binding, including a record destructuring (`for i, {name,
+size} in entries`); the index is a name (`parse.for-index`):
 
 ```xsh
 {{.spec.for_index_binding.source}}
@@ -2984,37 +2973,26 @@ Eager `range` and stream `repeat` materialization failures raise catchable
 `HostIo` errors carrying `errno: ENOMEM`, including capacity overflow.
 `bytes.zero` returns the same host failure in its `Err` result.
 
-`wait until condition within limit` tests a condition again and again until
-it holds, and fails when the limit passes first. It is sugar, defined by its
-expansion:
-
-```xsh
-{{.spec.wait_until.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.wait_until.desugared}}
-```
-
-So the statement is a `within` scope (10.4) around a loop, and everything
-about deadlines said there holds here. The condition is tested first, before
-any sleep, and a condition that holds ends the statement at once. When the
-limit passes, the statement fails with the `Error` a `within` scope returns,
-which implements `Timeout`; the failure propagates as a statement's does
-(8.3), so a `try` around the statement captures it. The deadline interrupts
-the sleep between two tests and is noticed between the statements of the
-condition's callees, so the statement ends at the limit, not at the next
-test, and the condition is not tested once more as the limit passes. The
-condition is in a control position (8.3): a `Result[Bool]` propagates without
-`?`, and its failure leaves the statement as it would leave an `if`. The
-statement needs the `time` effect, and the `error` effect in a restricted
-proc.
+`wait until condition within limit` tests a condition again and again until it
+holds, and fails when the limit passes first. It is sugar, defined by its
+expansion, `expandWaitUntil` in [Sugar.lean](../formal/Xsh/Syntax/Sugar.lean).
+So the statement is a `within` scope (10.4) around a loop, and everything about
+deadlines said there holds here. The condition is tested first, before any
+sleep, and a condition that holds ends the statement at once. When the limit
+passes, the statement fails with the `Error` a `within` scope returns, which
+implements `Timeout`; the failure propagates as a statement's does (8.3), so a
+`try` around the statement captures it. The deadline interrupts the sleep
+between two tests and is noticed between the statements of the condition's
+callees, so the statement ends at the limit, not at the next test, and the
+condition is not tested once more as the limit passes. The condition is in a
+control position (8.3): a `Result[Bool]` propagates without `?`, and its
+failure leaves the statement as it would leave an `if`. The statement needs the
+`time` effect, and the `error` effect in a restricted proc.
 
 `every interval` names the time slept between two tests; without it the
-interval is `100ms`. `backoff first..cap` sleeps `first` after the first test
-that fails and twice as long after each later one, never longer than `cap`:
+interval is `100ms` (`defaultInterval`). `backoff first..cap` sleeps `first`
+after the first test that fails and twice as long after each later one, never
+longer than `cap`:
 
 ```xsh
 wait until ! lease.exists() within patience backoff 100ms..5s
@@ -3044,130 +3022,63 @@ guard:
 {{.spec.guard_modifiers.source}}
 ```
 
-Both are sugar, defined by their expansions. `statement when cond`:
-
-```xsh
-{{.spec.when.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.when.desugared}}
-```
-
-and `statement unless cond`:
-
-```xsh
-{{.spec.unless.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.unless.desugared}}
-```
-
-So the condition runs first and the payload runs only if selected, the
-condition is a `Bool` or a `Status` and is never negated, and its diagnostics
-are those of an `if` condition (`check.if-condition`). A guarded statement can
-fall through, so it does not end a block, but when its payload leaves the
-block the following statements may rely on the opposite of the condition, as
-after the `if`. Group a run payload: `return (run.status make) when ready`;
-without parentheses `when ready` would become argv words.
+Both are sugar, defined by their expansions, `expandWhen` and `expandUnless` in
+[Sugar.lean](../formal/Xsh/Syntax/Sugar.lean). So the condition runs first and
+the payload runs only if selected, the condition is a `Bool` or a `Status` and
+is never negated, and its diagnostics are those of an `if` condition
+(`check.if-condition`). A guarded statement can fall through, so it does not
+end a block, but when its payload leaves the block the following statements may
+rely on the opposite of the condition, as after the `if`. Group a run payload:
+`return (run.status make) when ready`; without parentheses `when ready` would
+become argv words.
 
 An expression statement, an assignment, and a `print` or `eprint` statement
-accept the same guard, with the same expansion:
-
-```xsh
-{{.spec.guarded_statements.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.guarded_statements.desugared}}
-```
-
-No other statement takes one. A binding is not guarded because its name would
-be bound inside the branch, and a command other than `print` and `eprint`
-reads `when` and `unless` as argument words, as a run form does. In a `print`
-or `eprint` statement a bare word `when` or `unless` always begins the guard;
-quote the word to print it. An assignment whose value is a run form is
-guarded after the form's `?` or with the form in parentheses. A statement
-that begins with a bare or dotted name followed by a space is a command, so
-`cleanup when done` passes two words to `cleanup`; write the call
-`cleanup() when done`.
+accept the same guard, with the same expansion. No other statement takes one. A
+binding is not guarded because its name would be bound inside the branch, and a
+command other than `print` and `eprint` reads `when` and `unless` as argument
+words, as a run form does. In a `print` or `eprint` statement a bare word
+`when` or `unless` always begins the guard; quote the word to print it. An
+assignment whose value is a run form is guarded after the form's `?` or with
+the form in parentheses. A statement that begins with a bare or dotted name
+followed by a space is a command, so `cleanup when done` passes two words to
+`cleanup`; write the call `cleanup() when done`.
 
 `guard cond else { ... }` continues when `cond` holds and otherwise runs the
-block. It is sugar too:
+block. It is sugar too, defined by its expansion, `expandGuard` in
+[Sugar.lean](../formal/Xsh/Syntax/Sugar.lean), with one rule the `if` does not
+have: the block must leave the enclosing continuation on every path (by
+`return`, `break`, `continue`, or `exit`), or the checker reports
+`check.guard-fallthrough`. A fallible call is not termination. The block takes
+no parameter and creates no boundary.
 
-```xsh
-{{.spec.guard_else.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.guard_else.desugared}}
-```
-
-with one rule the `if` does not have: the block must leave the enclosing
-continuation on every path (by `return`, `break`, `continue`, or `exit`), or
-the checker reports `check.guard-fallthrough`. A
-fallible call is not termination. The block takes no parameter and creates no
-boundary.
-
-A block that holds one `fail` is the usual guard:
-
-```xsh
-{{.spec.guard_fail.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.guard_fail.desugared}}
-```
-
-which is also what `fail ... unless cond` means. `guard COND else fail MSG`
-without braces is `parse.guard-else-fail`.
+A block that holds one `fail` is the usual guard, and `guard cond else { fail
+message }` expands as `fail message unless cond` does. `guard COND else fail
+MSG` without braces is `parse.guard-else-fail`.
 
 `fail message` returns from the enclosing function with an error that carries
-`message`. It is sugar:
-
-```xsh
-{{.spec.fail.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.fail.desugared}}
-```
-
-So it is a `return`: it leaves the function and not an enclosing `try` or
-`retry`, deferred cleanup runs, it ends a block the way `return` does, and it
-accepts a postfix guard (`fail "no input" unless ready`). The message is a
-`Str` evaluated once. The error is a plain `Error` (4.10), so the function
-must return a `Result` whose error type is `Error`, as `Result[T]` is; in any
-other function, and at the top level of a script
-(`check.return-outside-callable`), the diagnostics are those of the `return`.
-Use `fail` for a failure that callers report and do not branch on, and a
-declared family for one they match. `lint.prefer-fail` reports private
-message-only families as candidates for an intentional source migration;
-it does not replace their constructors with plain errors or delete a family
-that remains in use. Such a replacement changes the nominal error, uncaught
+`message`. It is sugar, defined by its expansion, `expandFail` in
+[Sugar.lean](../formal/Xsh/Syntax/Sugar.lean). So it is a `return`: it leaves
+the function and not an enclosing `try` or `retry`, deferred cleanup runs, it
+ends a block the way `return` does, and it accepts a postfix guard (`fail "no
+input" unless ready`). The message is a `Str` evaluated once. The error is a
+plain `Error` (4.10), so the function must return a `Result` whose error type
+is `Error`, as `Result[T]` is; in any other function, and at the top level of a
+script (`check.return-outside-callable`), the diagnostics are those of the
+`return`. Use `fail` for a failure that callers report and do not branch on,
+and a declared family for one they match. `lint.prefer-fail` reports private
+message-only families as candidates for an intentional source migration; it
+does not replace their constructors with plain errors or delete a family that
+remains in use. Such a replacement changes the nominal error, uncaught
 diagnostic, and runtime matching behavior. Its safe leading-dot return fixes
 preserve the declared family and variant.
 
 A function that declares an error family fails with one of its variants,
-written in the leading-dot form (5.5): `fail .Offline()` means exactly
-`return Err(.Offline())`. The variant comes from the declared return type and
-from nowhere else, so in a function whose error type is `Error`, or is
-inferred, `fail .Name(...)` is `check.inferred-variant`. An operand that is
-not a leading-dot name, alone or called, is a message; a qualified
-constructor is not a message, so `fail FetchError.Offline()` is a type error.
+written in the leading-dot form (5.5): `fail .Offline()` returns the variant
+itself as its `Err` (`isVariant`). The variant comes from the declared return
+type and from nowhere else, so in a function whose error type is `Error`, or is
+inferred, `fail .Name(...)` is `check.inferred-variant`. Any other operand is a
+message; a qualified constructor is not a message, so `fail
+FetchError.Offline()` is a type error.
 
 `fail` carries no cause. To keep the error being replaced as the cause of the
 new one (4.10), return the `Err` with `cause:`:
@@ -3329,36 +3240,25 @@ failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsLock` and
 `SshSession` capabilities after their defers (11.8); use `with` when code must observe a
 release failure. The `with` form groups a resource binding and its body.
 
-`atomically replace dest as name { ... }` publishes a file that something
-other than XSH writes (an archiver, a compiler, an image builder): the block
-writes to a temporary path beside the destination, and the path is renamed
-over the destination once the block has finished. It is sugar, defined by its
-expansion:
-
-```xsh
-{{.spec.atomically.source}}
-```
-
-means exactly
-
-```xsh
-{{.spec.atomically.desugared}}
-```
-
-So the destination is a `Path` evaluated once, and `name` is an immutable
-`Path` in scope for the body only. `fs.temp_sibling` (15) names it:
-`.NAME.RANDOM.tmp` in the destination's directory, where `NAME` is the
-destination's final component and `RANDOM` is drawn anew each time the
-statement runs, the way `write_atomic` names its own temporary file. `NAME`
-is shortened when the full name would not fit: the name is at most 255 bytes,
-so a `NAME` longer than 243 bytes is cut from its end, by bytes. Nothing
-is at the path when the body starts, and nothing is created there for it, so
-the body may produce a file or a directory. The local that holds the
-destination has no spelling in source, and `xsht desugar` prints it under a
-fresh name. "Atomically" means visibility by rename within one directory:
-another process sees the old destination or the complete new one, never a
-partial file. It promises nothing about a crash; call `fs.fsync` in the body,
-as above, when the contents must be durable before they are visible.
+`atomically replace dest as name { ... }` publishes a file that something other
+than XSH writes (an archiver, a compiler, an image builder): the block writes
+to a temporary path beside the destination, and the path is renamed over the
+destination once the block has finished. It is sugar, defined by its expansion,
+`expandAtomically` in [Sugar.lean](../formal/Xsh/Syntax/Sugar.lean). So the
+destination is a `Path` evaluated once, and `name` is an immutable `Path` in
+scope for the body only. `fs.temp_sibling` (15) names it: `.NAME.RANDOM.tmp` in
+the destination's directory, where `NAME` is the destination's final component
+and `RANDOM` is drawn anew each time the statement runs, the way `write_atomic`
+names its own temporary file. `NAME` is shortened when the full name would not
+fit: the name is at most 255 bytes, so a `NAME` longer than 243 bytes is cut
+from its end, by bytes. Nothing is at the path when the body starts, and
+nothing is created there for it, so the body may produce a file or a directory.
+The local that holds the destination has no spelling in source, and `xsht
+desugar` prints it under a fresh name. "Atomically" means visibility by rename
+within one directory: another process sees the old destination or the complete
+new one, never a partial file. It promises nothing about a crash; call
+`fs.fsync` in the body when the contents must be durable before they are
+visible.
 
 Two writers to one destination, or to two destinations in one directory, never
 share a temporary file: each runs with a name of its own, and of two that
