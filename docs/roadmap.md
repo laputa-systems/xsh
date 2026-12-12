@@ -4,6 +4,8 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every normative rule moves into Lean or into a table in code that a test ties to the implementation, and the prose that stated it is deleted. [`formal/SPEC-PLAN.md`](../formal/SPEC-PLAN.md) orders the work, records what is done and lists the documents that may stay prose. It runs in parallel lanes and does not wait on the performance order in **Sequence**. The Lint job's prose guard (`dev/prose.xsh`) keeps new normative prose out.
+
 **Python to XSH (planned 2026-12-12).** Next: run P0, the dead-code pass, then P1, following [the campaign](#campaign-python-to-xsh). Parked branch: `port/dev-python-1`.
 
 **SX clean-room authoring (resumed 2026-12-11).** Use the [existing Code Mode harness](../bench/codemode/README.md)
@@ -81,7 +83,7 @@ this is not a release qualification.
 2. **Binding publication architecture (XSH-225).** Compare selective publication from verified read sets, shared collection representations, and one canonical binding representation with indexed access. Acceptance is linear collection construction with calls, branches, `match` and transformations in the loop body. The ticket's mixed-inventory workload is the acceptance.
 3. **Observer route fidelity (XSH-234).** Profile and trace observation no longer change execution routes, and since lane 79 coverage keeps the statement driver, inline expressions, straight-line scalar plans and pipeline scalars; four route families still fall back to frames under coverage (XSH-234). Required attribution stays in `xsht`; hardware counters stay optional.
 4. **Natural abstraction.** Common typed execution machinery for procedures, pure functions, callbacks and stages. Report absolute performance of both helper and direct forms; the ratio alone does not judge a change. Include the live operational contexts of XSH-240.
-5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. Other broad Lean expansion stays paused, with one exception the owner made on 2026-12-12: the normative language definition moves into Lean. The grammar is first (`formal/Xsh/Syntax/Grammar/`, generated from `src/syntax/grammar.rs`); `formal/SPEC-PLAN.md` orders the rest of `docs/SPEC.md`.
+5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. The language definition is a separate campaign, not part of this item: see **Language definition in Lean** under [Status](#status).
 6. **usr sync in the primary portfolio.** Compare the XSH implementation with its Python predecessor on short commands, warm reuse, filesystem work and large syncs; separate computation, preparation and host operations; compare equal durability guarantees: XSH durable writes take `durability: .Barrier` or `.Full` (F_BARRIERFSYNC or F_FULLFSYNC on macOS), and Python's `os.fsync` there is weaker than both. XSH-230 (umask) is fixed.
 7. **Shipping measurement window.** Fixed campaign baseline, immediate predecessor and the current XSH/Laputa pair, with complete oracles, absolute latency and memory.
 
@@ -238,7 +240,7 @@ Parked lanes (branches only; each worktree retired):
 
 ## Sequence
 
-The performance execution order below takes priority over the older slice dependencies in this table. Bring IFC and Lean items forward only for a performance change, an affected proof boundary or a concrete correctness problem.
+The performance execution order below takes priority over the older slice dependencies in this table. Bring IFC and Lean items forward only for a performance change, an affected proof boundary or a concrete correctness problem. The language definition's move into Lean is not in this table; `formal/SPEC-PLAN.md` orders it.
 
 | ID | Campaign and item | Owned files | Prerequisites | Acceptance command and condition |
 |---|---|---|---|---|

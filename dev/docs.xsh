@@ -26,6 +26,7 @@
 ##! rendered `docs/user-tour.md`.
 use cargo_steps
 use context
+use prose
 use stage as stages
 use test_workflows as tests
 use tour_html
@@ -452,10 +453,11 @@ export proc generate(root: Path, tools: DocTools) [fs, process, env, error, io] 
   }
 }
 
-## Fails when committed generated docs differ from a fresh render, when a
-## snippet's check diagnostics differ from its `# error: CODE` comments, or when
-## the tour project's tests fail.
+## Fails when the prose guard (`prose.check`) rejects the markdown, when committed
+## generated docs differ from a fresh render, when a snippet's check diagnostics
+## differ from its `# error: CODE` comments, or when the tour project's tests fail.
 export proc check(root: Path, tools: DocTools) [fs, process, env, error, io] -> Result[Unit, Error] {
+  prose.check(root)
   let stale = [
     f"docs/{doc.rel}"
     for doc in render(root, tools)?
