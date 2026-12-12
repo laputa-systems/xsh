@@ -166,8 +166,8 @@ namespace cannot be shadowed. Two names are exceptions:
   may be bound anywhere. A call written `error.fail(...)` or
   `error.failure(...)` names the module function even where `error` is bound.
 
-A type declaration may not take the name of a builtin error family such as
-`NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
+A type or `error` declaration may not take the name of a builtin error
+family such as `NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
 takes precedence wherever the name resolves, so the declaration could never
 be named.
 
