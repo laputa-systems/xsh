@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 347
+Next: 351
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -82,15 +82,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-232 · P2 · Path.exists reports a dangling symlink as existing
-
-- **Area:** Standard library, filesystem
-- **Where:** `Path.exists` (documented in `docs/reference/stdlib.md` as "Checks a filesystem property for a path")
-- **Problem:** `Path("dang").exists()?` returns `true` when `dang` is a symlink to a missing path, so it tests the entry (`lstat`), not the target. POSIX `test -e`, Python's `Path.exists` and Rust's `Path::exists` all follow the link and return false. The reference does not say which applies, and scripts ported from Python or shell inherit the wrong answer silently. Reproduced with the `e1b2e08b6` release build on macOS arm64. Found through usr sync (2026-12-05): the doctor port missed dangling owned paths, and the ffmpeg link check accepted a launcher whose target was gone. usr now uses `fs.stat(path, follow_symlinks: true)` at those sites.
-- **Recommendation:** Make `Path.exists` follow symlinks like `test -e`, or keep entry semantics and rename or document it explicitly with a `follow_symlinks:` parameter. Either way, state the choice in the reference and add a dangling-symlink test.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-233 · P2 · Dynamic module loads prepare functions the caller never calls
 
 - **Area:** Runtime modules, language contract
@@ -144,24 +135,6 @@ match total() {
 - **Recommendation:** Capture a hung run before changing code: on the arm64 host, loop the reproduction under load and, when a run passes 15 s, record every thread's `/proc/<pid>/task/*/{wchan,syscall,stack}`, the child's state and both processes' open fds (on macOS, `sample <pid>`). Then make the early drop of a process stream bounded: close the read end, signal the producer and reap it without any wait that depends on the producer making progress, and add a native test that loops the early `break` against a producer that never stops.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
-
-### XSH-257 · P2 · `xsh --version` does not report the source revision
-
-- **Area:** CLI, release identity
-- **Where:** the `--version` and `--help` output of the `xsh` binary
-- **Problem:** The binary reports only `xsh 0.0.1`, so nothing on a host can check a binary against the `SOURCE_REVISION` column of usr's runtime lock (`bootstrap/xsh-runtime.lock`). usr's XS-5 qualification journey has to take the revision as a declared input (`XSH_QUALIFY_XSH_REVISION`) and report it as declared, not observed.
-- **Recommendation:** Embed the 40-hex source revision at build time, plus a dirty marker when the tree was modified, and print it from `xsh --version`, for example `xsh 0.0.1 (4c98de932de01835eedbd06ab5de3f6b1b55f951)`. Keep reproducible builds byte-identical for the same revision. Acceptance: a release asset's `--version` names the revision in its release tag, and a test checks the format.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-259 · P2 · `fs.children` fails the whole listing when an entry is renamed away mid-listing
-
-- **Area:** Standard library, filesystem, directory listing
-- **Where:** `direct_directory_entry_value` in `src/modules/fs.rs`, which calls `symlink_metadata` on each entry after `readdir` returned it and maps any error to `fs-ls`
-- **Problem:** Listing a directory while another process replaces files in it fails with `fs-ls: DIR: No such file or directory`, naming the directory although it exists: the entry `readdir` returned was renamed before the per-entry stat. Reproduced by the usr sync campaign on macOS arm64 on 2026-12-05 with a 40151e2be build: 3000 `fs.children(dir)` calls beside a loop of create plus `os.replace` in that directory fail, while `FsRoot.children`, which does not stat entries, survives the same churn. usr sync hit it when one task listed `~/.local/bin` as a parallel task published a launcher there and now uses the rooted listing. Any caller that lists a directory with concurrent atomic writers gets a spurious failure it cannot distinguish from a missing directory.
-- **Recommendation:** Treat ENOENT from the per-entry stat as that entry having left the directory and skip it; keep every other error, and make an error that does surface name the entry path, not the directory. Acceptance: the churn loop above completes, and a listing of a directory that is itself removed still fails.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
 
@@ -314,15 +287,6 @@ match total() {
 - **Problem:** `for item in [1, 2] |> collect() {` is rejected with "expected `{` to start block", while binding the same pipeline with `let` first and iterating the local parses. Observed by the usr sync campaign on 2026-12-05 with a 40151e2be build; the cause in the parser was not investigated, so whether the empty call, the pipeline, or their combination triggers it is unproven. The message points at a brace that is present, so the author gets no hint about what to change.
 - **Recommendation:** Reproduce with the three variants (pipeline without the call, call without the pipeline, both) to find the construct the header parser stops at, then either accept the form or report the real restriction at the offending token. Add a parser test for whichever is chosen.
 - **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-261 · P3 · The SPEC says `fs.temp_sibling` names its file as `write_atomic` does, and the three names differ
-
-- **Area:** Documentation, filesystem
-- **Where:** `docs/SPEC.md` near line 3961 (and `docs/templates/SPEC.md`), which gives `.NAME.RANDOM.tmp` "the way `write_atomic` names its own temporary file"; `rooted_write_atomic` in `src/modules/fs.rs` formats `.NAME.tmp.PID.NANOS`; `write_atomic_unnamed` there uses tempfile's default `.tmpXXXXXX`
-- **Problem:** A consumer that sweeps temporaries a killed writer left behind must match their names, and the SPEC's sentence sends it to one pattern while the runtime produces three. Found by reading the source during the usr sync recovery work on 2026-12-05, where stale-stage cleanup had to match each form separately; not observed as a runtime failure.
-- **Recommendation:** Either give the three writers one documented temporary-name form, or correct the SPEC sentence and document each form where its writer is specified, so cleanup code has a contract to match.
-- **Fix with:** none
 - **Effort:** S
 
 ### XSH-262 · P3 · `durability: .Barrier` fails where macOS refuses F_BARRIERFSYNC instead of issuing F_FULLFSYNC
@@ -514,6 +478,24 @@ match total() {
 - **Fix with:** test-audit
 - **Effort:** M
 
+### XSH-347 · P3 · net.download stages as NAME.tmp.PID.COUNT, not the .NAME.RANDOM.tmp form of the filesystem writers
+
+- **Area:** Standard library, network, filesystem
+- **Where:** temp_download_path in crates/xsh-net/src/lib.rs; the net.download paragraph of docs/templates/SPEC.md (documented as the exception)
+- **Problem:** xsh-net sits below xsh and cannot reach atomic_temp_builder without a new tempfile dependency, so a download's staged file is visible (no leading dot) and a killed download needs its own cleanup pattern beside the one every other writer uses.
+- **Recommendation:** Let xsh pass the staging name (or create the exclusive staged file and hand xsh-net the open file and its path), keeping exclusive creation, then remove the exception from the SPEC. Alternatively accept the exception and keep it documented.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-348 · P3 · FsRoot.exists errors on a link with an absolute target even when the target is inside the root
+
+- **Area:** Standard library, filesystem, rooted capability
+- **Where:** rooted_exists in src/modules/fs.rs (root.open_file); pinned by fs_root_exists_follows_links_only_inside_its_root in tests/xsh/stdlib/fs_root_methods.xsh
+- **Problem:** FsRoot.exists follows a relative link that stays below the root, but a link with an absolute target (even one naming a place inside the root), one that leaves the root, and a link loop all return an error (EXDEV, ELOOP), so a caller testing rootfs entries cannot tell 'present' from 'refused'. There is no way to ask about the entry itself, which Path.exists(follow_symlinks: false) now gives for host paths.
+- **Recommendation:** Decide the contract: add follow_symlinks to FsRoot.exists with false meaning the entry itself (true for any link), and make true return false for a refused link or keep it an error; state the choice in the reference.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -557,15 +539,6 @@ match total() {
 - **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.py` and `worker_dag.py` label a selected-command row from the second preparation alone.
 - **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-316 · P4 · A command group's usage listing pads every line to the longest path
-
-- **Area:** CLI
-- **Where:** `PreparedSignatureCommands::group_usage` in `src/modules/cli.rs`; `PreparedCliIndex::selection` in `src/runtime/eval/prepared_image.rs`
-- **Problem:** The listing pads each line to the width of the longest remaining command path, so N entries with one W-byte path cost N times W bytes per listing. A `.cli-index` builds the listing during selection, before any program is verified, even when the error it belongs to is discarded. A fresh build does the same work for `--help`, so this is a cost of the listing, not of the cache (review of lane 82, `.work/evidence/review-lane82b-gemini.md`, finding 4; read, not run).
-- **Recommendation:** Build the listing only when it is shown, and cap the padding width.
-- **Fix with:** make-it-fast
 - **Effort:** S
 
 ### XSH-318 · P4 · A generic function passed to `utils.cache` as a value passes the checker and fails when called
@@ -719,5 +692,23 @@ match total() {
 - **Problem:** In lane 90's coverage parity sweep at `a8af81e72` this was the only difference (516 the same, 1 DIFF), with the host under full native sweep load. Reruns gave 0 of 16 failures on master and 0 of 16 on the candidate, so it depends on load, not on the route. The failure output was not kept.
 - **Recommendation:** Reproduce under load (run the file in a loop beside a full native sweep) and capture the failure; replace any timing assumption in the test with an explicit handshake.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-349 · P4 · Path.exists with an argument misses the PathExists row
+
+- **Area:** Evaluator, performance
+- **Where:** the name == "exists" && args_vec.is_empty() guards in src/runtime/eval/lower/calls.rs
+- **Problem:** Only the no-argument call lowers to the checked PathExists row; exists(follow_symlinks: false) takes the generic host-method route. Unmeasured, and a rare spelling.
+- **Recommendation:** Measure; if it matters, carry follow_symlinks in the row.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-350 · P4 · xshi -V is verified only by compiling, not by running
+
+- **Area:** CLI, interactive shell
+- **Where:** crates/xshi/src/app.rs Command::Version
+- **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled', so no host build of the shipped xshi prints its version; the revision-bearing -V line was checked with cargo check --features laputa-asterinas only.
+- **Recommendation:** Run xshi -V in the Asterinas guest proof, or let the stub print the version line too.
+- **Fix with:** none
 - **Effort:** S
 
