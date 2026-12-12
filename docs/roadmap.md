@@ -53,11 +53,14 @@ bit-identical; 40 references, 86 wrong-program rejections, 50 guide checks and
 Run trials from a case-sensitive volume (`CODEMODE_RUNS`, see the
 [Setup](../bench/codemode/README.md#setup) recipe): case-distinct task names
 collide on case-insensitive APFS, and emulated x86_64 additionally lacks the
-`adx` feature the runtime's crypto paths require. Next: run one matched
-development pair from a terminal that can unlock vault (`luna-trials --out
-<runs>/luna-dev --task <id>`), and confirm it attests in `luna-report`
-before scaling the dev set. Live model availability and comparative scores
-remain unverified.
+`adx` feature the runtime's crypto paths require. The live route qualified on
+2026-12-12: one matched development pair (`dev-audit-errors`, both arms) ran
+from this Mac against `openai/gpt-6-luna` at medium through the vault-backed
+agent dir, every attempt attested from provider-reported identity, xsh repaired
+to correct after a checker rejection and TypeScript correct first shot. Next:
+scale the dev set (the remaining five tasks, `luna-trials --out
+<runs>/luna-dev --resume`), then freeze the aids and preregister fresh tasks
+before scoring a larger matrix. Comparative scores remain unverified.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
