@@ -454,6 +454,7 @@ stream steady() [] -> Stream[Int] {
     "Ok(steady() |> count())",
     "Ok(steady().collect().len())",
     "Ok([1] |> zip(steady()) |> count())",
+    "Ok([1, 2] |> flat-map { |v| steady() } |> count())",
     "let digested = hash.digest_stream(chunks(), \"sha256\") is Ok(_)\n  Ok(0)",
   ] {
     expect_clean(ctx, prelude + f"proc total() -> Result[Int, Narrow] {{\n  {pull}\n}}\n")

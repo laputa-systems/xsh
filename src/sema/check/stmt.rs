@@ -5722,7 +5722,7 @@ impl Checker {
         }
     }
 
-    fn block_tail_may_have_latent_stream_error(
+    pub(super) fn block_tail_may_have_latent_stream_error(
         &self,
         arena: &ArenaProgram,
         block: BlockId,

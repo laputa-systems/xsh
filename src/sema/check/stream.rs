@@ -557,6 +557,11 @@ impl Checker {
                     &item_ty,
                     named_callback_ty.as_ref(),
                 );
+                if matches!(callback_ty.unvalidated(), Type::Stream(_))
+                    && self.flat_map_stream_may_fail(arena, stage, named_callback_ty.is_some())
+                {
+                    self.check_stream_pull_failure(stage_span);
+                }
                 self.check_stream_stage_callback_result(
                     stage.kind,
                     &item_ty,
@@ -675,6 +680,14 @@ impl Checker {
         }
     }
 
+    fn flat_map_stream_may_fail(&mut self, arena: &ArenaProgram, stage: &ArenaStreamStage, named_callback: bool) -> bool {
+        let Some(block) = stage.block.filter(|_| !named_callback) else { return true };
+        let origin = self.stream_block_origin(arena, block);
+        let latent = origin.may_fail() || self.block_tail_may_have_latent_stream_error(arena, block);
+        if !latent { self.stream_origin_inputs.transfers().decide_root(&origin); }
+        latent
+    }
+
     fn check_stream_stage_callback_type(
         &mut self,
         arena: &ArenaProgram,
@@ -712,10 +725,7 @@ impl Checker {
             }
             StreamStageKind::FlatMap => match callback_ty.into_unvalidated() {
                 Type::List(item) => Type::Stream(item),
-                Type::Stream(item) => {
-                    self.check_stream_pull_failure(stage_span);
-                    Type::Stream(item)
-                }
+                Type::Stream(item) => Type::Stream(item),
                 Type::Unknown => Type::Stream(Box::new(Type::Unknown)),
                 _ => {
                     self.error(
