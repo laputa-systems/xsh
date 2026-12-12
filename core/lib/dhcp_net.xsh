@@ -352,7 +352,8 @@ export pure address_request(item: Address, ifindex: Int, add: Bool) -> Result[Re
 }
 
 ## The route-netlink request that adds or removes a route through a link. An
-## addition is exclusive; a removal names the destination, gateway, link,
+## addition is exclusive, and a route with no gateway is on-link, so it is
+## added with link scope; a removal names the destination, gateway, link,
 ## priority, protocol and tos, and leaves scope and type as wildcards.
 export pure route_request(item: Route, ifindex: Int, add: Bool) -> Result[Request, Error] {
   let c = linux.net_constants()

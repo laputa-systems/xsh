@@ -418,3 +418,74 @@ test test_classless_static_routes_replace_the_router_are_owned_and_follow_the_re
   assert "198.51.100.0/24 via 192.0.2.9" not in later, "a route the server stopped advertising is withdrawn"
   assert [route for route in renewed.routes if route.destination == "10.98.0.0"].len() == 1, "the foreign route survives"
 }
+
+test test_ifup_without_a_client_acquires_once_and_offline_ifdown_releases_and_takes_the_link_down { |ctx|
+  let file = write_rules(ctx, bound_rules())?
+  guard let dir = scenario.execute(
+    ctx,
+    "one-shot",
+    [
+      scenario.write("interfaces", "auto eth0\niface eth0 inet dhcp\n"),
+      scenario.write("etc/resolv.static", ""),
+      scenario.capture("client", "client.pcap"),
+      scenario.server_xsh(file),
+      scenario.wait_for("client.pcap", "", 5000),
+      scenario.wait_for("server.requests", "", 5000),
+      scenario.run_applet("ifup", "ifup-once", ["eth0", "--wait", "15"]),
+      scenario.snapshot("up"),
+      scenario.copy("lease/eth0.lease", "up.lease"),
+      scenario.sleep(300),
+      scenario.run_applet("ifdown", "ifdown-offline", ["eth0", "--wait", "5"]),
+      scenario.snapshot("down"),
+      scenario.copy("lease/eth0.lease", "down.lease"),
+      scenario.sleep(500),
+    ],
+  )? else { return }
+  assert fp"{dir}/ifup-once.status".read_text()?.trim() == "0", fp"{dir}/ifup-once.out".read_text()?
+  let up = json.read(fp"{dir}/up.json")?.require(Snapshot)?
+  assert "192.168.50.100" in [item.address for item in up.addresses], "ifup configured the offered address"
+  # The one-shot client exited after configuring the lease: no control socket
+  # stays behind and nothing renews the lease.
+  assert ! fp"{dir}/run/eth0.control".exists()?
+  assert "\"lease\":null" not in fp"{dir}/up.lease".read_text()?
+
+  assert fp"{dir}/ifdown-offline.status".read_text()?.trim() == "0", fp"{dir}/ifdown-offline.out".read_text()?
+  let down = json.read(fp"{dir}/down.json")?.require(Snapshot)?
+  assert "192.168.50.100" not in [item.address for item in down.addresses], "ifdown withdrew the owned address"
+  # Without a running client ifdown ends like every other method: the link
+  # goes down. Only a supervised client keeps it up.
+  assert [link for link in down.links if link.name == "eth0"][0].flags.bit_and(1) == 0, "the link is down after an offline ifdown"
+  assert "\"lease\":null" in fp"{dir}/down.lease".read_text()?
+
+  let captured = pcap.dhcp_messages(pcap.parse(fp"{dir}/client.pcap".read_bytes()?)?)
+  assert [item.message.kind for item in captured] == [1, 2, 3, 5, 7], "one acquisition and one release"
+  let release = captured[4]
+  assert release.frame.ip?.destination == SERVER and release.frame.destination_mac == SERVER_MAC
+  assert release.message.ciaddr == OFFERED and ! release.message.broadcast
+}
+
+test test_the_control_socket_ignores_unknown_words_and_stop_ends_the_client_keeping_its_lease { |ctx|
+  let file = write_rules(ctx, bound_rules())?
+  guard let dir = scenario.execute(
+    ctx,
+    "control-stop",
+    [
+      scenario.write("etc/resolv.static", ""),
+      scenario.server_xsh(file),
+      scenario.wait_for("server.requests", "", 5000),
+      scenario.client("client", client_args([])),
+      scenario.wait_for("run/eth0.status", "\"state\":\"bound\"", 20000),
+      scenario.run_applet("tests/support/dhcp_ask", "ask-bogus", ["bogus", "eth0"]),
+      scenario.sleep(500),
+      scenario.copy("run/eth0.status", "after-bogus.status"),
+      scenario.run_applet("tests/support/dhcp_ask", "ask-stop", ["stop", "eth0"]),
+      scenario.sleep(1500),
+      scenario.snapshot("stopped"),
+    ],
+  )? else { return }
+  assert fp"{dir}/ask-bogus.status".read_text()?.trim() == "0", fp"{dir}/ask-bogus.out".read_text()?
+  assert "\"state\":\"bound\"" in fp"{dir}/after-bogus.status".read_text()?, "an unknown word changes nothing"
+  assert fp"{dir}/ask-stop.status".read_text()?.trim() == "0", fp"{dir}/ask-stop.out".read_text()?
+  assert ! fp"{dir}/run/eth0.control".exists()?, "the stopped client removed its control socket"
+  assert "\"lease\":null" not in fp"{dir}/lease/eth0.lease".read_text()?, "stop keeps the lease record"
+}
