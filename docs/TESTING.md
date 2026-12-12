@@ -1557,9 +1557,11 @@ comparison with the earlier unqualified measurements.
 ## Generated docs
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
-`docs/getting-started.md`, `docs/agent-context.md`, and `docs/reference/*.md`
-from `docs/templates/`, the snippets under `docs/snippets/` (`tour`, `spec`,
-and `guide`), and the command, diagnostic, API, and grammar sources. Edit the inputs, then run `make docs`. `make docs-check`
+`docs/getting-started.md`, and `docs/agent-context.md` from `docs/templates/`,
+the snippets under `docs/snippets/` (`tour`, `spec`, and `guide`), and the
+diagnostic and API sources. There is no generated reference: `xsht api`,
+`xsht help` and `xsht lint --list` answer from the code, and the grammar is
+`formal/Xsh/Syntax/Grammar/Productions.lean`. Edit the inputs, then run `make docs`. `make docs-check`
 renders into memory and checks the XSH snippets and tour project. Do not edit
 generated output directly.
 
