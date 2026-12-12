@@ -5,7 +5,7 @@ use crate::records::linux_system_v_semaphore_element_type;
 use super::methods::{bytes_copy_type, cli_token_type};
 use super::streams::fs_entry_stream;
 use super::{
-    ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleSig, RuntimeOp, Type,
+    ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleFnSig, ModuleSig, RuntimeOp, Type,
     archive_entry_type, btree_map, default_param, diff_result_type, dns_host_type, dns_lookup_type,
     elf_info_type, env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type,
     fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
@@ -2326,8 +2326,13 @@ fn hash_module() -> ModuleSig {
     ])
 }
 
+fn declared_keys_sig(op: RuntimeOp) -> ModuleFnSig {
+    sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, op)
+}
+
 fn json_module() -> ModuleSig {
     module_sig(vec![
+        ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys)),
         (
             "decode",
             sig(
@@ -5393,7 +5398,7 @@ fn text_codec_entries(ops: [RuntimeOp; 4]) -> Vec<(&'static str, super::ModuleFn
 fn toml_module() -> ModuleSig {
     let mut entries = text_codec_entries([RuntimeOp::TomlDecode, RuntimeOp::TomlEncode, RuntimeOp::TomlRead, RuntimeOp::TomlWrite]);
     entries[1].1 = sig(vec![param("value", Type::Any), codec_source()], codec_result(Type::Str), true, RuntimeOp::TomlEncode);
-    entries.push(("declared_keys", sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, RuntimeOp::TomlDeclaredKeys)));
+    entries.push(("declared_keys", declared_keys_sig(RuntimeOp::TomlDeclaredKeys)));
     module_sig(entries)
 }
 

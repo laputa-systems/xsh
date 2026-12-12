@@ -292,6 +292,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("json", "declared_keys") => Some((
+            "List the decoded member names of a JSON object in source order.",
+            "Validates the whole document. The optional path contains literal object keys and defaults to the root. A missing key or non-object yields CodecError.Schema.",
+            &["json", "text", "order"],
+        )),
         ("toml", "declared_keys") => Some((
             "List the keys of one TOML table in the order the document declares them.",
             "Decodes the whole document with the limits, syntax and duplicate-key errors of toml.decode. path selects the table, the root when empty. A key created implicitly by a deeper header or dotted key counts where it first appears. A missing component, or one naming a non-table or an array of tables, fails with CodecError.Schema and value_path.",
