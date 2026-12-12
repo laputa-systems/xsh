@@ -15560,7 +15560,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "SPEC 8.9 exit status: the status is evaluated once and from 0 to 255 ends the script as the exited outcome, otherwise the runtime exit-status fails; leaving each scope runs its deferred actions, errdefer only for a nonzero status or after a cleanup failure; a cleanup failure is reported and the exit stays primary; try does not capture it; and a call's exit ends its caller.",
-      "boundary": "The process exit itself, the exit effect requirement and the script-level defers outside any block are not modelled; witnesses use a block around the script body. Witnesses follow the verification binary's output and statuses on named scripts; it does not close BASE-STEP and claims no Rust conformance."
+      "boundary": "The process exit itself and the exit effect requirement are not modelled; a script's own defers run in its scope through runScript. Witnesses follow the verification binary's output and statuses on named scripts; it does not close BASE-STEP and claims no Rust conformance."
     },
     {
       "id": "fragment.Xsh.Proofs.Core.Exits.retry_backoff",
