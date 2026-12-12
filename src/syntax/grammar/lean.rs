@@ -72,6 +72,22 @@ pub const LITERAL_SPANS: [(&str, &str, &str); 6] = [
     ("src/syntax/parser/expr.rs", "            (TokenTag::String, _) => {", "            (TokenTag::Slash, _)"),
 ];
 
+/// The hand-written Lean definition of what number, duration and size
+/// literals stand for and how an f-string part's width spec parses.
+pub const NUMBER_LITERAL_MODULE: &str = "formal/Xsh/Syntax/Grammar/NumberLiteral.lean";
+
+/// The spans of the Rust parser and checker that `NumberLiteral.lean`
+/// defines, like `LEXER_SPANS`.
+pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 7] = [
+    ("src/syntax/node.rs", "/// The digits of a size literal", "    pub fn write(&self, output: &mut String) {"),
+    ("src/syntax/node.rs", "impl FloatLiteral {", "    pub fn write(&self, output: &mut String) {"),
+    ("src/syntax/node.rs", "pub enum DurationUnit {", "    pub fn write(&self, output: &mut String) {"),
+    ("src/syntax/grammar.rs", "/// Size literal suffixes with the number", "/// The size suffix written at"),
+    ("src/syntax/parser/expr.rs", "            (TokenTag::Int, _) => {", "            (TokenTag::String, _) => {"),
+    ("src/syntax/parser/literals.rs", "/// Parses one f-string interpolation body", "/// What a quoted literal in expression position"),
+    ("src/sema/check/expr.rs", "            ArenaExprKind::Int(value) => {", "            ArenaExprKind::Str(value) => {"),
+];
+
 /// The BLAKE3 digest of `spans` of the repository at `root`, in hex.
 #[cfg(test)]
 fn spans_digest(root: &std::path::Path, spans: &[(&str, &str, &str)]) -> String {
@@ -100,6 +116,13 @@ pub fn lexer_digest(root: &std::path::Path) -> String {
 #[cfg(test)]
 pub fn literal_digest(root: &std::path::Path) -> String {
     spans_digest(root, &LITERAL_SPANS)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `NumberLiteral.lean`,
+/// read from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn number_literal_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &NUMBER_LITERAL_SPANS)
 }
 
 pub const TOKENS_HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/node.rs`.\n\
@@ -434,8 +457,9 @@ pub fn productions_terms(grammar: &Grammar) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, lexer_digest,
-        literal_digest, normalized, productions_terms, tokens_module, transcribed_digest,
+        LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE, NUMBER_LITERAL_MODULE, PRODUCTIONS_MODULE,
+        TOKENS_MODULE, lexer_digest, literal_digest, normalized, number_literal_digest, productions_terms,
+        tokens_module, transcribed_digest,
     };
     use crate::syntax::grammar::grammar;
 
@@ -523,6 +547,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lean_number_literal_names_the_current_rust_numbers() {
+        let lean = std::fs::read_to_string(path(NUMBER_LITERAL_MODULE)).unwrap();
+        let digest = number_literal_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust reading of number literals or width specs changed (digest {digest}); it implements {NUMBER_LITERAL_MODULE}, so change that definition to match, record the new digest in numberLiteralRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
     /// Writes `.work/lexer-corpus.jsonl` for `formal/scripts/LexerCorpus.lean`:
     /// one line per source with what the Rust lexer gives for it.
     #[test]
@@ -560,6 +594,12 @@ mod tests {
         for (index, source) in corpus::LITERAL_EDGES.iter().enumerate() {
             lines.push(corpus::line(&format!("literal-edge:{index}"), source));
         }
+        for (index, source) in corpus::NUMBER_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("number-edge:{index}"), source));
+        }
+        for (index, source) in corpus::FMT_SPEC_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("spec-edge:{index}"), source));
+        }
         for depth in 124..=132 {
             let fmt = format!("{}x{}", "f\"{".repeat(depth), "}\"".repeat(depth));
             lines.push(corpus::line(&format!("nested-fmt:{depth}"), &fmt));
@@ -577,7 +617,10 @@ mod tests {
         use crate::source::SourceId;
         use crate::syntax::grammar::grammar_tokens;
         use crate::syntax::lexer::Lexer;
-        use crate::syntax::parser::{LiteralValue, literal_records};
+        use crate::syntax::node::FormatSpecKind;
+        use crate::syntax::parser::{
+            FmtSpecSplit, LiteralValue, NumberValue, fmt_spec_records, literal_records, number_records,
+        };
         use crate::syntax::token::{Keyword, TokenTag};
         use std::fmt::Write as _;
         use std::path::{Path, PathBuf};
@@ -676,6 +719,37 @@ mod tests {
             r#""\t\0\r\n\"\\\$" b"\t\0\r\n\"\\""#,
             "f\"\"\"\n  a {x} b\n   {y}\n  \"\"\"",
             "\"\"\"\n\t\ta\n\t  b\n\t\"\"\"",
+        ];
+
+        /// Hand-written sources for what number, duration and size
+        /// literals stand for: each bound of each range, malformed tokens,
+        /// and floats that round, overflow and underflow.
+        pub const NUMBER_EDGES: [&str; 9] = [
+            "0 1 42 007 9223372036854775807 9223372036854775808 99999999999999999999999",
+            "0o0 0o7 0o777 0o777777777777777777777 0o1000000000000000000000 0o 0o8 0o7_ 0o7KiB 0o17ms 0o00000000000000000000000001",
+            "1KiB 1MiB 1GiB 1KB 1MB 1GB 0KiB 0007KB 8589934591GiB 8589934592GiB 9223372036854775KB 9223372036854776KB",
+            "99999999999999999999KB 1KBps 1KiBx 4kib 1KiB_ 1GB2 9007199254740993MiB",
+            "0ms 1ms 1s 1m 1h 007s 18446744073709551615ms 18446744073709551616ms 18446744073709551s 18446744073709552s",
+            "307445734561825m 307445734561826m 5124095576030h 5124095576031h 1min 10ms5 99999999999999999999h",
+            "1.0 0.1 1e3 1E+2 1e-2 1.5e3 1e400 5e-324 2e-324 0.0 0e999 1e 1e+ 1.e3 00.5 1.5e3ms",
+            "123456789012345678901234567890.5 2.2250738585072014e-308 1.7976931348623157e308 1.7976931348623159e308 9007199254740993.0",
+            "x.0 a[1] -5 1..3 1..=3 f(1, 2.5, 3s, 4KiB) 0.30000000000000004 4.9406564584124654e-324",
+        ];
+
+        /// Hand-written sources for the width spec of an f-string part.
+        pub const FMT_SPEC_EDGES: [&str; 12] = [
+            r#"f"{x:>4} {x:<4} {x:04} {x:>0004} {x:>1} {x:<007} {x:0001}""#,
+            r#"f"{x:>0} {x:00} {x:0} {x:} {x: >4} {x:>4 } {x:^4} {x:>+4} {x:4}""#,
+            r#"f"{x:>18446744073709551615} {x:>18446744073709551616} {x:099999999999999999999}""#,
+            r#"f"{x::4}" f"{x:>4:5}" f"{x:>4x}" f"{x:0o7}" f"{x:1e3}" f"{x:>-1}""#,
+            r#"f"{a.b(c: 1):>3} {m["k"]:<2} {[1, 2]:>9} { {a: 1}.a :>3} {f"{y:>2}":>5}""#,
+            r#"f"{x y:>3} {x,:>3} {x ?? 1:>3} {(x):>3} {x[1..2]:<3}""#,
+            "f\"\"\"\n  {x\n  :>3}\n  {y:\n<2}\n  \"\"\"",
+            r#"fp"{x:>3}/{y}" fp"{x:0}""#,
+            "f\"{x:>3\u{3000}}\" f\"{x:>\u{663}}\" f\"{x:\u{3000}>3}\" f\"{x:>3\t}\"",
+            r#"f"{if a { b } else { c }:>4}" f"{match x { _ => 1 }:<2}""#,
+            r#"f"{x:>4}{y}" f"{x}{y:<1}" f"{{x:>4}}" f"{x:{y}}""#,
+            r#"f"{x:>4 # c}" f"{"a:b":>4}" f"{x as Int:>4}" f"{-x:03}""#,
         ];
 
         /// A xorshift generator, so the corpus is the same on every run.
@@ -859,6 +933,48 @@ mod tests {
                     let _ = write!(line, "[\"{code}\",{},{}]", span.start, span.end);
                 }
                 line.push_str("]]");
+            }
+            line.push_str("],\"numbers\":[");
+            for (index, record) in number_records(source).into_iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let (kind, value) = match record.value {
+                    NumberValue::Int(value) => ("int", value.map(i128::from)),
+                    NumberValue::Size(value) => ("size", value.map(i128::from)),
+                    NumberValue::Float(bits) => ("float", bits.map(i128::from)),
+                    NumberValue::Duration(millis) => ("duration", millis.map(i128::from)),
+                };
+                let value = value.map_or_else(|| "null".to_owned(), |value| value.to_string());
+                let _ = write!(line, "[{},\"{kind}\",{value}]", record.start);
+            }
+            line.push_str("],\"specs\":[");
+            for (index, record) in fmt_spec_records(source).into_iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let _ = write!(line, "[{},", record.start);
+                match record.split {
+                    FmtSpecSplit::Unread => line.push_str("\"unread\""),
+                    FmtSpecSplit::End => line.push_str("\"end\""),
+                    FmtSpecSplit::Trailing => line.push_str("\"trailing\""),
+                    FmtSpecSplit::Spec { colon, spec } => {
+                        let _ = write!(line, "[\"spec\",{colon},");
+                        match spec {
+                            None => line.push_str("null"),
+                            Some(spec) => {
+                                let kind = match spec.kind {
+                                    FormatSpecKind::RightAlign => "right",
+                                    FormatSpecKind::LeftAlign => "left",
+                                    FormatSpecKind::ZeroPad => "zero",
+                                };
+                                let _ = write!(line, "[\"{kind}\",{}]", spec.width);
+                            }
+                        }
+                        line.push(']');
+                    }
+                }
+                line.push(']');
             }
             line.push_str("]}");
             line

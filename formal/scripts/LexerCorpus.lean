@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Xsh.Syntax.Grammar.Lexer
 import Xsh.Syntax.Grammar.Literal
+import Xsh.Syntax.Grammar.NumberLiteral
 import Xsh.Syntax.Grammar.Productions
 
 /-!
@@ -11,8 +12,11 @@ gives for it: whether an interpolation scan was refused, the tokens with their
 spans, the line continuations, the diagnostics with their codes and spans,
 when there are no diagnostics, the grammar's token stream, and, for every
 terminated quoted literal token, what the Rust parser reads from it
-(`literal_records`). This script reports every source where `lex`,
-`lexGrammarTokens` or `readLiteral` gives something else.
+(`literal_records`), for every number token, the value the Rust parser gives
+it (`number_records`), and for every part of every f-string token, what
+follows the part's expression (`fmt_spec_records`). This script reports
+every source where `lex`, `lexGrammarTokens`, `readLiteral`, `readNumber` or
+`widthSpecs` gives something else.
 -/
 
 open Lean Xsh.Syntax.Grammar
@@ -92,6 +96,138 @@ private def leanLiterals (s : Source) (tokens : Array RawToken) : Except String 
     | .ok (some (value, diagnostics)) =>
       return some (token.start, value, diagnostics.map fun d => (d.code.name, d.start, d.stop))
 
+/-- A number token's start, its kind and its value, `none` when it has none. -/
+private abbrev NumberRecord := Nat × String × Option Int
+
+private def decodeNumber (json : Json) : Except String NumberRecord := do
+  let start ← nat json 0
+  let kind ← json.getArrVal? 1 >>= (·.getStr?)
+  let value ← json.getArrVal? 2
+  if value.isNull then return (start, kind, none)
+  return (start, kind, some (← value.getInt?))
+
+/-- What the Rust parser found after a part's expression: `none` when it read
+nothing after it (the expression has diagnostics, or a token other than `:`
+follows it, `"unread"` and `"trailing"`). -/
+private abbrev SpecRecord := Nat × String × Option WidthSplit
+
+private def decodeAlign : String → Except String WidthAlign
+  | "right" => pure .right
+  | "left" => pure .left
+  | "zero" => pure .zero
+  | other => throw s!"unknown width alignment {other}"
+
+private def decodeSpec (json : Json) : Except String SpecRecord := do
+  let start ← nat json 0
+  let outcome ← json.getArrVal? 1
+  match outcome.getStr? with
+  | .ok "end" => return (start, "end", some .noSpec)
+  | .ok other => return (start, other, none)
+  | .error _ =>
+    let colon ← nat outcome 1
+    let spec ← outcome.getArrVal? 2
+    if spec.isNull then return (start, "spec", some (.spec colon none))
+    let align ← decodeAlign (← spec.getArrVal? 0 >>= (·.getStr?))
+    return (start, "spec", some (.spec colon (some { align, width := ← nat spec 1 })))
+
+/-- A float whose exponent has more than this many digits is not read: its
+exact value has too many digits to compute. -/
+private def exponentDigitLimit : Nat := 6
+
+private def hugeExponent (text : List UInt8) : Bool :=
+  let afterMarker := text.dropWhile fun b => b != byte 'e' && b != byte 'E'
+  let digits := (afterMarker.drop 1).filter fun b => byte '0' ≤ b && b ≤ byte '9'
+  digits.length > exponentDigitLimit
+
+/-- The kind of a number token the Lean reading gives, and its value. -/
+private def leanNumber : NumberReading → Option (String × Option Int)
+  | .value (.int number) => some ("int", some number.val)
+  | .value (.size bytes) => some ("size", some bytes.val)
+  | .value (.float bits) => some ("float", some bits.val)
+  | .value (.duration millis) => some ("duration", some millis.val)
+  | .outOfRange .intLiteral => some ("int", none)
+  | .outOfRange .sizeLiteral => some ("size", none)
+  | .outOfRange .durationLiteral => some ("duration", none)
+  | .malformed => none
+
+/-- Counts of what the number and width spec comparison read. -/
+private structure Counts where
+  numbers : Nat := 0
+  outOfRange : Nat := 0
+  malformed : Nat := 0
+  skipped : Nat := 0
+  specs : Nat := 0
+  invalidSpecs : Nat := 0
+  noSpecs : Nat := 0
+  unread : Nat := 0
+
+private def Counts.add (a b : Counts) : Counts :=
+  { numbers := a.numbers + b.numbers, outOfRange := a.outOfRange + b.outOfRange,
+    malformed := a.malformed + b.malformed, skipped := a.skipped + b.skipped,
+    specs := a.specs + b.specs, invalidSpecs := a.invalidSpecs + b.invalidSpecs,
+    noSpecs := a.noSpecs + b.noSpecs, unread := a.unread + b.unread }
+
+/-- Compares `readNumber` with the Rust values: a value or a range failure
+agrees in kind and value; a malformed token has no Rust value and a lexer
+diagnostic that starts where it does. -/
+private def compareNumbers (s : Source) (tokens : Array RawToken)
+    (lexDiagnostics : Array LexDiagnostic) (recorded : List NumberRecord) :
+    Except String Counts := do
+  let numberTokens := tokens.toList.filter fun token =>
+    token.tag == .int || token.tag == .float || token.tag == .duration
+  if numberTokens.length != recorded.length then
+    throw s!"numbers: Rust {recorded.length}, Lean {numberTokens.length}"
+  let mut counts : Counts := {}
+  for (token, (start, kind, value)) in numberTokens.zip recorded do
+    if token.start != start then
+      throw s!"number at {token.start}: Rust starts at {start}"
+    let text := (s.extract token.start token.stop).toList
+    if token.tag == .float && hugeExponent text then
+      counts := { counts with skipped := counts.skipped + 1 }
+      continue
+    match readNumber s token with
+    | none => throw s!"number at {start} not read"
+    | some reading =>
+      counts := { counts with numbers := counts.numbers + 1 }
+      match leanNumber reading with
+      | some (leanKind, leanValue) =>
+        if leanValue.isNone then counts := { counts with outOfRange := counts.outOfRange + 1 }
+        if (leanKind, leanValue) != (kind, value) then
+          throw s!"number at {start}: Rust {kind} {value}, Lean {leanKind} {leanValue}"
+      | none =>
+        counts := { counts with malformed := counts.malformed + 1 }
+        if value.isSome then
+          throw s!"number at {start}: Rust {kind} {value}, Lean malformed"
+        if !lexDiagnostics.any (·.start == start) then
+          throw s!"number at {start}: Lean malformed without a lexer diagnostic"
+  return counts
+
+/-- Compares `widthSpecs` with the Rust splits wherever the Rust parser read
+past the part's expression. -/
+private def compareSpecs (s : Source) (tokens : Array RawToken) (recorded : List SpecRecord) :
+    Except String Counts := do
+  let lean ← tokens.toList.flatMapM fun token => do
+    if token.tag != .fmtString && token.tag != .pathFmtString then return []
+    match widthSpecs s token.start with
+    | .ok parts => return parts
+    | .error _ => throw s!"f-string at {token.start} refused"
+  if lean.length != recorded.length then
+    throw s!"f-string parts: Rust {recorded.length}, Lean {lean.length}"
+  let mut counts : Counts := {}
+  for ((leanStart, leanSplit), (start, kind, split)) in lean.zip recorded do
+    if leanStart != start then
+      throw s!"f-string part at {leanStart}: Rust starts at {start}"
+    match split with
+    | none => counts := { counts with unread := counts.unread + 1 }
+    | some split =>
+      match split with
+      | .noSpec => counts := { counts with noSpecs := counts.noSpecs + 1 }
+      | .spec _ none => counts := { counts with specs := counts.specs + 1, invalidSpecs := counts.invalidSpecs + 1 }
+      | .spec _ (some _) => counts := { counts with specs := counts.specs + 1 }
+      if leanSplit != some split then
+        throw s!"f-string part at {start}: Rust {kind} {repr split}, Lean {repr leanSplit}"
+  return counts
+
 private structure Recorded where
   name : String
   source : String
@@ -101,6 +237,8 @@ private structure Recorded where
   diagnostics : Array (String × Nat × Nat)
   grammar : Option (List Tok)
   literals : List LiteralRecord
+  numbers : List NumberRecord
+  specs : List SpecRecord
 
 private def decodeLine (line : String) : Except String Recorded := do
   let json ← Json.parse line
@@ -114,13 +252,15 @@ private def decodeLine (line : String) : Except String Recorded := do
     | .null => pure none
     | value => some <$> (← value.getArr?).toList.mapM decodeTok
   let literals ← (← json.getObjVal? "literals" >>= (·.getArr?)).toList.mapM decodeLiteral
-  return { name, source, refused, tokens, continuations, diagnostics, grammar, literals }
+  let numbers ← (← json.getObjVal? "numbers" >>= (·.getArr?)).toList.mapM decodeNumber
+  let specs ← (← json.getObjVal? "specs" >>= (·.getArr?)).toList.mapM decodeSpec
+  return { name, source, refused, tokens, continuations, diagnostics, grammar, literals, numbers, specs }
 
 private def showToken (token : RawToken) : String :=
   s!"{repr token.tag}{(token.keyword.map fun k => s!" {k.spelling}").getD ""} {token.start}..{token.stop}"
 
 /-- The first place where the Lean lexer and the recorded Rust lexer differ. -/
-private def difference (recorded : Recorded) : Option String := Id.run do
+private def lexDifference (recorded : Recorded) : Option String := Id.run do
   let s := recorded.source.toUTF8
   let lexed := lex s
   if lexed.refused != recorded.refused then
@@ -153,6 +293,17 @@ private def difference (recorded : Recorded) : Option String := Id.run do
         return some s!"literal {index}: Rust {repr recorded.literals[index]?}, Lean {repr literals[index]?}"
   return none
 
+/-- The first place where the Lean definitions and the recorded Rust differ,
+or what the number and width spec comparison read. -/
+private def difference (recorded : Recorded) : Except String Counts := do
+  if let some reason := lexDifference recorded then throw reason
+  let s := recorded.source.toUTF8
+  let lexed := lex s
+  if lexed.refused then return {}
+  let numbers ← compareNumbers s lexed.tokens lexed.diagnostics recorded.numbers
+  let specs ← compareSpecs s lexed.tokens recorded.specs
+  return numbers.add specs
+
 def main (args : List String) : IO UInt32 := do
   let (path, limit) ← match args with
     | [path] => pure (path, none)
@@ -172,6 +323,7 @@ def main (args : List String) : IO UInt32 := do
   let mut differ := 0
   let mut refused := 0
   let mut literals := 0
+  let mut counts : Counts := {}
   for line in lines do
     match decodeLine line with
     | .error e =>
@@ -181,9 +333,14 @@ def main (args : List String) : IO UInt32 := do
       if recorded.refused then refused := refused + 1
       literals := literals + recorded.literals.length
       match difference recorded with
-      | none => agree := agree + 1
-      | some reason =>
+      | .ok found =>
+        agree := agree + 1
+        counts := counts.add found
+      | .error reason =>
         differ := differ + 1
         if differ ≤ 20 then IO.println s!"{recorded.name}: {reason}"
-  IO.println s!"\{\"sources\":{lines.length},\"agree\":{agree},\"differ\":{differ},\"refused\":{refused},\"literals\":{literals}}"
+  IO.println (s!"\{\"sources\":{lines.length},\"agree\":{agree},\"differ\":{differ},\"refused\":{refused},\"literals\":{literals}," ++
+    s!"\"numbers\":{counts.numbers},\"numbersOutOfRange\":{counts.outOfRange},\"numbersMalformed\":{counts.malformed}," ++
+    s!"\"floatsSkipped\":{counts.skipped},\"widthSpecs\":{counts.specs},\"invalidWidthSpecs\":{counts.invalidSpecs}," ++
+    s!"\"partsWithoutSpec\":{counts.noSpecs},\"partsUnread\":{counts.unread}}")
   return if differ == 0 then 0 else 1
