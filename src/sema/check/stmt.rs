@@ -5111,8 +5111,21 @@ impl Checker {
                     DiagnosticCode::CheckDefaultParam,
                 );
             }
+            // The annotation's schema expectation anchors constructor type
+            // arguments in the default, as it does for an annotated `let`.
+            let schema = param.annotation.and_then(|annotation| {
+                self.record_constructors
+                    .annotation_expectation(&arena.arena, annotation, self.current_namespace)
+                    .ok()
+            });
             if let Some(default) = param.default {
-                let actual = self.check_expr_arena(arena, source, default, Some(&param_ty));
+                let actual = self.check_expr_with_schema_arena(
+                    arena,
+                    source,
+                    ArenaExprOrRun::Expr(default),
+                    Some(&param_ty),
+                    schema.clone(),
+                );
                 self.record_stream_parameter_default(arena, def, index, default);
                 let default_span = arena.arena.expr_span(default);
                 self.expect_type(&param_ty, &actual, default_span);
@@ -5126,11 +5139,6 @@ impl Checker {
                     });
                 }
             }
-            let schema = param.annotation.and_then(|annotation| {
-                self.record_constructors
-                    .annotation_expectation(&arena.arena, annotation, self.current_namespace)
-                    .ok()
-            });
             param_types.push((param.name, param_span, param_ty, schema));
         }
         self.publish_parameter_types(arena, def);
@@ -5317,17 +5325,25 @@ impl Checker {
                     DiagnosticCode::CheckDefaultParam,
                 );
             }
-            if let Some(default) = param.default {
-                let actual = self.check_expr_arena(arena, source, default, Some(&param_ty));
-                let default_span = arena.arena.expr_span(default);
-                self.expect_type(&param_ty, &actual, default_span);
-                self.record_stream_parameter_default(arena, def, index, default);
-            }
+            // The annotation's schema expectation anchors constructor type
+            // arguments in the default, as it does for an annotated `let`.
             let schema = param.annotation.and_then(|annotation| {
                 self.record_constructors
                     .annotation_expectation(&arena.arena, annotation, self.current_namespace)
                     .ok()
             });
+            if let Some(default) = param.default {
+                let actual = self.check_expr_with_schema_arena(
+                    arena,
+                    source,
+                    ArenaExprOrRun::Expr(default),
+                    Some(&param_ty),
+                    schema.clone(),
+                );
+                let default_span = arena.arena.expr_span(default);
+                self.expect_type(&param_ty, &actual, default_span);
+                self.record_stream_parameter_default(arena, def, index, default);
+            }
             param_types.push((param.name, param_span, param_ty, schema));
         }
         self.publish_parameter_types(arena, def);

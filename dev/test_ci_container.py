@@ -9,7 +9,7 @@ from dev import ci_container
 class LintContainerTests(unittest.TestCase):
     def test_host_mounts_the_store_and_both_compiler_binaries(self) -> None:
         with patch.object(ci_container.sys, "argv", ["ci_container.py", "test"]), patch.dict(
-            ci_container.os.environ, {"KACHE_CACHE_DIR": "/runner/cache"}
+            ci_container.os.environ, {"KACHE_CACHE_DIR": "/runner/cache", "XSH_CI_TEST_PART": "native"}
         ), patch.object(ci_container.Path, "cwd", return_value=Path("/checkout")), patch.object(
             ci_container.Path, "mkdir"
         ), patch.object(ci_container.Path, "read_text", return_value="pinned-image\n"), patch.object(
@@ -24,6 +24,7 @@ class LintContainerTests(unittest.TestCase):
         self.assertIn("--privileged", argv)
         self.assertIn("HOST_UID=1000", argv)
         self.assertIn("HOST_GID=1000", argv)
+        self.assertIn("XSH_CI_TEST_PART=native", argv)
         self.assertEqual(argv[-4:], ["pinned-image", "/opt/cpython/bin/python3", "dev/ci_container.py", "--test-container"])
         self.assertTrue(run.call_args.kwargs["check"])
 
@@ -41,7 +42,7 @@ class LintContainerTests(unittest.TestCase):
         ) as run:
             ci_container.main()
         self.assertEqual([call.args[0] for call in run.call_args_list], [
-            ["cargo", "build", "--release", "-p", "xsht", "--bin", "xsht"],
+            ["cargo", "build", "--release", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
             ["target/aarch64-unknown-linux-musl/release/xsht", "check"],
             ["target/aarch64-unknown-linux-musl/release/xsht", "lint"],
             ["cargo", "dev", "docs", "check"],

@@ -121,6 +121,30 @@ result
 """
 }
 
+test test_generic_constructor_annotated_parameter_defaults_anchor_unused_parameters { |ctx|
+  let executed = test.expect(
+    ctx,
+    r"""type Marker[T] = {name: Str}
+proc show(m: Marker[Int] = Marker(name: "proc")) { print ${m.name} }
+pure label(m: Marker[Str] = Marker(name: "pure")) -> Str { m.name }
+proc first(ms: List[Marker[Int]] = [Marker(name: "list")]) { print ${ms[0].name} }
+proc maybe(m: Marker[Int]? = Marker(name: "optional")) { print ${m?.name ?? "none"} }
+show()
+show(Marker(name: "given"))
+print (label())
+first()
+maybe()
+""",
+    status: 0,
+  )?
+  assert executed.stdout == """proc
+given
+pure
+list
+optional
+"""
+}
+
 test test_generic_constructor_preserves_named_spreads_puns_and_field_order { |ctx|
   let executed = test.expect(
     ctx,
@@ -177,6 +201,47 @@ constant
 text
 0
 """
+}
+
+test test_generic_constructor_constants_bind_parameters_from_constant_references { |ctx|
+  let executed = test.expect(
+    ctx,
+    r"""type Box[T] = {value: T}
+type Pair[T] = {left: T, right: T}
+const n = 3
+const names: List[Str] = ["first", "second"]
+const boxed = Box(value: n)
+const listed = Box(value: names)
+const nested = Box(value: boxed)
+const projected = Pair(left: boxed.value, right: n)
+print ${boxed.value}
+print ${listed.value[1]}
+print ${nested.value.value}
+print ${projected.left + projected.right}
+""",
+    status: 0,
+  )?
+  assert executed.stdout == """3
+second
+3
+6
+"""
+  let sources = [
+    """type Pair[T] = {left: T, right: T}
+const n = 3
+const s = "x"
+const value = Pair(left: n, right: s)
+""",
+    """type Box[T] = {value: T}
+const n = 3
+const value: Box[Str] = Box(value: n)
+""",
+  ]
+  for source in sources {
+    let rejected = test.run_script(ctx, source)?
+    assert ! rejected.success, rejected.stderr
+    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+  }
 }
 
 test test_generic_constructor_retains_both_typed_map_parameters { |ctx|

@@ -858,9 +858,10 @@ options:
 
   # Three: a scalar spelled twice overwrites instead of rejecting, and a
   # conflict the newly set option declares resets the other option to what its
-  # own descriptor would have supplied — a declared default, or `false` for a
-  # flag. The reset follows the schema entry that was just set, so a conflict
-  # the other option declares is still reported by the relationship check.
+  # own descriptor would have supplied — a declared default, `false` for a
+  # flag, or an empty list for a repeated option. The reset follows the schema
+  # entry that was just set, so a conflict the other option declares is still
+  # reported by the relationship check.
   assert (cli.applet(["--name", "a", "--name", "b"], {name: "Str"}, "demo")?.get("name") ?? "") == "b"
   assert failure_message(cli.parse(["--name", "a", "--name", "b"], {name: "Str"}, "demo")) == """duplicate argument at argv[2]: --name
 
@@ -879,6 +880,19 @@ options:
   )?
   assert (reset_default.get("aa") ?? "") == "A"
   assert (reset_default.get("bb") ?? "") == "bd"
+  # A repeated option keeps its `List` type when a conflict resets it
+  # (issue #59).
+  let reset_repeated = cli.applet(
+    ["-a", "x", "-b"],
+    {a: {form: "-a V", repeated: true}, b: {form: "-b", default: false, conflicts: "a"}},
+  )?
+  assert reset_repeated.a == []
+  assert reset_repeated.b
+  let reset_repeated_default = cli.applet(
+    ["-a", "x", "-b"],
+    {a: {form: "-a V", repeated: true, default: ["d"]}, b: {form: "-b", default: false, conflicts: "a"}},
+  )?
+  assert reset_repeated_default.a == ["d"]
   assert failure_message(cli.parse(["--bb", "--aa"], {aa: {kind: "Bool", conflicts: ["bb"]}, bb: "Bool"}, "demo")) == """--aa conflicts with --bb
 
 usage: demo [OPTIONS]

@@ -27,12 +27,25 @@ repairs alone or start a paid model run without authorization.
 The [offline draft](https://github.com/laputa-systems/xsh/tree/draft/sx-luna-offline)
 at `c42b6ba7` preserves the historical arm and passed eight controls including
 route drift, missing attestation, hidden wrong output, unauthorized writes, and the
-repair cap. A plan-only run reports no scored pairs. Next, recover the exact archived
-`xsh` and `xsht` hashes and pinned XSH/TypeScript fixture images documented in the
-[draft configuration](https://github.com/laputa-systems/xsh/blob/c42b6ba706ddd80edb8ccb314b925479509ae9b7/bench/codemode/harness/config.py#L8-L19).
-Run one matched development pair on an authorized actual Luna Medium route before
-scaling the dev set. The exact guide check, live model availability and comparative
-scores remain unverified.
+repair cap. A plan-only run reports no scored pairs. The first frozen `xsh` and `xsht`
+(`08d7fe15…`, `a4a5c9be…`) were never archived and their build is not reproducible
+(mimalloc embeds the build clock), so on 2026-12-12 the toolchain was re-frozen from
+the same lane base `c68ac9594` as a static musl build inside the pinned `xsh-test`
+image with fixed mounts and `SOURCE_DATE_EPOCH`; three independent builds reproduce
+its SHA-256 ([Setup](../bench/codemode/README.md#setup)). The TypeScript image is now
+pinned by its base layers and `/opt/ts` contents, which a rebuild reproduces; its
+image ID never could. On that boundary, in Claude Cloud: isolation held, all 40
+references passed, all 86 wrong programs were rejected, the selected guide held 50 of
+50 checks, and the new `luna-smoke` (replayed programs, no model call) held 46 of 46
+controls.
+
+Next: a live author. `model.ask` only runs `pi` with the HY4 model guard, so no code
+calls a Luna route yet. Add an adapter that keeps the raw provider response and
+attests the provider, model and reasoning effort from it, with the same 8,192
+output-token and 180-second limits for both arms. It needs the owner's provider
+route, credential, network allowance and authorization to spend. Then run one
+matched development pair before scaling the dev set. Live model availability and
+comparative scores remain unverified.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
@@ -68,7 +81,7 @@ this is not a release qualification.
 2. **Binding publication architecture (XSH-225).** Compare selective publication from verified read sets, shared collection representations, and one canonical binding representation with indexed access. Acceptance is linear collection construction with calls, branches, `match` and transformations in the loop body. The ticket's mixed-inventory workload is the acceptance.
 3. **Observer route fidelity (XSH-234).** Profile and trace observation no longer change execution routes, and since lane 79 coverage keeps the statement driver, inline expressions, straight-line scalar plans and pipeline scalars; four route families still fall back to frames under coverage (XSH-234). Required attribution stays in `xsht`; hardware counters stay optional.
 4. **Natural abstraction.** Common typed execution machinery for procedures, pure functions, callbacks and stages. Report absolute performance of both helper and direct forms; the ratio alone does not judge a change. Include the live operational contexts of XSH-240.
-5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. Broad Lean expansion stays paused.
+5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. Other broad Lean expansion stays paused, with one exception the owner made on 2026-12-12: the normative language definition moves into Lean. The grammar is first (`formal/Xsh/Syntax/Grammar/`, generated from `src/syntax/grammar.rs`); `formal/SPEC-PLAN.md` orders the rest of `docs/SPEC.md`.
 6. **usr sync in the primary portfolio.** Compare the XSH implementation with its Python predecessor on short commands, warm reuse, filesystem work and large syncs; separate computation, preparation and host operations; compare equal durability guarantees: XSH durable writes take `durability: .Barrier` or `.Full` (F_BARRIERFSYNC or F_FULLFSYNC on macOS), and Python's `os.fsync` there is weaker than both. XSH-230 (umask) is fixed.
 7. **Shipping measurement window.** Fixed campaign baseline, immediate predecessor and the current XSH/Laputa pair, with complete oracles, absolute latency and memory.
 
@@ -242,7 +255,7 @@ The performance execution order below takes priority over the older slice depend
 
 ### Goal and state
 
-Repository tooling runs on XSH, not Python. A tool written in XSH tests the language every time it runs. Python tooling also adds an interpreter whose version varies by host: `4d007acfd` had to add `from __future__ import annotations` because the macOS host ships Python 3.9. Planned 2026-12-12. At planning time the tree held 221 Python files with about 54,000 lines (`git ls-files '*.py'`). After P0 it holds 211 files with 52,459 lines.
+Repository tooling runs on XSH, not Python. A tool written in XSH tests the language every time it runs. Python tooling also adds an interpreter whose version varies by host: `4d007acfd` had to add `from __future__ import annotations` because the macOS host ships Python 3.9. Planned 2026-12-12. At planning time the tree held 221 Python files with about 54,000 lines (`git ls-files '*.py'`). After P0 it holds 212 files with 53,051 lines.
 
 Parked start: branch `port/dev-python-1` (`5df4cff16`) holds an unverified first attempt at slice P1, parked as one WIP commit. It adds `dev/route_differential.xsh`, `dev/tests/test-release.xsh`, `release.xsh` subcommands and edits to `release.yml`, `gates.xsh` and `TESTING.md`. Its native tests were never run, and it deletes no Python. Rebase it onto master and verify it, or discard it and redo P1.
 
@@ -300,14 +313,14 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | ID | Group | Files / lines | Notes |
 |---|---|---|---|
 | P0 | Dead-code pass over all 221 files | 221 / ~54,000; done, 10 deleted | See "Shrink before porting". Acceptance: every deleted file is shown to be unreachable, or its result is already recorded with no open item that reruns it; `cargo dev gate` on the gate files touched; and every count in the table below refreshed. |
-| P1 | Release and CI glue: `dev/release_*`, `dev/test_release_runner_*`, `dev/route_differential.py`, `dev/ci_container.py`, `dev/check_workflows.py`, `dev/gate_source.py`, `dev/unlock_cargo_lock.py` with their tests, including `dev/performance/test_gate_source.py` | 15 / 1,794 | Release steps become `cargo dev release` subcommands; `release_archive.py` needs deterministic tar.xz (uid/gid/mtime 0, mode 0755) and SHA-256 from XSH or core commands. The host half of `ci_container.py` is the first user of the `sh` bootstrap. Verify with a real `release.yml` dispatch, since the Darwin leg runs only there. |
+| P1 | Release and CI glue: `dev/release_*`, `dev/test_release_runner_*`, `dev/route_differential.py`, `dev/ci_container.py`, `dev/check_workflows.py`, `dev/gate_source.py`, `dev/unlock_cargo_lock.py` with their tests, including `dev/performance/test_gate_source.py` | 15 / 1,798 | Release steps become `cargo dev release` subcommands; `release_archive.py` needs deterministic tar.xz (uid/gid/mtime 0, mode 0755) and SHA-256 from XSH or core commands. The host half of `ci_container.py` is the first user of the `sh` bootstrap. Verify with a real `release.yml` dispatch, since the Darwin leg runs only there. |
 | P2 | Repository contract checks: `dev/checks/*`, `core/tests/origins/*` | 7 / 845 | Called from `dev/tests/test-repository-contracts.xsh`; they become XSH modules that the test calls directly. |
 | P3 | Test data generators: `core/tests/data/{awk,sed,patch,checksum}/*` | 7 / 4,616 | Generated outputs are committed; the port must regenerate byte-identical files (`git diff --exit-code` after regeneration). |
 | P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 16 / 1,924 | Apply the keep-or-port rules above. |
-| P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830 | `check.py` is a gate lane (`dev/gate_lane.xsh`). |
+| P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830 | `dev/util-linux/check.py` is a gate lane (`dev/gate_lane.xsh`). |
 | P6 | Formal inventory: `formal/scripts/*`, `formal/tests/*` | 5 / 5,348 | `check-inventory.py` parses `xsh-lean.md` and `formal/coverage.json` and is the inventory's verification owner. Keep its output and exit codes identical, and compare old and new on the current tree before deleting. |
 | P7 | Performance harnesses: `dev/performance/**` | 84 / 19,471 | The largest group; split it by harness (`check`, `focused`, `results`/`resources`, `closure_rows`/`worker_dag`, corpus, compression, the rest). Commands quoted in this roadmap and `TESTING.md` (for example `python3 -B -m dev.performance.stats_shape`) change with each harness. Each must reproduce a recorded result before its Python goes. |
-| P8 | Bench drivers: `bench/consolidation`, `bench/stdlib-port`, the `bench/codemode` harness and task fixtures | 52 / 8,305 | Baselines stay (see above). |
+| P8 | Bench drivers: `bench/consolidation`, `bench/stdlib-port`, the `bench/codemode` harness and task fixtures | 53 / 8,893 | Baselines stay (see above). |
 | P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, `support/kmod`, `tests/kmod` | 12 / 1,326 | `scripts/setup-dev` installs `python3`; drop it here. |
 | P10 | Remove the interpreter | — | Remove `cpython` from `.github/tools.lock.json` and the `buildlib/setup` `tools: cpython` inputs, and drop `python3` from `scripts/setup-dev`. Remove the Python notes in `TESTING.md` (native macOS section) and `DEVELOPMENT.md`. Acceptance: `git ls-files '*.py'` lists only the kept files named in this section, and CI, Lint and a Release dispatch pass. |
 

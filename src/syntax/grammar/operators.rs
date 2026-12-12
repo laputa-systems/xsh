@@ -1,0 +1,201 @@
+//! The precedences and binary-operator table of the XSH grammar, generated from
+//! `formal/Xsh/Syntax/Grammar/Productions.lean` by
+//! `formal/scripts/ExportGrammar.lean`. Do not edit: change the Lean
+//! definition and run the script.
+
+use super::{Associativity, BinaryOperator, OperatorFamily, OperatorToken};
+use crate::syntax::node::BinaryOp;
+use crate::syntax::token::{Keyword, TokenTag};
+
+/// Binding power of `!` and unary `-` (`prefixPrecedence`).
+pub const PREFIX: u8 = 8;
+/// Minimum binding power of a prefix operand (`prefixOperandPrecedence`).
+pub const PREFIX_OPERAND: u8 = 9;
+/// Binding power of the conversion `value as TYPE` (`conversionPrecedence`).
+pub const CONVERSION: u8 = 7;
+/// The precedence an `is` operand is built at (`patternTestPrecedence`).
+pub const PATTERN_TEST: u8 = 3;
+
+/// Every binary operator, loosest first (`binaryOperators`).
+pub const BINARY_OPERATORS: [BinaryOperator; 18] = [
+    BinaryOperator {
+        op: BinaryOp::ResultFallback,
+        spelling: "??",
+        first: OperatorToken::Tag(TokenTag::QuestionQuestion),
+        second: None,
+        precedence: 1,
+        associativity: Associativity::Right,
+        family: OperatorFamily::Fallback,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Or,
+        spelling: "or",
+        first: OperatorToken::Keyword(Keyword::Or),
+        second: None,
+        precedence: 1,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Logical,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::And,
+        spelling: "and",
+        first: OperatorToken::Keyword(Keyword::And),
+        second: None,
+        precedence: 2,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Logical,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Eq,
+        spelling: "==",
+        first: OperatorToken::Tag(TokenTag::EqEq),
+        second: None,
+        precedence: 3,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Equality,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Ne,
+        spelling: "!=",
+        first: OperatorToken::Tag(TokenTag::BangEq),
+        second: None,
+        precedence: 3,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Equality,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Lt,
+        spelling: "<",
+        first: OperatorToken::Tag(TokenTag::Lt),
+        second: None,
+        precedence: 4,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Ordering,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Le,
+        spelling: "<=",
+        first: OperatorToken::Tag(TokenTag::Le),
+        second: None,
+        precedence: 4,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Ordering,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Gt,
+        spelling: ">",
+        first: OperatorToken::Tag(TokenTag::Gt),
+        second: None,
+        precedence: 4,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Ordering,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Ge,
+        spelling: ">=",
+        first: OperatorToken::Tag(TokenTag::Ge),
+        second: None,
+        precedence: 4,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Ordering,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::In,
+        spelling: "in",
+        first: OperatorToken::Keyword(Keyword::In),
+        second: None,
+        precedence: 4,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Membership,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::NotIn,
+        spelling: "not in",
+        first: OperatorToken::Keyword(Keyword::Not),
+        second: Some(Keyword::In),
+        precedence: 4,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Membership,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Add,
+        spelling: "+",
+        first: OperatorToken::Tag(TokenTag::Plus),
+        second: None,
+        precedence: 5,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Additive,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Sub,
+        spelling: "-",
+        first: OperatorToken::Tag(TokenTag::Minus),
+        second: None,
+        precedence: 5,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Additive,
+        continues_line: false,
+    },
+    BinaryOperator {
+        op: BinaryOp::Mul,
+        spelling: "*",
+        first: OperatorToken::Tag(TokenTag::Star),
+        second: None,
+        precedence: 6,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Multiplicative,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Div,
+        spelling: "/",
+        first: OperatorToken::Tag(TokenTag::Slash),
+        second: None,
+        precedence: 6,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Multiplicative,
+        continues_line: false,
+    },
+    BinaryOperator {
+        op: BinaryOp::Rem,
+        spelling: "%",
+        first: OperatorToken::Tag(TokenTag::Percent),
+        second: None,
+        precedence: 6,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Multiplicative,
+        continues_line: true,
+    },
+    BinaryOperator {
+        op: BinaryOp::Union,
+        spelling: "|",
+        first: OperatorToken::Tag(TokenTag::Pipe),
+        second: None,
+        precedence: 5,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Additive,
+        continues_line: false,
+    },
+    BinaryOperator {
+        op: BinaryOp::Intersect,
+        spelling: "&",
+        first: OperatorToken::Tag(TokenTag::Amp),
+        second: None,
+        precedence: 6,
+        associativity: Associativity::Left,
+        family: OperatorFamily::Multiplicative,
+        continues_line: false,
+    },
+];

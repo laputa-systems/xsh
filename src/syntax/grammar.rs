@@ -31,20 +31,13 @@ use std::sync::OnceLock;
 
 pub mod earley;
 pub mod generate;
+pub mod lean;
 pub mod reference;
 
-/// Binding power of `!` and unary `-`: their operand is parsed at
-/// [`PREFIX_OPERAND`], so prefix forms bind tighter than every binary operator.
-pub const PREFIX: u8 = 8;
-/// Minimum binding power of a prefix operand.
-pub const PREFIX_OPERAND: u8 = 9;
-/// Binding power of the conversion `value as TYPE`: tighter than every binary
-/// operator and looser than a prefix, so `-n as UInt` converts `-n` and
-/// `a * b as Int` converts `b`. A conversion chains to the left.
-pub const CONVERSION: u8 = 7;
-/// `is` applies to an operand built at this precedence or tighter: it shares
-/// the equality level.
-pub const PATTERN_TEST: u8 = 3;
+mod operators;
+/// The precedences and the binary-operator table, generated from
+/// `formal/Xsh/Syntax/Grammar/Productions.lean`, where their meaning is documented.
+pub use operators::{BINARY_OPERATORS, CONVERSION, PATTERN_TEST, PREFIX, PREFIX_OPERAND};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Associativity {
@@ -101,175 +94,6 @@ pub struct BinaryOperator {
     pub continues_line: bool,
 }
 
-const fn operator(
-    op: BinaryOp,
-    spelling: &'static str,
-    first: OperatorToken,
-    precedence: u8,
-    family: OperatorFamily,
-) -> BinaryOperator {
-    BinaryOperator {
-        op,
-        spelling,
-        first,
-        second: None,
-        precedence,
-        associativity: Associativity::Left,
-        family,
-        continues_line: true,
-    }
-}
-
-/// Every binary operator, loosest first.
-pub const BINARY_OPERATORS: [BinaryOperator; 18] = [
-    BinaryOperator {
-        associativity: Associativity::Right,
-        ..operator(
-            BinaryOp::ResultFallback,
-            "??",
-            OperatorToken::Tag(TokenTag::QuestionQuestion),
-            1,
-            OperatorFamily::Fallback,
-        )
-    },
-    operator(
-        BinaryOp::Or,
-        "or",
-        OperatorToken::Keyword(Keyword::Or),
-        1,
-        OperatorFamily::Logical,
-    ),
-    operator(
-        BinaryOp::And,
-        "and",
-        OperatorToken::Keyword(Keyword::And),
-        2,
-        OperatorFamily::Logical,
-    ),
-    operator(
-        BinaryOp::Eq,
-        "==",
-        OperatorToken::Tag(TokenTag::EqEq),
-        3,
-        OperatorFamily::Equality,
-    ),
-    operator(
-        BinaryOp::Ne,
-        "!=",
-        OperatorToken::Tag(TokenTag::BangEq),
-        3,
-        OperatorFamily::Equality,
-    ),
-    operator(
-        BinaryOp::Lt,
-        "<",
-        OperatorToken::Tag(TokenTag::Lt),
-        4,
-        OperatorFamily::Ordering,
-    ),
-    operator(
-        BinaryOp::Le,
-        "<=",
-        OperatorToken::Tag(TokenTag::Le),
-        4,
-        OperatorFamily::Ordering,
-    ),
-    operator(
-        BinaryOp::Gt,
-        ">",
-        OperatorToken::Tag(TokenTag::Gt),
-        4,
-        OperatorFamily::Ordering,
-    ),
-    operator(
-        BinaryOp::Ge,
-        ">=",
-        OperatorToken::Tag(TokenTag::Ge),
-        4,
-        OperatorFamily::Ordering,
-    ),
-    operator(
-        BinaryOp::In,
-        "in",
-        OperatorToken::Keyword(Keyword::In),
-        4,
-        OperatorFamily::Membership,
-    ),
-    BinaryOperator {
-        second: Some(Keyword::In),
-        ..operator(
-            BinaryOp::NotIn,
-            "not in",
-            OperatorToken::Keyword(Keyword::Not),
-            4,
-            OperatorFamily::Membership,
-        )
-    },
-    operator(
-        BinaryOp::Add,
-        "+",
-        OperatorToken::Tag(TokenTag::Plus),
-        5,
-        OperatorFamily::Additive,
-    ),
-    BinaryOperator {
-        continues_line: false,
-        ..operator(
-            BinaryOp::Sub,
-            "-",
-            OperatorToken::Tag(TokenTag::Minus),
-            5,
-            OperatorFamily::Additive,
-        )
-    },
-    operator(
-        BinaryOp::Mul,
-        "*",
-        OperatorToken::Tag(TokenTag::Star),
-        6,
-        OperatorFamily::Multiplicative,
-    ),
-    BinaryOperator {
-        continues_line: false,
-        ..operator(
-            BinaryOp::Div,
-            "/",
-            OperatorToken::Tag(TokenTag::Slash),
-            6,
-            OperatorFamily::Multiplicative,
-        )
-    },
-    operator(
-        BinaryOp::Rem,
-        "%",
-        OperatorToken::Tag(TokenTag::Percent),
-        6,
-        OperatorFamily::Multiplicative,
-    ),
-    // The set operators sit with the arithmetic they resemble: union with
-    // `+`, intersection with `*`. A line never starts with one, since `|`
-    // also opens a block's parameters.
-    BinaryOperator {
-        continues_line: false,
-        ..operator(
-            BinaryOp::Union,
-            "|",
-            OperatorToken::Tag(TokenTag::Pipe),
-            5,
-            OperatorFamily::Additive,
-        )
-    },
-    BinaryOperator {
-        continues_line: false,
-        ..operator(
-            BinaryOp::Intersect,
-            "&",
-            OperatorToken::Tag(TokenTag::Amp),
-            6,
-            OperatorFamily::Multiplicative,
-        )
-    },
-];
 
 pub const fn binary_operator(op: BinaryOp) -> &'static BinaryOperator {
     let mut index = 0;

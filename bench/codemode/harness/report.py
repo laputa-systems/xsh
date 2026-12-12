@@ -84,6 +84,8 @@ def load_cells(out: Path) -> tuple[dict, list[Cell], list[dict]]:
         if record is None or record.state == "running":
             missing.append({**item, "state": "missing" if record is None else "incomplete"})
             continue
+        if record.schema != trial.TRIAL_SCHEMA:
+            raise ValueError(f"{record.cell}: experimental cells cannot enter a historical report")
         cell = cell_of(record)
         if cell.attempts:
             cell.attempts[-1]["commands"] = final_commands(
@@ -151,8 +153,10 @@ def rate(cells: list[Cell], tasks: list[str], key: str) -> float | None:
     return mean(per_task) if per_task else None
 
 
-def per_solved(cells: list[Cell], tasks: list[str]) -> float | None:
+def per_solved(cells: list[Cell], tasks: list[str], *, strict: bool = False) -> float | None:
     chosen = [c for t in tasks for c in cells if c.task == t]
+    if strict and any(c.tokens.unknown[k] for k in ("input", "cache_read", "cache_write", "output") for c in chosen):
+        return None
     solved = sum(c.final for c in chosen)
     return sum(c.tokens.total for c in chosen) / solved if solved else None
 
@@ -170,7 +174,7 @@ def interval(bounds: tuple[float, float] | None, scale: float = 100.0, unit: str
     return f"[{low:,.0f}, {high:,.0f}]"
 
 
-def condition_rows(cells: list[Cell], conditions: list[str], track: str | None) -> list[str]:
+def condition_rows(cells: list[Cell], conditions: list[str], track: str | None, *, strict: bool = False) -> list[str]:
     rows = [
         "| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] "
         "| Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures "
@@ -186,11 +190,13 @@ def condition_rows(cells: list[Cell], conditions: list[str], track: str | None) 
         final = rate(mine, tasks, "final")
         first_ci = bootstrap(tasks, lambda s: rate(mine, s, "first"))
         final_ci = bootstrap(tasks, lambda s: rate(mine, s, "final"))
-        tokens = per_solved(mine, tasks)
-        tokens_ci = bootstrap(tasks, lambda s: per_solved(mine, s))
+        tokens = per_solved(mine, tasks, strict=strict)
+        tokens_ci = None if strict and tokens is None else bootstrap(tasks, lambda s: per_solved(mine, s, strict=strict))
         solved = sum(c.final for c in mine)
         cost = sum(c.tokens.cost for c in mine)
         cost_text = f"${cost / solved:.4f}" if solved else "undefined (none solved)"
+        if strict and any(c.tokens.cost_unknown for c in mine):
+            cost_text = "unknown"
         statuses = Counter(s for c in mine for s in c.statuses)
         programs = sum(statuses[s] for s in ("correct", "wrong", "failed", "rejected"))
         rows.append(
@@ -203,7 +209,7 @@ def condition_rows(cells: list[Cell], conditions: list[str], track: str | None) 
     return rows
 
 
-def paired_rows(cells: list[Cell], pairs: list[tuple[str, str]], track: str | None) -> list[str]:
+def paired_rows(cells: list[Cell], pairs: list[tuple[str, str]], track: str | None, *, strict: bool = False) -> list[str]:
     rows = [
         "| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] "
         "| Tokens per solved, ratio |",
@@ -222,11 +228,11 @@ def paired_rows(cells: list[Cell], pairs: list[tuple[str, str]], track: str | No
             return None if x is None or y is None else x - y
 
         def ratio(sample: list[str]) -> float | None:
-            x, y = per_solved(a, sample), per_solved(b, sample)
-            return None if x is None or y is None else x / y
+            x, y = per_solved(a, sample, strict=strict), per_solved(b, sample, strict=strict)
+            return None if x is None or not y else x / y
 
         first, final, r = diff(tasks, "first"), diff(tasks, "final"), ratio(tasks)
-        ratio_ci = bootstrap(tasks, ratio)
+        ratio_ci = None if strict and r is None else bootstrap(tasks, ratio)
         ratio_text = "undefined" if r is None else f"{r:.2f} [{ratio_ci[0]:.2f}, {ratio_ci[1]:.2f}]" if ratio_ci else f"{r:.2f}"
         rows.append(
             f"| {candidate} − {baseline} | {len(tasks)} | {pct(first)} {interval(bootstrap(tasks, lambda s: diff(s, 'first')))} "
@@ -412,6 +418,80 @@ def threshold_rows(cells: list[Cell], thresholds: dict) -> list[str]:
         f"Point estimates over {len(tasks)} matched tasks: the selected guide {verdict} the pre-registered test. "
         "An interval that spans the threshold makes the result a pilot indication, not a conclusion.",
     ]
+
+
+def luna_cell_state(record: trial.TrialRecord, item: dict, plan: dict) -> str:
+    name, task_id = item["condition"], item["task"]
+    wanted = plan["requested"]
+    expected_model = f"{wanted['provider']}/{wanted['model']}"
+    actual_identity = (
+        record.schema, record.cell, record.task, record.condition, record.sample, record.model,
+        record.thinking_requested, record.task_digest, record.context_digest, record.arm,
+    )
+    if actual_identity != (
+        trial.LUNA_TRIAL_SCHEMA, item["cell"], task_id, name, item["sample"], expected_model, wanted["reasoning"],
+        plan["tasks"][task_id], plan["contexts"][name]["sha256"], "ts" if name == "ts" else "xsh",
+    ):
+        return "record-mismatch"
+    if not record.attempts or record.state == "running":
+        return "incomplete"
+    if any(a.reply.get("attestation", {}).get("synthetic") is True for a in record.attempts):
+        return "synthetic"
+    if record.state != "done":
+        return record.attempts[-1].status if record.state == "unscored" else record.state
+    for attempt in record.attempts:
+        evidence = attempt.reply.get("attestation", {})
+        reported = {key: attempt.reply.get(field) for key, field in (
+            ("provider", "provider"), ("model", "model"), ("reasoning", "thinking_level"),
+        )}
+        if evidence.get("source") != plan["required_evidence"] or evidence.get("synthetic") is not False:
+            return "attestation-unavailable"
+        if (evidence.get("status") != "attested" or evidence.get("requested") != wanted
+                or evidence.get("reported_actual") != wanted or reported != wanted):
+            return "attestation-mismatch"
+        if set(attempt.reply.get("content_kinds", [])) - {"text", "thinking"}:
+            return "author-boundary-error"
+        if attempt.status not in ("correct", "wrong", "failed", "rejected", "no-answer"):
+            return "incomplete"
+    if len(record.attempts) > plan["budget"]["programs"]:
+        return "budget-mismatch"
+    return "attested"
+
+
+def render_luna(out: Path, plan: dict) -> tuple[str, int]:
+    lines = ["# Luna Medium static development report", "",
+             "Requested OpenAI `gpt-6-luna` at `medium`. Only complete pairs with provider-reported evidence are scored.", ""]
+    pairs = defaultdict(list)
+    excluded = []
+    for item in plan["schedule"]:
+        path = trial.trial_directory(out, item["task"], item["condition"], item["sample"]) / "trial.json"
+        record = trial.load(path)
+        state = "missing" if record is None else luna_cell_state(record, item, plan)
+        if state == "attested":
+            pairs[item["task"], item["sample"]].append((item, record))
+        else:
+            excluded.append((item, state, record))
+    cells = []
+    for pair in pairs.values():
+        if {item["condition"] for item, _ in pair} == set(plan["contexts"]):
+            cells.extend(cell_of(record) for _, record in pair)
+        else:
+            excluded.extend((item, "unmatched", record) for item, record in pair)
+    lines += [f"{len(cells) // 2} complete pairs of {len(plan['schedule']) // 2} planned.", ""]
+    for item, state, record in excluded:
+        usage = "" if record is None else f" ({cell_of(record).tokens.total:,} known tokens)"
+        lines.append(f"- {item['cell']}: {state}{usage}")
+    if not cells:
+        return "\n".join([*lines, "", "No scored language results.", ""]), 0
+    conditions = list(plan["contexts"])
+    lines += ["", "First-shot correctness is primary. Rates and intervals resample matched tasks.", ""]
+    for track, title in ((None, "All tasks"), ("shared", "Shared capabilities"), ("native", "Native scripting")):
+        lines += [f"## {title}", "", *condition_rows(cells, conditions, track, strict=True), "",
+                  *paired_rows(cells, [("xsh-selected", "ts")], track, strict=True), ""]
+    lines += ["## Per task", "", *task_rows(cells, conditions), "", "## Repairs", "",
+              *repair_rows(cells, conditions), "", "## Accounting", "", *accounting_rows(cells, conditions), "",
+              "Tokens per solve include failed cells in complete pairs. Missing token fields make that estimate unavailable.", ""]
+    return "\n".join(lines), len(cells)
 
 
 def render(runs: list[Path], taxonomy_paths: list[Path] | None, thresholds_path: Path | None = None) -> str:

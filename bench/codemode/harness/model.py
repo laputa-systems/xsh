@@ -5,7 +5,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from config import MODEL, PI, PI_ISOLATION, SYSTEM_PROMPT, THINKING
+from config import LUNA_ROUTE, MODEL, PI, PI_ISOLATION, SYSTEM_PROMPT, THINKING
 
 CALL_TIMEOUT_S = 900
 USAGE_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens")
@@ -82,6 +82,23 @@ class Reply:
 
     def to_json(self) -> dict:
         return asdict(self)
+
+
+def luna_attestation(reply: Reply, source: str, *, synthetic: bool) -> dict:
+    requested = dict(zip(("provider", "model", "reasoning"), LUNA_ROUTE, strict=True))
+    actual = {"provider": reply.provider, "model": reply.model, "reasoning": reply.thinking_level}
+    expected_source = "fixture" if synthetic else "provider-response"
+    if reply.provider_interruption or (reply.error and reply.stop_reason != "length"):
+        status = "provider-unavailable"
+    elif source != expected_source:
+        status = "attestation-unavailable"
+    elif any(value is not None and value != requested[key] for key, value in actual.items()):
+        status = "attestation-mismatch"
+    elif any(value is None for value in actual.values()):
+        status = "attestation-unavailable"
+    else:
+        status = "attested"
+    return {"requested": requested, "reported_actual": actual, "source": source, "synthetic": synthetic, "status": status}
 
 
 def looks_like_provider(text: str) -> bool:

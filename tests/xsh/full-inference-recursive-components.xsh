@@ -216,6 +216,39 @@ test test_full_inference_rejected_recursive_proc_reports_its_own_error_not_an_ef
   assert "[check.local-inference]" not in output.stderr, output.stderr
 }
 
+test test_full_inference_rejected_stream_free_recursion_reports_no_stream_provenance { |ctx|
+  let sources = [
+    r"""proc descend(depth: Int) {
+  return when depth == 0
+  descend(depth - 1)
+  return Ok(depth) when depth == 3
+}
+""",
+    r"""proc descend(depth: Int) {
+  let rest = descend(depth - 1)
+  return Ok(depth) when depth == 3
+  return when depth == 0
+}
+""",
+    r"""proc left(depth: Int) {
+  return when depth == 0
+  right(depth - 1)
+  return Ok(depth) when depth == 3
+}
+proc right(depth: Int) {
+  left(depth)
+}
+""",
+  ]
+  for source in sources {
+    let output = test.run_xsh(ctx, source)?
+    assert output.status == 2, output.stderr
+    assert "[check.type-mismatch]" in output.stderr, output.stderr
+    assert "Stream" not in output.stderr, output.stderr
+    assert "[check.local-inference]" not in output.stderr, output.stderr
+  }
+}
+
 test test_full_inference_self_recursive_proc_keeps_its_guard_over_an_unresolved_parameter { |ctx|
   let inferred = test.run_xsh(
     ctx,

@@ -637,6 +637,7 @@ test test_generated_formal_artifacts_and_examples_select_their_checks {
   let plan = gates.lane_plan(ctx, tests.Verification, selected)?
   let stages = plan |> map .stage
   assert "test-formal-raw-export" in stages
+  assert "test-formal-grammar-export" in stages
   assert "check-formal-inventory" in stages
   assert "check-examples" in stages
   assert "test-formal-connected" in stages
@@ -650,7 +651,7 @@ test test_every_formal_path_has_the_formal_owner {
     assert gates.areas_for(changed_path)? == [gates.Formal]
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert plan.unresolved.is_empty()
-    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-connected", "check-formal-inventory"]
+    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-connected", "check-formal-inventory"]
   }
 }
 

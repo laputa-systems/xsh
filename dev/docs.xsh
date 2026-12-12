@@ -20,9 +20,7 @@
 ##!   their names must not start with a digit.
 ##! - `project.KEY`: `{path, source}` for each file of `docs/snippets/tour/project/`,
 ##!   keyed by its relative path without the extension, non-alphanumeric runs as `_`.
-##! - `stdlib`, `cli`, `lints`, `facets`, `grammar`: reference data read from `xsht api`,
-##!   the binaries' help, `xsht lint --list`, the `language:facet` API items, and
-##!   `xsht grammar --format json`.
+##! - `facets`: the `language:facet` API items, read from `xsht api`.
 ##!
 ##! `docs/user-tour.html` is not a template: `tour_html` renders it from the
 ##! rendered `docs/user-tour.md`.
@@ -46,51 +44,11 @@ type ProjectFile = {path: Str, source: Str}
 
 type Rendered = {rel: Str, text: Str}
 
-type Overloads = {name: Str, overloads: Int}
-
-type ModuleIndex = {name: Str, functions: List[Overloads]}
-
-type ReceiverIndex = {name: Str, methods: List[Overloads]}
-
-type ApiSummary = {modules: List[ModuleIndex], method_receivers: List[ReceiverIndex], records: List[Str]}
-
-type ApiMatch = {kind: Str, summary: Str, signatures: List[Str]}
-
-type ApiAnswer = {query: Str, matches: List[ApiMatch]}
-
-type IndexLine = {signature: Str, summary: Str}
-
-type LintCode = {code: Str, summary: Str}
-
 type FacetMatch = {id: Str, summary: Str, contract: Str}
 
 type FacetAnswer = {query: Str, matches: List[FacetMatch]}
 
 type FacetRow = {name: Str, summary: Str, contract: Str}
-
-type GrammarSection = {title: Str, ebnf: Str}
-
-type OperatorLevel = {precedence: Int, operators: Str, associativity: Str, families: Str}
-
-type GrammarTerminal = {name: Str, description: Str}
-
-type QuotedForm = {prefix: Str, terminal: Str, raw: Str}
-
-type StageRow = {name: Str, block: Str, inline: Str}
-
-type GrammarReference = {
-  sections: List[GrammarSection],
-  operators: List[OperatorLevel],
-  prefix_precedence: Int,
-  continuation: Str,
-  keywords: Str,
-  terminals: List[GrammarTerminal],
-  literals: List[QuotedForm],
-  duration_suffixes: Str,
-  stages: List[StageRow],
-  run_forms: List[Str],
-  run_options: Str,
-}
 
 const snippet_name = rx"^[0-9][0-9]-([a-z0-9-]+)\.xsh$"
 
@@ -117,11 +75,7 @@ const diagnostic_header = rx"^[a-z]+\[([a-z0-9._-]+)\]: "
 
 const diagnostic_location = rx"^ +.+:([0-9]+):[0-9]+$"
 
-const command_heading = rx"^([a-z]+) — "
-
 # Modules that are internal host support rather than user API.
-const internal_modules = ["applet"]
-
 const tour_markdown = "user-tour.md"
 
 const tour_page = "user-tour.html"
@@ -424,113 +378,10 @@ proc project(root: Path) [fs, error] -> Result[Map[Str, ProjectFile]] {
   files
 }
 
-pure index_line(found: ApiMatch) -> IndexLine {
-  let extra = found.signatures.len() - 1
-  let signature = found.signatures.get(0) ?? ""
-  let suffix = if extra > 0 { f" (+{extra} overloads)" } else { "" }
-  IndexLine(signature: signature + suffix, summary: found.summary)
-}
-
-proc stdlib(xsht: Path) [process, error] -> Result[Record] {
-  let summary = json.decode(run.text $xsht api summary --format jsonl?)?.require(ApiSummary)?
-  let modules = [m for m in summary.modules if m.name not in internal_modules]
-  var queries = [f"module:{m.name}" for m in modules]
-  for receiver in summary.method_receivers {
-    let owner = receiver.name.fields()[0]
-    queries += [f"method:{owner}.{m.name}" for m in receiver.methods if " " not in m.name]
-  }
-
-  queries += [f"record:{name}" for name in summary.records]
-
-  var answers: Map[Str, List[ApiMatch]] = {}
-  let described = run.text $xsht api --strict --format jsonl @queries
-  for line in described.lines() {
-    let answer = json.decode(line)?.require(ApiAnswer)?
-    answers[answer.query] = answer.matches
-  }
-
-  let module_rows = collect {
-    for m in modules {
-      let matches = answers[f"module:{m.name}"]
-      yield {
-        name: m.name,
-        summary: [found.summary for found in matches if found.kind == "module"].get(0) ?? "",
-        functions: [index_line(found) for found in matches if found.kind == "module-function"],
-      }
-    }
-  }
-
-  let receiver_rows = collect {
-    for receiver in summary.method_receivers {
-      let owner = receiver.name.fields()[0]
-      let lines = [
-        index_line(found)
-        for m in receiver.methods
-        if " " not in m.name
-        for found in answers[f"method:{owner}.{m.name}"]
-      ]
-      yield {name: receiver.name, methods: lines}
-    }
-  }
-
-  let records = [
-    index_line(found)
-    for name in summary.records
-    for found in answers[f"record:{name}"]
-  ]
-  {modules: module_rows, receivers: receiver_rows, records}
-}
-
-# Help text without its leading `NAME VERSION` line, so releases do not stale the reference.
-pure unversioned(help: Str) -> Str {
-  body(help).lines()[1..].join("\n").trim()
-}
-
-pure line_index(lines: List[Str], heading: Str) -> Int {
-  for index in range(lines.len()) {
-    return index when lines[index] == heading
-  }
-
-  -1
-}
-
-proc cli_reference(tools: DocTools) [process, error] -> Result[Record] {
-  let lines = unversioned(run.text $tools.xsht --help?).lines()
-  let reference = line_index(lines, "Command reference:")
-  let workflows = line_index(lines, "Common workflows:")
-  guard 0 < reference and reference < workflows else {
-    return Err(DocsError.Layout("`xsht --help` lacks its command reference or workflows section"))
-  }
-
-  let commands = collect {
-    for line in lines[reference..workflows] {
-      if let [_, name] = command_heading.captures(line) {
-        yield {name, help: body(run.text $tools.xsht help $name?)}
-      }
-    }
-  }
-
-  {
-    xsh: unversioned(run.text $tools.xsh --help?),
-    xsht: lines[..reference].join("\n").trim(),
-    commands,
-    workflows: [line for line in lines[workflows + 1..] if line != ""].join("\n"),
-  }
-}
-
-proc lints(xsht: Path) [process, error] -> Result[List[LintCode]] {
-  let listed = run.text $xsht lint --list --format jsonl
-  [json.decode(line)?.require(LintCode)? for line in listed.lines()]
-}
-
 # The built-in error facet vocabulary, one row per `language.facet.NAME` API item.
 proc facets(xsht: Path) [process, error] -> Result[List[FacetRow]] {
   let answer = json.decode(run.text $xsht api --strict --format jsonl "language:facet"?)?.require(FacetAnswer)?
   [FacetRow(name: found.id.split(".")[2], summary: found.summary, contract: found.contract) for found in answer.matches]
-}
-
-proc grammar_reference(xsht: Path) [process, error] -> Result[GrammarReference] {
-  json.decode(run.text $xsht grammar --format json?)?.require()
 }
 
 # Renders every template with freshly collected data.
@@ -559,11 +410,7 @@ proc render(root: Path, tools: DocTools) [fs, process, env, error] -> Result[Lis
       shown_expansions(shown, "guide"),
     )?,
     project: project(root)?,
-    stdlib: stdlib(tools.xsht)?,
-    cli: cli_reference(tools)?,
-    lints: lints(tools.xsht)?,
     facets: facets(tools.xsht)?,
-    grammar: grammar_reference(tools.xsht)?,
   }
 
   let pages = [

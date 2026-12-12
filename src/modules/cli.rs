@@ -2006,6 +2006,7 @@ fn parse_values(
         output: &mut parsed.values,
         sources: &mut parsed.sources,
         warnings: &mut parsed.warnings,
+        env,
         present: BTreeMap::new(),
         span,
         policy,
@@ -2164,6 +2165,9 @@ struct ArgParseState<'a> {
     output: &'a mut RecordMap,
     sources: &'a mut RecordMap,
     warnings: &'a mut Vec<String>,
+    /// The environment that option defaults read, kept so a conflict can
+    /// reset an option to its default.
+    env: &'a RecordMap,
     present: BTreeMap<String, bool>,
     span: Span,
     policy: ParsePolicy,
@@ -2250,14 +2254,16 @@ impl ArgParseState<'_> {
                     .specs
                     .get(&conflict)
                     .expect("conflict points at an existing option");
-                let reset = conflict_spec.default.clone().unwrap_or_else(|| {
-                    if conflict_spec.flag {
-                        Value::Bool(false)
-                    } else {
-                        Value::Null
-                    }
-                });
+                // The earlier option goes back to what it held before argv
+                // set it, so a repeated option is an empty list again.
+                // A required option with no default holds `null` here, and
+                // the required check then reports it as missing.
+                let (reset, source) =
+                    option_default(&conflict, conflict_spec, self.env, self.span)?
+                        .unwrap_or((Value::Null, "absent"));
                 self.output.insert(Arc::from(conflict.as_str()), reset);
+                self.sources
+                    .insert(Arc::from(conflict.as_str()), Value::Str(source.into()));
                 self.present.remove(&conflict);
             }
         }
@@ -2552,42 +2558,9 @@ fn defaults(
     let mut values = RecordMap::new();
     let mut sources = RecordMap::new();
     for (name, spec) in specs {
-        if spec.repeated {
-            values.insert(
-                Arc::from(name.as_str()),
-                spec.default
-                    .clone()
-                    .unwrap_or_else(|| Value::List(Vec::new())),
-            );
-            sources.insert(
-                Arc::from(name.as_str()),
-                Value::Str(
-                    if spec.default.is_some() {
-                        "default"
-                    } else {
-                        "absent"
-                    }
-                    .into(),
-                ),
-            );
-        } else if let Some(env_name) = &spec.env
-            && let Some(value) = env.get(env_name)
-        {
-            let raw = value_to_env_text(name, value, span)?;
-            let value = convert_arg_value(name, &raw, &spec.value_ty, 0, span)?;
-            validate_option_value(name, spec, &value, 0, span)?;
+        if let Some((value, source)) = option_default(name, spec, env, span)? {
             values.insert(Arc::from(name.as_str()), value);
-            sources.insert(Arc::from(name.as_str()), Value::Str("env".into()));
-        } else if let Some(default) = &spec.default {
-            validate_option_value(name, spec, default, 0, span)?;
-            values.insert(Arc::from(name.as_str()), default.clone());
-            sources.insert(Arc::from(name.as_str()), Value::Str("default".into()));
-        } else if spec.flag {
-            values.insert(Arc::from(name.as_str()), Value::Bool(false));
-            sources.insert(Arc::from(name.as_str()), Value::Str("default".into()));
-        } else if !spec.required {
-            values.insert(Arc::from(name.as_str()), Value::Null);
-            sources.insert(Arc::from(name.as_str()), Value::Str("absent".into()));
+            sources.insert(Arc::from(name.as_str()), Value::Str(source.into()));
         }
     }
     Ok(ParsedValues {
@@ -2595,6 +2568,41 @@ fn defaults(
         sources,
         warnings: Vec::new(),
     })
+}
+
+/// The value and source an option holds when argv does not set it. A required
+/// scalar with no default holds nothing, so the result is `None`.
+fn option_default(
+    name: &str,
+    spec: &OptionSpec,
+    env: &RecordMap,
+    span: Span,
+) -> Result<Option<(Value, &'static str)>, RuntimeError> {
+    if spec.repeated {
+        return Ok(Some(match &spec.default {
+            Some(default) => (default.clone(), "default"),
+            None => (Value::List(Vec::new()), "absent"),
+        }));
+    }
+    if let Some(env_name) = &spec.env
+        && let Some(value) = env.get(env_name)
+    {
+        let raw = value_to_env_text(name, value, span)?;
+        let value = convert_arg_value(name, &raw, &spec.value_ty, 0, span)?;
+        validate_option_value(name, spec, &value, 0, span)?;
+        return Ok(Some((value, "env")));
+    }
+    if let Some(default) = &spec.default {
+        validate_option_value(name, spec, default, 0, span)?;
+        return Ok(Some((default.clone(), "default")));
+    }
+    if spec.flag {
+        return Ok(Some((Value::Bool(false), "default")));
+    }
+    if !spec.required {
+        return Ok(Some((Value::Null, "absent")));
+    }
+    Ok(None)
 }
 
 fn value_to_env_text(name: &str, value: &Value, span: Span) -> Result<String, RuntimeError> {

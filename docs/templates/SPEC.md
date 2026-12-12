@@ -12,10 +12,10 @@ Related documents:
 - `docs/SPEC-INTERACTIVE.md` is the contract for the interactive shell `xshi`.
   Its interactive implementation requires the `laputa-asterinas` feature of
   the `xshi` crate. It does not change how `.xsh` files parse, check, or run.
-- `docs/reference/stdlib.md` is the generated index of standard modules,
-  methods, and records. `xsht api` answers the same questions with full
-  signatures and details. `docs/reference/cli.md` and
-  `docs/reference/lints.md` are the generated command help and lint catalog.
+- `xsht api` lists the standard modules, methods and records with full
+  signatures and details (`xsht api summary` lists every module).
+  `xsht help COMMAND` prints command help and `xsht lint --list` the lint
+  catalog.
 
 Diagnostic codes such as `check.bool-statement` are quoted where they help
 locate a rule; `xsht lint` and `xsht check` report the complete set.
@@ -182,7 +182,7 @@ shorthand or punning.
 A newline or `;` ends a statement. An expression continues onto a following
 line, after any blank or comment lines, only when that line begins with one of
 the continuation tokens listed in the
-[grammar reference](reference/grammar.md#line-continuation) (`.name`, `|>`,
+[Lean grammar](../formal/Xsh/Syntax/Grammar/Productions.lean) (`.name`, `|>`,
 and the binary operators other than `-` and `/`), none of which can begin a
 statement.
 
@@ -2056,11 +2056,11 @@ narrowed value selects the variant.
 
 ## 6. Expressions
 
-The complete grammar is in the [grammar reference](reference/grammar.md).
+The complete grammar is defined in Lean, in [`Productions.lean`](../formal/Xsh/Syntax/Grammar/Productions.lean).
 
 ### 6.1 Precedence and grouping
 
-The [precedence table](reference/grammar.md#operator-precedence) lists every
+The [precedence table](../formal/Xsh/Syntax/Grammar/Productions.lean) (`binaryOperators` and the precedence definitions) orders every
 operator from tightest to loosest: postfix forms, then prefix `!` and `-`,
 the conversion `as` (6.11), multiplicative, additive, ordering and membership, equality and `is`, `and`,
 and loosest `or` and the right-associative `??`. A `|>` pipeline is looser
@@ -5815,9 +5815,8 @@ publishing a partial result.
 ## 15. Standard Modules
 
 Standard modules are always in scope. Operations on a value are methods on its
-type; modules hold factories and operations with no natural receiver. The
-generated [standard-library index](reference/stdlib.md) lists the modules and
-signatures. Query `xsht api module:NAME`, `xsht api method:Type.name`, or
+type; modules hold factories and operations with no natural receiver. `xsht api summary`
+lists the modules. Query `xsht api module:NAME`, `xsht api method:Type.name`, or
 `xsht api search:TERMS` for full contracts and examples.
 
 
@@ -6708,8 +6707,8 @@ with `template:LINE:COLUMN:`, 1-based, with the column counted in characters.
 
 ## 16. Runtime errors and traces
 
-For command usage and configuration, see [XSHT](XSHT.md) and the generated
-[CLI reference](reference/cli.md).
+For command usage and configuration, see [XSHT](XSHT.md) and `xsh --help`, `xsht help`
+and `xsht help COMMAND`.
 
 ### Traces and tracebacks
 
@@ -6953,11 +6952,3 @@ Spellings borrowed from shells and Python that have an XSH equivalent
 (`elif`, `function`/`def`, `local x=1`, `x++`, `c ? a : b`, `[ -f x ]`,
 `} catch`) are `parse.foreign-syntax` errors that name the XSH form; `'...'`
 strings and `$(...)` substitutions are `lex.unexpected-character`.
-
-## Appendix A. Grammar
-
-The grammar is defined once, in `src/syntax/grammar.rs`, and rendered as the
-[grammar reference](reference/grammar.md) by `make docs`. The parser reads its
-operator, keyword, literal, stage, and run-form tables from that definition,
-and the test suite checks the productions against the parser in both
-directions (`docs/TESTING.md`).

@@ -4143,10 +4143,14 @@ impl ConstantPreparation<'_> {
                 LiteralConstant::analyze(arena, id, &FxHashMap::default()).ok_or_else(failure)?
             }
         };
+        // An expected type that still holds an inference variable, such as a
+        // generic constructor's field before its argument binds `T`, is not a
+        // type to match against: the constraint below binds and checks it.
         if matches!(
             expr.kind,
             ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. }
         ) && let (Some(expected), Some(actual)) = (expected, self.prepared.types.get(&id))
+            && !expected.contains_inference()
             && !actual.matches_expected(expected)
         {
             return Err((
