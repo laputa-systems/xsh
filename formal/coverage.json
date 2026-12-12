@@ -15554,6 +15554,15 @@
       "boundary": "within scopes, List[Path] search-path values and child-process inheritance are not modelled; argv conversion is the machine's oracle; the starting directory and whether the host has a directory at a joined path, with the cwd or cwd-not-directory error it gives otherwise, are the machine's startDirectory and directoryError host observations. Witnesses follow the verification binary on a named script; it does not close BASE-ENV and claims no Rust conformance."
     },
     {
+      "id": "fragment.Xsh.Proofs.Core.StatementCases.statement_cases",
+      "module": "Xsh.Proofs.Core.StatementCases",
+      "declaration": "Xsh.Proofs.Core.StatementCases.statement_cases",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Twelve concrete statement scripts compute their expected exit status and final cleanup counter in the Lean model.",
+      "boundary": "The Rust cross-check runs the paired sources. These finite examples do not prove parser correspondence or general runtime refinement."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Exits.script_exit",
       "module": "Xsh.Proofs.Core.Exits",
       "declaration": "Xsh.Proofs.Core.Exits.script_exit",

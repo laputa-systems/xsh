@@ -1,0 +1,72 @@
+241efdf9440436b7bb7fae6d6462da48c36c1c779671d0eef7f317679a3aabcc
+unit tail	3	0
+var log = 0
+proc fails() { try { assert false } }
+proc unitTail() -> Unit { fails() }
+proc valueTail() { fails() }
+unitTail()
+log += 1
+
+value tail	0	1
+var log = 0
+proc fails() { try { assert false } }
+proc unitTail() -> Unit { fails() }
+proc valueTail() { fails() }
+let held = valueTail()
+log += 1
+
+explicit propagation	3	0
+var log = 0
+let value: Result[Int] = try { assert false; 1 }
+let held = value?
+log += 1
+
+fallback	0	5
+var log = 0
+let value: Result[Int] = try { assert false; 1 }
+let held = value ?? 5
+log += held
+
+assert success	0	1
+var log = 0
+assert true
+log += 1
+
+assert failure	3	8
+var log = 0
+errdefer { log += 7 }
+defer { log += 1 }
+assert false
+log += 10
+
+exit failure	1	8
+var log = 0
+errdefer { log += 7 }
+defer { log += 1 }
+exit 1
+
+exit success	0	1
+var log = 0
+errdefer { log += 7 }
+defer { log += 1 }
+exit 0
+
+normal cleanup	0	11
+var log = 0
+errdefer { log += 7 }
+defer { log += 1 }
+log += 10
+
+final integer	100	1
+var log = 0
+errdefer { log += 7 }
+defer { log += 1 }
+100
+
+invalid status	3	0
+var log = 0
+300
+
+final binding	0	0
+var log = 0
+let held = 5
