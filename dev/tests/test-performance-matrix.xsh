@@ -58,6 +58,13 @@ proc fake_laputa(ctx: TestContext, name: Str) [fs, error] -> Result[Path, Error]
   laputa
 }
 
+# These oracles still belong to Python callers in the workload and inference
+# lanes. Exercise their actual implementations on both good and mutant inputs.
+test test_python_owned_oracles_reject_mutants {
+  let result = run.capture --text python3 -B -m unittest dev.performance.test_matrix
+  assert result.status.ok, result.stderr
+}
+
 test test_matrix_references_and_family_coverage { |_|
   let counts = matrix.validate(fs.cwd()?)?
   assert counts.checked > 0

@@ -1342,6 +1342,9 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       f"dev/tests/test-performance-{item.stem.replace("_", with: "-")}.xsh",
     ] or changed_path.starts_with(f"dev/performance/{item.stem}/")
       or (item.stem == "fingerprint" and changed_path == "dev/performance/fingerprint_oracle.xsh")
+      or (item.stem == "matrix" and (changed_path in ["dev/performance/test_matrix.py", "dev/performance/MATRIX.md"]
+        or changed_path.starts_with("dev/performance/oracle_mutants/")))
+      or (item.stem == "m1" and changed_path == "dev/performance/m1_expected.xsh")
       or (item.stem == "rank" and changed_path == "dev/performance/results.xsh")
       or (item.stem in ["abstraction", "stats_shape"] and changed_path == "dev/performance/m1.xsh")]
     if ! analysis.is_empty() {
