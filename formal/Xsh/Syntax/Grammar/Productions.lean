@@ -26,7 +26,10 @@ describes how it is checked against this grammar.
 
 These rules hold for the token stream and the parser but are not yet Lean
 definitions. The token stream adjustments move with the lexer
-(`formal/SPEC-PLAN.md`, step 2), the other rules with the lookaheads (step 1):
+(`formal/SPEC-PLAN.md`, step 1), the other rules with the parse trees
+(step 2). An ordering chain such as `0 <= i < n` needs no rule here: `ordering`
+takes exactly one operator, so the chain is not a sentence
+(`parse.comparison-chain`).
 
 - The productions read the lexer's tokens after these adjustments: comments
   are dropped; a line break followed (after any blank or comment lines) by a
@@ -37,7 +40,6 @@ definitions. The token stream adjustments move with the lexer
   `continuesLine`, or one of the tokens `line_continuation` in
   `src/syntax/grammar.rs` names; a line that starts with `-` starts a new
   statement.
-- An ordering chain such as `0 <= i < n` is rejected (`parse.comparison-chain`).
 - A value pipeline stage that is a call uses exactly one `_` placeholder as a
   whole argument, or none (`parse.pipeline-hole`).
 - Inside a `match` statement arm or a `with` binding, a `,` ends the statement,

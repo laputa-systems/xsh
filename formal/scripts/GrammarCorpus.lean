@@ -9,13 +9,18 @@ the ignored Rust test `grammar::write_lean_grammar_corpus`
 and whether the Rust parser accepts it. A part the Lean recognizer accepts is
 a `Sentence` by `recognize_sound`; this script reports every part where that
 verdict and the parser's differ.
+
+Each line also records what the Rust lookaheads answer at every position of
+the part. The definitions in `Lookahead.lean` must give the same answers, so
+the hand-written Rust lookaheads are checked against them directly, not only
+through the recognizer's verdict.
 -/
 
 open Lean Xsh.Syntax.Grammar
 
 private def usage :=
   "Usage: lean --run formal/scripts/GrammarCorpus.lean CORPUS [--limit N]\n" ++
-  "Exit 0 when the Lean recognizer and the parser agree on every part, 1 when they differ, 2 on a usage or file error."
+  "Exit 0 when the Lean recognizer and the parser agree on every part and the Lean and Rust lookaheads agree at every position, 1 when they differ, 2 on a usage or file error."
 
 private def fuel : Nat := 1000000000
 
@@ -32,13 +37,48 @@ private def decodeToken (json : Json) : Except String Tok := do
     | none => throw s!"unknown keyword {keyword}"
   return { tag, keyword, text, glued, nextGlued }
 
-private def decodeLine (line : String) : Except String (String × Bool × List Tok) := do
+private def decodeLine (line : String) : Except String (String × Bool × List Tok × String) := do
   let json ← Json.parse line
   let source ← json.getObjValAs? String "source"
   let accepted ← json.getObjValAs? Bool "accepted"
   let tokens ← json.getObjVal? "tokens" >>= (·.getArr?)
   let tokens ← tokens.toList.mapM decodeToken
-  return (source, accepted, tokens)
+  let lookaheads ← json.getObjValAs? String "lookaheads"
+  return (source, accepted, tokens, lookaheads)
+
+private def bit (value : Bool) : Char := if value then '1' else '0'
+
+/-- The `Lookahead.lean` answers at the start of `ts`, in the corpus's
+six-character form. -/
+private def lookaheadRecord (ts : List Tok) : List Char :=
+  [bit (nameStatementMatches binaryOperators .expression ts),
+   bit (nameStatementMatches binaryOperators .command ts),
+   bit (nameStatementMatches binaryOperators .procCommand ts),
+   bit (argumentStartsChain ts true),
+   bit (argumentStartsChain ts false),
+   match contextScopeSuffix binaryOperators ts with
+   | none => 'n'
+   | some value => bit value]
+
+private def lookaheadNames : List String :=
+  ["nameStatement expression", "nameStatement command", "nameStatement procCommand",
+   "argumentStartsChain attached", "argumentStartsChain spaced", "contextScopeSuffix"]
+
+/-- The first position and lookahead where Lean and the recorded Rust answer
+differ. -/
+private def lookaheadDifference (tokens : List Tok) (recorded : List Char) : Option String := Id.run do
+  if recorded.length != 6 * tokens.length then
+    return some s!"{recorded.length} lookahead answers for {tokens.length} tokens"
+  let mut rest := tokens
+  let mut answers := recorded
+  for position in [0:tokens.length] do
+    let lean := lookaheadRecord rest
+    let rust := answers.take 6
+    for (name, l, r) in lookaheadNames.zip (lean.zip rust) do
+      if l != r then return some s!"token {position}, {name}: Rust {r}, Lean {l}"
+    rest := rest.drop 1
+    answers := answers.drop 6
+  return none
 
 private def check (path : String) (limit : Option Nat) : IO UInt32 := do
   let text ← IO.FS.readFile path
@@ -48,16 +88,23 @@ private def check (path : String) (limit : Option Nat) : IO UInt32 := do
     | none => lines
   let mut agree := 0
   let mut differ : Array String := #[]
+  let mut positions := 0
+  let mut lookaheadDiffer : Array String := #[]
   for line in lines do
     match decodeLine line with
     | .error message => IO.eprintln s!"malformed corpus line: {message}"; return 2
-    | .ok (source, accepted, tokens) =>
+    | .ok (source, accepted, tokens, lookaheads) =>
       let lean := recognize binaryOperators (Input.ofList grammar tokens) fuel
       if lean == accepted then agree := agree + 1
       else differ := differ.push s!"{source}: parser {accepted}, Lean {lean}"
-  IO.println s!"\{\"parts\":{lines.length},\"agree\":{agree},\"differ\":{differ.size}}"
+      positions := positions + tokens.length
+      if let some difference := lookaheadDifference tokens lookaheads.toList then
+        lookaheadDiffer := lookaheadDiffer.push s!"{source}: {difference}"
+  IO.println (s!"\{\"parts\":{lines.length},\"agree\":{agree},\"differ\":{differ.size}," ++
+    s!"\"lookahead_positions\":{positions},\"lookahead_differ\":{lookaheadDiffer.size}}")
   for entry in differ.toList.take 20 do IO.eprintln entry
-  return if differ.isEmpty then 0 else 1
+  for entry in lookaheadDiffer.toList.take 20 do IO.eprintln entry
+  return if differ.isEmpty && lookaheadDiffer.isEmpty then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
   match args with

@@ -33,9 +33,10 @@ are not conformance cases.
 `Productions.lean` is the definition: the productions and the operator table.
 `scripts/ExportGrammar.lean` writes the Rust grammar data that the parser and
 its tests read from it, and a Cargo test fails when that data drifts.
-`Tokens.lean` is generated from the lexer; do not edit it. `Lookahead.lean` transcribes by hand
-the lookaheads that the Rust grammar computes in code, and records a digest of
-that code, so a Cargo test fails when the code changes. `Language.lean`
+`Tokens.lean` is generated from the lexer; do not edit it. `Lookahead.lean` defines
+the lookaheads; the Rust grammar implements them by hand, the corpus checks
+the two at every position, and a recorded digest of the Rust code makes a
+Cargo test fail when that code changes. `Language.lean`
 defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.

@@ -928,10 +928,12 @@ LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportGra
 test `syntax::grammar::lean::tests::rust_grammar_is_generated_from_the_lean_definition`
 renders the Rust grammar data back to Lean and fails when it differs from
 `Productions.lean`, so CI catches a stale Rust file without a Lean toolchain.
-`Tokens.lean` is generated from the lexer, and other `syntax::grammar::lean::`
-tests fail when it is stale or when the Rust lookahead code that
-`Lookahead.lean` transcribes has changed. After a lexer change, regenerate the
-token module and update the transcription and its digest:
+`Lookahead.lean` defines the lookaheads, and the Rust functions in
+`src/syntax/grammar.rs` implement them by hand. `Tokens.lean` is generated from
+the lexer, and other `syntax::grammar::lean::` tests fail when it is stale or
+when the Rust lookahead code has changed. After a lexer change, regenerate the
+token module; after a lookahead change, change `Lookahead.lean` to match,
+record the new digest and rerun the corpus below:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
@@ -955,15 +957,18 @@ for the grammar owners.
 The Lean recognizer is proved sound against the derivation relation in
 `Language.lean`. To check it against the parser, write the corpus (every top-level
 part of the repository's parsed sources, generated sentences and the sources the
-parser rejects, each with the parser's verdict) and run it after `lake build`:
+parser rejects, each with the parser's verdict and what the Rust lookaheads
+answer at every position) and run it after `lake build`:
 
 ```sh
 cargo test -p xsh --test integration grammar::write_lean_grammar_corpus -- --ignored --exact
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/GrammarCorpus.lean .work/grammar-corpus.jsonl
 ```
 
-It prints the number of parts and how many verdicts agree, and exits 1 when one
-differs. The interpreted run takes about 14 minutes for 34,623 parts.
+It prints the number of parts, how many verdicts agree, how many positions it
+checked the lookaheads at and how many parts have a lookahead where Lean and
+Rust differ, and exits 1 when either differs. The interpreted run takes about 15 minutes for 34,607 parts and 3.6
+million lookahead positions.
 
 ## Soundness fuzzing
 
