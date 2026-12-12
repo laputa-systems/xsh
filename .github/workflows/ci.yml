@@ -36,13 +36,13 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
+      - uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
 
       - id: forge
-        uses: laputa-systems/buildlib/forge-restore@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
+        uses: laputa-systems/buildlib/forge-restore@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         with:
           target: aarch64-unknown-linux-musl
 
@@ -67,7 +67,7 @@ jobs:
           XSH_CI_TEST_PART: ${{ matrix.part }}
         run: python3 dev/ci_container.py test
 
-      - uses: laputa-systems/buildlib/forge-save@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
+      - uses: laputa-systems/buildlib/forge-save@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         if: matrix.part == 'rust'
         with:
           key: ${{ steps.forge.outputs.key }}
@@ -93,7 +93,7 @@ jobs:
 
       # The audit script lists modules with rg and reads coverage.json with jaq;
       # the inventory check and its tests run on cpython.
-      - uses: laputa-systems/buildlib/setup@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
+      - uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         with:
           tools: cpython rg jaq
           lock: .github/tools.lock.json
