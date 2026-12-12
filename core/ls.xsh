@@ -1,4 +1,8 @@
 #!/bin/xsh
+##! ls: list directory contents. Entry names stay raw bytes and sort bytewise
+##! in every locale ("alphabetically" in the help means byte order). Quoting
+##! styles escape malformed UTF-8 bytes, `literal` keeps them, and `-q` shows
+##! each non-printable byte as `?`.
 use lib.capability
 use lib.fs_misc
 use lib.gnu

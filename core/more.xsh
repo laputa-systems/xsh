@@ -1,4 +1,8 @@
 #!/bin/xsh
+##! more: page text on a terminal. Paging needs terminal standard input,
+##! terminal standard output and an accessible controlling terminal (`/dev/tty`).
+##! Without all three it concatenates its input; with no display transformation
+##! every byte is kept, an unterminated last line included.
 use lib.gnu
 
 const USAGE = """Usage: more [OPTIONS] [FILE]...

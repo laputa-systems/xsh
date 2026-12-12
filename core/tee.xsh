@@ -1,4 +1,8 @@
 #!/bin/xsh
+##! tee: copy standard input to standard output and each FILE, byte for byte.
+##! Write failures follow `--output-error` (see USAGE): with no mode, a broken
+##! pipe exits and other output errors are reported; `-p` means `warn-nopipe`;
+##! a `nopipe` mode exits once every output is a broken pipe.
 use lib.gnu
 
 const USAGE = """Usage: tee [OPTION]... [FILE]...

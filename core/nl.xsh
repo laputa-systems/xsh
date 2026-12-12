@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! nl: number lines. A `-d` argument of one character gets `:` appended. The
+##! C and POSIX locales count bytes; other locales count UTF-8 characters, and
+##! each malformed byte is a unit of its own.
 use lib.gnu
 use lib.text_a2 as text
 

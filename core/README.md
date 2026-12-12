@@ -14,5 +14,6 @@ See the [system-report guide](../docs/SYSTEM-REPORT.md) for Linux inventory
 reports and the [btop guide](../docs/BTOP.md) for the monitor and replay
 bundles. The [project README](../README.md) covers installation.
 
-See [core command behavior](../docs/CORE.md) for byte, error, and host-boundary
-contracts.
+An applet's byte, error and host-boundary rules are stated in its `--help` and
+in the `##!` header of `core/APPLET.xsh` or the library it uses, and its native
+tests in `tests/` check them.

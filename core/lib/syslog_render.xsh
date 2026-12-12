@@ -115,6 +115,8 @@ pure payload_field(content: Bytes) -> Str {
 
 ## Renders `entry` as one line without a terminator. `cut` counts payload bytes
 ## beyond `CONTENT_LIMIT`; a cut inside a UTF-8 sequence backs up to its start.
+## The only times in a record are boot-clock times (`boottime_ns`, `ktime_us`)
+## and the time the sender claims (`header_time`); it has no wall-clock time.
 export pure render(entry: Entry) -> Str {
   let message = entry.message
   let kept = boundary(message.content, CONTENT_LIMIT)

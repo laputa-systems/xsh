@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! dircolors: print `LS_COLORS` setup for a shell. A database path that is not
+##! UTF-8 is opened by its raw bytes, and diagnostics quote those bytes, but the
+##! database contents must be UTF-8 or the command fails.
 use lib.date_dircolors as colors
 use lib.gnu
 
