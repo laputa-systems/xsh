@@ -416,3 +416,51 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
   test.expect(ctx, bare + good + "let m: C = module.load(Path(args[0]))?.require(Good)?\n", status: 2, stderr: ["expected C, found Good", "mismatched export `tune`"], args: [f"{root}/tuner.xsh"], env: vars)?
   test.expect(ctx, bare + "proc need(m: C) -> Int { 1 }\nlet n = need(module.load(Path(args[0]))?)\n", status: 2, stderr: ["check.dynamic-boundary"], args: [f"{root}/tuner.xsh"], env: vars)?
 }
+
+const CONTRACT_SETTINGS = """##! Settings.
+## Settings with a default.
+export type Settings = {name: Str, level: Int = 1}
+## No default.
+export type Bare = {name: Str, level: Int}
+## A port.
+export type Port = Int range 1..=65535
+"""
+
+const HONEST = """##! Honest.
+use settings
+## Tunes settings.
+export pure tune(s: settings.Settings) -> settings.Settings { s }
+## Returns its number.
+export pure num(n: Int) -> Int { n }
+## Shows anything.
+export pure show(s: Any) -> Str { "x" }
+"""
+
+# A value typed by one contract meets another where the first contract's
+# text guarantees what `.require` of the second asks of a module: each entry
+# stands for an export declared with the first contract's types.
+test test_contract_meets_another_where_its_text_guarantees_it { |ctx|
+  let root = test.temp_dir(ctx, name: "module-contract-to-contract")?
+  fp"{root}/settings.xsh".write(CONTRACT_SETTINGS)
+  fp"{root}/honest.xsh".write(HONEST)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let cases = [
+    {good: "num(n: Int) -> Int", wanted: "num(n: settings.Port) -> Int", outcome: "accepted"},
+    {good: "show(s: Any) -> Str", wanted: "show(s: settings.Settings) -> Str", outcome: "accepted"},
+    {good: "tune(s: settings.Settings) -> settings.Settings", wanted: "tune(s: settings.Settings) -> settings.Settings", outcome: "accepted"},
+    {good: "num(n: settings.Port) -> Int", wanted: "num(n: Int) -> Int", outcome: "accepted"},
+    {good: "num(n: Int) -> Int", wanted: "num(n: Str) -> Int", outcome: "refused"},
+    {good: "tune(s: settings.Settings) -> settings.Settings", wanted: "tune(s: settings.Bare) -> settings.Bare", outcome: "refused"},
+  ]
+  for case in cases {
+    let contracts = f"use settings\nuse honest\ntype Good = module {{ export pure {case.good} }}\ntype C = module {{ export pure {case.wanted} }}\nlet g: Good = honest\n"
+    for form in ["let m: C = g", "pure up(x: Good) -> C { x }"] {
+      if case.outcome == "accepted" {
+        let output = test.expect(ctx, contracts + form + "\nprint \"accepted\"\n", status: 0, env: vars)?
+        assert output.stdout == "accepted\n", f"{case.good} {form}: {output.stdout}"
+      } else {
+        test.expect(ctx, contracts + form + "\n", status: 2, stderr: ["check.type-mismatch", "found Good"], env: vars)?
+      }
+    }
+  }
+}

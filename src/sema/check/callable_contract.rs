@@ -325,8 +325,17 @@ impl Checker {
         let mut reasons = Vec::new();
         for (path, requirement) in requirements {
             let Some(actual_path) = met_path(&contract, &actual, &path) else { continue };
-            let declaration = declarations.get(&actual_path);
-            if matches!(met, ContractMet::Static(_)) && declaration.is_none() { continue; }
+            let written;
+            let declaration = match (declarations.get(&actual_path), met) {
+                (Some(declaration), _) => Some(declaration),
+                (None, ContractMet::Static(_)) => continue,
+                (None, ContractMet::Contract(_)) => {
+                    let Some(callable) = callable_at(&actual, &actual_path) else { continue };
+                    written = CheckedCallableContract::module_requirement(&callable, &SchemaExpectation::default(),
+                        Arc::clone(&identities), program.symbol_owner().clone());
+                    written.as_ref()
+                }
+            };
             let generalized = declaration.is_some_and(CheckedCallableContract::is_generic);
             if (generalized || requirement.keeps_schemas_of(declaration))
                 && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
@@ -382,6 +391,33 @@ fn static_module_contract_pairs(expected: &Type, actual: &Type, pairs: &mut Vec<
             static_module_contract_pairs(member, actual, pairs);
         },
         _ => {}
+    }
+}
+
+/// The callable a module contract's type holds at `path`, as written.
+fn callable_at(ty: &Type, path: &[SchemaComponent]) -> Option<crate::sema::types::TypedCallable> {
+    use crate::sema::types::ModuleExportType;
+    let mut current = ty.clone();
+    for component in path {
+        while let Type::Validated(validated) = &current { current = validated.base().clone(); }
+        current = match (component, &current) {
+            (SchemaComponent::Field(name), Type::Module(module)) => match module.get(name)? {
+                ModuleExportType::Value { ty, .. } => ty.clone(),
+                ModuleExportType::Callable { kind, sig, .. } =>
+                    Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() })),
+                ModuleExportType::GenericCallable { .. } => return None,
+            },
+            (SchemaComponent::Field(name), Type::Record(fields)) => fields.get(name)?.clone(),
+            (SchemaComponent::Item, Type::List(inner)) | (SchemaComponent::Optional, Type::Optional(inner))
+            | (SchemaComponent::Value, Type::Map(_, inner)) | (SchemaComponent::Success, Type::Result(inner, _))
+            | (SchemaComponent::Error, Type::Result(_, inner)) => (**inner).clone(),
+            (SchemaComponent::UnionMember(index), Type::Union(members)) => members.get(*index as usize)?.clone(),
+            _ => return None,
+        };
+    }
+    match current {
+        Type::Callable(callable) => Some((*callable).clone()),
+        _ => None,
     }
 }
 
