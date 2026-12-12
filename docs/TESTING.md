@@ -1014,7 +1014,9 @@ It prints the number of sources, how many agree and differ and how many were
 refused at the nesting limit, with counts of the literals, numbers, width
 specs and statements it compared, and exits 1 when any differs. A float whose
 exponent has more than six digits is skipped, because its exact value is too
-large to compute. It takes about COUNTS_TIME.
+large to compute. Writing the corpus takes about a minute and checking it
+about 50 seconds for 37,457 sources, 283,372 literals, 107,619 numbers, 457
+width specs and 97,883 statements; the file is about 240 MB.
 
 The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
 every `.xsh` file of the repository, four mutated windows of each and
@@ -1033,8 +1035,8 @@ lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build diagnostic-corp
 
 It prints the number of sources, diagnostics and labels and how many sources
 agree and differ, and exits 1 when any differs. Writing the corpus takes about
-75 seconds and checking it about 15 seconds for 12,682 sources, 124,528
-diagnostics and 1,156,995 labels; the file is about 225 MB.
+2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
+diagnostics and 1,157,964 labels; the file is about 225 MB.
 
 ## Soundness fuzzing
 
