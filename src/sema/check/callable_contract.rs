@@ -17,6 +17,12 @@ pub(super) use render::{generic_scheme_parameters, render_revealed_type};
 
 /// An immutable view of the checker's selected callable contract. Cloning the
 /// view preserves its symbol spellings after its source arena is dropped.
+///
+/// The view shares the checker-selected signature, symbols and published
+/// callable relationships; per-call instantiation does not replace it. A
+/// failed or unresolved declaration has no view. Get one from
+/// `CheckOutput::callable_declaration_contract`, `callable_contract_at` or
+/// `callable_value_contract_at`.
 #[derive(Clone, Debug)]
 pub struct CheckedCallableContract {
     scheme: Arc<TypeScheme>,
@@ -888,17 +894,23 @@ impl CheckedCallableContract {
         Some(correspondence)
     }
 
+    /// The checked declaration's kind: `Pure`, `Proc` or `Stream`. CLI entry
+    /// declarations have no contract.
     pub fn kind(&self) -> crate::sema::types::CallableKind {
         self.scheme.kind()
     }
 
+    /// Whether the checked declaration quantifies type, row or effect
+    /// parameters, or has binder guards.
     pub fn is_generic(&self) -> bool {
         self.scheme.callable().is_quantified()
     }
 
-    /// Compares checked structure modulo bound type and row parameter names.
-    /// Free and nominal identities, labels, schemas, layout, and effects remain
-    /// part of the contract; annotation and inference provenance do not.
+    /// Compares checked structure modulo bound type, row and effect parameter
+    /// names, including complete nested callable target families. Free and
+    /// nominal identities, labels, schemas, layout, and effects remain part of
+    /// the contract; annotation and inference provenance do not. Missing
+    /// relationship context cannot establish equivalence.
     pub fn equivalent_to(&self, other: &Self) -> bool {
         self.equivalent_to_with(other, self.scheme_callables.as_deref(), other.scheme_callables.as_deref())
     }
@@ -1161,8 +1173,9 @@ impl CheckedCallableContract {
         Ok(Some(CallableInstanceEvidence { constraints, instance, scheme: Arc::clone(&generalized.scheme), origin }))
     }
 
-    /// Joins effect requirements under the same checked callable binder scope.
-    /// An unknown contract remains unknown in the result.
+    /// Joins finite effect requirements when the rest of the checked shape
+    /// agrees, under the same checked callable binder scope; otherwise `None`.
+    /// An unknown (unrestricted) contract remains unknown in the result.
     pub fn join_effects(&self, other: &Self) -> Option<Self> {
         if !self.same_shape(other) { return None; }
         let mut equivalence = BoundEquivalence::new(&self.schema_identities, &other.schema_identities,
@@ -1184,6 +1197,7 @@ impl CheckedCallableContract {
 
     /// Returns an annotation only when the source callable-type grammar can
     /// express the checked contract. Callers still recheck it in its scope.
+    /// The `Display` form is diagnostic text, never an annotation to insert.
     pub fn source_annotation(&self) -> Option<String> {
         use crate::sema::types::{CallableParamType, CallableType, Type, TypedCallable};
         if self.is_generic() || self.scheme.return_schema().is_some_and(schema_has_obligations) { return None; }
@@ -1237,6 +1251,9 @@ impl PartialEq for CheckedCallableContract {
 }
 
 impl CheckedFunctionDeclaration {
+    /// The declaration's contract alone, without the callable relationships
+    /// its check published. Use the `CheckOutput` accessors when the
+    /// signature has nested generic callable relationships.
     pub fn callable_contract(&self) -> Option<CheckedCallableContract> {
         Some(CheckedCallableContract {
             scheme: Arc::clone(self.scheme.as_ref()?),
@@ -1267,7 +1284,8 @@ impl CheckOutput {
     }
 
     /// Returns the declaration contract of a checked function value reference.
-    /// Invocation spans have no function value reference contract.
+    /// Invocation spans have no function value reference contract. Annotation
+    /// consumers use this query for initializer and argument values.
     pub fn callable_value_contract_at(&self, span: crate::source::Span) -> Option<CheckedCallableContract> {
         self.selected_function_value_references.contains(&span)
             .then(|| self.callable_contract_at(span)).flatten()
