@@ -1636,7 +1636,10 @@ let late = BuildError.Exited(tool: "ld", log: p"build/ld.log", 1)  # error: chec
 Arguments evaluate once in source order, and the error is the same value
 whether a field was passed by name or by position.
 An imported `mod.E` names the same family as `E` inside its module, so an
-error raised there matches `Err(mod.E.A { .. })` in the importer.
+error raised there matches `Err(mod.E.A { .. })` in the importer. A module's
+families, exported or private, never enter the importer's own names: the
+importer may declare its own `E`, and an error of either family never matches
+the other's patterns, also for a module loaded with `module.load`.
 Every error has `.message`. A failed host operation also carries `.errno: Int?`,
 the raw OS error number (`null` for errors the kernel did not raise). Host
 error message wording can differ by platform. Exact
@@ -3440,18 +3443,22 @@ above from the pulling site, as `?` there would. A function returning a
 `Result` returns it as its `Err`; a function that returns another type fails
 its call.
 
-The checker holds every pull to the rule it applies to `?`: the failure, typed
-`Error`, must fit the error type and effect clause of that boundary. A pull is
-the source of a `for` loop or a comprehension, a delegating `yield @`, the
-input of a structured pipeline and the stream given to `zip`, a stream that a
-`flat-map` callback returns, the receiver of `Stream.collect()`, and a stream
-passed to a standard function that does not return the failure as its own
-`Err`, such as `archive.list` and `archive.extract` (`hash.digest_stream`
-returns it). A stream whose producer cannot fail is exempt. An inferred
-pipeline input is not held to the rule (9.2). So a function that pulls
-a fallible stream returns `Result[T, Error]` or handles the failure inside a
-`try`: `proc total() -> Result[Int, Narrow] { Ok(numbers() |> count()) }` is
-rejected with `check.try-error` when `numbers()` may fail.
+The checker holds every pull to the error type of a function that returns its
+failure: in a function returning `Result[T, E]` outside a `try`, `Error` must
+fit `E`, as for `?`. A pull is the source of a `for` loop or a comprehension, a
+delegating `yield @`, the input of a structured pipeline and the stream given
+to `zip`, a stream that a `flat-map` callback returns, the receiver of
+`Stream.collect()`, and a stream passed to a standard function that does not
+return the failure as its own `Err`, such as `archive.list` and
+`archive.extract` (`hash.digest_stream` returns it). The source of a `for`
+loop or a comprehension and a `yield @` are also held to the effect clause and
+to a `Result`-returning context, as `?` is; the other pulls transport the
+failure out of a function that returns another type, a producer, or a `try`.
+A stream whose producer cannot fail is exempt. An inferred pipeline input is
+not held to the rule (9.2). So
+`proc total() -> Result[Int, Narrow] { Ok(numbers() |> count()) }` is rejected
+with `check.try-error` when `numbers()` may fail; return `Result[Int, Error]`
+or handle the failure inside a `try`.
 
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
@@ -6274,10 +6281,12 @@ both (6.9). They may contain statements followed by a tail. Inside a stage
 block `.name` is always a field of the item, never a target-typed variant (5.5).
 
 A `(` after a stage name always opens that stage's arguments, and a `{` after
-the name or its arguments is always the block of a stage that takes one. That
-holds in the head of a `for`, `while`, `if`, or `tempdir ... at` too: in
-`for x in xs |> fold(0) { ... }` the block belongs to `fold` and the loop has
-no body, so group the pipeline or bind it first.
+the name or its arguments is the block of a stage that takes one. In the head
+of a `for`, `while`, `if`, `match`, `with`, or `tempdir ... at`, a `{` right
+after an empty `()` is the body instead: `for x in xs |> collect() { ... }`
+loops over the collected list. Any other `{` there still belongs to the stage:
+in `for x in xs |> fold(0) { ... }` the block belongs to `fold` and the loop
+has no body, so group the pipeline or bind it first.
 
 A stage that is not a stream stage is a value call: a bare method name uses
 the previous value as its receiver (`text |> split(",")` is `text.split(",")`),
