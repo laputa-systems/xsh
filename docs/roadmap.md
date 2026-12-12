@@ -46,10 +46,12 @@ output-token and 180-second limits on both arms (`luna-trials`; budget breaches
 and missing evidence never score). Spend is authorized. The credential
 question is settled: no `OPENAI_API_KEY` is needed, the per-run `--agent-dir`
 maps the `openai` provider to the `CODEX_API_KEY` vault entry, and
-`luna-trials` refuses to start without it. Resume: freeze the boundary per the
-[Setup](../bench/codemode/README.md#setup) recipe (on arm64, build the
-containers with `--platform linux/amd64`), then run one matched development
-pair from a terminal that can unlock vault (`luna-trials --out
+`luna-trials` refuses to start without it. Resume: the boundary is frozen and hash-verified on the arm64 Mac
+(`.work/codemode-runs/toolchain`, `xsh-codemode-ts:local`), which cannot run
+trials itself: host-side `xsht` calls need a Linux x86_64 Docker host. On such
+a host, rebuild or copy the frozen artifacts per the
+[Setup](../bench/codemode/README.md#setup) recipe, then run one matched
+development pair from a terminal that can unlock vault (`luna-trials --out
 .work/codemode-runs/luna-dev --task <id>`), and confirm it attests in
 `luna-report` before scaling the dev set. Live model availability and
 comparative scores remain unverified.

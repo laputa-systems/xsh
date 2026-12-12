@@ -130,6 +130,11 @@ paths and the build clock, which `SOURCE_DATE_EPOCH` (the lane base's commit tim
 fixes; keep all three to reproduce the pinned SHA-256. On an arm64 host, add
 `--platform linux/amd64` to the `docker run` and `docker build` commands: the
 pinned artifacts are x86_64, and only an amd64-container build reproduces them.
+Export `DOCKER_DEFAULT_PLATFORM=linux/amd64` for every harness command there so
+the digest-pinned images resolve to their amd64 variants. Freezing works on
+such a host, but running trials does not: the harness executes the frozen
+`xsht` for API facts on the host, and an arm64 macOS host cannot execute the
+x86_64 Linux binaries. Run trials on a Linux x86_64 Docker host.
 Behind a TLS-intercepting proxy, give `cargo fetch` the proxy's CA
 (`CARGO_HTTP_CAINFO`) and the TypeScript build `--secret id=ca,src=CA_FILE`.
 Every command refuses a toolchain or image whose digest differs from
