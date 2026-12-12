@@ -16317,6 +16317,60 @@
       "status": "fragment",
       "scope": "In the generated binary-operator table, operators of the same non-logical family share one precedence, and or binds looser than and.",
       "boundary": "This is a fact about the generated table rows, which the parser reads from the same Rust table; it does not state how the Rust parser climbs precedence."
+    },
+    {
+      "id": "fragment.Xsh.Host.launches_append",
+      "module": "Xsh.Host.Trace",
+      "declaration": "Xsh.Host.launches_append",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The launches of a concatenated host trace are the launches of each part, in order.",
+      "boundary": "A fact about the abstract host trace type only; agreement with the runtime's trace events is checked on the recorded host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.ExitStatus.failure_takes_precedence_over_script_status",
+      "module": "Xsh.Host.ExitStatus",
+      "declaration": "Xsh.Host.ExitStatus.failure_takes_precedence_over_script_status",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.3 exit-status model, a tool or runtime failure replaces an exit status the script chose.",
+      "boundary": "States the reference's exit-status table and precedence over abstract endings; which ending a real run reaches is checked on the host trace corpus, not proved. xshi statuses are out of scope."
+    },
+    {
+      "id": "fragment.Xsh.Host.Argv.splice_keeps_one_item_per_element",
+      "module": "Xsh.Host.Argv",
+      "declaration": "Xsh.Host.Argv.splice_keeps_one_item_per_element",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
+      "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.SignalNames.normalizeUpper_sig",
+      "module": "Xsh.Host.SignalNames",
+      "declaration": "Xsh.Host.SignalNames.normalizeUpper_sig",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.2 hook-name model, every hook signal is named by its canonical spelling with SIG in front, so TERM and SIGTERM name the same signal.",
+      "boundary": "Names are compared as character lists already upper-cased; case folding of the written name and the checker's diagnostics are checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.SignalShutdown.trace_enters_hook_at_most_once",
+      "module": "Xsh.Host.SignalShutdown",
+      "declaration": "Xsh.Host.SignalShutdown.trace_enters_hook_at_most_once",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.1 and 12.2 shutdown machine, any sequence of arming, arriving signals, decisions, checkpoints and hook ends enters a signal hook at most once.",
+      "boundary": "The machine abstracts the runtime to its inputs at checkpoints; that the runtime emits the machine's signal events and exit status is checked on the host trace corpus, not proved. Timing, grace periods and SIGKILL delivery are not modelled."
+    },
+    {
+      "id": "fragment.Xsh.Host.SignalCapture.setup_counts_each_once",
+      "module": "Xsh.Host.SignalCapture",
+      "declaration": "Xsh.Host.SignalCapture.setup_counts_each_once",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.2 signal-capture model, unix.signal_setup keeps each named signal once, so unix.take_signals coalesces repeats.",
+      "boundary": "Signals are Linux numbers; installing handlers, the thread signal mask and asynchronous delivery are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
     }
   ],
   "artifact_certificates": [

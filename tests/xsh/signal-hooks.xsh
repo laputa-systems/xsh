@@ -18,6 +18,25 @@ print "after"
   assert output.stdout == "hook\n"
 }
 
+test test_signal_hook_exit_zero_keeps_a_decided_script_status { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""on USR1 [process] {
+  print "hook"
+  exit 0
+}
+
+defer {
+  run sh -c r"kill -USR1 $PPID; sleep 1"
+}
+
+5
+""",
+    status: 5,
+  )?
+  assert output.stdout == "hook\n"
+}
+
 test test_signal_hook_without_exit_ends_with_the_signal_status { |ctx|
   let output = test.expect(
     ctx,

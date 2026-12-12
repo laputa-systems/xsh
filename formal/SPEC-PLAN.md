@@ -62,6 +62,25 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Argv conversion and exit statuses** (were 11.4 and 12.3).
+  `Xsh/Host/Trace.lean` is the abstract host trace that sections 10 to 14 are
+  stated over. `Xsh/Host/Argv.lean` defines how values become argv items and
+  the command vector of a run form; `Xsh/Host/ExitStatus.lean` defines the
+  exit statuses and that a failure takes precedence over a chosen status. The
+  host trace corpus (`formal/corpus/host/`, recorded from the runtime by
+  `record.xsh`) checks both against the runtime.
+- **Signals and cancellation** (was 12.1 and 12.2). `Xsh/Host/SignalNames.lean`
+  defines which signals a hook may name and where a hook may stand.
+  `Xsh/Host/SignalShutdown.lean` is a machine over the host trace: recorded
+  signals, checkpoints, hook start and escalation, forwarding and the
+  `--pre-cancel` budget, the ending a hook or a cancellation chooses, and the
+  startup actions for `INT`, `TERM` and `CHLD`; it proves that a hook runs at
+  most once, that a decided success is kept unless the hook ends nonzero, and
+  that cancellation cleanup runs every `defer` and `errdefer` action.
+  `Xsh/Host/SignalCapture.lean` defines `unix.signal_setup`,
+  `unix.take_signals`, `unix.daemon_start` and the process-group spawners. The
+  host trace corpus (`formal/corpus/host/cases/signals/`) compares the
+  runtime's signal events and exit statuses with the machine.
 
 ## Proposed order
 

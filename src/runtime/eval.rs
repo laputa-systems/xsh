@@ -5388,7 +5388,11 @@ impl Evaluator {
             }
             Err(error) => {
                 if let Some(abort) = error.abort {
-                    self.signal_state.shutdown_status = Some(abort.status);
+                    // `exit 0` after the outcome was decided as success keeps
+                    // that outcome, including a status the script chose.
+                    if !(self.signal_state.outcome_decided && abort.status == 0) {
+                        self.signal_state.shutdown_status = Some(abort.status);
+                    }
                     self.signal_state.shutdown_force = abort.force;
                     self.signal_state.shutdown_complete = true;
                     if self.signal_state.outcome_decided && abort.status != 0 {

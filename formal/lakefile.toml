@@ -16,3 +16,12 @@ root = "scripts.LexerCorpus"
 [[lean_exe]]
 name = "grammar-corpus"
 root = "scripts.GrammarCorpus"
+
+[[lean_exe]]
+name = "host-trace-corpus"
+root = "scripts.HostTraceCorpus"
+
+# The section checkers that host-trace-corpus imports.
+[[lean_lib]]
+name = "HostTraceScripts"
+globs = ["scripts.HostTrace.*"]
