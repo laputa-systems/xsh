@@ -6989,6 +6989,21 @@ impl Evaluator {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?
             }
+            callable; RuntimeOp::NetTlsAccept if (3..=4).contains(&values.len()) => {
+                let timeout = if values.len() == 4 {
+                    lowered_duration_arg(values.pop(), "net.tls_accept", span)?.millis
+                } else {
+                    10_000
+                };
+                let key = lowered_bytes_arg(&values[2], "net.tls_accept", span)?;
+                let chain = lowered_bytes_arg(&values[1], "net.tls_accept", span)?;
+                let connection = lowered_int_arg(Some(values[0].clone()), "net.tls_accept", span)?;
+                lowered_runtime_result(
+                    net_module::tls_accept(connection, chain, key, std::time::Duration::from_millis(timeout), span)
+                        .map(Value::Int),
+                    span,
+                )?
+            }
             callable; RuntimeOp::NetPool if values.len() <= 3 => return self.eval_lowered_net_pool_values(values, span),
             callable; RuntimeOp::NetClosePool if values.len() <= 1 => {
                 let name = lowered_str_arg_owned(values.pop(), "default", "net.close_pool", span)?;

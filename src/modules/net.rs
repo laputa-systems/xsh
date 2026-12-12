@@ -178,6 +178,53 @@ pub(crate) fn validate_root_bundle(_pem: &[u8], span: Span) -> Result<(), Runtim
     Err(net_disabled(span))
 }
 
+/// Serves TLS on an accepted connection, taking ownership of `connection`.
+#[cfg(feature = "net")]
+pub(crate) fn tls_accept(
+    connection: i64,
+    cert_chain: &[u8],
+    key: &[u8],
+    timeout: std::time::Duration,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+    let fd = i32::try_from(connection)
+        .ok()
+        .filter(|fd| *fd >= 0)
+        .ok_or_else(|| RuntimeError::new("invalid-argument", "connection must be an open descriptor").with_span(span))?;
+    // SAFETY: fstat only inspects the descriptor and writes the zeroed record.
+    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut status) } != 0 {
+        return Err(crate::modules::process::host_error(
+            "net-tls-accept",
+            std::io::Error::last_os_error(),
+            span,
+        ));
+    }
+    if status.st_mode & libc::S_IFMT != libc::S_IFSOCK {
+        return Err(RuntimeError::new("invalid-argument", "connection must be a connected socket").with_span(span));
+    }
+    if timeout.is_zero() {
+        return Err(RuntimeError::new("invalid-argument", "timeout must be positive").with_span(span));
+    }
+    let config = xsh_net::tls_server_config(cert_chain, key).map_err(|error| runtime_error(error, span))?;
+    // SAFETY: the script hands the descriptor over; the docs say it must not close it.
+    let connection = unsafe { OwnedFd::from_raw_fd(fd) };
+    let plain = xsh_net::tls_accept(connection, config, timeout).map_err(|error| runtime_error(error, span))?;
+    Ok(i64::from(plain.into_raw_fd()))
+}
+
+#[cfg(not(feature = "net"))]
+pub(crate) fn tls_accept(
+    _connection: i64,
+    _cert_chain: &[u8],
+    _key: &[u8],
+    _timeout: std::time::Duration,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    Err(net_disabled(span))
+}
+
 #[cfg(feature = "net")]
 pub(crate) fn make_agent(
     key: &NetAgentKey,

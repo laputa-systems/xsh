@@ -68,6 +68,11 @@ impl SockAddr {
         Self { bytes: bytes.to_vec() }
     }
 
+    /// The raw `sockaddr` bytes the kernel reads.
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// No address at all, as a connected stream socket reports its sender.
     pub(super) fn unspecified() -> Self {
         Self { bytes: Vec::new() }

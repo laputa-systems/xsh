@@ -1141,6 +1141,20 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "tls_accept",
+            sig(
+                vec![
+                    param("connection", Type::Int),
+                    param("cert_chain", Type::Bytes),
+                    param("key", Type::Bytes),
+                    default_param("timeout", Type::Duration),
+                ],
+                result(Type::Int),
+                false,
+                RuntimeOp::NetTlsAccept,
+            ),
+        ),
+        (
             "request",
             sig(
                 vec![param("request", Type::Record(BTreeMap::new()))],
@@ -2491,7 +2505,7 @@ fn linux_module() -> ModuleSig {
         ("bind", sig(vec![param("fd", Type::Int), param("address", crate::records::linux_socket_address_argument_type())], result(Type::Unit), false, RuntimeOp::LinuxBind)),
         ("listen", sig(vec![param("fd", Type::Int), default_param("backlog", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxListen)),
         ("accept", sig(vec![param("fd", Type::Int), default_param("nonblock", Type::Bool)], result(crate::records::linux_accepted_socket_type()), false, RuntimeOp::LinuxAccept)),
-        ("sendto", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("address", Type::Optional(Box::new(crate::records::linux_socket_address_argument_type()))), default_param("flags", Type::Int)], result(Type::Int), false, RuntimeOp::LinuxSendto)),
+        ("sendto", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("address", Type::Optional(Box::new(crate::records::linux_socket_address_argument_type()))), default_param("flags", Type::Int), default_param("control", Type::List(Box::new(crate::records::linux_control_message_type())))], result(Type::Int), false, RuntimeOp::LinuxSendto)),
         ("recvfrom", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int), default_param("flags", Type::Int), default_param("rights", Type::Str)], result(crate::records::linux_received_message_type()), false, RuntimeOp::LinuxRecvfrom)),
         ("shutdown", sig(vec![param("fd", Type::Int), param("how", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxShutdown)),
         ("getsockname", sig(vec![param("fd", Type::Int)], result(crate::records::linux_socket_address_type()), false, RuntimeOp::LinuxGetsockname)),
@@ -2516,6 +2530,26 @@ fn linux_module() -> ModuleSig {
         ("set_keep_capabilities", sig(vec![param("enabled", Type::Bool)], result(Type::Unit), false, RuntimeOp::LinuxSetKeepCapabilities)),
         ("set_parent_death_signal", sig(vec![param("signal", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxSetParentDeathSignal)),
         ("set_ptracer", sig(vec![param("pid", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxSetPtracer)),
+        ("set_process_name", sig(vec![param("name", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxSetProcessName)),
+        ("set_dumpable", sig(vec![param("dumpable", Type::Bool)], result(Type::Unit), false, RuntimeOp::LinuxSetDumpable)),
+        ("sysv_create", sig(vec![param("kind", Type::Str), param("mode", Type::Int), default_param("size", Type::Int)], result(Type::Int), false, RuntimeOp::LinuxSysvCreate)),
+        ("sysv_set_owner", sig(vec![param("kind", Type::Str), param("id", Type::Int), labeled_param("uid", Type::Int), labeled_param("gid", Type::Int), labeled_param("mode", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxSysvSetOwner)),
+        ("sysv_remove", sig(vec![param("kind", Type::Str), param("id", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxSysvRemove)),
+        ("msg_send", sig(vec![param("id", Type::Int), param("data", Type::Bytes), default_param("message_type", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxMsgSend)),
+        ("msg_receive", sig(vec![param("id", Type::Int), param("max_bytes", Type::Int), default_param("message_type", Type::Int)], result(Type::Bytes), false, RuntimeOp::LinuxMsgReceive)),
+        ("shm_attach", sig(vec![param("id", Type::Int)], result(Type::Int), false, RuntimeOp::LinuxShmAttach)),
+        ("shm_write", sig(vec![param("attachment", Type::Int), param("offset", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxShmWrite)),
+        ("shm_detach", sig(vec![param("attachment", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxShmDetach)),
+        ("semop", sig(vec![param("id", Type::Int), param("index", Type::Int), param("change", Type::Int), default_param("nowait", Type::Bool)], result(Type::Unit), false, RuntimeOp::LinuxSemop)),
+        ("mq_create", sig(vec![param("name", Type::Bytes), param("mode", Type::Int)], result(Type::Int), false, RuntimeOp::LinuxMqCreate)),
+        ("mq_open", sig(vec![param("name", Type::Bytes), default_param("write", Type::Bool)], result(Type::Int), false, RuntimeOp::LinuxMqOpen)),
+        ("mq_send", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("priority", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxMqSend)),
+        ("mq_receive", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int)], result(Type::Bytes), false, RuntimeOp::LinuxMqReceive)),
+        ("mq_attributes", sig(vec![param("fd", Type::Int)], result(Type::Record(btree_map(vec![("maxmsg", Type::Int), ("msgsize", Type::Int), ("curmsgs", Type::Int)]))), false, RuntimeOp::LinuxMqAttributes)),
+        ("mq_unlink", sig(vec![param("name", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxMqUnlink)),
+        ("posix_semaphore_create", sig(vec![param("name", Type::Bytes), param("mode", Type::Int), default_param("value", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxPosixSemaphoreCreate)),
+        ("posix_semaphore_post", sig(vec![param("name", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxPosixSemaphorePost)),
+        ("posix_semaphore_unlink", sig(vec![param("name", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxPosixSemaphoreUnlink)),
         ("namespaces", sig(vec![default_param("pid", Type::Optional(Box::new(Type::Int)))], result(Type::List(Box::new(linux_namespace_type()))), false, RuntimeOp::LinuxNamespaces)),
 
         (
@@ -3317,6 +3351,27 @@ fn unix_module() -> ModuleSig {
                 result(Type::Int), false, RuntimeOp::UnixDuplicateFd),
         ),
         (
+            "lock_fd",
+            sig(vec![param("fd", Type::Int), param("kind", Type::Str), param("mode", Type::Str),
+                    default_param("start", Type::Int), default_param("length", Type::Int),
+                    default_param("wait", Type::Bool)],
+                result(Type::Unit), false, RuntimeOp::UnixLockFd),
+        ),
+        (
+            "lock_fd_start",
+            sig(vec![param("fd", Type::Int), param("kind", Type::Str), param("mode", Type::Str),
+                    default_param("start", Type::Int), default_param("length", Type::Int)],
+                result(Type::Int), false, RuntimeOp::UnixLockFdStart),
+        ),
+        (
+            "lock_fd_finish",
+            sig(vec![param("completion", Type::Int)], result(Type::Unit), false, RuntimeOp::UnixLockFdFinish),
+        ),
+        (
+            "set_lease",
+            sig(vec![param("fd", Type::Int), param("mode", Type::Str)], result(Type::Unit), false, RuntimeOp::UnixSetLease),
+        ),
+        (
             "poll_fds",
             sig(
                 vec![param("entries", Type::List(Box::new(crate::records::unix_poll_entry_type()))),
@@ -3454,6 +3509,7 @@ fn unix_module() -> ModuleSig {
                     default_param("write", Type::Bool),
                     default_param("nonblock", Type::Bool),
                     default_param("flags", Type::List(Box::new(Type::Str))),
+                    default_param("mode", Type::Int),
                 ],
                 result(Type::Int),
                 false,

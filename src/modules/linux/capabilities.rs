@@ -22,6 +22,8 @@ pub(crate) fn handles(op: RuntimeOp) -> bool {
             | RuntimeOp::LinuxSetKeepCapabilities
             | RuntimeOp::LinuxSetParentDeathSignal
             | RuntimeOp::LinuxSetPtracer
+            | RuntimeOp::LinuxSetProcessName
+            | RuntimeOp::LinuxSetDumpable
     )
 }
 
@@ -58,6 +60,7 @@ mod native {
 
     const PR_SET_PDEATHSIG: libc::c_int = 1;
     const PR_GET_PDEATHSIG: libc::c_int = 2;
+    const PR_SET_DUMPABLE: libc::c_int = 4;
     const PR_SET_KEEPCAPS: libc::c_int = 8;
     const PR_CAPBSET_READ: libc::c_int = 23;
     const PR_CAPBSET_DROP: libc::c_int = 24;
@@ -125,6 +128,13 @@ mod native {
             }
             RuntimeOp::LinuxSetParentDeathSignal => set_parent_death_signal(args),
             RuntimeOp::LinuxSetPtracer => set_ptracer(args),
+            RuntimeOp::LinuxSetProcessName => set_process_name(args),
+            RuntimeOp::LinuxSetDumpable => {
+                let dumpable = args.bool_or(0, false)?;
+                prctl(PR_SET_DUMPABLE, libc::c_ulong::from(dumpable), 0, 0, 0)
+                    .map(|_| Value::Unit)
+                    .map_err(|error| host_error("linux-set-dumpable", error, span))
+            }
             _ => unreachable!("capability primitive expected"),
         };
         outcome.map(Value::ok)
@@ -307,6 +317,29 @@ mod native {
         }
         prctl(PR_SET_PDEATHSIG, signal as libc::c_ulong, 0, 0, 0)
             .map_err(|error| host_error("linux-set-parent-death-signal", error, span))?;
+        Ok(Value::Unit)
+    }
+
+    /// The kernel keeps 15 bytes of a task's command name.
+    const COMM_LIMIT: usize = 15;
+
+    /// Renames the thread group leader, whose name `/proc/PID/comm`, `ps` and
+    /// `lslocks` show; `PR_SET_NAME` would rename only the evaluator thread.
+    fn set_process_name(args: &Args<'_>) -> Result<Value, RuntimeError> {
+        use std::io::Write;
+        let span = args.span();
+        let name = args.bytes(0)?;
+        if name.is_empty() || name.len() > COMM_LIMIT || name.contains(&0) {
+            return Err(invalid(
+                format!("name must be 1 to {COMM_LIMIT} bytes without NUL"),
+                span,
+            ));
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/proc/self/comm")
+            .and_then(|mut comm| comm.write_all(name))
+            .map_err(|error| host_error("linux-set-process-name", error, span))?;
         Ok(Value::Unit)
     }
 

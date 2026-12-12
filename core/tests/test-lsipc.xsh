@@ -83,7 +83,7 @@ proc start_keeper(s: uu.Scene, kinds: List[Str]) [fs, process, env, net, time, e
   for kind in kinds {
     args += ["--resource", kind]
   }
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.py"
+  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.xsh"
   let handle = ul.start_keeper(s, script:, args:)?
   let ready = json.decode(handle.ready)?.require(KeeperReady)?
   assert ready.owner_uid == 10001 and ready.observer_uid == 10002
@@ -1418,7 +1418,7 @@ test test_lsipc_output_modes_and_table_controls_match_reference { |ctx|
   ul.compare(truncated.reference, truncated.candidate)
   let notruncated = run_both_with_vars(s, ["--shmems", "--output", "ID,COMMAND", "--notruncate"], vars: width)?
   ul.compare(notruncated.reference, notruncated.candidate)
-  let keeper_path = f"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.py"
+  let keeper_path = f"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.xsh"
   assert truncated.candidate.stdout == notruncated.candidate.stdout
   assert keeper_path in (truncated.candidate.stdout.utf8() ?? "")
   assert keeper_path in (notruncated.candidate.stdout.utf8() ?? "")

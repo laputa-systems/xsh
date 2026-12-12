@@ -79,13 +79,13 @@ proc probe_kernel(s: uu.Scene, script: Path, identity: Int) [fs, process, error]
     p"--ambient-caps=-all",
     p"--no-new-privs",
     p"--",
-    p"/usr/bin/python3",
+    s.ctx.xsh_bin,
     script,
     p"--probe",
     fp"{identity}",
   ]
   let plan = process.command_argv(p"/bin/setpriv", words, s.root,
-    {PYTHONDONTWRITEBYTECODE: "1", LC_ALL: "C", TZ: "UTC"}, b"", output, errors, timeout: 5s)
+    {LC_ALL: "C", TZ: "UTC"}, b"", output, errors, timeout: 5s)
   let status = process.run(plan)?
   assert status.exited_with(0), errors.read_text()?
   assert errors.read_bytes()? == b""
@@ -101,7 +101,7 @@ proc assert_waiters_reaped(snapshot: WaiterSnapshot) [fs, error] {
 test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/waiters/keeper.py"
+  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/waiters/keeper.xsh"
   let keeper = ul.start_keeper(s, script, [])?
   defer ul.stop_keeper(keeper)
 

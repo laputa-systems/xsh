@@ -148,10 +148,22 @@ fn open_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
         flags |= OFlags::NONBLOCK;
     }
     for name in args.strs(3)? {
-        flags |= open_flag(&name, span)?;
+        flags |= match name.as_str() {
+            "create" => OFlags::CREATE,
+            "exclusive" => OFlags::EXCL,
+            "truncate" => OFlags::TRUNC,
+            _ => open_flag(&name, span)?,
+        };
+    }
+    if flags.contains(OFlags::EXCL) && !flags.contains(OFlags::CREATE) {
+        return Err(invalid("the exclusive open flag requires create", span));
+    }
+    let mode = args.int_or(4, 438)?;
+    if !(0..=4095).contains(&mode) {
+        return Err(invalid("mode must be between 0 and 4095", span));
     }
     let shown = path.display().to_string();
-    match rustix::fs::open(&path, flags, Mode::empty()) {
+    match rustix::fs::open(&path, flags, Mode::from_raw_mode(mode as _)) {
         Ok(fd) => ok(Value::Int(i64::from(fd.into_raw_fd()))),
         Err(error) => Err(name_error(&shown, host_error("unix-open-fd", error, span))),
     }

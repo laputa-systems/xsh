@@ -130,7 +130,7 @@ test test_util_linux_private_namespace_and_unprivileged_identity { |ctx|
 test test_util_linux_lock_fixture_preserves_kernel_holder_identity { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
+  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.xsh"
   for method in ["flock-ex", "posix--w", "ofd--w", "lease-w"] {
     let target = uu.at(s, method)
     let keeper = ul.start_keeper(s, script, ["hold", method, target.display(), "none"])?
@@ -170,7 +170,7 @@ test test_util_linux_rooted_memory_reference_cannot_use_host_sysfs { |ctx|
 test test_util_linux_blocked_ofd_reference_preserves_kernel_and_holder_ids { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
+  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.xsh"
   let target = uu.at(s, "blocked-ofd")
   let owner = ul.start_keeper(s, script, ["hold", "ofd--w", target.display(), "none"])?
   defer ul.stop_keeper(owner)

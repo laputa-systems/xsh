@@ -145,6 +145,14 @@ impl<'a> Args<'a> {
         }
     }
 
+    pub(crate) fn bytes(&self, index: usize) -> Result<&[u8], RuntimeError> {
+        match self.get(index) {
+            Some(Value::Bytes(value)) => Ok(value),
+            Some(other) => Err(self.type_error("Bytes", other)),
+            None => Err(self.missing()),
+        }
+    }
+
     pub(crate) fn path(&self, index: usize) -> Result<PathBuf, RuntimeError> {
         match self.get(index) {
             Some(Value::Path(value)) => Ok(path_buf(value)),

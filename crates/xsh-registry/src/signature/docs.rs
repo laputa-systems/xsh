@@ -527,6 +527,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Pure: reads no files, makes no connection and changes no trust settings. Every PEM certificate must decode and be accepted by the TLS root store. Empty bundles, raw DER, malformed certificates, nested or unknown PEM markers and non-certificate PEM sections fail with NetError.TrustStore. UTF-8 explanatory text without control characters is allowed outside PEM sections. Every certificate section is validated. Validation checks bundle structure, not certificate dates, revocation, hostname or trustworthiness.",
             &["net", "tls", "certificate", "trust", "validation"],
         )),
+        ("net", "tls_accept") => Some((
+            "Serves TLS on an accepted connection and returns a plaintext descriptor.",
+            "connection is a connected stream socket the script accepted, for example with linux.accept; tls_accept takes ownership of it and closes it on every outcome, so the script must not close it. cert_chain is the PEM server certificate chain, leaf first, and key its PEM private key (PKCS#8, PKCS#1 or SEC1). The handshake runs before the call returns, within timeout (default 10 seconds): a client that rejects the certificate, closes early or sends something other than TLS fails the call with NetError.Tls, a slow one with NetError.Timeout, and a certificate and key that do not form a server identity fail with NetError.Certificate. On success the result is a close-on-exec Unix socket that carries the decrypted stream: read and write it with unix.read_fd and unix.write_fd, and close it with unix.close_fd. Closing it, or shutting it for writing, sends close_notify to the client; the client closing makes reads return end of stream. Client certificates are not requested.",
+            &["net", "tls", "server", "socket"],
+        )),
         ("net", "request") => Some((
             "Performs one structured HTTP request; timeouts must be positive.",
             "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin. With fail_status: true a final response whose status is outside 2xx fails with NetError.Status before its body is read, so max_body_bytes cannot replace the status error with a body-limit failure. A body larger than max_body_bytes (default 10 MiB) fails with NetError.Other unless truncate_body: true is set: the body is then cut at the limit, the connection is closed rather than read to its end, and the response keeps its status and headers and reports truncated: true (false on every other response). truncate_body belongs to net.request, net.request_many and net.start; net.download and net.upload do not take it.",
@@ -1512,6 +1517,106 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "pid is a process ID, 0 for none, or -1 for any process. A host without Yama, or a process ID that does not exist, fails with EINVAL.",
             &["linux", "privileges"],
         )),
+        ("linux", "set_process_name") => Some((
+            "Renames the calling process as /proc/PID/comm, ps and lslocks show it.",
+            "name is 1 to 15 bytes without NUL and may hold spaces or bytes that are not UTF-8; it replaces the command name of the thread group leader, not of the evaluator thread. exec replaces it with the new program's name.",
+            &["linux", "process"],
+        )),
+        ("linux", "set_dumpable") => Some((
+            "Sets whether the calling process may dump core and be inspected by processes of the same user.",
+            "dumpable false (PR_SET_DUMPABLE 0) makes /proc/PID entries such as fd, fdinfo and environ root-owned, so another unprivileged process of the same user cannot read them, and stops core dumps; true restores the default. exec and a change of credentials reset it.",
+            &["linux", "process", "privileges"],
+        )),
+        ("linux", "sysv_create") => Some((
+            "Creates a private System V message queue, shared memory segment or semaphore set.",
+            "kind is queue, shmem or semaphore; the object is created with IPC_PRIVATE and the permission bits in mode (0..0o777). size is the segment size in bytes for shmem and the element count for semaphore, and must be positive there; queue ignores it. Returns the kernel's ID. The object outlives the script until linux.sysv_remove removes it. A failure is a host error with kind linux-sysv-create and its errno.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "sysv_set_owner") => Some((
+            "Sets the owner, group and permission bits of a System V IPC object.",
+            "Reads the object's record with IPC_STAT and writes it back with IPC_SET after replacing uid, gid and the permission bits in mode, so the creator, sizes and times stay as they were. The caller must own or have created the object, or hold CAP_SYS_ADMIN. A failure is a host error with kind linux-sysv-set-owner.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "sysv_remove") => Some((
+            "Removes a System V message queue, shared memory segment or semaphore set.",
+            "IPC_RMID on the ID. A queue or semaphore set goes at once and wakes its waiters with EIDRM; a shared memory segment is marked for removal and goes when its last attachment detaches. A failure is a host error with kind linux-sysv-remove.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "msg_send") => Some((
+            "Sends one message to a System V message queue.",
+            "message_type is the positive mtype (default 1) and data the body, which may be empty. Blocks while the queue is full; a handled signal ends the wait with EINTR. A failure is a host error with kind linux-msg-send.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "msg_receive") => Some((
+            "Receives one message from a System V message queue.",
+            "Waits for a message of message_type (0, the default, takes the first message of any type) and returns its body. max_bytes (0..1048576) is the largest body accepted; a longer message fails with E2BIG and stays queued. A handled signal ends the wait with EINTR. A failure is a host error with kind linux-msg-receive.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "shm_attach") => Some((
+            "Attaches a System V shared memory segment to the calling process.",
+            "Returns a token for linux.shm_write and linux.shm_detach. The attachment counts in the segment's nattch and holds the segment until detached or until the process exits. A failure is a host error with kind linux-shm-attach.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "shm_write") => Some((
+            "Copies bytes into an attached System V shared memory segment.",
+            "attachment is a live linux.shm_attach result; offset and the data must lie inside the segment, else the call fails with invalid-argument and writes nothing.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "shm_detach") => Some((
+            "Detaches a System V shared memory segment that linux.shm_attach attached.",
+            "The token stops being valid. A segment already marked for removal goes when its last attachment detaches. A failure is a host error with kind linux-shm-detach.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "semop") => Some((
+            "Performs one operation on an element of a System V semaphore set.",
+            "A positive change adds to the element; a negative change waits until the element is at least its size and then subtracts it; zero waits until the element is zero. With nowait a wait fails with EAGAIN instead. A waiting call counts in the kernel's GETNCNT or GETZCNT for the element, and a handled signal or the set's removal ends it with EINTR or EIDRM. A failure is a host error with kind linux-semop.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "mq_create") => Some((
+            "Creates a POSIX message queue and opens it for reading and writing.",
+            "name is the queue name with its leading slash, for example b\"/jobs\"; the queue must not exist yet. mode holds the permission bits and the kernel's default limits apply. Returns a close-on-exec descriptor for linux.mq_send, linux.mq_receive, linux.mq_attributes and unix.close_fd; linux.mq_open opens a queue that exists. A failure is a host error with kind linux-mq-create.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "mq_open") => Some((
+            "Opens an existing POSIX message queue.",
+            "name is the queue name with its leading slash. The descriptor is read-only unless write is true, and close-on-exec; close it with unix.close_fd. Opening a queue changes none of its times. A failure is a host error with kind linux-mq-open.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "mq_send") => Some((
+            "Sends one message to a POSIX message queue.",
+            "fd is a descriptor from linux.mq_create; priority is the message priority (default 0). Blocks while the queue is full. A failure is a host error with kind linux-mq-send.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "mq_receive") => Some((
+            "Receives the oldest highest-priority message from a POSIX message queue.",
+            "max_bytes (1..1048576) must be at least the queue's msgsize, else the call fails with EMSGSIZE. Blocks while the queue is empty. A failure is a host error with kind linux-mq-receive.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "mq_attributes") => Some((
+            "Reads the limits and current depth of a POSIX message queue.",
+            "maxmsg is the queue's capacity in messages, msgsize the largest message in bytes and curmsgs the number of messages queued now. A failure is a host error with kind linux-mq-attributes.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "mq_unlink") => Some((
+            "Removes a POSIX message queue name.",
+            "The queue goes once every descriptor for it is closed. A failure is a host error with kind linux-mq-unlink.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "posix_semaphore_create") => Some((
+            "Creates a named POSIX semaphore.",
+            "name is the semaphore name with its leading slash; the semaphore must not exist yet and lives as /dev/shm/sem.NAME until linux.posix_semaphore_unlink. mode holds the permission bits and value the initial count (default 0). The call keeps no handle open. A failure is a host error with kind linux-posix-semaphore-create.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "posix_semaphore_post") => Some((
+            "Adds one to a named POSIX semaphore.",
+            "Opens the semaphore by name, posts it and closes it again. A failure is a host error with kind linux-posix-semaphore-post.",
+            &["linux", "ipc"],
+        )),
+        ("linux", "posix_semaphore_unlink") => Some((
+            "Removes a named POSIX semaphore.",
+            "A failure is a host error with kind linux-posix-semaphore-unlink.",
+            &["linux", "ipc"],
+        )),
         ("linux", "namespaces") => Some((
             "Lists the namespaces held by running processes.",
             "One record per namespace, ordered by inode number. ns is the inode and type the /proc/PID/ns name (mnt, uts, ipc, net, pid, user, cgroup, time); path, pid, ppid, uid and command describe the lowest-numbered process holding it that the caller may inspect, and nprocs counts every such process. pns is the parent pid or user namespace and ons the owning user namespace, 0 when there is none or the caller cannot see it. netnsid is the network subsystem's ID of a net namespace as seen from the caller, null when none is assigned. nsfs lists the mount points where the namespace file is bound. Processes the caller may not inspect are left out. pid limits the list to the namespaces of that process while nprocs still counts every process; a pid that does not exist lists nothing. The command is the argument vector joined by spaces, or the process name in brackets when it has none, decoded lossily.",
@@ -1555,7 +1660,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "sendto") => Some((
             "Sends one datagram or stream chunk, optionally to an address.",
-            "Returns the byte count sent. MSG_NOSIGNAL is always set so a closed peer reports EPIPE instead of raising SIGPIPE. Interruption is retried.",
+            "Returns the byte count sent. MSG_NOSIGNAL is always set so a closed peer reports EPIPE instead of raising SIGPIPE. control sends ancillary messages with the data through sendmsg, each a LinuxControlMessage whose level, type and data are packed as one cmsghdr, at most 4096 bytes in all as recvfrom reads; SCM_RIGHTS data is the native-endian 4-byte descriptor numbers, which stay open and the script's to close, and SCM_CREDENTIALS data is the pid, uid and gid the kernel checks. Interruption is retried.",
             &["linux", "network", "socket"],
         )),
         ("linux", "recvfrom") => Some((
@@ -1889,6 +1994,26 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "source and target must be in 0..2147483647. Replaces target, shares the open file offset and clears close-on-exec even when source equals target. Invalid or closed descriptors remain host errors.",
             &["unix", "descriptor", "process"],
         )),
+        ("unix", "lock_fd") => Some((
+            "Takes, changes or releases a lock on a descriptor the script owns.",
+            "kind is flock (a whole-file flock(2) lock owned by the open file description), posix (an fcntl F_SETLK record lock owned by the process) or ofd (an F_OFD_SETLK record lock owned by the open file description); mode is read, write or unlock. start and length select the bytes of a posix or ofd lock, and length 0 reaches end of file; a flock lock takes neither. Without wait a conflicting lock fails at once with EAGAIN or EWOULDBLOCK; wait blocks until the lock is granted. The lock lasts until it is unlocked or its owner closes the descriptor, and closing any descriptor of the file releases this process's posix locks on it. Interruption is retried. ofd locks are Linux only and fail with ENOSYS elsewhere.",
+            &["unix", "descriptor", "lock"],
+        )),
+        ("unix", "lock_fd_start") => Some((
+            "Starts a blocking lock request and returns a descriptor that reports when it ends.",
+            "Takes the arguments of lock_fd except wait, and mode must be read or write. The request waits on a helper thread of the same process, so the kernel records the waiting request (/proc/locks shows it after ->) with this process's id while the script goes on; the returned completion descriptor is close-on-exec and becomes readable when the lock is granted or fails. Pass it to lock_fd_finish to learn the outcome and close it. fd must stay open until then. A request that is never granted ends with the process.",
+            &["unix", "descriptor", "lock"],
+        )),
+        ("unix", "lock_fd_finish") => Some((
+            "Waits for a request from lock_fd_start, closes its completion descriptor and returns its outcome.",
+            "Blocks until the request ends; poll the completion descriptor for readable first to wait with a timeout. A request the kernel refused returns its host error, for example EDEADLK. A descriptor that lock_fd_start did not return fails with invalid-argument.",
+            &["unix", "descriptor", "lock"],
+        )),
+        ("unix", "set_lease") => Some((
+            "Takes or releases a file lease on a descriptor the script owns.",
+            "mode is read, write or unlock (fcntl F_SETLEASE with F_RDLCK, F_WRLCK or F_UNLCK). A write lease needs a descriptor opened for writing that is the file's only open description, and the caller must own the file or hold CAP_LEASE. The lease ends with unlock or when the descriptor closes. Linux only; elsewhere it fails with ENOSYS.",
+            &["unix", "descriptor", "lock"],
+        )),
         ("unix", "duplicate_fd") => Some((
             "Saves a current process descriptor as a new close-on-exec descriptor.",
             "source and min_fd must be in 0..2147483647. Returns the lowest available descriptor at or above min_fd (default 3), sharing the open file offset. The caller owns the returned descriptor and closes it with unix.close_fd; it is automatically closed by exec. Invalid or closed sources remain host errors.",
@@ -1936,7 +2061,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "open_fd" | "close_fd") => Some((
             "Opens a path as a bare descriptor number, or closes one.",
-            "The descriptor is for the termios, window-size, and raw read and write calls, never becomes the controlling terminal, and is closed on exec; it is not owned by any scope, so the script must close it, and the standard streams cannot be closed. flags adds open flags by name (direct, noatime, nofollow, directory, dsync, sync, append, nonblock, noctty); read_fd and write_fd move the bytes of a direct descriptor through an aligned buffer.",
+            "The descriptor is for the termios, window-size, and raw read and write calls, never becomes the controlling terminal, and is closed on exec; it is not owned by any scope, so the script must close it, and the standard streams cannot be closed. flags adds open flags by name (direct, noatime, nofollow, directory, dsync, sync, append, nonblock, noctty), and the creation flags create, exclusive (with create: fail with EEXIST when any entry, a dangling symlink included, has the name) and truncate; mode (default 438, 0666, in 0..4095 and filtered by the umask) is the mode of a file that create makes. read_fd and write_fd move the bytes of a direct descriptor through an aligned buffer.",
             &["unix", "fd", "host-resource"],
         )),
         ("unix", "fd_info") => Some((

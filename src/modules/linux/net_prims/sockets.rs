@@ -126,6 +126,10 @@ fn sendto(args: &Args<'_>) -> Result<Value, RuntimeError> {
     // NOSIGNAL: a vanished peer is an EPIPE the script handles, not a signal
     // that ends the process.
     let flags = SendFlags::from_bits_retain(flags) | SendFlags::NOSIGNAL;
+    let control = encode_control(args, 4)?;
+    if !control.is_empty() {
+        return sendmsg(args, fd, data, address.as_ref(), flags, &control);
+    }
     loop {
         let sent = match &address {
             Some(address) => net::sendto(fd, data, flags, address),
@@ -135,6 +139,90 @@ fn sendto(args: &Args<'_>) -> Result<Value, RuntimeError> {
             Ok(sent) => return ok(Value::Int(sent as i64)),
             Err(Errno::INTR) => {}
             Err(error) => return Err(args.os(error)),
+        }
+    }
+}
+
+/// Packs the script's control messages into the kernel's `cmsghdr` layout:
+/// a native-width length covering header and data, the level and type as
+/// ints, then the data, each message padded to the native word. The whole
+/// buffer is bounded like a receive.
+fn encode_control(args: &Args<'_>, index: usize) -> Result<Vec<u64>, RuntimeError> {
+    const WORD: usize = size_of::<usize>();
+    const HEADER: usize = WORD + 2 * size_of::<i32>();
+    let Some(value) = args.get(index) else { return Ok(Vec::new()) };
+    let Value::List(messages) = value else {
+        return Err(args.invalid("control must be a list of LinuxControlMessage records"));
+    };
+    let mut bytes = Vec::new();
+    for message in messages {
+        let Value::Record(fields) = message else {
+            return Err(args.invalid("control must be a list of LinuxControlMessage records"));
+        };
+        let int = |name: &str| match fields.get(name) {
+            Some(Value::Int(value)) => i32::try_from(*value)
+                .map_err(|_| args.invalid(format!("control {name} {value} is out of range"))),
+            _ => Err(args.invalid(format!("control message needs an Int {name}"))),
+        };
+        let (level, kind) = (int("level")?, int("type")?);
+        let Some(Value::Bytes(data)) = fields.get("data") else {
+            return Err(args.invalid("control message needs Bytes data"));
+        };
+        if level == SOL_SOCKET && kind == SCM_RIGHTS && data.len() % size_of::<i32>() != 0 {
+            return Err(args.invalid("SCM_RIGHTS data must be a whole number of 4-byte descriptors"));
+        }
+        let length = HEADER + data.len();
+        bytes.extend_from_slice(&length.to_ne_bytes());
+        bytes.extend_from_slice(&level.to_ne_bytes());
+        bytes.extend_from_slice(&kind.to_ne_bytes());
+        bytes.extend_from_slice(data);
+        bytes.resize(bytes.len().next_multiple_of(WORD), 0);
+        if bytes.len() > CONTROL_BYTES {
+            return Err(args.invalid(format!("control messages exceed {CONTROL_BYTES} bytes")));
+        }
+    }
+    let mut words = vec![0_u64; bytes.len().div_ceil(size_of::<u64>())];
+    for (word, chunk) in words.iter_mut().zip(bytes.chunks(size_of::<u64>())) {
+        let mut buffer = [0_u8; size_of::<u64>()];
+        buffer[..chunk.len()].copy_from_slice(chunk);
+        *word = u64::from_ne_bytes(buffer);
+    }
+    Ok(words)
+}
+
+/// `sendto` with ancillary data, through `sendmsg(2)`; the descriptors an
+/// SCM_RIGHTS message names stay the script's, the kernel duplicates them for
+/// the receiver.
+fn sendmsg(
+    args: &Args<'_>,
+    fd: BorrowedFd<'_>,
+    data: &[u8],
+    address: Option<&SockAddr>,
+    flags: SendFlags,
+    control: &[u64],
+) -> Result<Value, RuntimeError> {
+    use rustix::fd::AsRawFd;
+    let encoded = address.map(SockAddr::as_bytes);
+    loop {
+        let mut data_buffer = libc::iovec { iov_base: data.as_ptr().cast_mut().cast(), iov_len: data.len() };
+        // SAFETY: a C message header contains only pointers, lengths, flags and padding.
+        let mut header = unsafe { std::mem::zeroed::<libc::msghdr>() };
+        if let Some(name) = encoded {
+            header.msg_name = name.as_ptr().cast_mut().cast();
+            header.msg_namelen = name.len() as libc::socklen_t;
+        }
+        header.msg_iov = &mut data_buffer;
+        header.msg_iovlen = 1;
+        header.msg_control = control.as_ptr().cast_mut().cast();
+        header.msg_controllen = (control.len() * size_of::<u64>()) as _;
+        // SAFETY: the header points to live buffers with the supplied lengths; the kernel only reads them.
+        let sent = unsafe { libc::sendmsg(fd.as_raw_fd(), &header, flags.bits() as libc::c_int) };
+        if sent >= 0 {
+            return ok(Value::Int(sent as i64));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(args.errno(error));
         }
     }
 }

@@ -24,7 +24,7 @@ test test_util_linux_lslocks_owner_exit_after_both_kernel_snapshots { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
   let target = uu.at(s, "owner-disappears-during-collection")
-  let owner = ul.start_keeper(s, fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py",
+  let owner = ul.start_keeper(s, fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.xsh",
     ["hold", "posix--w", target.display(), "none"])?
   defer ul.stop_keeper(owner)
   let held = json.decode(owner.ready)?.require(Holder)?

@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) mod daemon;
+mod locks;
 pub(crate) mod poll;
 mod process;
 mod sessions;
@@ -32,7 +33,7 @@ mod tty;
 
 /// Whether `op` is a typed Unix primitive from the submodules.
 pub(crate) fn is_prim(op: crate::modules::RuntimeOp) -> bool {
-    tty::handles(op) || sessions::handles(op) || process::handles(op)
+    tty::handles(op) || sessions::handles(op) || process::handles(op) || locks::handles(op)
 }
 
 pub(crate) fn prim_call(
@@ -43,6 +44,8 @@ pub(crate) fn prim_call(
         tty::call(op, args)
     } else if sessions::handles(op) {
         sessions::call(op, args)
+    } else if locks::handles(op) {
+        locks::call(op, args)
     } else {
         process::call(op, args)
     }

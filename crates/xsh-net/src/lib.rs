@@ -38,7 +38,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod runtime;
+mod serve;
 mod trust;
+
+pub use serve::{tls_accept, tls_server_config};
 
 pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,

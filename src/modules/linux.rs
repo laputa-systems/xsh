@@ -166,7 +166,23 @@ mod block_control;
 mod capabilities;
 mod ipc;
 pub(crate) use ipc::{posix_message_queue_messages, posix_semaphore_value, system_v_semaphore_element};
-pub(crate) use capabilities::{call as prim_call, handles as is_prim};
+mod ipc_objects;
+
+/// Whether `op` is a typed Linux primitive from the submodules.
+pub(crate) fn is_prim(op: crate::modules::RuntimeOp) -> bool {
+    capabilities::handles(op) || ipc_objects::handles(op)
+}
+
+pub(crate) fn prim_call(
+    op: crate::modules::RuntimeOp,
+    args: &crate::modules::process::Args<'_>,
+) -> Result<crate::runtime::value::Value, crate::runtime::value::RuntimeError> {
+    if ipc_objects::handles(op) {
+        ipc_objects::call(op, args)
+    } else {
+        capabilities::call(op, args)
+    }
+}
 mod namespace;
 mod net_prims;
 pub(crate) mod sampling;
