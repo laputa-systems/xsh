@@ -132,7 +132,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 2 gives Lean syntax trees |
 | `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
-| `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | No, hand prose | The JSON v1 report as a schema in code with a round-trip test; the applets' native tests | When the schema and tests exist |
+| `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | Deleted | `system-report --help` and `btop --help`; the JSON v1 schema with its constants and doc comments in `core/lib/system_report.xsh`; the native tests in `tests/xsh/system-report.xsh` and `core/tests/test-btop-*.xsh` | Done |
 | `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
 
 These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it

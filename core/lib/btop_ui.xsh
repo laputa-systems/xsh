@@ -566,7 +566,8 @@ export pure start(value: model.Model, visible_rows: Int) -> State {
   }
 }
 
-## Starts a CPU-sorted view and selects the first process lifetime.
+## Starts a flat process list sorted by lazy CPU (recent spikes rise ahead of
+## the lifetime average) and selects the first process lifetime.
 export pure initial(value: model.Model, visible_rows: Int) -> State {
   reconcile(start(value, visible_rows), value)
 }

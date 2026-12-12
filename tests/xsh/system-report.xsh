@@ -2778,9 +2778,11 @@ test test_system_report_replay_rejects_unsafe_or_dangling_relationship_indexes {
     test.error_kind(decoded, "SystemReportError.InvalidJson")
   }
 
-  let wide: Record = {...report, identity: {...report.identity, uptime_seconds: 9007199254740992}}
+  let wide_identity: Record = {...report.identity, uptime_seconds: 9007199254740992}
+  let wide: Record = {...report, identity: wide_identity}
   test.error_kind(model.encode_report_json(wide, true, false), "SystemReportError.InvalidJson")
-  let dangling: Record = {...report, storage: {...report.storage, devices: []}}
+  let empty_storage: Record = {...report.storage, devices: []}
+  let dangling: Record = {...report, storage: empty_storage}
   test.error_kind(model.encode_report_json(dangling, true, false), "SystemReportError.InvalidJson")
 }
 

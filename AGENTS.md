@@ -37,7 +37,7 @@ and add any reusable lessons from your port.
 | optimization levels, shipped product configuration, product sizes | [Release engineering](docs/RELENG.md) |
 | tooling and configuration | [XSHT](docs/XSHT.md) |
 | formatter policy | [XSHT-FMT](docs/XSHT-FMT.md) |
-| core commands and system reporting | [Core](docs/CORE.md), [system report](docs/SYSTEM-REPORT.md), [btop](docs/BTOP.md) |
+| core commands and system reporting | [Core](docs/CORE.md), `xsh core/system-report.xsh -- --help`, `xsh core/btop.xsh -- --help` |
 | substantial example and showcase programs | [Examples](examples/README.md), [Showcase](docs/SHOWCASE.md) |
 | writing XSH programs (compact agent context, getting started) | [Agent context](docs/agent-context.md), [Getting started](docs/getting-started.md) |
 | code mode authoring experiment | [bench/codemode](bench/codemode/README.md) |
