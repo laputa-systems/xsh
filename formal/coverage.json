@@ -11270,6 +11270,33 @@
       "boundary": "The constraints are the Lean equality and record-field relations. The premises require principal solutions; this theorem does not implement a solver, prove constraint generation, or establish Rust correspondence."
     },
     {
+      "id": "fragment.Xsh.Typing.Assignability.size_membersOf",
+      "module": "Xsh.Typing.Assignability",
+      "declaration": "Xsh.Typing.Assignability.size_membersOf",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every member of a union type is strictly smaller than the union under the assignability size measure, which the mutual assignability definitions use to terminate.",
+      "boundary": "This is a termination lemma for the Lean assignability definitions. It does not show that those definitions agree with the Rust checker; the typing corpus (formal/corpus/typing.json, checked by the typing-corpus executable) compares them on recorded pairs only."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Assignability.fits_refl",
+      "module": "Xsh.Typing.Assignability",
+      "declaration": "Xsh.Typing.Assignability.fits_refl",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every Lean value type fits itself under the assignability relation fits.",
+      "boundary": "This is a property of the Lean definition. The Rust checker's agreement with it is checked only on the pairs of the typing corpus; recovery types, SqliteDb and module origins are outside the Lean type language."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Assignability.nonEmpty_fits_base",
+      "module": "Xsh.Typing.Assignability",
+      "declaration": "Xsh.Typing.Assignability.nonEmpty_fits_base",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A NonEmpty list type fits the list type it validates under fits; the module proves the same for RelPath, nominal records and bounded integers.",
+      "boundary": "This is a property of the Lean definition. It does not show the reverse direction is rejected, and the Rust checker's agreement is checked only on the pairs of the typing corpus."
+    },
+    {
       "id": "fragment.Xsh.Typing.Connected.composed_generated_constraints_are_solved",
       "module": "Xsh.Typing.Connected.Generation",
       "declaration": "Xsh.Typing.Connected.composed_generated_constraints_are_solved",
