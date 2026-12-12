@@ -16380,6 +16380,15 @@
       "status": "fragment",
       "scope": "When readNumber's duration reading gives a value, that value is the literal's count times its unit in milliseconds.",
       "boundary": "A fact about the Lean reading of duration tokens; the Rust parser and checker are compared with it on the lexer corpus and tied to it by a digest of their source."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Sugar.lower_is_sugar_of_expand",
+      "module": "Xsh.Syntax.Sugar",
+      "declaration": "Xsh.Syntax.Sugar.lower_is_sugar_of_expand",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Each sugar form (when, unless, guard, for index, fail, wait until, atomically replace) is read as Statement.sugar with the expansion its total expand function builds; golden cases prove by decide +kernel the text xsht desugar prints for each expansion.",
+      "boundary": "The expansions are hand transcriptions of the Rust expand functions, guarded by a BLAKE3 digest of that Rust and by a Cargo test that compares xsht desugar with the golden texts; that the parser builds each surface tree from its source is checked only on those cases, and no meaning of the core statements is stated here."
     }
   ],
   "artifact_certificates": [

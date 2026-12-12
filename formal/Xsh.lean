@@ -16,6 +16,7 @@ import Xsh.Syntax.Grammar.Literal
 import Xsh.Syntax.Grammar.NumberLiteral
 import Xsh.Syntax.Grammar.Recognizer
 import Xsh.Syntax.Grammar.WellFormed
+import Xsh.Syntax.Sugar
 import Xsh.Typing.Connected.Types
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate
