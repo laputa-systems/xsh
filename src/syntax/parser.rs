@@ -18,6 +18,8 @@ mod atomically;
 mod command;
 pub(crate) mod expr;
 mod literals;
+#[cfg(test)]
+pub(crate) use self::literals::{LiteralValue, literal_records};
 mod pattern;
 mod stmt;
 mod sugar;
