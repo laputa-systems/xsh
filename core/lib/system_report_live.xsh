@@ -1,4 +1,13 @@
 ##! Collects a bounded, process-visible Linux report from one rooted source tree.
+##!
+##! Every source read goes through a caller-owned `FsRoot`, so a path in the
+##! source tree cannot leave that root; crates/xsh-root/README.md describes the
+##! confinement. Collection reads files and netlink only and starts no child
+##! process. Each source read has a byte bound, and a value that a bound cuts
+##! is withheld as `truncated`, never parsed from its prefix. Identity is always
+##! collected; with `selected`, collection adds one section plus the PCI and USB
+##! data that its links need (`system_report.selection_needs_pci`). Live collection is
+##! Linux only.
 use monitor_sources as monitor
 use sys_block
 use sys_mem as memory
@@ -3908,8 +3917,12 @@ export proc collect_from_root(
     )
   }
 
+  var keep_pci = true
+  var keep_usb = true
   if selected != "" {
-    let _ = report.parse_report_section(selected)?
+    let section = report.parse_report_section(selected)?
+    keep_pci = report.selection_needs_pci(section)
+    keep_usb = report.selection_needs_usb(section)
   }
 
   let started = time.now()
@@ -3924,13 +3937,12 @@ export proc collect_from_root(
     output = collect_memory(root, output)
   }
 
-  let pci_dependency = selected == "usb" or selected == "storage" or selected == "network" or selected == "devices" or selected == "sensors"
-  if requested(selected, "pci") or pci_dependency {
+  if keep_pci {
     let pci = collectors.collect_pci(root)
     output = {...output, pci: {status: pci.status, functions: pci.functions}, issues: output.issues.extend(pci.issues)}
   }
 
-  if requested(selected, "usb") or selected == "network" or selected == "devices" or selected == "sensors" {
+  if keep_usb {
     let usb = collect_usb(root, output.pci.functions)
     output = {...output, usb: {status: usb.status, devices: usb.devices}, issues: output.issues.extend(usb.issues)}
   }
