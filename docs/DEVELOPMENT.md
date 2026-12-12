@@ -69,6 +69,45 @@ products and runs clippy, `xsht check`, `xsht lint`, the core contracts, the
 generated-documentation check, the deprecated-import contract and
 `git diff --check`.
 
+## Codegen backend
+
+The dev tooling compiles every Cargo step with
+[Forge](https://github.com/laputa-systems/forge) instead of rustc's LLVM
+backend: builds, tests, clippy, benchmarks and the tools themselves, in CI and
+locally. Releases are the exception. `dist` steps, coverage steps and the
+Release workflow stay on LLVM, so the binaries XSH ships are built as before.
+`dev/codegen.xsh` makes the choice for each step:
+
+| `XSH_CODEGEN` | Backend |
+| --- | --- |
+| unset | Forge when `forge` is on `PATH` with its backend in `../lib` beside it, LLVM otherwise |
+| `forge` | Forge, and an error when it is missing |
+| `llvm` | LLVM |
+
+`XSH_FORGE` names a `forge` executable to use instead of the one on `PATH`.
+A step runs as `forge <command>` with the same arguments, and `FORGE_BACKEND`
+names the backend unless the environment already does.
+
+CI installs the `forge` release pinned in `.github/tools.lock.json` with
+[buildlib](https://github.com/laputa-systems/buildlib), keeps the Forge store
+between runs with buildlib's `forge-restore` and `forge-save` actions, and sets
+the Forge options in `.github/forge.env`. That file sets
+`FORGE_NO_LLVM_FALLBACK=1`, so a crate Forge cannot compile fails the build
+instead of falling back to LLVM. To use the same release locally, install it
+from the lock and put it first on `PATH`:
+
+```sh
+dirs=$(python -m buildlib tools install forge --lock .github/tools.lock.json)
+PATH="$dirs:$PATH"
+```
+
+The release has archives for musl Linux and Apple silicon hosts. Its backend
+loads only into the pinned toolchain's rustc for the same host, so a glibc
+Linux host keeps LLVM: leave that `forge` off `PATH`, or set
+`XSH_CODEGEN=llvm`. Run the dev tool as `cargo dev`, not under `forge run`:
+a program `forge run` starts inherits its wrapper settings, and the Cargo steps
+that stay on LLVM would pick them up.
+
 ## Cold capsule costs
 
 A cold `ubuntu:24.04` x86-64 container with eight CPUs, an inner Docker daemon
