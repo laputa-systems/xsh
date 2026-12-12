@@ -263,6 +263,41 @@ impl PreparationRun {
         }
     }
 
+    // macOS can interrupt a reader still sleeping in open(2) on the FIFO; the
+    // reader leaves the FIFO and std retries the open. A write in that window
+    // fails with EPIPE, and a write before it is discarded, so the retried
+    // open waits for a writer that has already gone. Linux completes the open
+    // once a writer exists. The module is therefore offered again whenever
+    // xsh is reading the FIFO and has not exited.
+    fn signal_then_send_module(&mut self, signal: i32) {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let mut writer = self.module_writer();
+        self.signal(signal);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match writer.write_all(SHARED_MODULE) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Err(error) => panic!("write module: {error}"),
+            }
+            drop(writer);
+            let settle = Instant::now() + Duration::from_millis(200);
+            while Instant::now() < settle {
+                if self.child.try_wait().expect("poll xsh").is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).custom_flags(libc::O_NONBLOCK);
+            match options.open(self.root.join("shared.xsh")) {
+                Ok(reopened) if Instant::now() < deadline => writer = reopened,
+                _ => return,
+            }
+        }
+    }
+
     fn signal(&self, signal: i32) {
         assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0);
     }
@@ -288,10 +323,7 @@ fn signal_recorded_before_the_first_statement_cancels_the_run() {
             let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
             let entry = format!("{hook_source}use shared\nprint \"ran\"\n");
             let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry, &[]);
-            let mut writer = run.module_writer();
-            run.signal(signal);
-            writer.write_all(SHARED_MODULE).expect("write module");
-            drop(writer);
+            run.signal_then_send_module(signal);
             let (status, _, stdout, stderr) = run.finish(Duration::from_secs(20));
             assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
             assert_eq!(stdout, "", "{name} hook={hook}: a statement ran");
