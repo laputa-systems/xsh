@@ -127,16 +127,26 @@ docker build -t xsh-codemode-ts:local bench/codemode/ts
 The toolchain is the lane base built statically for musl inside the pinned image, so it
 does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
 paths and the build clock, which `SOURCE_DATE_EPOCH` (the lane base's commit time)
-fixes; keep all three to reproduce the pinned SHA-256. On an arm64 host, add
-`--platform linux/amd64` to the `docker run` and `docker build` commands: the
-pinned artifacts are x86_64, and only an amd64-container build reproduces them.
-Export `DOCKER_DEFAULT_PLATFORM=linux/amd64` for every harness command there so
-the digest-pinned images resolve to their amd64 variants. Host-side `xsht`
-calls (API facts, baseline rebuild) route through the pinned container
-automatically when the host binary cannot execute. Trial execution is still
-limited: the emulated vCPU lacks the `adx` feature the runtime's crypto and
-TLS paths require, so service-capability tasks fail there. Run scored trials
-on a Linux x86_64 Docker host.
+fixes; keep all three to reproduce the pinned SHA-256. Build natively on each
+run machine: the pins in `harness/config.py` are per architecture, and a native
+build reproduces them. To reproduce another architecture's pins, add
+`--platform linux/amd64` (or `arm64`) to the `docker run` and `docker build`
+commands; with emulation, export `DOCKER_DEFAULT_PLATFORM` to match for every
+harness command. Host-side `xsht` calls (API facts, baseline rebuild) route
+through the pinned container automatically when the host binary cannot execute,
+so only trial execution constrains the run machine: scored runs need real
+x86_64 (or native arm64 with `aarch64` pins), because the emulated vCPU lacks
+the `adx` feature the runtime's crypto and TLS paths require.
+Run trials from a case-sensitive filesystem: the harness bind-mounts run
+directories into its containers, and tasks such as `dev-file-inventory` need
+case-distinct names (`Zeta/` versus `zeta/`) that collide on case-insensitive
+APFS. Keep the frozen toolchain anywhere and point `CODEMODE_RUNS` at the
+sensitive volume; `CODEMODE_TOOLCHAIN` overrides the toolchain location when
+it does not sit under the runs root:
+```sh
+export CODEMODE_RUNS=/Volumes/CodemodeRuns/runs
+export CODEMODE_TOOLCHAIN=$PWD/.work/codemode-runs/toolchain
+```
 Behind a TLS-intercepting proxy, give `cargo fetch` the proxy's CA
 (`CARGO_HTTP_CAINFO`) and the TypeScript build `--secret id=ca,src=CA_FILE`.
 Every command refuses a toolchain or image whose digest differs from
