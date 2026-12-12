@@ -112,7 +112,7 @@ jobs:
         env:
           RELEASE_TARGET: ${{ matrix.target }}
         run: python3 -B dev/release_test_linux.py
-      - uses: laputa-systems/buildlib/setup@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
+      - uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         if: matrix.os == 'darwin'
         with:
           tools: cpython
