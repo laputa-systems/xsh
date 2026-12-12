@@ -178,17 +178,17 @@ pub(super) fn function_doc(name: &str) -> Option<Doc> {
     Some(match name {
         "sg_io" => (
             "Sends a read-only SCSI command through SG_IO and returns the raw outcome.",
-            "fd is an open descriptor (unix.open_fd) on a SCSI generic, block, or bsg node. data_len bytes are read from the device; 0 sends no data phase. Only commands known not to change the device are accepted: TEST UNIT READY, REQUEST SENSE, INQUIRY, MODE SENSE, LOG SENSE, READ CAPACITY, REPORT LUNS, and the READ commands; ATA pass-through and everything else need sg_io_command. status, host_status and driver_status are the device's own values and are data: a CHECK CONDITION returns normally with its sense bytes. data holds only the bytes transferred (data_len minus resid). A failing ioctl fails with its errno. timeout_ms defaults to 60000. Under a native-test linux fake the call is answered from the storage_fixture file and never reaches fd.",
+            "fd is an open descriptor (unix.open_fd) on a SCSI generic, block, or bsg node. data_len bytes are read from the device; 0 sends no data phase. Only commands known not to change the device are accepted: TEST UNIT READY, REQUEST SENSE, INQUIRY, MODE SENSE, LOG SENSE, READ CAPACITY, REPORT LUNS, and the READ commands; ATA pass-through and everything else need sg_io_command. status, host_status and driver_status are the device's own values and are data: a CHECK CONDITION returns normally with its sense bytes. data holds only the bytes transferred (data_len minus resid). A failing ioctl fails with its errno. timeout_ms defaults to 60000. Under a native-test linux fake the call is answered from the storage_fixture file and never reaches fd. Under test.linux_fake a call that finds no matching storage_fixture line, or no fixture set, fails with linux-storage-fake.",
             &["linux", "storage", "scsi", "read-only"],
         ),
         "sg_io_command" => (
             "Sends any SCSI command through SG_IO, reading data_len bytes or writing data.",
-            "Mutating or unrestricted: the CDB is sent as given, so START STOP UNIT, WRITE, ATA pass-through and vendor commands all reach the device. An Int fourth argument is a device-to-host transfer length (0 for none); Bytes is a host-to-device payload. The result record is the same as sg_io. Failures carry the kernel errno; device status is data. Prefer sg_io and the typed ata_* helpers for reads.",
+            "Mutating or unrestricted: the CDB is sent as given, so START STOP UNIT, WRITE, ATA pass-through and vendor commands all reach the device. An Int fourth argument is a device-to-host transfer length (0 for none); Bytes is a host-to-device payload. The result record is the same as sg_io. Failures carry the kernel errno; device status is data. Prefer sg_io and the typed ata_* helpers for reads. Under test.linux_fake a call that finds no matching storage_fixture line, or no fixture set, fails with linux-storage-fake.",
             &["linux", "storage", "scsi", "mutating", "privileged"],
         ),
         "ata_identify" => (
             "Runs ATA IDENTIFY DEVICE through ATA PASS-THROUGH and returns the 512-byte page.",
-            "cdb_size selects the SAT pass-through form, 12 or 16 (default 16). The record carries the raw page in data and the ATA status, error and LBA registers from the device's status return descriptor. A device that sets ERR or DF, a transport failure, or a missing register descriptor is an error that includes the SCSI, host and ATA status.",
+            "cdb_size selects the SAT pass-through form, 12 or 16 (default 16). The record carries the raw page in data and the ATA status, error and LBA registers from the device's status return descriptor. A device that sets ERR or DF, a transport failure, or a missing register descriptor is an error that includes the SCSI, host and ATA status. Under test.linux_fake a call that finds no matching storage_fixture line, or no fixture set, fails with linux-storage-fake.",
             &["linux", "storage", "ata", "read-only"],
         ),
         "ata_smart_read_data" => (
@@ -228,12 +228,12 @@ pub(super) fn function_doc(name: &str) -> Option<Doc> {
         ),
         "nvme_namespace_id" => (
             "Returns the namespace id of an NVMe namespace node (NVME_IOCTL_ID).",
-            "fd must name a namespace block device, not a controller character device. A failing ioctl fails with its errno.",
+            "fd must name a namespace block device, not a controller character device. A failing ioctl fails with its errno. Under test.linux_fake a call that finds no matching storage_fixture line, or no fixture set, fails with linux-storage-fake.",
             &["linux", "storage", "nvme", "read-only"],
         ),
         "nvme_admin" => (
             "Sends a read-only NVMe admin command and returns status, result and data.",
-            "Only Get Log Page (0x02), Identify (0x06) and Get Features (0x0a) are accepted; other opcodes need nvme_admin_command. data_len bytes are read from the device (0 for none); nsid and cdw10 to cdw15 default to 0, timeout_ms 0 selects the kernel default. status is the controller status the kernel returned (0 on success) and is data; a failing ioctl fails with its errno. Under a native-test linux fake the call is answered from the storage_fixture file.",
+            "Only Get Log Page (0x02), Identify (0x06) and Get Features (0x0a) are accepted; other opcodes need nvme_admin_command. data_len bytes are read from the device (0 for none); nsid and cdw10 to cdw15 default to 0, timeout_ms 0 selects the kernel default. status is the controller status the kernel returned (0 on success) and is data; a failing ioctl fails with its errno. Under a native-test linux fake the call is answered from the storage_fixture file. Under test.linux_fake a call that finds no matching storage_fixture line, or no fixture set, fails with linux-storage-fake.",
             &["linux", "storage", "nvme", "read-only"],
         ),
         "nvme_admin_command" => (
@@ -243,7 +243,7 @@ pub(super) fn function_doc(name: &str) -> Option<Doc> {
         ),
         "nvme_identify_controller" => (
             "Reads the 4096-byte Identify Controller structure.",
-            "A nonzero controller status is an error that names the status type and code; a failing ioctl fails with its errno. The record's data is the raw structure.",
+            "A nonzero controller status is an error that names the status type and code; a failing ioctl fails with its errno. The record's data is the raw structure. Under test.linux_fake a call that finds no matching storage_fixture line, or no fixture set, fails with linux-storage-fake.",
             &["linux", "storage", "nvme", "read-only"],
         ),
         "nvme_identify_namespace" => (
