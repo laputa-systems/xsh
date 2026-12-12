@@ -18,6 +18,7 @@ import Xsh.Syntax.Grammar.Recognizer
 import Xsh.Syntax.Grammar.WellFormed
 import Xsh.Syntax.Sugar
 import Xsh.Typing.Connected.Types
+import Xsh.Typing.Assignability
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate
 import Xsh.Typing.Connected.Derivation
@@ -268,3 +269,6 @@ import Xsh.Semantics.Connected.SafetyResultFunction
 import Xsh.Semantics.Connected.SafetyResultTyped
 
 import Xsh.Core.Arith
+import Xsh.Host.Trace
+import Xsh.Host.ExitStatus
+import Xsh.Host.Argv
