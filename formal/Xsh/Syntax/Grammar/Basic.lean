@@ -21,8 +21,8 @@ written by hand and owns the meaning of every form:
 
 The token stream is the lexer's output after the normalization in
 `grammar_tokens`: comments dropped, continuation lines joined and every
-other run of line breaks one `NEWLINE`. The lexer and that normalization are
-not modelled here; a `Tok` is taken as given.
+other run of line breaks one `NEWLINE`. `Lexer.lean` defines the lexer and
+that normalization (`lexGrammarTokens`); here a `Tok` is taken as given.
 -/
 
 namespace Xsh.Syntax.Grammar
