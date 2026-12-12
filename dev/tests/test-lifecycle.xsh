@@ -428,6 +428,7 @@ match internal.linux_ci_test(ctx) {{
       DIST_PROFILE: "verification",
       HOST_UID: "501",
       HOST_GID: "20",
+      XSH_CI_TEST_PART: "all",
     },
   )?
   assert cargo_marker.exists()?
