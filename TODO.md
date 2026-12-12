@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 379
+Next: 385
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,15 +19,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-253 · P1 · A pipeline lets a stream's failure leave a Result function under the wrong error type
-
-- **Area:** Checker, error model, streams
-- **Where:** `check_iteration_propagation_arena` in `src/sema/check/stmt.rs`, which requires a `for` loop or comprehension over a stream that may fail to fit the enclosing function's error type through `check_propagation`; `check_structured_pipeline_arena` in `src/sema/check/stream.rs` and the `.collect()` method, which make no such check when they drain a stream
-- **Problem:** XSH-226 made a failed stream pull leave the nearest propagation boundary as `?` would, so a function returning `Result[T, E]` returns the failure as its `Err`. The checker requires that failure to fit `E` only when a `for` loop or comprehension pulls the stream. A pipeline consumer (`|> collect()`, `.collect()`, `|> count()`, or `for x in s |> map { ... }`) pulls it unchecked, so the function returns an `Err` whose value is not an `E`. Before XSH-226 the same programs aborted at the pull with exit 3. The script at the end of this entry passes the checker. It then fails with `match-no-arm` (exit 3) on a match the checker treats as exhaustive. With an `Err(e)` arm instead, the parse error is handled as a `Narrow` and the script exits 0; `.collect()`, `|> count()` and `for x in numbers() |> map { |v| v + 1 }` behave the same. Writing `for x in numbers() { ... }` in `total` is rejected with `check.try-error: cannot propagate Error from function returning Narrow`.
-- **Recommendation:** Apply the iteration rule to every consumer that drains a stream: when a pipeline or `.collect()` pulls a stream that may fail, call `check_propagation` with `Result[Unit, Error]` at the consuming span, as `check_iteration_propagation_arena` does. Add checker tests for each consumer form, and a native test that the script above is rejected with `check.try-error` and accepted when `total` returns `Result[Int, Error]`.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -181,6 +172,24 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-380 · P2 · Stream.collect() on an inferred parameter panics: verified registered method has executable pure receiver domain
+
+- **Area:** Runtime evaluation
+- **Where:** src/runtime/eval/lowered_ops.rs:1693 (`unreachable!` for a registered method's receiver domain); reached from an unannotated parameter bound to a fallible stream
+- **Problem:** With `stream numbers() [error] -> Stream[Int] { yield "x".parse_int()? }`, `proc g(xs) -> Result[Int, Narrow] { Ok(xs.collect().len()) }` and `proc total() -> Result[Int, Narrow] { g(numbers()) }`, running `match total() { ... }` panics (exit 101) with `internal error: entered unreachable code: verified registered method has executable pure receiver domain`, on master 52da94d90 with XSH_PREPARED_CACHE=off. The checker accepts the program; the verifier admits a registered pure method call whose receiver, inferred from the call site, is a stream.
+- **Recommendation:** Reduce the reproduction to its smallest form, add it as a native regression test, and make either the checker or the verifier refuse the call (or lower it to the stream method) so the run never reaches the unreachable arm. Check whether XSH-381 (inferred pipeline inputs are not held to the pull rule) shares the cause.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
+
+- **Area:** sema
+- **Where:** src/sema/check/stream.rs check_pipeline_input_type (IterationPolicy::PipelineTransport); src/sema/check/method.rs Stream collect dispatch; src/sema/schemes.rs IterationPolicy; compact FullIterationPolicy and its verifier
+- **Problem:** An inferred (generic) pipeline input keeps PipelineTransport, which imposes no error bound, and .collect() on an inferred receiver and a flat-map callback whose inferred result becomes a Stream are not checked. A generic Result[T, Narrow] function that drains a fallible stream can still return an Err that is not Narrow. Using the context policy refuses tests/fixtures/runtime/generic-pipeline-{shapes,table,aggregates}.xsh, which rely on transport for Result sources and infallible streams. Review reproduction (2026-12-12): `proc g(xs) -> Result[Int, Narrow] { Ok(xs |> count()) }` called as `g(numbers())` with a fallible `numbers()` passes the checker and the run fails with `match did not match any arm` when the caller matches `Err(Narrow.Bad)`; `zip(xs)` with an inferred `xs` is the same. The nearest existing policy, PipelinePropagates(E), would also force a Result source's own error to fit E and refuse `g(r)` for `r: Result[List[Int], Error]`; the policy is generalized into scheme contracts, encoded as a u8 in the indexed program, and re-derived by the verifier (iteration_contract in verify_schemes.rs, PipelineTransport refusals in verify_schemes/body.rs), so the change spans checker constraints, contract comparison, rendering, encoding and verifier. The bound sits on the stream type, which does not say whether its producer can fail, so an inferred input would lose the cannot-fail exemption (the for-loop path already refuses `g(steady())`).
+- **Recommendation:** Add an iteration policy that holds a pull only where the boundary returns it as a value (matching check_stream_pull_failure), carry it through FullIterationPolicy and the verifier, and apply it to inferred pipeline inputs and inferred collect receivers.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -208,15 +217,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-223 · P3 · A script error family named like an imported module's private family fails to compile with no cause
-
-- **Area:** Checker diagnostics
-- **Where:** `compact.indexed-build`; observed with the `cd30aa848` release build
-- **Problem:** When module `mod` declares a non-exported `error SameName = Invalid` and a script that `use mod` declares its own `error SameName = Usage | Failed`, any `failure is SameName.Failed` test in the script fails `xsht check` and `xsh` with `err[compact.indexed-build]: this function cannot be compiled yet: statement \`if\``. Renaming either family fixes it. A private family should not be visible to the importer, and the message names neither the collision nor the fix.
-- **Recommendation:** Keep a module's private error families out of the importer's namespace, or report the duplicate family name with both declaration sites.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-234 · P3 · Coverage still sends four route families to frames
 
 - **Area:** Profiler, runtime
@@ -232,15 +232,6 @@ match total() {
 - **Where:** `macos_process_records` in `src/modules/process.rs`, which sizes the `KERN_PROC_ALL` buffer from a first `sysctl` call and adds room for one process
 - **Problem:** A script that called `process.list()` failed with `process-list: Cannot allocate memory (os error 12)` in 1 of 3 runs on macOS arm64 at load about 60 (debug build of `18768e616`). `sysctl` returns ENOMEM when the buffer is too small, and the fetch has room for only one process more than the sizing call counted, so the inferred cause is more than one process starting between the two calls; no run has captured the sizes. Nothing retries, so a test or script that lists processes on a busy macOS host fails without a defect in the caller. The argv[0] tests avoid it by reading their own record with `process.threads(pid)`, which queries one pid.
 - **Recommendation:** Size the fetch with proportional slack (for example a quarter of the reported size) and repeat the size-and-fetch pair while the fetch returns ENOMEM, up to a small bound, then fail with the last error. Acceptance: a loop of `process.list()` calls beside a fork storm completes without ENOMEM on macOS.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-260 · P3 · A `for` header cannot end its iterable with a call that takes no arguments before the block
-
-- **Area:** Parser, statements, pipelines
-- **Where:** `for` statement parsing of the iterable expression before the body block; unproven beyond the one form below
-- **Problem:** `for item in [1, 2] |> collect() {` is rejected with "expected `{` to start block", while binding the same pipeline with `let` first and iterating the local parses. Observed by the usr sync campaign on 2026-12-05 with a 40151e2be build; the cause in the parser was not investigated, so whether the empty call, the pipeline, or their combination triggers it is unproven. The message points at a brace that is present, so the author gets no hint about what to change.
-- **Recommendation:** Reproduce with the three variants (pipeline without the call, call without the pipeline, both) to find the construct the header parser stops at, then either accept the form or report the real restriction at the offending token. Add a parser test for whichever is chosen.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -496,6 +487,33 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-379 · P3 · cargo dev gate reports xsht integration cases incomplete because their build relinks the prepared xsht
+
+- **Area:** Build tooling
+- **Where:** `product_builds` in dev/test_workflows.xsh (one `cargo build -p xsh --bins -p xsht --bin xsht -p xshi --bin xshi`); `xsht_target` cases in dev/gates.xsh (`-p xsht --test integration`); product observation `ProductChanged` in dev/gates.xsh
+- **Problem:** Every case built from `xsht_target` (test-syntax, test-tooling, test-api, test-lint-format-corpus) ends `incomplete: <case> product changed: xsht` in a local `cargo dev gate`, although its tests pass. Reproduced on origin/master 5b5c463dd with `cargo dev gate --case test-syntax` (rc=2) on 2026-12-12. Cause: the product step builds xsh in the same Cargo invocation as xsht, so feature unification adds xsh's `default` feature to the xsh library xsht links (`cargo tree -e normal -f '{p}|{f}'` shows `allocator-mimalloc,default,native-tests,net,ssh,tools` combined versus the same list without `default` for `-p xsht` alone). The case's `-p xsht --test integration` build drops `default`, recompiles xsh and relinks target/<triple>/<profile>/xsht, and the product guard sees a new digest.
+- **Recommendation:** Build the xsht product in its own Cargo invocation (or with the exact package selection its cases use) so the prepared binary is the one the cases rebuild; keep one `test-products` stage and update the plan-shape tests in dev/tests/test-gates.xsh. Then confirm `cargo dev gate --case test-syntax --case test-api --case test-tooling` passes.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-382 · P3 · Check a generic function passed to utils.cache through a piped `_` argument or an inferred parameter
+
+- **Area:** sema
+- **Where:** src/sema/check/method.rs check_host_callable_arguments; value-pipeline call lowering
+- **Problem:** check_host_callable_arguments skips calls whose first argument comes from a value pipeline (checked_argument is Some), so `render |> utils.cache(_, args)` with a generic render still fails at runtime with 'generic callable has no checked invocation instance'. Likewise `proc k(f) { utils.cache(f, [1]) }` called as `k(render)` fails at runtime: inside `k`, `f` has an inferred type, so refusing it needs a must-be-instantiated constraint applied at the call.
+- **Recommendation:** Run the same generic-callable check on the piped argument, and add a constraint on an inferred callable parameter that reaches utils.cache so its callers must pass an instantiated function.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-383 · P3 · Decide whether non-loop stream pulls owe the error effect
+
+- **Area:** sema
+- **Where:** src/sema/check/stmt.rs check_stream_pull_failure; SPEC 8.3
+- **Problem:** A for or comprehension source over a fallible stream needs the error effect and a Result context, but a pipeline, .collect(), zip, flat-map stream or archive stream argument over the same stream does not: a `[]` stream producer or a pure List function can pipe a fallible Stream parameter and fail its call. Tests pin the pipeline transport (lint2-recovery, effect-replay, lowering-coverage, checker-control-flow take(0) in try, and lib tests typed_pure_pipeline_collector_preserves_observed_stream_failure and in_place_methods_require_a_synchronous_receiver_and_operands).
+- **Recommendation:** Pick one effect rule for every pull: either loops transport like pipelines, or pipelines owe `error` like loops, and migrate the pinned tests deliberately.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -539,15 +557,6 @@ match total() {
 - **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.py` and `worker_dag.py` label a selected-command row from the second preparation alone.
 - **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-318 · P4 · A generic function passed to `utils.cache` as a value passes the checker and fails when called
-
-- **Area:** Sema, runtime
-- **Where:** `step_utils_cache_after_trace` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; the checker's handling of the `fn` parameter of `utils.cache`
-- **Problem:** `let f = render; utils.cache(f, [null])` with a generic `render` checks, because the parameter is `Any`, and fails at run time. Since lane 82 it fails with "generic callable has no checked invocation instance" instead of running the scheme body with empty bindings.
-- **Recommendation:** Have the checker instantiate the callable at the call or refuse a generic callable where the parameter type gives no instance.
-- **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** S
 
 ### XSH-321 · P4 · A failed slot read deep in a right operand is blamed on the statement on the driver and on the operator on frames
@@ -772,6 +781,15 @@ match total() {
 - **Where:** SPEC 4.9 in docs/templates/SPEC.md
 - **Problem:** Contract-to-contract binding (lane 95) lets an `Any` parameter in the first contract meet any parameter of the second, checked at the call as XSH-334 rules for modules. So `let g: Good = xb; let m: C = g` is accepted though `.require(C)` on `xb` refuses; a wrong value stops at the export's own parameter check. The SPEC states both the general rule and the `Any` rule without saying the second is an exception to the first.
 - **Recommendation:** State the `Any` parameter rule in 4.9 as an explicit exception to the 'every module it admits' sentence, with the run-time check it relies on, and run `make docs`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-384 · P4 · Give a stage block after an empty call in a loop or condition head a targeted hint
+
+- **Area:** Checker diagnostics
+- **Where:** src/syntax/parser/expr.rs head stage parsing (~2585); check.for-iterator and check.block-params diagnostics
+- **Problem:** Since XSH-260, `for x in xs |> count() { |c| c > 1 } { n += 1 }` reads the first block as the loop body and reports check.for-iterator plus check.block-params at the block, which does not say that the `()` moved the block out of the stage.
+- **Recommendation:** When a head's body block takes block parameters right after an empty stage call, suggest dropping the `()` (`count { |c| ... }`).
 - **Fix with:** none
 - **Effort:** S
 
