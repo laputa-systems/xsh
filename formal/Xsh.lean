@@ -256,6 +256,7 @@ import Xsh.Conformance.Connected.RawResultControls
 import Xsh.Conformance.Connected.RawResultCall
 import Xsh.Conformance.Connected.RawResultCallLiteralProofs
 import Xsh.Conformance.Connected.RawResultCallControls
+import Xsh.Conformance.Spec.Case
 import Xsh.Conformance.Spec.Trees
 import Xsh.Semantics.Connected.SafetyResultControl
 import Xsh.Semantics.Connected.SafetyResultCall
