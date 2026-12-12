@@ -12,7 +12,7 @@ laputa_root=$(cd "$3" && pwd)
 laputa_revision=$4
 inventory=$(cd "$(dirname "$5")" && pwd)/$(basename "$5")
 site_ids=$6
-output=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$7")
+output=$(realpath -m -- "$7")
 repo=$(git rev-parse --show-toplevel)
 exclude=$(git -C "$repo" rev-parse --git-path info/exclude)
 if ! awk '$0 == ".work/" || $0 == "/.work/" { found = 1 } END { exit !found }' "$exclude" || \
@@ -45,7 +45,7 @@ git -C "$xsh_root" archive "$xsh_revision" | tar -x -C "$output/original/xsh"
 git -C "$laputa_root" archive "$laputa_revision" | tar -x -C "$output/original/laputa"
 cp -a "$output/original/xsh/." "$output/reduced/xsh/"
 cp -a "$output/original/laputa/." "$output/reduced/laputa/"
-python3 "$repo/dev/performance/corpus/apply_spans.py" \
+xsh "$repo/dev/performance/corpus/apply_spans.xsh" -- \
   "$inventory" "$site_ids" "$xsh_revision" "$laputa_revision" \
   "$output/reduced/xsh" "$output/reduced/laputa"
 verify_source

@@ -716,11 +716,12 @@ test test_util_linux_adapter_selects_its_native_test {
   for changed_path in ["dev/util_linux.xsh", "dev/leases.xsh", "dev/util-linux/check.xsh", "dev/tests/test-util-linux-check.xsh"] {
     let selection = gates.select([changed_path])?
     assert selection.areas.is_empty(), changed_path
-    assert selection.native_files == ["dev/tests/test-util-linux-check.xsh"], changed_path
+    let expected = if changed_path == "dev/leases.xsh" { ["dev/tests/test-util-linux-check.xsh", "dev/tests/test-tokei-scenario.xsh", "dev/tests/test-frontend-cases.xsh", "dev/tests/test-core-cases.xsh"] } else { ["dev/tests/test-util-linux-check.xsh"] }
+    assert selection.native_files == expected, changed_path
 
     let plan = gates.lane_plan(ctx, tests.Verification, selection)?
     let native = [spec for spec in plan |> where .stage.starts_with("native-")]
-    assert [spec.argv[2] for spec in native] == ["dev/tests/test-util-linux-check.xsh"], changed_path
+    assert [spec.argv[2] for spec in native] == expected, changed_path
   }
 }
 
@@ -2729,10 +2730,16 @@ test test_core_workload_scenarios_require_explicit_selection { |ctx|
     assert selected.cases[0].tier == .Scenario
   }
   assert gates.plan_paths(context, tests.Verification, [], [], gates.Change)?.cases.is_empty()
-  for changed_path in ["dev/performance/core_cases.py", "dev/performance/core_pipeline.py", "dev/performance/core_trace.py", "dev/performance/test_core_cases.py", "dev/performance/fixtures/core-cases/traversal.xsh"] {
+  for changed_path in ["dev/performance/core_cases.py", "dev/performance/core_pipeline.py", "dev/performance/core_trace.py", "dev/performance/test_core_cases.py"] {
     let changed = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in changed.cases] == ["verification/core-workloads"]
   }
+  for changed_path in ["dev/performance/core_cases.xsh", "dev/performance/core-cases.xsh", "dev/tests/test-core-cases.xsh"] {
+    let changed = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in changed.cases] == ["verification/core-cases"]
+  }
+  let fixture = gates.plan_paths(context, tests.Verification, ["dev/performance/fixtures/core-cases/traversal.xsh"], [], gates.Change)?
+  assert [entry.id for entry in fixture.cases] == ["verification/core-workloads", "verification/core-cases"]
   for id in ["performance/core-wc-small/trace", "performance/core-wc-medium/trace", "performance/core-sort-small/trace", "performance/core-awk-small/trace", "performance/core-traversal-small/trace", "performance/core-traversal-medium/trace", "performance/core-traversal-large/trace", "performance/core-spawn-small/trace", "performance/core-spawn-medium/trace", "performance/core-spawn-large/trace"] {
     let trace = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
     assert [entry.id for entry in trace.cases] == [id]
@@ -2749,7 +2756,7 @@ test test_core_workload_scenarios_require_explicit_selection { |ctx|
 
 test test_inference_corpus_changes_do_not_select_unrelated_native_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/corpus/check.sh", "dev/performance/corpus/check_views.sh", "dev/performance/corpus/witnesses/source-read.erased.xsh"] {
+  for changed_path in ["dev/performance/corpus/witnesses/source-read.erased.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert selected.cases.is_empty()
     assert selected.unresolved == [f"inference corpus verification requires explicit external inputs: {changed_path}"]
@@ -2778,11 +2785,14 @@ test test_compile_only_cases_do_not_report_a_runtime_budget {
 
 test test_frozen_witness_tool_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/corpus/frozen_witnesses.py", "dev/performance/corpus/test_frozen_witnesses.py"] {
+  for changed_path in ["dev/performance/corpus/frozen_witnesses.xsh", "dev/performance/corpus/compare_tree.xsh", "dev/performance/corpus/typing/view_digest.xsh", "dev/tests/test-frozen-witnesses.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in selected.cases] == ["verification/frozen-witnesses"]
-    assert selected.products.is_empty()
-    assert selected.unresolved.is_empty()
+    let expected = ["verification/frozen-witnesses"]
+    assert [entry.id for entry in selected.cases] == expected
+    assert selected.products == [tests.Xsh, tests.Xsht]
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv[1..] == ["test", "dev/tests/test-frozen-witnesses.xsh"]
+    } else { test.fail("expected a native test command") }
   }
 }
 
@@ -2818,19 +2828,17 @@ test test_worker_dag_changes_select_their_contract_tests {
 
 test test_annotation_erasure_tool_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/corpus/erase_sites.py", "dev/performance/corpus/test_erase_sites.py"] {
+  for changed_path in ["dev/performance/corpus/erase_sites.xsh", "dev/tests/test-erase-sites.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in selected.cases] == ["verification/erase-sites"]
-    assert selected.products.is_empty()
-    assert selected.unresolved.is_empty()
+    let expected = ["verification/erase-sites"]
+    assert [entry.id for entry in selected.cases] == expected
+    assert selected.products == [tests.Xsh, tests.Xsht]
     if let .RunCommand(spec) = selected.cases[0].execution {
-      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"]
-    } else {
-      test.fail("the erasure case was not a Python command")
-    }
+      assert spec.argv[1..] == ["test", "dev/tests/test-erase-sites.xsh"]
+    } else { test.fail("expected a native test command") }
   }
   let other = gates.plan_paths(context, tests.Verification, ["dev/performance/corpus/inventory.sh"], [], gates.Change)?
-  assert other.unresolved.len() == 1
+  assert [entry.id for entry in other.cases] == ["verification/corpus-check-views"]
 }
 
 test test_frontend_disposal_scenarios_select_exact_runtime_controls {
@@ -2855,20 +2863,29 @@ test test_frontend_scenario_and_owner_are_explicit {
   assert [entry.id for entry in scenario.cases] == [id]
   assert scenario.products == [tests.Xsh, tests.Xsht]
   assert scenario.cases[0].tier == .Scenario
-  for changed_path in ["dev/performance/frontend_cases.py", "dev/performance/frontend_scenario.py", "dev/performance/test_frontend_cases.py"] {
+  for changed_path in ["dev/performance/frontend_cases.xsh", "dev/performance/frontend_run.xsh", "dev/performance/frontend_scenario.xsh", "dev/tests/test-frontend-cases.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in selected.cases] == ["verification/inference-workloads"]
+    let expected = ["verification/frontend-cases"]
+    assert [entry.id for entry in selected.cases] == expected
+    assert selected.products == [tests.Xsh, tests.Xsht]
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv[1..] == ["test", "dev/tests/test-frontend-cases.xsh"]
+    } else { test.fail("expected a native test command") }
   }
   let shared = gates.plan_paths(context, tests.Verification, ["dev/performance/owned_case.py"], [], gates.Change)?
-  assert [entry.id for entry in shared.cases] == ["verification/core-workloads", "verification/inference-workloads"]
+  assert [entry.id for entry in shared.cases] == ["verification/core-workloads"]
 }
 
-test test_inference_workload_changes_select_their_python_contracts {
+test test_inference_workload_changes_select_their_native_contracts {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/inference_measurement.py", "dev/performance/test_inference_measurement.py", "dev/performance/inference_workloads.py", "dev/performance/test_inference_workloads.py"] {
+  for changed_path in ["dev/performance/inference_workloads.xsh", "dev/tests/test-inference-workloads.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in selected.cases] == ["verification/inference-workloads"]
-    assert selected.products.is_empty()
+    let expected = if changed_path == "dev/tests/test-inference-workloads.xsh" { ["verification/inference-workloads"] } else { ["verification/inference-workloads", "verification/inference-measurement", "verification/frontend-cases"] }
+    assert [entry.id for entry in selected.cases] == expected
+    assert selected.products == [tests.Xsh, tests.Xsht]
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv[1..] == ["test", "dev/tests/test-inference-workloads.xsh"]
+    } else { test.fail("expected a native test command") }
   }
 }
 
@@ -2893,23 +2910,23 @@ test test_performance_python_owners_select_contract_tests {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/consolidation-harness"]
   }
-  for changed_path in ["dev/performance/tokei_scenario.py", "dev/performance/test_tokei_scenario.py"] {
-    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in plan.cases] == ["verification/tokei-scenario"]
-    if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_scenario"]
-    } else {
-      test.fail("Tokei scenario owner did not select its contract test")
-    }
+  for changed_path in ["dev/performance/tokei_scenario.xsh", "dev/performance/tokei_case.xsh", "dev/performance/tokei_driver.xsh", "dev/tests/test-tokei-scenario.xsh"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    let expected = ["verification/tokei-scenario"]
+    assert [entry.id for entry in selected.cases] == expected
+    assert selected.products == [tests.Xsh, tests.Xsht]
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv[1..] == ["test", "dev/tests/test-tokei-scenario.xsh"]
+    } else { test.fail("expected a native test command") }
   }
-  for changed_path in ["dev/performance/tokei_corpus.py", "dev/performance/test_tokei_corpus.py"] {
-    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in plan.cases] == ["verification/tokei-corpus"]
-    if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_corpus"]
-    } else {
-      test.fail("Tokei corpus owner did not select its contract test")
-    }
+  for changed_path in ["dev/performance/tokei_corpus.xsh", "dev/tests/test-tokei-corpus.xsh"] {
+    let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    let expected = if changed_path == "dev/tests/test-tokei-corpus.xsh" { ["verification/tokei-corpus"] } else { ["verification/tokei-corpus", "verification/tokei-scenario"] }
+    assert [entry.id for entry in selected.cases] == expected
+    assert selected.products == [tests.Xsh, tests.Xsht]
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv[1..] == ["test", "dev/tests/test-tokei-corpus.xsh"]
+    } else { test.fail("expected a native test command") }
   }
   for changed_path in ["dev/performance/focused.py", "dev/performance/test_focused.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?

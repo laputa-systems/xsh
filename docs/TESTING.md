@@ -205,7 +205,7 @@ gap has an explanation.
 
 | Family | Workload ID | Runner command | Revision | Median [range] | Oracle | Host | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| preparation and checking | frontend-inference | `python3 -B -m dev.performance.frontend_scenario --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
+| preparation and checking | frontend-inference | `XSH_MODULE_PATH=$PWD/dev xsh dev/performance/frontend_scenario.xsh -- --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
 | preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 706a9c4b | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
 | text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 706a9c4b | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
 | text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 706a9c4b | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |

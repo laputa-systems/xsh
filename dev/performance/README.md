@@ -62,7 +62,7 @@ overhead. None of these instrumented runs is a timing sample.
 
 ## Inference measurements
 
-`inference_workloads.py` generates annotated and reduced source maps for the
+`inference_workloads.xsh` generates annotated and reduced source maps for the
 nine inference families at 64, 128, 256, and 512 units. The original eight
 families and 36 cases are unchanged. Named generic constructors add four shapes:
 independent binders, shared defaults, ground return carriers and explicitly
@@ -181,18 +181,19 @@ observed helper counts, first-output latency, or a performance baseline.
 
 ## Tokei Rust corpus projection
 
-`dev/performance/tokei_corpus.py` projects tracked, regular, non-hidden `.rs`
+`dev/performance/tokei_corpus.xsh` projects tracked, regular, non-hidden `.rs`
 files from uutils commit `e7c9f3194280835c4487c2945c68d5f01ccacc8d`. It
 requires at least 500 files and limits Git entries, source bytes, report bytes,
 and projection traversal. The selected revision must be available in a local
 uutils checkout.
 
-Run `project-uutils-rust --source-root ROOT --output PATH` with a fresh output
-path under this checkout's `.work/tmp`. Run `reconcile-uutils-rust` with
-`--source-root ROOT`, `--projection PATH`, `--xsh-json XSH_REPORT`, and
-`--tokei-json TOKEI_REPORT` to compare selected paths with the pinned Git
-objects. The helper does not execute or identify the binaries, and its result
-does not qualify timing or memory measurements.
+Run it from inside the checkout with `XSH_MODULE_PATH=$PWD/dev xsh
+dev/performance/tokei_corpus.xsh -- project-uutils-rust --source-root ROOT
+--output PATH`, with a fresh output path under this checkout's `.work/tmp`.
+Run `reconcile-uutils-rust` with `--source-root ROOT`, `--projection PATH`,
+`--xsh-json XSH_REPORT`, and `--tokei-json TOKEI_REPORT` to compare selected
+paths with the pinned Git objects. The helper does not execute or identify the
+binaries, and its result does not qualify timing or memory measurements.
 
 Each call gives its Git subprocesses a shared 60-second deadline. Projection
 writes and report processing have byte and file limits but no end-to-end time
@@ -222,6 +223,12 @@ The expected Tokei source commit is
 `8cdd6fa3a54f8cd69442d2f00effb29aa3110353`, but the scenario cannot prove that
 the executable came from that commit. It reports Tokei source provenance and
 P0 qualification as unqualified.
+
+The scenario command is `XSH_MODULE_PATH=$PWD/dev xsh
+dev/performance/tokei_scenario.xsh -- --config FILE`, a thin entry with the
+TERM and INT hooks over `tokei_case.xsh`. Inside the container,
+the XSH product under test runs `tokei_driver.xsh`, so the image needs no
+Python.
 
 ## Source census
 
