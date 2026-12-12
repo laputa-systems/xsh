@@ -70,3 +70,13 @@ var log = 0
 final binding	0	0
 var log = 0
 let held = 5
+
+omitted key	0	3
+var log = 0
+pure difference(value: Int, key: Int = 7) -> Int { value - key }
+log += difference(10)
+
+reordered named arguments	0	9
+var log = 0
+pure difference(value: Int, key: Int = 7) -> Int { value - key }
+log += difference(key: 1, value: 10)
