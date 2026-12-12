@@ -87,6 +87,9 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   exit statuses and that a failure takes precedence over a chosen status. The
   host trace corpus (`formal/corpus/host/`, recorded from the runtime by
   `record.xsh`) checks both against the runtime.
+- **Union admissibility and selection** (4.12). `Xsh/Typing/Union.lean` and
+  `Xsh/Validation/Core/Union.lean` define admissibility and first-member
+  selection. The typing corpus checks admissibility and static selection.
 - **Assignability** (was 5.2). `Xsh/Typing/Assignability.lean` defines
   `fits`, `stored`, `invariant`, `returnFits`, `signatureFits` and the module
   contract rules `contractReturnFits`, `contractParameterFits`,

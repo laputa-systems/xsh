@@ -576,3 +576,62 @@ pub(crate) fn generated_types() -> Vec<Type> {
     ]);
     types
 }
+
+/// Each row holds the written members, the actual type, admissibility and
+/// the first member accepting that actual type (or null).
+pub(crate) fn union_rows() -> String {
+    use crate::sema::validated::ValidatedType;
+    use crate::symbol::Name;
+    let record = |names: &[&str]| Type::Record(names.iter()
+        .map(|name| (Name::intern(name), Type::Int)).collect::<BTreeMap<_, _>>().into());
+    let nominal = |name: &str| Type::Validated(Box::new(ValidatedType::new(
+        Validation::Nominal(Name::intern(name)), record(&["x"]),
+    ).expect("a record base")));
+    let signature = Type::Callable(super::TypedCallable {
+        kind: CallableKind::Pure,
+        sig: CallableType {
+            params: vec![],
+            return_ty: Box::new(Type::Int),
+            effects: super::CallableEffects::finite([]),
+        },
+    }.into());
+    let scheme = Type::SchemeCallable(crate::sema::scheme_callable::SchemeCallableOwner::fresh().id(0));
+    let rows = [
+        (vec![Type::Int], Type::Int),
+        (vec![Type::Int, Type::Str], Type::Str),
+        (vec![Type::Str, Type::Int], Type::Bool),
+        (vec![Type::Int, Type::Int], Type::Int),
+        (vec![Type::UInt, Type::Int], Type::UInt),
+        (vec![Type::Path, Type::Any], Type::Path),
+        (vec![Type::Null, Type::Int], Type::Null),
+        (vec![Type::Optional(Box::new(Type::Int)), Type::Bool], Type::Bool),
+        (vec![Type::Union(vec![Type::Int, Type::Str]), Type::Path], Type::Int),
+        (vec![Type::Stream(Box::new(Type::Int)), Type::Str], Type::Str),
+        (vec![Type::Function(CallableKind::Pure), Type::Str], Type::Str),
+        (vec![signature, Type::Int], Type::Int),
+        (vec![scheme, Type::Int], Type::Int),
+        (vec![nominal("Point"), nominal("Size")], Type::Int),
+        (vec![record(&["x"]), record(&["y"])], record(&["x", "y"])),
+        (vec![record(&["y"]), record(&["x"])], record(&["x", "y"])),
+    ];
+    let mut lines = Vec::new();
+    for (members, actual) in rows {
+        let mut encoder = Encoder::default();
+        let mut line = String::from("[[");
+        for (index, member) in members.iter().enumerate() {
+            if index > 0 { line.push(','); }
+            encoder.ty(member, &mut line).expect("corpus member");
+        }
+        line.push_str("],");
+        encoder.ty(&actual, &mut line).expect("corpus actual");
+        write!(line, ",{},", super::union_member_error(&members).is_none()).unwrap();
+        if let Some(selected) = super::first_accepting_union_member(&members, |ty| actual.matches_expected(ty)) {
+            encoder.ty(selected, &mut line).expect("corpus member");
+        } else {
+            line.push_str("null");
+        }
+        line.push(']');
+        lines.push(line);
+    }
+    format!("[{}]", lines.join(","))
+}
