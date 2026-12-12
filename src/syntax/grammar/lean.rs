@@ -415,8 +415,9 @@ mod tests {
         assert_ne!(normalized("true false"), normalized("truefalse"));
     }
 
-    /// `Lookahead.lean` records the digest of the Rust text it transcribes, so
-    /// a change to that text fails here until the transcription is revisited.
+    /// `Lookahead.lean` defines the lookaheads and records the digest of the
+    /// Rust text that implements them, so a change to that text fails here
+    /// until the definition is revisited and the grammar corpus rerun.
     #[test]
     fn lean_lookahead_transcription_names_the_current_rust_rules() {
         let rust = std::fs::read_to_string(path("src/syntax/grammar.rs")).unwrap();
@@ -424,7 +425,7 @@ mod tests {
         let digest = transcribed_digest(&rust);
         assert!(
             lean.contains(&format!("\"{digest}\"")),
-            "the Rust lookahead and terminal rules changed (digest {digest}); update {LOOKAHEAD_MODULE} and Basic.lean to match, then record the new digest in transcribedRustDigest"
+            "the Rust lookahead and terminal rules changed (digest {digest}); they implement {LOOKAHEAD_MODULE} and Basic.lean, so change those definitions to match, record the new digest in transcribedRustDigest and rerun the grammar corpus (docs/TESTING.md, Grammar proofs)"
         );
     }
 

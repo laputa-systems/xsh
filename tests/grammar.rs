@@ -1598,14 +1598,39 @@ fn lean_corpus_line(
         string(&mut line, token.text);
         let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
     }
-    line.push_str("]}");
+    line.push_str("],\"lookaheads\":\"");
+    line.push_str(&lookahead_record(tokens));
+    line.push_str("\"}");
     line
+}
+
+/// The Rust lookaheads at every position of `tokens`, six characters each:
+/// `name_statement_matches` for the expression, command and proc-command
+/// forms, `argument_starts_chain` attached and spaced (`0` or `1`), and
+/// `context_scope_suffix_lookahead` (`n` for none, else `0` or `1`).
+/// `formal/scripts/GrammarCorpus.lean` checks each against `Lookahead.lean`.
+fn lookahead_record(tokens: &[xsh::frontend::syntax::grammar::GrammarToken<'_>]) -> String {
+    use xsh::frontend::syntax::grammar::{
+        NameStatementForm, argument_starts_chain, context_scope_suffix_lookahead, name_statement_matches,
+    };
+    let bit = |value: bool| if value { '1' } else { '0' };
+    let mut out = String::with_capacity(tokens.len() * 6);
+    for position in 0..tokens.len() {
+        let peek = |offset: usize| tokens.get(position + offset).copied();
+        for form in [NameStatementForm::Expression, NameStatementForm::Command, NameStatementForm::ProcCommand] {
+            out.push(bit(name_statement_matches(form, peek)));
+        }
+        out.push(bit(argument_starts_chain(peek, true)));
+        out.push(bit(argument_starts_chain(peek, false)));
+        out.push(context_scope_suffix_lookahead(peek).map_or('n', bit));
+    }
+    out
 }
 
 /// Writes `.work/grammar-corpus.jsonl` for `formal/scripts/GrammarCorpus.lean`:
 /// every top-level part of every repository source the parser accepts,
 /// generated sentences, and the sources the parser rejects, each with the
-/// parser's verdict.
+/// parser's verdict and the Rust lookaheads at every position.
 #[test]
 #[ignore = "writes the Lean grammar corpus to .work"]
 fn write_lean_grammar_corpus() {

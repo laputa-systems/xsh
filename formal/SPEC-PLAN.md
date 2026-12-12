@@ -43,8 +43,9 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   `docs/reference/grammar.md`, its generation and Appendix A are deleted.
   `Tokens.lean` holds the token classes and keywords, generated from the lexer.
   `Language.lean` defines which token lists are sentences, including grouped
-  mode and the extended-BNF forms. `Lookahead.lean` transcribes the lookaheads
-  that the Rust grammar computes in code, guarded by a digest of that code.
+  mode and the extended-BNF forms. `Lookahead.lean` defines the lookaheads;
+  the Rust grammar implements them by hand, the corpus compares the two at
+  every position, and a digest of the Rust code makes CI flag a change.
   `Recognizer.lean` is an executable recognizer, and `recognize_sound` proves
   that it accepts only sentences. `WellFormed.lean` proves that the grammar is
   closed and every rule is reachable, and states the operator table's
@@ -56,40 +57,36 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 Each step depends on the steps before it.
 
-1. **Grammar lookaheads.** The lookaheads are still computed in Rust and
-   transcribed by hand in `Lookahead.lean`. Express them as data in
-   `Productions.lean`, or as Lean functions that the exporter writes, and
-   delete the transcription and its digest. The rules that
-   `Productions.lean` still states in its module comment (comparison chains,
-   pipeline holes, commas in match arms) move into the definitions here too.
-   Needs: a data form for the lookaheads that the Rust grammar can read.
-2. **Lexical structure (2.1 to 2.6).** Model the lexer as a Lean function from
+1. **Lexical structure (2.1 to 2.6).** Model the lexer as a Lean function from
    bytes to tokens, with the token-stream adjustments (comments, line
    continuation, `NEWLINE` runs), so the corpus starts from source text.
    Literal values connect to `Values/FloatLiterals`, `Values/IntegerOps` and
    `Values/DurationOps`.
    Needs: a byte-level lexer in Lean and a lexer corpus from the Rust lexer.
-3. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
+2. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
    `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
+   The parser's remaining context rules go here too: the one `_` hole of a
+   value pipeline call (`parse.pipeline-hole`) and the `,` that ends a
+   statement in a `match` arm or `with` binding.
    Name resolution builds on `Syntax/Foundation/ResolvedIdentity`; script
    entry and `main` (3.1, 3.2) build on `Semantics/CoreControl`.
    Needs: a tree-building parser in Lean and a corpus of parse trees.
-4. **Types (4.1, 4.6 to 4.13, 5).** `Typing/Core`, `Typing/Connected` and
+3. **Types (4.1, 4.6 to 4.13, 5).** `Typing/Core`, `Typing/Connected` and
    `Validation/Core` hold judgments for fragments. Make one judgment the
    definition per section, starting with the sections that have none:
    assignability (5.2), narrowing (5.4) and union types (4.12).
    Needs: a checker corpus that records the Rust checker's verdicts.
-5. **Values and expressions (4.2 to 4.5, 6.2 to 6.11).** `Semantics/CoreEval`,
+4. **Values and expressions (4.2 to 4.5, 6.2 to 6.11).** `Semantics/CoreEval`,
    `Values/` and `Proofs/Core` already cite most of these. Fill the gaps:
    comprehensions (6.5) and conversion (6.11).
    Needs: conformance cases for each expression form.
-6. **Statements and results (8).** `Semantics/CoreControl`, `Results/` and the
+5. **Statements and results (8).** `Semantics/CoreControl`, `Results/` and the
    cleanup modules in `Core/` cover propagation, `defer`, `try` and `exit`.
    Fill `assert` (8.2), `??` (8.4) and the error model (4.10).
-7. **Functions and effects (9).** Parameters, producers and callable aliases
+6. **Functions and effects (9).** Parameters, producers and callable aliases
    build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
    in `Effects/`.
-8. **Host-facing sections (10 to 14).** Commands, run forms, signals, streams
+7. **Host-facing sections (10 to 14).** Commands, run forms, signals, streams
    and JSON, stated over an abstract host trace (`Semantics/BaseMachine`,
    `Semantics/BaseHostTrace`, `Semantics/Argv`, `Json/`), not over a real
    operating system.
@@ -116,11 +113,11 @@ now, what its codified source is or should be, and when it can be deleted.
 | --- | --- | --- | --- |
 | `docs/SPEC.md` | Yes, from prose in `docs/templates/SPEC.md` | Lean, section by section (this plan) | The last section has moved |
 | `docs/reference/grammar.md` | Deleted | `formal/Xsh/Syntax/Grammar/Productions.lean` | Done |
-| `docs/reference/stdlib.md` | Deleted | `crates/xsh-registry` signatures; `xsht api` answers queries | Done. Types of the signatures become Lean data with step 4 |
+| `docs/reference/stdlib.md` | Deleted | `crates/xsh-registry` signatures; `xsht api` answers queries | Done. Types of the signatures become Lean data with step 3 |
 | `docs/reference/cli.md` | Deleted | The Rust command definitions; `xsht help` | Done |
 | `docs/reference/lints.md` | Deleted | The lint catalogue in `crates/xsht`; `xsht lint --list` | Done |
-| `docs/SPEC-INTERACTIVE.md` | No, hand prose | Lean over an abstract terminal trace: the `xshi` line language reuses the Lean lexer and grammar; editing and history become a state machine | After steps 1 to 3, when its sections have moved |
-| `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 3 gives Lean syntax trees |
+| `docs/SPEC-INTERACTIVE.md` | No, hand prose | Lean over an abstract terminal trace: the `xshi` line language reuses the Lean lexer and grammar; editing and history become a state machine | After steps 1 and 2, when its sections have moved |
+| `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 2 gives Lean syntax trees |
 | `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
 | `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | No, hand prose | The JSON v1 report as a schema in code with a round-trip test; the applets' native tests | When the schema and tests exist |

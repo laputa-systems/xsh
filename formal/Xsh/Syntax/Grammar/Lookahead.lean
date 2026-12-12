@@ -7,16 +7,22 @@ Three zero-width grammar forms decide by scanning ahead rather than by a
 production: `nameStatement` (does a name-led statement read as an expression
 or a command?), `wordStart` (does an attached call or index own this command
 word?) and `notContextScope` (is this not a complete `cd (...) { ... }` or
-`env (...) { ... }` scope?). In Rust they are the functions from
-`name_has_postfix` to `argument_starts_chain` in `src/syntax/grammar.rs`,
-which both the parser and the Earley recognizer call. This module transcribes
-them over the tokens that follow the current position.
+`env (...) { ... }` scope?). This module defines them over the tokens that
+follow the current position.
 
-The transcription is by hand. `transcribedRustDigest` records the BLAKE3
-digest of the Rust text it was transcribed from (the operator lookup and the
-terminal classes through `argument_starts_chain`); the Rust test
-`lean_grammar_modules_are_generated_from_the_rust_grammar` fails when that
-text changes, so a change to these rules has to revisit this module.
+These definitions are the rule. The Rust parser, the Earley recognizer and
+the sentence generator call hand-written Rust versions of them, the functions
+from `name_has_postfix` to `argument_starts_chain` in
+`src/syntax/grammar.rs`. Two checks keep the two in step:
+
+- The grammar corpus (`formal/scripts/GrammarCorpus.lean`) records what the
+  Rust lookaheads answer at every position of every part, and fails when one
+  of the definitions below answers differently.
+- `transcribedRustDigest` records the BLAKE3 digest of that Rust text (the
+  operator lookup and the terminal classes through `argument_starts_chain`).
+  The Cargo test `lean_lookahead_transcription_names_the_current_rust_rules`
+  fails when the text changes, so CI, which has no Lean, makes a change to the
+  Rust revisit this module and rerun the corpus.
 
 Every scan is bounded by the number of tokens: `fuel` starts at the length of
 the input and each step reads a later token, so a scan never runs out of fuel
@@ -25,7 +31,7 @@ before it runs out of tokens.
 
 namespace Xsh.Syntax.Grammar
 
-/-- The BLAKE3 digest of the Rust lookahead text this module transcribes. -/
+/-- The BLAKE3 digest of the Rust lookahead text that implements this module. -/
 def transcribedRustDigest : String :=
   "1b6355d06a39fea35dd05024f91f8901345f43437c1860455ae944a780b12ae6"
 
