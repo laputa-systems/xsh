@@ -274,6 +274,14 @@ struct CallableRenderContext<'a> {
     active: std::collections::BTreeSet<crate::sema::scheme_callable::SchemeCallableId>,
 }
 
+pub(in crate::sema::check) fn generic_scheme_parameters(scheme: &TypeScheme, table: &SchemeCallableTable) -> Option<(Vec<String>, String)> {
+    let names = BinderNames::from_scheme(scheme);
+    let quantifiers = names.quantifiers(scheme);
+    if quantifiers.is_empty() { return None; }
+    let mut context = CallableRenderContext { table: Some(table), labels: BTreeMap::new(), active: Default::default() };
+    Some((quantifiers, render_scheme(scheme, &names, &BTreeMap::new(), &mut context)))
+}
+
 pub(in crate::sema::check) fn render_revealed_type(ty: &Type, table: &SchemeCallableTable) -> String {
     if !ty.contains_scheme_callable() { return ty.to_string(); }
     let mut context = CallableRenderContext { table: Some(table), labels: BTreeMap::new(), active: Default::default() };

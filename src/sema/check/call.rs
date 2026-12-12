@@ -2702,6 +2702,7 @@ impl Checker {
         }
         instance.resolve(&self.type_constraints);
         self.check_host_stream_arguments(arena, args, checked_argument.as_ref(), &instance.signature);
+        self.check_host_callable_arguments(arena, args, checked_argument.as_ref(), &instance.signature, &format!("{module}.{name}"));
         if let Some(registered) = registered.filter(|_| !retained) {
             if let Some(argument) = checked_argument {
                 self.publish_api_call_with_checked_argument(

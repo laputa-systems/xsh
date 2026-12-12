@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod render;
-pub(super) use render::render_revealed_type;
+pub(super) use render::{generic_scheme_parameters, render_revealed_type};
 
 /// An immutable view of the checker's selected callable contract. Cloning the
 /// view preserves its symbol spellings after its source arena is dropped.

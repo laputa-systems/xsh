@@ -737,6 +737,7 @@ impl Checker {
             };
             if let Some((values, binding)) = bound {
                 self.check_host_stream_arguments(arena, args, None, &instance.signature);
+                self.check_host_callable_arguments(arena, args, None, &instance.signature, name);
                 for (argument, &slot) in values.arguments.iter().zip(&binding.argument_slots) {
                     if instance.signature.params.get(slot).is_some_and(|parameter| matches!(crate::sema::builtin_templates::registered_argument_check(Some(receiver_ty.unvalidated()), slot, &parameter.ty), Some(crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey))) {
                         self.record_map_key_validation(receiver_ty, &argument.ty, super::args::key_validation_span(arena, argument));
@@ -846,6 +847,42 @@ impl Checker {
     ) {
         let params = crate::sema::builtin_templates::callable_parameters(concrete).into_iter().map(|parameter| parameter.ty).collect();
         self.api_calls.insert(span, super::CheckedApiCall { receiver, sig, params, argument_slots: binding.argument_slots });
+    }
+
+    pub(super) fn check_host_callable_arguments(
+        &mut self,
+        arena: &ArenaProgram,
+        args: &[ArenaCallArg],
+        checked_argument: Option<&super::args::CheckedCallArgument<'_>>,
+        sig: &ModuleFnSig,
+        api: &str,
+    ) {
+        if checked_argument.is_some() {
+            return;
+        }
+        let params = crate::sema::builtin_templates::callable_parameters(sig);
+        let Ok(expanded) = crate::sema::arguments::expand_named_arguments(arena, args, |_| None) else {
+            return;
+        };
+        let Ok(binding) = crate::sema::arguments::bind_static_arguments(&params, &expanded) else {
+            return;
+        };
+        for (argument, slot) in expanded.iter().zip(binding.argument_slots) {
+            let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.value else { continue };
+            let Some(target) = self.resolve_callable_alias_target(arena, expression) else { continue };
+            let Some(parameter) = params.get(slot) else { continue };
+            let found = {
+                let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
+                super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)
+            };
+            let Some((quantifiers, rendered)) = found else { continue };
+            let name = target.signature.definition_target().map_or(target.name, |definition| definition.name);
+            let message = format!(
+                "`{api}` takes `{}` as {}, which gives no instance for type parameter {} of generic `{name}` ({rendered}); pass a function with concrete parameter types",
+                parameter.name, parameter.ty, quantifiers.join(", "),
+            );
+            self.error(argument.span, &message, DiagnosticCode::CheckCallableMismatch);
+        }
     }
 
     pub(super) fn check_host_stream_arguments(

@@ -135,3 +135,22 @@ let _ = utils.cache(callback, [Ok(1)])
     stderr: ["cache-key-error", "Result"],
   )?
 }
+
+# `fn: Any` gives a generic function no instance, so the checker refuses it
+# directly or through an alias and names the type parameter.
+test test_cache_refuses_a_generic_function_value { |ctx|
+  for call in ["utils.cache(render, [null])", "utils.cache(alias, [1])", "utils.cache(fn: alias)"] {
+    test.expect(
+      ctx,
+      f"pure render(x) {{\n  x\n}}\nlet alias = render\nlet out = {call}\nprint \"ran\"\n",
+      status: 2,
+      stderr: ["check.callable-mismatch", "type parameter T0 of generic `render`"],
+    )?
+  }
+  test.expect(
+    ctx,
+    "pure render(x: Int) -> Int {\n  x\n}\nlet alias = render\nlet out = utils.cache(alias, [1]).require(Int)?\nprint $out\n",
+    status: 0,
+    stdout: ["1"],
+  )?
+}

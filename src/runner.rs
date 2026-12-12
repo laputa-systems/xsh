@@ -1121,8 +1121,8 @@ mod tests {
             let path = temp_script(name, &source);
             let output = run_script(RunOptions { script: path.to_string_lossy().into_owned(), args: Vec::new(), coverage_trace_dir: None });
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_ne!(output.status, 0, "{callee}");
-            assert!(stderr.contains("generic callable has no checked invocation instance"), "{callee}: {stderr}");
+            assert_eq!(output.status, 2, "{callee}");
+            assert!(stderr.contains("check.callable-mismatch") && stderr.contains("type parameter T0 of generic `render`"), "{callee}: {stderr}");
         }
     }
 
