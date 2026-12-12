@@ -78,6 +78,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   read back by splitting; the `within` checkpoint and its nearest deadline,
   through `Core/DeadlinePolicy`; `with` binding and release order and its
   `Err`; and `tempdir` removal as a deferred action.
+- **Environment access** (was 10.5). `Xsh/Host/CommandEnv.lean` defines
+  `e"NAME"` and the `env.*` readers over that environment, where a typed
+  reader falls back only for an unset variable and `?? fallback` falls back on
+  any error, the bytewise order of `env.list()` and `env.entries()`, and the
+  `env.PATH` edits.
 
 ## Proposed order
 

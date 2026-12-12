@@ -4528,58 +4528,51 @@ observable, while ordinary scope cleanup drops capability-release errors.
 
 ### 10.5 Environment access
 
-```xsh
-{{.spec.env_strings.source}}
-```
+[CommandEnv.lean](../formal/Xsh/Host/CommandEnv.lean) defines the readers
+over the environment of [Scope.lean](../formal/Xsh/Host/Scope.lean): `e"NAME"`,
+`env.Str.NAME` and `env.get(name)` (`readStr`), `env.get_or(name, fallback)`
+(`readStrOr`), `e"NAME" ?? fallback` (`readStrElse`), `env.int`, `env.bool`,
+`env.path` and `env.path_list` with their static forms, the bytewise order of
+`env.list()` and `env.entries()` (`listed`), an assignment read back
+(`assignment_reads_back`), and `env.PATH` (`pathPrepend`, `pathAppend`,
+`pathPop`).
 
 - `e"NAME"` has type `Result[Str]` and reads exactly what `env.Str.NAME` and
-  `env.get("NAME")` read, so `?`, `??`, and `match` handle it like any other
-  `Result`. `lint.prefer-env-string` rewrites `env.get("NAME")` and
-  `env.Str.NAME` with a literal identifier name to `e"NAME"`. It leaves
+  `env.get("NAME")` read. `lint.prefer-env-string` rewrites `env.get("NAME")`
+  and `env.Str.NAME` with a literal identifier name to `e"NAME"`. It leaves
   `env.get_or("NAME", fallback)` alone: that call fails on a value that is not
-  UTF-8, where `e"NAME" ?? fallback` falls back.
-- `env.Path.NAME -> Result[Path]` and `env.PathList.NAME -> Result[List[Path]]`
-  read static names as native bytes. `env.get(name)`,
-  `env.get_or(name, fallback)`, `env.int`, `env.bool`, `env.path`, and
-  `env.path_list` read computed names; the typed readers use their fallback
-  only for an unset variable and fail on a present value they cannot convert.
-  Both `env.list()` and `env.entries()` return variables in bytewise name
-  order, including any overrides in the current scope. `env.list()` returns
-  `{name: Str, value: Str}` records and fails at the first invalid UTF-8 name
-  or value, checking the name first. `env.entries()` preserves the original
-  bytes in `{name: Bytes, value: Bytes}` records.
-  On macOS, XSH startup may add `__CF_USER_TEXT_ENCODING` even when it was
-  absent from the environment passed to the process.
-- A `Str` lookup fails when the variable is missing (`env-missing`) or not
-  valid UTF-8 (`invalid-utf8`); bytes are never decoded lossily. Child
-  processes still inherit non-UTF-8 values unchanged.
+  UTF-8, where `e"NAME" ?? fallback` falls back. `env.Path.NAME` and
+  `env.PathList.NAME` read static names; the other readers take computed names.
+- `env.list()` returns `{name: Str, value: Str}` records and fails at the first
+  invalid UTF-8 name or value, checking the name first. `env.entries()` keeps
+  the original bytes in `{name: Bytes, value: Bytes}` records. On macOS, XSH
+  startup may add `__CF_USER_TEXT_ENCODING` even when it was absent from the
+  environment passed to the process. Child processes inherit values that are
+  not UTF-8 unchanged.
 - `e"NAME" = value` is a statement that sets the variable in the evaluator
   environment. It takes only `=` (`check.assign-target` otherwise). The value
-  is an expression or run form whose type converts to one argv item (11.4), as
-  overlay fields do; `null`, optionals, `Bytes`, and lists other than `List[Path]` (10.4) are
-  `check.env-value`, and a value containing NUL fails at runtime. A bare word
-  on the right is a binding, as everywhere in expressions: `e"CC" = clang`
+  converts as an overlay field does (10.4): `null`, optionals, `Bytes`, and
+  lists other than `List[Path]` are `check.env-value`, and a value containing
+  NUL fails at runtime. A bare word on the right is a binding: `e"CC" = clang`
   names a binding `clang`, and the literal is `e"CC" = "clang"`. There is no
   unset; scope a temporary change with `env (...) { ... }` instead.
-- The assignment lasts until the innermost enclosing `env` scope ends, which
-  restores the environment the scope entered with (10.4); outside any `env`
-  scope it lasts for the rest of the script. `cd` scopes restore only the
-  directory. The environment is evaluator state, not a binding, so an
-  assignment made in a called `proc` is visible to its caller. Every later
-  child process inherits the variable, and a `NAME=value` word on a `run`
-  still overrides it for that child alone.
+- The assignment lasts until the innermost enclosing `env` scope ends (10.4);
+  outside any `env` scope it lasts for the rest of the script. The environment
+  is evaluator state, not a binding, so an assignment made in a called `proc`
+  is visible to its caller. Every later child process inherits the variable,
+  and a `NAME=value` word on a `run` still overrides it for that child alone.
 - Reads and assignments need the `env` effect and are rejected in `pure`
   functions.
-- `env.PATH` is a scoped mutable view with `prepend(path)`, `append(path)`,
-  `pop()`, and `in`/`not in`. Its operands must be `Path` values; a string
-  literal there is one (4.4). Its methods
-  assign the environment, so they need the `env` effect like any assignment.
-  Each read captures the current entries. A stored read keeps those entries
-  when the environment changes; its methods still change the active environment.
-  Across an `Any` boundary, the captured entries retain the observable behavior
-  of `List[Path]`: list validation and type tests succeed, equality compares
+- `env.PATH` is a scoped mutable view that also supports `in` and `not in`.
+  Its operands must be `Path` values; a string literal there is one (4.4). Its
+  methods assign the environment, so they need the `env` effect. Each read
+  captures the current entries. A stored read keeps those entries when the
+  environment changes; its methods still change the active environment. Across
+  an `Any` boundary, the captured entries retain the observable behavior of
+  `List[Path]`: list validation and type tests succeed, equality compares
   entries, and JSON requires explicit conversion of each `Path`. A runtime
-  `EnvPathList` test or validation does not establish the checked view capability.
+  `EnvPathList` test or validation does not establish the checked view
+  capability.
 
 ## 11. Processes
 

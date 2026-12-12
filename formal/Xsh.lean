@@ -269,3 +269,4 @@ import Xsh.Host.Argv
 import Xsh.Host.Command
 import Xsh.Host.CommandOutput
 import Xsh.Host.Scope
+import Xsh.Host.CommandEnv

@@ -1,6 +1,7 @@
 import Xsh.Host.Command
 import Xsh.Host.CommandOutput
 import Xsh.Host.Scope
+import Xsh.Host.CommandEnv
 import scripts.HostTrace.Decode
 import scripts.HostTrace.Argv
 
@@ -25,6 +26,9 @@ compute and the checker compares it with the recorded run:
   case reports each release failure that is not its `Err` on stderr.
   `{"pathList": ["/a", "/b:c"]}`: a child sees the joined value, or the scope
   fails with `env-value`.
+- 10.5 `{"env": [{"name": "XSH_A", "value": "1"}], "reads": [...]}`: each read
+  prints `ok:` and its value, or `err:` and the runtime's message for the
+  read error, as `Xsh.Host.CommandEnv` computes it.
 -/
 
 namespace HostTrace.Commands
@@ -282,5 +286,48 @@ def checkScopes (case : Case) : Except String Unit := do
   throw s!"unknown 10.4 model {case.model.compress}"
 
 def checkScopeCase (case : Case) : Except String Unit := withDiagnostic case checkScopes
+
+/-! ## 10.5 -/
+
+/-- The message the runtime gives each read error, which a case prints after `err:`;
+scripts cannot read an error's kind. -/
+def readMessage : CommandEnv.ReadError → String
+  | .missing => "environment value is unset"
+  | .invalidUtf8 => "environment value is not valid UTF-8"
+  | .notInt => "environment value is not an integer"
+  | .pathEmpty => "PATH is empty"
+
+def showResult {α : Type} (render : α → String) : Except CommandEnv.ReadError α → String
+  | .ok value => s!"ok:{render value}"
+  | .error error => s!"err:{readMessage error}"
+
+def readLine (env : Scope.Env) (json : Json) : Except String String := do
+  let kind ← json.getObjValAs? String "read"
+  let name := utf8 ((json.getObjValAs? String "name").toOption.getD "")
+  let fallbackText := (json.getObjValAs? String "fallback").toOption.getD ""
+  match kind with
+  | "str" => return showResult id (CommandEnv.readStr env name)
+  | "str_or" => return showResult id (CommandEnv.readStrOr env name fallbackText)
+  | "else" => return s!"ok:{CommandEnv.readStrElse env name fallbackText}"
+  | "int" =>
+    let fallback := (json.getObjValAs? Int "fallback").toOption.getD 0
+    return showResult toString (CommandEnv.readInt env name fallback)
+  | "bool" =>
+    let fallback := (json.getObjValAs? Bool "fallback").toOption.getD false
+    return showResult toString (CommandEnv.readBool env name fallback)
+  | "path_list" =>
+    return showResult (fun entries => "|".intercalate (entries.map bytesText))
+      (CommandEnv.readPathList env name)
+  | "entries" =>
+    return s!"ok:{",".intercalate ((CommandEnv.listed env).map fun (n, v) => bytesText n ++ "=" ++ bytesText v)}"
+  | other => throw s!"unknown read {other}"
+
+def checkEnvironment (case : Case) : Except String Unit := do
+  let entries ← (← case.model.getObjValAs? (Array Json) "env").toList.mapM decodeEntry
+  let env := Scope.Env.overlay [] entries
+  let reads ← (← case.model.getObjValAs? (Array Json) "reads").toList.mapM (readLine env)
+  expectOutput case (lines reads) []
+
+def checkEnvironmentCase (case : Case) : Except String Unit := withDiagnostic case checkEnvironment
 
 end HostTrace.Commands

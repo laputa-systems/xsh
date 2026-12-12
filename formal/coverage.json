@@ -16371,6 +16371,15 @@
       "status": "fragment",
       "scope": "In the 10.4 scope model, a cd scope restores the directory it entered with however its body ends, after the body's defers run.",
       "boundary": "Scopes are abstract steps over a directory and environment state; the runtime's agreement is checked on the host trace corpus, not proved. Producers, cancellation timing and host errors are not modelled."
+    },
+    {
+      "id": "fragment.Xsh.Host.CommandEnv.typed_readers_fall_back_only_when_unset",
+      "module": "Xsh.Host.CommandEnv",
+      "declaration": "Xsh.Host.CommandEnv.typed_readers_fall_back_only_when_unset",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 10.5 reader model, env.int, env.bool and env.path return their fallback for an unset variable.",
+      "boundary": "The environment is an abstract list of byte entries; process startup, platform-added variables and the checked view of env.PATH are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
     }
   ],
   "artifact_certificates": [
