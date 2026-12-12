@@ -58,7 +58,7 @@ def replay_author(arm: str, replies: tuple[str, ...]) -> trial.LunaAuthor:
     calls: list[str] = []
     provider, model_id, effort = LUNA_ROUTE
 
-    def author(prompt: str, room: Path) -> tuple[model.Reply, str]:
+    def author(prompt: str, room: Path, events_path: Path) -> tuple[model.Reply, str]:
         if any(room.iterdir()):
             raise AssertionError("the author room is not empty")
         text = replies[len(calls)]

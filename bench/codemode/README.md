@@ -18,6 +18,7 @@ historical manifests still carry their original evidence.
 bench/codemode/codemode luna-plan --out .work/codemode-runs/luna-dev
 bench/codemode/codemode luna-report --out .work/codemode-runs/luna-dev
 bench/codemode/codemode luna-smoke --out .work/codemode-runs/luna-smoke
+bench/codemode/codemode luna-trials --out .work/codemode-runs/luna-dev --task dev-audit-errors
 python3 -B -m unittest discover -s bench/codemode/harness -p test_context.py -v
 ```
 
@@ -44,10 +45,20 @@ failures remain in those pairs and all their tokens count toward tokens per
 solve. Missing, unscored, and unmatched cells are listed separately.
 
 Provider availability is **unverified**. The plan does not launch a provider.
-Before a live run, qualify an authorized adapter that retains the response and
-proves the route, actual model and actual reasoning from that response. Qualify
-the same 8,192 output-token and 180-second author limits for both arms. A
-requested setting or client echo cannot supply missing provider evidence.
+`luna-trials` runs the development cells against the live route through
+`model.ask_luna`, which calls `pi` with the registered provider, model and
+reasoning, the same isolation flags and system prompt as every other author.
+Each call keeps its raw JSON events beside the reply, and attestation uses only
+that provider-reported identity: a requested setting or client echo cannot
+supply missing provider evidence. The plan budget lives in
+`harness/config.py` and the adapter enforces it the same way on both arms: a
+call past 180 seconds is killed and scored `author-budget-error`, output past
+8,192 tokens scores `author-budget-error`, and a reply with no reported output
+tokens scores `attestation-unavailable`. Provider outages back off and retry
+inside the same 2-hour budget as the HY4 runner; anything else that leaves a
+cell not done stops the run (exit 3) so a misconfigured route cannot burn
+further calls. Resume after fixing the cause, removing that cell's trial
+directory to retry it.
 Use the XSH and TypeScript products and images pinned in `harness/config.py`.
 
 The real-boundary smoke, `luna-smoke`, replays fixed programs as the author with
@@ -67,8 +78,9 @@ tasks, both arms) on every variant; `judges` rejected all 86 wrong programs; `ve
 checks; `context` reconstructed the baseline and matched the selected guide's
 digest; and `luna-smoke` held 46 of 46 controls.
 
-For the next measured comparison, run the 12 development cells as the bounded
-smoke once the adapter and pinned boundary qualify. Freeze the aids and
+For the next measured comparison, qualify the adapter on one matched
+development pair (`luna-trials --task <id>` attested in `luna-report`), then
+run the 12 development cells as the bounded smoke. Freeze the aids and
 preregister fresh tasks before scoring a larger matrix. The proposed matrix
 has 12 native and 12 shared-capability tasks, three samples per language and
 alternating arm order within pairs. Cover paths, process boundaries, filtering,
@@ -98,7 +110,7 @@ examples, and `verify-guide selected.md` through its frozen-toolchain preflight.
 ```sh
 image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
 docker pull "$image"
-git worktree add .work/wt/codemode-base c68ac9594
+git worktree add .work/wt/codemode-base ded677340
 (cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
 docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
   -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1795239675 -w /src "$image" \

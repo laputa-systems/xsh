@@ -39,10 +39,11 @@ references passed, all 86 wrong programs were rejected, the selected guide held 
 50 checks, and the new `luna-smoke` (replayed programs, no model call) held 46 of 46
 controls.
 
-Next: a live author. `model.ask` only runs `pi` with the HY4 model guard, so no code
-calls a Luna route yet. Add an adapter that keeps the raw provider response and
-attests the provider, model and reasoning effort from it, with the same 8,192
-output-token and 180-second limits for both arms. It needs the owner's provider
+Next: qualify the live author. `model.ask_luna` calls `pi` with the registered
+Luna route, keeps the raw provider events beside the reply, and attests the
+provider, model and reasoning effort from them, with the same 8,192
+output-token and 180-second limits on both arms (`luna-trials`; budget breaches
+and missing evidence never score). It still needs the owner's provider
 route, credential, network allowance and authorization to spend. Then run one
 matched development pair before scaling the dev set. Live model availability and
 comparative scores remain unverified.
