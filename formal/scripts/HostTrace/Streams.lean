@@ -1,6 +1,10 @@
 import Xsh.Host.Streams.Pull
 import Xsh.Host.Streams.Pipeline
 import Xsh.Host.Streams.Extrema
+import Xsh.Host.Streams.Callbacks
+import Xsh.Host.Streams.ParMap
+import Xsh.Host.Streams.WorkList
+import Xsh.Host.Streams.Sort
 import Xsh.Host.ExitStatus
 import scripts.HostTrace.Decode
 
@@ -28,6 +32,30 @@ the selected item, or `none` for an empty input; an `unordered-extrema` failure
 ends the run with status 3 and a `runtime.error` trace event of that kind. A case may
 give the item `type` instead (`"int"`, `{"record": {...}}`, `{"other": "Union"}`):
 a type outside `MinMaxItem` must be a `check.dynamic-boundary` rejection.
+
+`callbacks` (13.4): `{"kind": "callbacks", "mode": "collect-all" or
+"short-circuit", "items": [...], "fails": test, "fn": function}`. The callback
+prints `call N`, fails with `bad N` when the test holds, and otherwise returns
+the function's value. Collect all then prints `ok V` or `err bad N` per item;
+short circuit prints `result [...]` or `failed bad N`.
+
+`par-map` (13.5): `{"kind": "par-map", "jobs": n, "items", "fails", "fn"}`,
+printing `result [...]` or `failed bad N`. With more than one worker the case
+may have at most one failing item, so every schedule decides the same.
+
+`work-list` (13.5): `{"kind": "work-list", "jobs": n, "items": [...],
+"countdown": bool}`. The body prints `done R` for each result and, with
+countdown, pushes `R - 1` while `R > 0`. With one worker results arrive
+oldest first; with more, the case pushes nothing and only the multiset of
+results is fixed.
+
+`queue-push` (13.5): a push to a drained queue fails with `stream-push`.
+
+`sort` (13.5): `{"kind": "sort", "keys": [...], "desc": bool}`; the case
+sorts records `{k: key, n: index}` by `k` and prints the indices as a list.
+
+`batch` (13.5): `{"kind": "batch", "count": n, "items": [...]}` prints the
+batches as a JSON list of lists.
 
 `source` and `value-stage` (13.1): a source type or a value stage; one the
 rule rejects must be a check failure with its diagnostic code.
@@ -230,6 +258,94 @@ def checkExtrema (case : Case) : Except String Unit := do
     let some shown := shows[position]? | throw s!"no shows entry {position}"
     expectLines case [shown]
 
+/-! ### 13.4 and 13.5 callbacks, par-map, work lists, sort, batch -/
+
+def decodeCallback (model : Json) : Except String (Int → Except String Int) := do
+  let fails ← decodeTest (← model.getObjVal? "fails")
+  let f ← decodeFunction (← model.getObjVal? "fn")
+  return fun item => if fails item then .error s!"bad {item}" else .ok (f item)
+
+def resultText : Except String (List Int) → String
+  | .ok items => s!"result {listText items}"
+  | .error message => s!"failed {message}"
+
+def checkCallbacks (case : Case) : Except String Unit := do
+  let items := (← case.model.getObjValAs? (Array Int) "items").toList
+  let callback ← decodeCallback case.model
+  match ← case.model.getObjValAs? String "mode" with
+  | "collect-all" =>
+    let (calls, results) := Callbacks.collectAll callback items
+    expectLines case (calls.map (s!"call {·}") ++ results.map fun
+      | .ok value => s!"ok {value}"
+      | .error message => s!"err {message}")
+  | "short-circuit" =>
+    let (calls, result) := Callbacks.shortCircuit callback items
+    expectLines case (calls.map (s!"call {·}") ++ [resultText result])
+  | other => throw s!"unknown mode {other}"
+
+def checkParMap (case : Case) : Except String Unit := do
+  let items := (← case.model.getObjValAs? (Array Int) "items").toList
+  let jobs ← case.model.getObjValAs? Nat "jobs"
+  let callback ← decodeCallback case.model
+  let outcome (item : Int) : ParMap.Outcome Int String :=
+    match callback item with
+    | .ok value => .value value
+    | .error message => .failure message
+  let failing := items.filter fun item => (outcome item).ends
+  if jobs > 1 && failing.length > 1 then
+    throw "a case with several workers may have at most one failing item"
+  -- With at most one failing item every valid run decides alike
+  -- (`parMap_eq_map`, `single_failure_reported`), so the one-worker run stands
+  -- for every schedule.
+  let result := match ParMap.decide (ParMap.sequential outcome items) with
+    | .values results => .ok results
+    | .failed message => .error message
+    | .left => .error "left"
+  expectLines case [resultText result]
+
+def checkWorkList (case : Case) : Except String Unit := do
+  let items := (← case.model.getObjValAs? (Array Int) "items").toList
+  let jobs ← case.model.getObjValAs? Nat "jobs"
+  let countdown := (case.model.getObjValAs? Bool "countdown").toOption.getD false
+  let body (result : Int) : List Int := if countdown && result > 0 then [result - 1] else []
+  let start := WorkList.fill jobs { queue := items, running := [], delivered := [] }
+  let final := WorkList.oldestFirst jobs id body 10000 start
+  unless final.finished do throw "the model did not finish within its fuel"
+  let expected := final.delivered.map (s!"done {·}")
+  if jobs == 1 then
+    expectLines case expected
+  else
+    if countdown then throw "a case with several workers pushes nothing"
+    -- `finished_delivers_all`: only the multiset of results is fixed.
+    let actual ← stdoutLines case.observation
+    unless case.observation.exitCode == 0 do
+      throw s!"exit status {case.observation.exitCode}, expected 0"
+    unless actual.mergeSort (· ≤ ·) == expected.mergeSort (· ≤ ·) do
+      throw s!"printed {actual}, which is not a reordering of {expected}"
+
+def checkQueuePush (case : Case) : Except String Unit := do
+  let drained : WorkList.Queue Int := (WorkList.Queue.pull { items := [] }).2
+  match drained.push 0 with
+  | .ok _ => throw "the model accepts the push"
+  | .error kind =>
+    unless case.observation.exitCode == Ending.runtimeFailure.code do
+      throw s!"exit status {case.observation.exitCode}, expected a runtime failure"
+    unless case.observation.events.contains (.runtimeError kind) do
+      throw s!"the trace has no {kind} runtime error"
+
+def checkSort (case : Case) : Except String Unit := do
+  let keys := (← case.model.getObjValAs? (Array Int) "keys").toList
+  let desc ← case.model.getObjValAs? Bool "desc"
+  let indexed := keys.zipIdx
+  let sorted := Sort.sortBy (fun a b : Int => decide (a ≤ b)) Prod.fst desc indexed
+  expectLines case [listText (sorted.map fun (_, index) => (index : Int))]
+
+def checkBatch (case : Case) : Except String Unit := do
+  let items := (← case.model.getObjValAs? (Array Int) "items").toList
+  let count ← case.model.getObjValAs? Nat "count"
+  let batches := Sort.batch count items
+  expectLines case ["[" ++ ",".intercalate (batches.map listText) ++ "]"]
+
 /-! ### 13.1 sources and value stages -/
 
 open Xsh.Host.Streams.Pipeline in
@@ -256,6 +372,12 @@ def check (case : Case) : Except String Unit := do
   match ← case.model.getObjValAs? String "kind" with
   | "pull" => checkPull case
   | "extrema" => checkExtrema case
+  | "callbacks" => checkCallbacks case
+  | "par-map" => checkParMap case
+  | "work-list" => checkWorkList case
+  | "queue-push" => checkQueuePush case
+  | "sort" => checkSort case
+  | "batch" => checkBatch case
   | "source" =>
     match sourceView (← decodeSource (← case.model.getObjVal? "source")) with
     | .ok _ => checkAccepted case

@@ -5376,9 +5376,10 @@ uses the enclosing scope before the callback parameters are bound.
   sortable key, and keyed `count` a `Str`, `Int`, `UInt`, or `Bool` key. A
   `Result` there is a type error: add `?` to propagate.
 - `map` and `par-map` keep whatever the callback returns. Without `?`, a
-  fallible callback yields `List[Result[T, E]]` and every item runs (collect
-  all). With `?`, the first failure stops the stage and propagates
-  (short-circuit).
+  fallible callback yields `List[Result[T, E]]`; with `?`, a failure
+  propagates. `collectAll` and `shortCircuit` in
+  [Callbacks.lean](../formal/Xsh/Host/Streams/Callbacks.lean) define which
+  items run and what the stage returns.
 - `each` and `tee` callbacks are statement bodies: a `Result[Unit]` failure
   propagates. Generic functions use the same rule. Passing a `Result` as an
   input item does not propagate its error.
@@ -5386,15 +5387,17 @@ uses the enclosing scope before the callback parameters are bound.
   drained before the next item). A `Result` is not implicitly unwrapped; a
   callback returning one is a check error (`check.flat-map`). Use `?` inside
   the callback to propagate its error.
-- `fold` and `reduce` callbacks must return exactly the accumulator's type and
-  run serially. A `Result[T]` accumulator keeps `Err` values as data.
+- `fold` and `reduce` callbacks must return exactly the accumulator's type.
+  `fold` in Callbacks.lean defines their serial order; a `Result[T]`
+  accumulator is data like any other.
 - `reduce-by` keeps one accumulator per key, and its callback must return the
   `{key, value}` record directly. String, integer, and boolean keys convert
   to text; other keys fail at runtime. Generic callbacks retain their actual
   value type, including opaque `Result` data. `sum` adds numbers, or records
   field by field. Exactly one of `sum`, `min`, `max` must be true.
-- `group-by` and `unique-by` compare whole key values (including `Result`s).
-  `unique-by` keeps the first item per key.
+- `group-by` and `unique-by` compare whole key values (including `Result`s);
+  `groupBy` and `uniqueBy` in Callbacks.lean define the groups and the items
+  kept.
 
 `map`, `where`, `flat-map`, `each`, `tee`, `sort-by`, `group-by`, `unique-by`,
 `any`, and `all` also accept a statically known function in place of a block:
@@ -5408,8 +5411,9 @@ Stage options are ordinary named arguments: `par-map(jobs: 8)`,
 `sort-by(desc: true) .size`, `batch(count: 100, max_bytes: 65536)`,
 `take(10)`. They evaluate once, in written order, when the stage starts, never
 per item. `jobs`, `batch` limits, and chunk sizes must be positive; `take`,
-`drop`, and `repeat` accept zero. `batch` needs at least one limit, closes a
-batch at the first limit reached, and keeps a final short batch.
+`drop`, and `repeat` accept zero. `batch` needs at least one limit and closes a
+batch at the first limit reached; `batch` in
+[Sort.lean](../formal/Xsh/Host/Streams/Sort.lean) defines count batches.
 `batch(max_argv: true)` sizes batches to fit an argv.
 Count-only batches preserve arbitrary item values. Byte-bounded and
 argv-bounded batches require argv-compatible items: `Str`, `Int`, `UInt`,
@@ -5418,12 +5422,13 @@ conversion. Generic batches retain the same requirement for each call.
 An explicit `max_argv: false` adds no item conversion requirement.
 
 `par-map` maps items on a bounded pool of workers (by default about one per
-CPU) and keeps input order. The stage is eager: it maps every item before the
-next stage sees one, and the code around the pipeline does not run while it
-does. So a later `take`, a `break` around the pipeline, or a `return` after
-it never finds a worker running, and none of them can leave while the stage
-runs. Only what happens inside an item, or outside the script, ends the stage
-early.
+CPU). [ParMap.lean](../formal/Xsh/Host/Streams/ParMap.lean) defines the
+stage's result over any schedule (`decide`): the results in input order, or
+the first own failure in input order; a stopped item never reports. The
+stage is eager: it maps every item before the next stage sees one, and the
+code around the pipeline does not run while it does. So a later `take`, a
+`break` around the pipeline, or a `return` after it never finds a worker
+running, and none of them can leave while the stage runs.
 
 A callback may read bindings declared outside it and assign to its own locals.
 The checker rejects a direct assignment to an outer binding, field or element,
@@ -5439,45 +5444,32 @@ fold them after the stage, or use `reduce-by`.
 
 An item fails when a failure leaves its callback: a `?` on an `Err`, a failed
 statement-position `Result[Unit]`, a failed command or assertion, a runtime
-failure, or `fail` (a `return` of an `Err`). When an item fails, the stage
-stops: no new item starts, and each item still running is stopped as a
-deadline (10.4) stops it. Its worker sends the child process it is running
+failure, or `fail` (a `return` of an `Err`). An item leaves by a flow when a
+`return` that is not an `Err`, a `break` or a `continue` leaves its callback.
+When an item fails, no new item starts, and each item still running is stopped
+as a deadline (10.4) stops it. Its worker sends the child process it is running
 `SIGTERM`, and `SIGKILL` after the grace period (12.1), fails the item at its
 next checkpoint, and runs the item's cleanup; an item that handles that
-failure is failed again at its next statement. The stage returns when every
-worker has, and then propagates exactly as `map` does: one item's failure
-becomes the enclosing function's `Err`. That item is the first, in input
-order, of the items that failed on their own, meaning before their worker
-acted on the stop. An item the stage stopped never reports, whatever it was
-doing and wherever it stands in the input. So one failing item is always the
-one reported, and when several items fail independently before the stop
-reaches them, the earliest of those in the input is.
-
-An item that leaves by a `return` that is not an `Err`, or by `break` or
-`continue`, is not a failure: no new item starts, the items already running
-run to their end, and the earliest item in input order that left or failed
-decides the stage.
+failure is failed again at its next statement. After a flow, no new item
+starts and the items already running run to their end. The stage returns when
+every worker has, and its decision propagates as `map`'s does.
 
 When the stage is given up from outside, by cancellation, a `within` deadline
 (10.4), or the script shutting down, every item still running is stopped the
 same way and the stage then fails with the reason it was given up.
 
-A queue is a `Stream` that `List.to_queue()` starts with the list's items and
-that `queue.push(item)` extends. Pulls take the oldest item. A pull that finds
-the queue empty ends it, and a `push` to an ended queue, or to any stream that
-is not a queue, fails with `stream-push`. A `for` loop whose iterable is a queue
-piped straight into one `par-map` stage runs as a work list:
+[WorkList.lean](../formal/Xsh/Host/Streams/WorkList.lean) defines queues
+(`List.to_queue()`, `queue.push(item)`, and the `stream-push` failure; a push
+to a stream that is not a queue fails the same way) and the work list that a
+`for` loop runs when its iterable is a queue piped straight into one `par-map`
+stage:
 
 ```xsh
 {{.spec.work_list.source}}
 ```
 
-The loop starts items from the queue while fewer than `jobs` run, and runs its
-body with each result as soon as that item finishes, so results arrive in
-completion order rather than input order. Items the body pushes start as
-workers free up, and the loop ends when the queue is empty and no item is
-running. An item starts with the bindings as they are when it starts. Its
-callback follows the rules above and also cannot push to the queue
+An item starts with the bindings as they are when it starts. Its callback
+follows the rules above and also cannot push to the queue
 (`par-map-captured-write`), so only the body decides what runs next. An item
 that returns an `Err` value is a result like any other. An item that fails, or
 leaves its callback by a flow, ends the loop as it ends the eager stage, once
@@ -5489,14 +5481,14 @@ Any other source, a pipeline with more stages, or a `par-map` that is not
 consumed by a `for` loop keeps the eager stage. `par-map`
 followed by `reduce-by`, with or without an identity `flat-map` between them,
 runs as one stage that reduces on the workers; it stops and reports as
-`par-map` does. Every other stage runs serially. `each`,
-`group-by`, and `count` reject `jobs:`.
+`par-map` does. Every other stage runs serially. `Name.rejectsJobs` in
+[Stages.lean](../formal/Xsh/Host/Streams/Stages.lean) lists the stages that
+reject `jobs:`.
 
-`sort` and `sort-by` are stable. They order `Int`, `Str`, `Bool`, and `Path`
-values, and records whose fields are themselves orderable (compared field by
-field in field-name order). `desc: true` reverses. An `Any` item or key must be
-validated to an orderable type before sorting; other unsupported types are
-check-time errors.
+`sortBy` and `Ty.orderable` in Sort.lean define `sort` and `sort-by`: a
+stable sort over the sort-key domain, with `desc: true` reversing the
+comparison. An `Any` item or key must be validated to an orderable type before
+sorting; other unsupported types are check-time errors.
 
 Generic sorting retains the same key requirement for every call. A generic
 record key includes every field supplied through its row tail. Keyed `count`

@@ -21,7 +21,9 @@ def checkers : List (String × (Case → Except String Unit)) := [
   ("12.3", ExitStatus.check),
   ("13.1", Streams.check),
   ("13.2", Streams.check),
-  ("13.3", Streams.check)
+  ("13.3", Streams.check),
+  ("13.4", Streams.check),
+  ("13.5", Streams.check)
 ]
 
 def checkCase (case : Case) : Except String Unit :=

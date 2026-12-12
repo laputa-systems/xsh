@@ -270,3 +270,7 @@ import Xsh.Host.Streams.Pull
 import Xsh.Host.Streams.Extrema
 import Xsh.Host.Streams.Stages
 import Xsh.Host.Streams.Pipeline
+import Xsh.Host.Streams.Callbacks
+import Xsh.Host.Streams.ParMap
+import Xsh.Host.Streams.WorkList
+import Xsh.Host.Streams.Sort

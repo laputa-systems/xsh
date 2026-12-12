@@ -16407,6 +16407,114 @@
       "status": "fragment",
       "scope": "In the 13.1 source rule, a Result whose value is again a Result is not a stream source and is a check.stream-input rejection.",
       "boundary": "Source types are classified abstractly; type inference of the source expression is not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Callbacks.shortCircuit_stops_at_first_failure",
+      "module": "Xsh.Host.Streams.Callbacks",
+      "declaration": "Xsh.Host.Streams.Callbacks.shortCircuit_stops_at_first_failure",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.4 callback model, map with ? calls items in order up to and including the first failing one and fails with its error.",
+      "boundary": "Callbacks are functions to Except; their other effects are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Callbacks.shortCircuit_ok_iff",
+      "module": "Xsh.Host.Streams.Callbacks",
+      "declaration": "Xsh.Host.Streams.Callbacks.shortCircuit_ok_iff",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.4 callback model, map with ? succeeds exactly when map without ? yields no Err item.",
+      "boundary": "Callbacks are functions to Except; their other effects are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Callbacks.groupBy_size",
+      "module": "Xsh.Host.Streams.Callbacks",
+      "declaration": "Xsh.Host.Streams.Callbacks.groupBy_size",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.4 group-by model, every item lands in exactly one group.",
+      "boundary": "Keys are compared with an abstract BEq; key conversion to text is not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.ParMap.parMap_eq_map",
+      "module": "Xsh.Host.Streams.ParMap",
+      "declaration": "Xsh.Host.Streams.ParMap.parMap_eq_map",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 par-map model, when no item fails or leaves, every valid schedule gives the results of map in input order.",
+      "boundary": "Schedules are abstracted to what happened to each item; signals, deadlines and cleanup are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.ParMap.single_failure_reported",
+      "module": "Xsh.Host.Streams.ParMap",
+      "declaration": "Xsh.Host.Streams.ParMap.single_failure_reported",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 par-map model, a single failing item is the one reported under every valid schedule.",
+      "boundary": "Schedules are abstracted to what happened to each item; signals, deadlines and cleanup are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.ParMap.failed_is_own_failure",
+      "module": "Xsh.Host.Streams.ParMap",
+      "declaration": "Xsh.Host.Streams.ParMap.failed_is_own_failure",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 par-map model, a reported failure is an item's own failure with no earlier item that failed or left.",
+      "boundary": "Schedules are abstracted to what happened to each item. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.WorkList.run_bounded",
+      "module": "Xsh.Host.Streams.WorkList",
+      "declaration": "Xsh.Host.Streams.WorkList.run_bounded",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 work-list model, no more than jobs items run at once under any completion order.",
+      "boundary": "Completion order is a schedule of choices; item failures are covered by the par-map model. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.WorkList.finished_delivers_all",
+      "module": "Xsh.Host.Streams.WorkList",
+      "declaration": "Xsh.Host.Streams.WorkList.finished_delivers_all",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 work-list model, a finished loop whose body pushes nothing delivers every item's result once, in completion order.",
+      "boundary": "Completion order is a schedule of choices; item failures are covered by the par-map model. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.WorkList.push_to_ended_fails",
+      "module": "Xsh.Host.Streams.WorkList",
+      "declaration": "Xsh.Host.Streams.WorkList.push_to_ended_fails",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 queue model, a push to a drained queue fails with stream-push.",
+      "boundary": "Queues are modelled as lists with an ended flag. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Sort.sortBy_stable",
+      "module": "Xsh.Host.Streams.Sort",
+      "declaration": "Xsh.Host.Streams.Sort.sortBy_stable",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 sort model, items with equal keys keep their input order, ascending or descending.",
+      "boundary": "The key order is any total preorder; the record field order is not modelled separately. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Sort.sortBy_sorted",
+      "module": "Xsh.Host.Streams.Sort",
+      "declaration": "Xsh.Host.Streams.Sort.sortBy_sorted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 sort model, sort-by orders its result by key in the requested direction.",
+      "boundary": "The key order is any total preorder. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Sort.batch_join",
+      "module": "Xsh.Host.Streams.Sort",
+      "declaration": "Xsh.Host.Streams.Sort.batch_join",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.5 batch model, count batches keep every item in input order.",
+      "boundary": "Count limits only; byte and argv limits are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
     }
   ],
   "artifact_certificates": [

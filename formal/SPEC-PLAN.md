@@ -76,6 +76,18 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   by `scripts/HostTrace/Streams.lean`. The live-source list, range bounds,
   stage-block syntax, value-call placement, adapters and `table.print` remain
   prose in 13.1 to 13.3.
+- **Callbacks and parallelism** (was the collect-all and short-circuit rules
+  of 13.4, and the `par-map` result, queues, work lists, stable sort and count
+  batches of 13.5). `Xsh/Host/Streams/Callbacks.lean` defines collect all,
+  short circuit, `fold`, `unique-by` and `group-by`. `ParMap.lean` defines the
+  stage's decision over an abstract schedule and proves that it equals `map`
+  when no item fails and that a single failing item is always the one
+  reported. `WorkList.lean` defines queues and the work-list loop, and proves
+  the `jobs` bound and that a finished loop delivers every result once.
+  `Sort.lean` defines the sort-key domain, the stable sort and count batches.
+  Cases in `corpus/host/cases/streams` check each against the runtime.
+  Option evaluation, captured writes, stopping signals, cancellation and the
+  fused `reduce-by` remain prose in 13.4 and 13.5.
 
 ## Proposed order
 
