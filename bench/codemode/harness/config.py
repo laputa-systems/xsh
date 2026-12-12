@@ -1,4 +1,5 @@
 import os
+import platform
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent
@@ -14,10 +15,25 @@ TS_BASE_IMAGE = "node@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddecc
 TS_IMAGE_TAG = "xsh-codemode-ts:local"
 # An image ID carries build timestamps, so the TypeScript image is pinned by its base image and the
 # SHA-256 of `/opt/ts` (see manifest.ts_tree_digest), which a rebuild from the lockfile reproduces.
-TS_TREE_SHA256 = "102ca75a7ecd2f4726209f5557c3dba10b76b312bc1378564d25238150f7ae47"
+# Both pins are per architecture: TypeScript 7 ships a native package per platform
+# (`typescript-linux-x64` versus `typescript-linux-arm64`), so the trees differ by exactly that package.
+try:
+    NATIVE_ARCH = {"x86_64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}[platform.machine()]
+except KeyError:
+    raise RuntimeError(f"the codemode boundary has no pins for {platform.machine()}")
+TS_TREE_SHA256 = {
+    "x86_64": "102ca75a7ecd2f4726209f5557c3dba10b76b312bc1378564d25238150f7ae47",
+    "aarch64": "527522bb08cbe468e5c00c41777f9acd5cc4b15c9ddfe1aec1f517a02ac37827",
+}
 TOOLCHAIN_SHA256 = {
-    "xsh": "065f3d000dca799fe9e8044667e24e80dd9ba2300802c6200b15353877d3a17e",
-    "xsht": "f1ae3a2d031c2a6dc3331e11f9e0214379007b77a31ce758136649e182926400",
+    "x86_64": {
+        "xsh": "065f3d000dca799fe9e8044667e24e80dd9ba2300802c6200b15353877d3a17e",
+        "xsht": "f1ae3a2d031c2a6dc3331e11f9e0214379007b77a31ce758136649e182926400",
+    },
+    "aarch64": {
+        "xsh": "288d599cd1d8d7edca112cc9cd5c93bb90dc93c01fac702ba82c89f55172bc30",
+        "xsht": "271789350b989c59d8625e74dede188eaafd3cdd3bd38dc467a5980458fc0330",
+    },
 }
 LANE_BASE = "ded677340"
 SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
