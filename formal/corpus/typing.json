@@ -1,4 +1,4 @@
-{"processError":"ProcessError","pairs":[
+{"processError":"ProcessError","optional":[["Null","Str",["Opt","Str"],true],["Str","Str",["Opt","Str"],true],["Int","Str",["Opt","Str"],false],[["Opt","Str"],["Opt","Str"],["Opt","Str"],true]],"pairs":[
 ["Any","Any",true],
 ["Any","Bool",false],
 ["Any","Bytes",false],

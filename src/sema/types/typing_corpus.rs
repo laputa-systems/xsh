@@ -84,6 +84,32 @@ pub(crate) fn line(actual: &Type, expected: &Type, verdict: bool) -> Option<Stri
     Some(out)
 }
 
+/// Ordinary SPEC 4.6 witnesses: [actual, payload, constructed optional, verdict].
+pub(crate) fn optional_witnesses() -> String {
+    use crate::sema::wrapper_operation::WrapperProjection;
+
+    let optional_str = Type::Optional(Box::new(Type::Str));
+    let cases = [
+        (Type::Null, Type::Str),
+        (Type::Str, Type::Str),
+        (Type::Int, Type::Str),
+        (optional_str.clone(), optional_str),
+    ];
+    let mut rows = Vec::new();
+    for (actual, payload) in cases {
+        let expected = WrapperProjection::Optional(payload.clone()).guarded_result();
+        let mut encoder = Encoder::default();
+        let mut row = String::from("[");
+        for ty in [&actual, &payload, &expected] {
+            encoder.ty(ty, &mut row).expect("ordinary optional witness type");
+            row.push(',');
+        }
+        write!(row, "{}]", actual.matches_expected(&expected)).unwrap();
+        rows.push(row);
+    }
+    format!("[{}]", rows.join(","))
+}
+
 impl ModuleOrigin {
     fn is_static(self) -> bool {
         matches!(self, Self::Static(_))

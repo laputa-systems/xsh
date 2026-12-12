@@ -20,6 +20,7 @@ import Xsh.Syntax.Grammar.WellFormed
 import Xsh.Syntax.Sugar
 import Xsh.Typing.Connected.Types
 import Xsh.Typing.Assignability
+import Xsh.Typing.Optional
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate
 import Xsh.Typing.Connected.Derivation
