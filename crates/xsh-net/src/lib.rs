@@ -2285,7 +2285,7 @@ mod download_publication_tests {
     fn rooted_download_terminal_errors_leave_the_original_file() {
         use std::net::TcpListener;
         use std::sync::mpsc;
-        for ending in ["cancel", "shutdown", "idle-timeout"] {
+        for ending in ["cancel", "shutdown", "idle-timeout", "total-timeout"] {
             let dir = tempfile::tempdir().unwrap();
             let dest = dir.path().join("asset");
             fs::write(&dest, b"original").unwrap();
@@ -2305,6 +2305,8 @@ mod download_publication_tests {
             let mut spec = download("asset".into(), url, true, true);
             if ending == "idle-timeout" {
                 spec.body_idle_timeout = Some(Duration::from_millis(100));
+            } else if ending == "total-timeout" {
+                spec.timeout = Some(Duration::from_secs(1));
             }
             let op = owner.submit_rooted_download(agent(&owner), spec,
                 xsh_root::Root::open(dir.path()).unwrap(), NetProtocol::Http1).unwrap();
@@ -2315,7 +2317,11 @@ mod download_publication_tests {
                 _ => {}
             }
             let error = op.try_receive(Duration::from_secs(5)).unwrap().unwrap().unwrap_err();
-            let expected = if ending == "idle-timeout" { "net-body-idle-timeout" } else { "net-canceled" };
+            let expected = match ending {
+                "idle-timeout" => "net-body-idle-timeout",
+                "total-timeout" => "net-timeout",
+                _ => "net-canceled",
+            };
             assert_eq!(error.kind, expected);
             assert_eq!(fs::read(&dest).unwrap(), b"original");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
