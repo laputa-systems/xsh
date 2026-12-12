@@ -271,3 +271,11 @@ test test_gate_native_scratch_is_private_under_a_setgid_parent { |ctx|
     assert status.mode.bit_and(0o7777) == 0o700, f"{directory}: {status.mode}"
   }
 }
+
+test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
+  assert test_workflows.test_part("all") == Ok(test_workflows.All)
+  assert test_workflows.test_part("rust") == Ok(test_workflows.Rust)
+  assert test_workflows.test_part("native") == Ok(test_workflows.Native)
+  assert test_workflows.test_part("Native") is Err(_)
+  assert test_workflows.test_part("") is Err(_)
+}

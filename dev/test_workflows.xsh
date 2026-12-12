@@ -29,6 +29,23 @@ export enum TestProfile { Verification, Release }
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
 
+## The share of the full contract one runner executes, so CI can run the Rust
+## and native halves on separate machines.
+export enum TestPart { All, Rust, Native }
+
+## An unknown `XSH_CI_TEST_PART` value.
+export error TestPartError = Unsupported(part: Str)
+
+## Parses a test part name: `all`, `rust` or `native`.
+export pure test_part(name: Str) -> Result[TestPart, Error] {
+  match name {
+    "all" => Ok(All)
+    "rust" => Ok(Rust)
+    "native" => Ok(Native)
+    else => Err(TestPartError.Unsupported(part: name))
+  }
+}
+
 ## An explicitly requested profile that cannot run the test contract.
 export error TestProfileError = Unsupported(profile: Str)
 
@@ -300,6 +317,7 @@ export proc full(
   ctx: context.Context,
   profile: TestProfile,
   privileged = false,
+  part = All,
 ) [fs, process, env, error, io] -> Result[Unit, Error] {
   let records = test_records(ctx)
   records.remove()
@@ -314,8 +332,12 @@ export proc full(
   let commit = run.capture --text git -C $root rev-parse HEAD
   fp"{records}/commit".write(commit.stdout)
   env ({XSH_CARGO_TIMINGS_DIR: cargo_records.display()}) {
-    run_commands(rust_plan(ctx, profile, privileged)?)
+    match part {
+      Native => run_commands(product_builds(ctx, profile, all_products())?)
+      else => run_commands(rust_plan(ctx, profile, privileged)?)
+    }
   }
+  return when part == Rust
   native(ctx, profile, ["--events-jsonl", fp"{records}/native-events.jsonl".display()])
 }
 

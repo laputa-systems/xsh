@@ -44,8 +44,9 @@ export proc linux_developer_test(ctx: context.Context) [fs, process, env, error,
   stages.execute(stages.command("linux-git-safe-directory", ctx.target.triple, "git",
     ["git", "config", "--global", "--add", "safe.directory", ctx.root.display()], ctx.root, {}))
   let repeat = env.get_or("XSH_OS_STRESS_REPEAT", "25")?
+  let part = test_workflows.test_part(env.get_or("XSH_CI_TEST_PART", "all")?)?
   env ({XSH_OS_STRESS_REPEAT: repeat}) {
-    test_workflows.full(ctx, test_workflows.execution_profile()?, privileged: true)
+    test_workflows.full(ctx, test_workflows.execution_profile()?, privileged: true, part:)
   }
 }
 
