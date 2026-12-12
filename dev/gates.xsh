@@ -1309,7 +1309,7 @@ export pure full_plan(ctx: context.Context, profile: tests.TestProfile) -> Resul
 }
 
 pure all_areas() -> List[Area] {
-  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Interactive]
+  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Formal, Automation, Core, Showcase, Soundness, Interactive]
 }
 
 ## Plans known ownership, discovers owned native-file IDs, and records unknown scope.

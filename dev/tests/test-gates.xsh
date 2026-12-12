@@ -656,6 +656,12 @@ test test_every_formal_path_has_the_formal_owner {
   }
 }
 
+test test_formal_corpora_gate_can_be_selected_by_case {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
+  assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
+}
+
 # Workflow files, the CI settings they read and the checker select one Python case.
 test test_workflow_files_select_the_workflow_checker {
   let context = fixtures.linux_context(p"/repo")?
