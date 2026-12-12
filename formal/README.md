@@ -1305,6 +1305,15 @@ runs an `errdefer` after a failing `defer` and still exits 0, and fails an
 out-of-range status with `exit-status`; the witnesses check each, with a
 counter the actions add to, and reject a `try` that captures the exit.
 
+The [statement cases](Xsh/Proofs/Core/StatementCases.lean) pair twelve source
+scripts with syntax trees. The kernel checks each tree's exit status and final
+counter. The Rust test `production_matches_lean_statement_cases` runs the
+paired sources through the script runner. It registers a printing defer first
+so the counter is observed after the script's other cleanup. The corpus also
+pins the Rust source spans for final status conversion, postfix propagation,
+and deferred-action selection with BLAKE3. These checks cover the named
+examples. Source-to-tree correspondence is by inspection.
+
 The `retry_backoff` root, in the same module, adds `retry backoff first..cap
 within limit` (SPEC 8.8). Its three durations evaluate once, in order, and the
 form runs as a written list of the delays it takes: the schedule is `first`,

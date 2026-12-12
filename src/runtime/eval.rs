@@ -59,6 +59,8 @@ mod call_plan;
 use call_plan::ModuleCallPlan;
 #[cfg(test)]
 mod declaration_trace;
+#[cfg(test)]
+mod statement_cases_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
