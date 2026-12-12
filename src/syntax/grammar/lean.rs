@@ -58,29 +58,48 @@ pub const TOKEN_STREAM_SPANS: [(&str, &str); 2] = [
     ("pub fn grammar_tokens<'s>", "/// Effect names, from the effect vocabulary."),
 ];
 
+/// The hand-written Lean definition of how the parser reads quoted literals.
+pub const LITERAL_MODULE: &str = "formal/Xsh/Syntax/Grammar/Literal.lean";
+
+/// The spans of the Rust parser that `Literal.lean` defines, like
+/// `LEXER_SPANS`.
+pub const LITERAL_SPANS: [(&str, &str, &str); 6] = [
+    ("src/syntax/literal.rs", "pub fn is_env_string_name(", "pub(crate) struct QuotedLiteral {"),
+    ("src/syntax/literal.rs", "pub(crate) fn interpolation_chunks(", "/// The `{name}` and `{name.field}` interpolations"),
+    ("src/syntax/literal.rs", "fn shorthand_end(", "pub(crate) fn scan_bare_path_at("),
+    ("src/syntax/literal.rs", "/// Removes only source layout", "#[cfg(test)]"),
+    ("src/syntax/parser/literals.rs", "impl<'a> Parser<'a> {", "pub(in crate::syntax::parser) fn parse_interpolation_expr_arena_only_for("),
+    ("src/syntax/parser/expr.rs", "            (TokenTag::String, _) => {", "            (TokenTag::Slash, _)"),
+];
+
+/// The BLAKE3 digest of `spans` of the repository at `root`, in hex.
+#[cfg(test)]
+fn spans_digest(root: &std::path::Path, spans: &[(&str, &str, &str)]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for (file, start, end) in spans {
+        let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| panic!("read {file}: {error}"));
+        let from = text.find(start).unwrap_or_else(|| panic!("{file} has no text {start:?}"));
+        let to = from + text[from..].find(end).unwrap_or_else(|| panic!("{file} has no text {end:?}"));
+        hasher.update(&text.as_bytes()[from..to]);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 /// The BLAKE3 digest of the Rust text that implements `Lexer.lean`, read
 /// from the repository at `root`, in hex.
 #[cfg(test)]
 pub fn lexer_digest(root: &std::path::Path) -> String {
-    let mut hasher = blake3::Hasher::new();
-    let read = |file: &str| {
-        std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| panic!("read {file}: {error}"))
-    };
-    let mut span = |file: &str, text: &str, start: &str, end: &str| {
-        let from = text.find(start).unwrap_or_else(|| panic!("{file} has no text {start:?}"));
-        let to = from + text[from..].find(end).unwrap_or_else(|| panic!("{file} has no text {end:?}"));
-        hasher.update(&text.as_bytes()[from..to]);
-    };
-    for (file, start, end) in LEXER_SPANS {
-        span(file, &read(file), start, end);
-    }
-    let grammar = read("src/syntax/grammar.rs");
-    for (start, end) in TOKEN_STREAM_SPANS {
-        span("src/syntax/grammar.rs", &grammar, start, end);
-    }
-    let arena = read("src/syntax/arena.rs");
-    span("src/syntax/arena.rs", &arena, "pub const MAX_NESTING_DEPTH", ";");
-    hasher.finalize().to_hex().to_string()
+    let mut spans = LEXER_SPANS.to_vec();
+    spans.extend(TOKEN_STREAM_SPANS.map(|(start, end)| ("src/syntax/grammar.rs", start, end)));
+    spans.push(("src/syntax/arena.rs", "pub const MAX_NESTING_DEPTH", ";"));
+    spans_digest(root, &spans)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `Literal.lean`, read
+/// from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn literal_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &LITERAL_SPANS)
 }
 
 pub const TOKENS_HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/node.rs`.\n\
@@ -415,8 +434,8 @@ pub fn productions_terms(grammar: &Grammar) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LEXER_MODULE, LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, lexer_digest, normalized,
-        productions_terms, tokens_module, transcribed_digest,
+        LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, lexer_digest,
+        literal_digest, normalized, productions_terms, tokens_module, transcribed_digest,
     };
     use crate::syntax::grammar::grammar;
 
@@ -494,6 +513,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lean_literal_names_the_current_rust_literals() {
+        let lean = std::fs::read_to_string(path(LITERAL_MODULE)).unwrap();
+        let digest = literal_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust reading of quoted literals changed (digest {digest}); it implements {LITERAL_MODULE}, so change that definition to match, record the new digest in literalRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
     /// Writes `.work/lexer-corpus.jsonl` for `formal/scripts/LexerCorpus.lean`:
     /// one line per source with what the Rust lexer gives for it.
     #[test]
@@ -528,6 +557,9 @@ mod tests {
         for (index, source) in corpus::EDGES.iter().enumerate() {
             lines.push(corpus::line(&format!("edge:{index}"), source));
         }
+        for (index, source) in corpus::LITERAL_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("literal-edge:{index}"), source));
+        }
         for depth in 124..=132 {
             let fmt = format!("{}x{}", "f\"{".repeat(depth), "}\"".repeat(depth));
             lines.push(corpus::line(&format!("nested-fmt:{depth}"), &fmt));
@@ -545,6 +577,7 @@ mod tests {
         use crate::source::SourceId;
         use crate::syntax::grammar::grammar_tokens;
         use crate::syntax::lexer::Lexer;
+        use crate::syntax::parser::{LiteralValue, literal_records};
         use crate::syntax::token::{Keyword, TokenTag};
         use std::fmt::Write as _;
         use std::path::{Path, PathBuf};
@@ -605,6 +638,44 @@ mod tests {
             "a-b-c a- -a",
             "x\n# c\n\n  |> f\n.y\n. 1\nand z\nnot in w\n- v",
             "\"\"\"\"\"\"\" \"\"\"a\"\"\"\"",
+        ];
+
+        /// Hand-written sources for how the parser reads quoted literals:
+        /// escapes, f-string chunks and their diagnostics, path and
+        /// environment strings, and block layout.
+        pub const LITERAL_EDGES: [&str; 32] = [
+            r#"f"${x}" f"${{x}}" f"$5 ${" f"a $name b""#,
+            "f\"{}\" f\"{  }\" f\"{\u{3000}}\" f\"{\t}\" f\"{ x }\"",
+            r#"p"${x}" p"$x" p"\${x}" p"a${" fp"{x}/y""#,
+            r#"b"\u{41}" b"\u" b"\q" b"\x4" b"\xff\x00" b"a\$""#,
+            r#""\x80" "\xc3" "\xc3\xa9" "a\x80b\x81""#,
+            "x = \"\"\"\n  a\n   b\n\n  \"\"\"",
+            "\"\"\"\r\n\t a\r\n\t \r\n\t \"\"\"",
+            "\"\"\"\n  a\n b\n  \"\"\"",
+            "\"\"\"\n a\n \"\"\" x",
+            "r\"\"\"\n  \\n\n  \"\"\"",
+            "f\"\"\"\n  {a +\nb}\n  c\n  \"\"\"",
+            "f\"\"\"\n  {{a}}\n  {b} c\n  \"\"\"",
+            "f\"\"\"\n{x}\n  y\n  \"\"\"",
+            "\"\"\"\n    a\n  \n \n    \"\"\"",
+            "\"\"\"\n\u{a0} a\n \"\"\"",
+            "\"\"\"\na\"\"\"",
+            "\"\"\"\n  a\n  \"\"\"  # c",
+            "fp\"\"\"\n  a\n  \"\"\"",
+            "b\"\"\"\n  a\n  \"\"\"",
+            r#"e"A B" e"""HOME""" e"1x" e"{x}" e"" e"_a1""#,
+            r#"f"a}b" f"{{" f"}}" f"{x # c}" f"{{}}" f"}""#,
+            "f\"{a\nb}\" f\"\"\"{a\nb}\"\"\" f\"{a\r\nb}\"",
+            r#""\u{1F600}" "\u{D800}" "\u{110000}" "\u{}" "\u{zz}" "\u" "\é" "\u{41""#,
+            r#"rx"\d{2}" g"*.{a,b}" g"\*" r"\n""#,
+            r#"f"{f"{x}"}" f"{"}"}" f"{m["k"]}" f"{ {a: 1}.a }""#,
+            r#"f"\{x}" f"\u{7b}x\u{7d}" f"\\{x}""#,
+            r#"p"$" p"\$x" p"\\${x}" p"${a}${b}""#,
+            "\"a\\\nb\" \"a\\\r\nb\"",
+            r#"f"x{y:>4}z" fp"{a}{b}" f"{a}{b}""#,
+            r#""\t\0\r\n\"\\\$" b"\t\0\r\n\"\\""#,
+            "f\"\"\"\n  a {x} b\n   {y}\n  \"\"\"",
+            "\"\"\"\n\t\ta\n\t  b\n\t\"\"\"",
         ];
 
         /// A xorshift generator, so the corpus is the same on every run.
@@ -742,7 +813,54 @@ mod tests {
             } else {
                 line.push_str("null");
             }
-            line.push('}');
+            line.push_str(",\"literals\":[");
+            for (index, record) in literal_records(source).into_iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let _ = write!(line, "[{},", record.start);
+                match record.value {
+                    None => line.push_str("null"),
+                    Some(LiteralValue::Text(text)) => {
+                        line.push_str("[\"text\",");
+                        string(&mut line, &text);
+                        line.push(']');
+                    }
+                    Some(LiteralValue::Name(name)) => {
+                        line.push_str("[\"name\",");
+                        string(&mut line, &name);
+                        line.push(']');
+                    }
+                    Some(LiteralValue::Bytes(bytes)) => {
+                        let bytes = bytes.iter().map(u8::to_string).collect::<Vec<_>>();
+                        let _ = write!(line, "[\"bytes\",[{}]]", bytes.join(","));
+                    }
+                    Some(LiteralValue::Parts(parts)) => {
+                        line.push_str("[\"parts\",[");
+                        for (index, part) in parts.into_iter().enumerate() {
+                            if index > 0 {
+                                line.push(',');
+                            }
+                            match part {
+                                Ok(text) => string(&mut line, &text),
+                                Err(range) => {
+                                    let _ = write!(line, "[{},{}]", range.start, range.end);
+                                }
+                            }
+                        }
+                        line.push_str("]]");
+                    }
+                }
+                line.push_str(",[");
+                for (index, (code, span)) in record.diagnostics.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    let _ = write!(line, "[\"{code}\",{},{}]", span.start, span.end);
+                }
+                line.push_str("]]");
+            }
+            line.push_str("]}");
             line
         }
     }
