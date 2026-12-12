@@ -23,9 +23,12 @@ few small ones), and it does all of this:
    with a test that fails on drift.
 2. Lean theorems state the facts that the prose promised (for example, that
    every rule is reachable, or that a recognizer accepts only sentences).
-3. A check ties the implementation to the definitions. For syntax this is the
-   parser corpus (`docs/TESTING.md`, Grammar proofs). For semantics it is the
-   conformance ledger in `coverage.json`.
+3. A check ties the implementation to the definitions, and CI runs it. For
+   syntax this is the lexer and parser corpora (`docs/TESTING.md`, Grammar
+   proofs), checked by the `lean-corpora` job. For semantics it is the
+   conformance ledger in `coverage.json`, or a Lean corpus committed under
+   `corpora/` that a `production_matches_lean_*` Rust test reads and that
+   `scripts/check-corpora.sh` regenerates in the formal job.
 4. The section's prose is deleted from `docs/templates/SPEC.md`, with its
    snippets under `docs/snippets/spec/`, and every link to it is pointed at
    the Lean module. Examples that the prose carried become corpus or test
@@ -67,6 +70,16 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   to `docs/DESIGN.md` (Purpose, Using streams well, Leave these out) and point
   at the Lean modules and code that define each rule. The foreign spellings
   that 18 named are pinned by `tests/xsh/mistakes.xsh`.
+- **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
+  `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
+  `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
+  expansion to a core `Statement`, mirroring the Rust `expand_*` functions,
+  and a renderer that prints a statement as `xsht desugar` does. Its golden
+  cases prove `render (expand surface) = text` by `decide +kernel`; a test in
+  `crates/xsht` reads them and fails when `xsht desugar` of a case's source
+  prints anything else, and a digest of the Rust expansions makes CI flag a
+  change. The spec snippets the blocks showed are deleted; their programs are
+  inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
 
 ## Proposed order
 
@@ -136,7 +149,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 2 gives Lean syntax trees |
 | `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
-| `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | No, hand prose | The JSON v1 report as a schema in code with a round-trip test; the applets' native tests | When the schema and tests exist |
+| `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | Deleted | `system-report --help` and `btop --help`; the JSON v1 schema with its constants and doc comments in `core/lib/system_report.xsh`; the native tests in `tests/xsh/system-report.xsh` and `core/tests/test-btop-*.xsh` | Done |
 | `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
 
 These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it
