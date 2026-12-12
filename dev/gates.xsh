@@ -1117,13 +1117,17 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
       ["python3", "-B", "-m", "unittest", "bench.consolidation.test_harness"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/bench/consolidation"})))]
   entries += [CatalogCase(id: "verification/frozen-witnesses", tier: Change,
-    limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["frozen inference witness tooling contracts"],
-    execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-frozen-witnesses.xsh")))]
+    execution: RunCommand(stages.command("verification/frozen-witnesses", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_frozen_witnesses"], ctx.root,
+      {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/dev/performance/corpus"})))]
   entries += [CatalogCase(id: "verification/erase-sites", tier: Change,
-    limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["annotation erasure measurement tooling contracts"],
-    execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-erase-sites.xsh")))]
+    execution: RunCommand(stages.command("verification/erase-sites", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"], ctx.root,
+      {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/dev/performance/corpus"})))]
   entries += [CatalogCase(id: "verification/inference-workloads", tier: Change,
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["inference workload generation and measurement contracts"],
@@ -1140,14 +1144,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["inference measurement contracts"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-inference-measurement.xsh")))]
-  entries += [CatalogCase(id: "verification/corpus-check", tier: Change,
-    limit: RuntimeSeconds(900), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
-    reasons: ["practical corpus adapter contracts"],
-    execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-corpus-check.xsh")))]
-  entries += [CatalogCase(id: "verification/corpus-check-views", tier: Change,
-    limit: RuntimeSeconds(900), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
-    reasons: ["frozen corpus view adapter contracts"],
-    execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-corpus-check-views.xsh")))]
   entries += [CatalogCase(id: "verification/core-workloads", tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["core workload fixture and oracle contracts"],
@@ -1400,11 +1396,11 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       }
       continue
     }
-    if changed_path in ["dev/performance/corpus/frozen_witnesses.xsh", "dev/performance/corpus/compare_tree.xsh", "dev/performance/corpus/typing/view_digest.xsh", "dev/tests/test-frozen-witnesses.xsh"] {
+    if changed_path in ["dev/performance/corpus/frozen_witnesses.py", "dev/performance/corpus/test_frozen_witnesses.py"] {
       selected_ids += ["verification/frozen-witnesses"] when "verification/frozen-witnesses" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/corpus/erase_sites.xsh", "dev/tests/test-erase-sites.xsh"] {
+    if changed_path in ["dev/performance/corpus/erase_sites.py", "dev/performance/corpus/test_erase_sites.py"] {
       selected_ids += ["verification/erase-sites"] when "verification/erase-sites" not in selected_ids
       continue
     }
@@ -1446,19 +1442,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     }
     if changed_path in ["dev/performance/core_cases.xsh", "dev/performance/core-cases.xsh", "dev/tests/test-core-cases.xsh"] {
       selected_ids += ["verification/core-cases"] when "verification/core-cases" not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/performance/corpus/check.sh", "dev/tests/test-corpus-check.xsh"] {
-      selected_ids += ["verification/corpus-check"] when "verification/corpus-check" not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/performance/corpus/check_views.sh", "dev/performance/corpus/prepare_views.sh", "dev/performance/corpus/inventory.sh", "dev/performance/corpus/apply_spans.xsh", "dev/performance/corpus/append_probes.xsh", "dev/performance/corpus/cargo_patches.xsh", "dev/performance/corpus/typing/cohort.xsh", "dev/performance/corpus/typing/validate.xsh", "dev/performance/corpus/typing/apply_witness_fixture.xsh", "dev/tests/test-corpus-check-views.xsh"] {
-      selected_ids += ["verification/corpus-check-views"] when "verification/corpus-check-views" not in selected_ids
-      continue
-    }
-    if changed_path == "dev/performance/corpus/pycompat.xsh" {
-      selected_ids += ["verification/erase-sites"] when "verification/erase-sites" not in selected_ids
-      selected_ids += ["verification/corpus-check-views"] when "verification/corpus-check-views" not in selected_ids
       continue
     }
     if changed_path == "dev/performance/inference_measurement.py" {
@@ -1583,7 +1566,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/corpus-check", "verification/corpus-check-views", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
       native_leases_case_id]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario

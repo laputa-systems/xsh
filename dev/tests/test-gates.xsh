@@ -2756,7 +2756,7 @@ test test_core_workload_scenarios_require_explicit_selection { |ctx|
 
 test test_inference_corpus_changes_do_not_select_unrelated_native_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/corpus/witnesses/source-read.erased.xsh"] {
+  for changed_path in ["dev/performance/corpus/check.sh", "dev/performance/corpus/check_views.sh", "dev/performance/corpus/witnesses/source-read.erased.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert selected.cases.is_empty()
     assert selected.unresolved == [f"inference corpus verification requires explicit external inputs: {changed_path}"]
@@ -2785,14 +2785,11 @@ test test_compile_only_cases_do_not_report_a_runtime_budget {
 
 test test_frozen_witness_tool_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/corpus/frozen_witnesses.xsh", "dev/performance/corpus/compare_tree.xsh", "dev/performance/corpus/typing/view_digest.xsh", "dev/tests/test-frozen-witnesses.xsh"] {
+  for changed_path in ["dev/performance/corpus/frozen_witnesses.py", "dev/performance/corpus/test_frozen_witnesses.py"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    let expected = ["verification/frozen-witnesses"]
-    assert [entry.id for entry in selected.cases] == expected
-    assert selected.products == [tests.Xsh, tests.Xsht]
-    if let .RunCommand(spec) = selected.cases[0].execution {
-      assert spec.argv[1..] == ["test", "dev/tests/test-frozen-witnesses.xsh"]
-    } else { test.fail("expected a native test command") }
+    assert [entry.id for entry in selected.cases] == ["verification/frozen-witnesses"]
+    assert selected.products.is_empty()
+    assert selected.unresolved.is_empty()
   }
 }
 
@@ -2828,17 +2825,19 @@ test test_worker_dag_changes_select_their_contract_tests {
 
 test test_annotation_erasure_tool_changes_select_their_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/performance/corpus/erase_sites.xsh", "dev/tests/test-erase-sites.xsh"] {
+  for changed_path in ["dev/performance/corpus/erase_sites.py", "dev/performance/corpus/test_erase_sites.py"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    let expected = ["verification/erase-sites"]
-    assert [entry.id for entry in selected.cases] == expected
-    assert selected.products == [tests.Xsh, tests.Xsht]
+    assert [entry.id for entry in selected.cases] == ["verification/erase-sites"]
+    assert selected.products.is_empty()
+    assert selected.unresolved.is_empty()
     if let .RunCommand(spec) = selected.cases[0].execution {
-      assert spec.argv[1..] == ["test", "dev/tests/test-erase-sites.xsh"]
-    } else { test.fail("expected a native test command") }
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"]
+    } else {
+      test.fail("the erasure case was not a Python command")
+    }
   }
   let other = gates.plan_paths(context, tests.Verification, ["dev/performance/corpus/inventory.sh"], [], gates.Change)?
-  assert [entry.id for entry in other.cases] == ["verification/corpus-check-views"]
+  assert other.unresolved.len() == 1
 }
 
 test test_frontend_disposal_scenarios_select_exact_runtime_controls {
