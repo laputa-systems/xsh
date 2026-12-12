@@ -32,8 +32,25 @@ private def mutateOnce (needle replacement : String) (codes : ExchangeCodes)
     (_different : codesOf needle ≠ codesOf replacement := by decide +kernel) : ExchangeCodes :=
   mutate needle replacement codes
 
+/-- The quoted word of symbol `name` in the exported document. Symbol `i` of the document's
+table is word `symbolBase + i`. The base is the exporter's count of built-in symbols, which grows
+when the runtime adds one; reading it from the document keeps the field controls below on the
+same field after each regeneration. A name outside the table, or a document that does not
+decode, gives a word that is not in the document, so the uniqueness check of `mutateOnce` fails
+the build rather than mutating another word. -/
+private def exportedSymbolWord (name : String) : String :=
+  match decodeDocumentCodes exportedDocumentCodes with
+  | some doc =>
+      if doc.symbols.contains name then
+        "\"" ++ encodeHex32 (Fin.ofNat _ (doc.symbolBase.val + doc.symbols.idxOf name)) ++ "\""
+      else "\"\""
+  | none => "\"\""
+
 private def extraFieldPrefix : String := "\"extra\":[\"00000000\",\"00000000\","
-private def pointFieldWord : String := "\"00000766\""
+
+/-- The field `x` that instruction 1 (`ExprField`) reads. -/
+private def pointFieldWord : String := exportedSymbolWord "x"
+
 private def beforeOperands : String := ",\"00000002\",\"00000000\",\"00000000\",\"00000000\","
 
 set_option maxRecDepth 10000 in
