@@ -99,7 +99,7 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "archive" => (
             "Archive creation, extraction, listing, compression, and decompression.",
-            "Extraction APIs preserve their rooted destination boundary and reject unsafe archive paths.",
+            "Extraction APIs preserve their rooted destination boundary and reject unsafe archive paths. format selects .Tar, .Zip or .Cpio and compression selects .Auto, .Plain, .Gzip, .Bzip2, .Xz, .Lzma or .Zstd; .Auto detects the compression from the first bytes when reading and from the destination suffix when writing. A source stream is read as the archive is processed, a script-produced stream through a bounded hand-off to the archive reader. One shared budget (max_output, max_entry, max_entries, with fixed metadata and decoder-workspace limits) bounds every layer. XZ checks its estimated decoder workspace for every block and concatenated member, including filter state and the decoder's 32 KiB base allowance; the 64 KiB input buffer is additional, so this is not a limit on all allocator use. Exceeding the workspace limit reports ArchiveError.Limit while reading; allocation and source I/O failures remain I/O errors. An integrity check the decoder cannot verify is rejected.",
         ),
         "bytes" => (
             "Byte inspection, encoding, decoding, copying, and hashing helpers.",
@@ -137,7 +137,7 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "fs" => (
             "Filesystem reads, writes, metadata, links, permissions, locking, and installation.",
-            "Filesystem APIs use typed Path values and return structured records at metadata boundaries.",
+            "Filesystem APIs use typed Path values and return structured records at metadata boundaries. File-utility primitives report the kernel's view and never emulate it: a facility the host or filesystem lacks fails with its errno (failure.errno), so callers test for EOPNOTSUPP, EXDEV or EEXIST rather than parse messages. An operation on one path is a Path method. The fs functions that took the path first and did the same (chmod, copy, executable of a path, exists, metadata, mkdir, read_text, remove, rename, write and write_atomic, with their command forms) were removed: a call of one is check.removed-fs-function, which names the method. Where the first argument is statically a Path or a string literal the diagnostic carries the rewrite that xsht lint --fix applies: that argument moves in front of the call, the rest stays as written so operands are still evaluated left to right, and the destination of copy and rename gets its label to:. Text that is not a literal is converted first with Path(text); a command form, a comment beside the path, or a literal with no p-string spelling is rewritten by hand. fs.executable(mode) tests a mode and stays.",
         ),
         "group" => (
             "Unix group lookup records.",
@@ -152,14 +152,14 @@ fn module_docs(module: &str) -> ApiDocs {
         "yaml" => ("YAML 1.2 decoding, encoding, and files.", "Custom tags and conflicting merged keys are rejected."),
         "toml" => ("TOML decoding, encoding, and files.", "Datetime values have no XSH representation and are rejected."),
         "ini" => ("Case-preserving INI decoding, encoding, and file helpers.", "Untyped fields remain strings."),
-        "io" => ("Script stdin and stdout helpers.", ""),
+        "io" => ("Script stdin and stdout helpers.", "Standard descriptors absent when the process starts stay logically closed: stdin reads and descriptor operations fail with EBADF, and buffered output reports EBADF when flushed. Empty output does not need an open stream. Child commands inherit that absence unless an explicit redirection replaces the stream; unix.redirect_fd and unix.dup_fd can reopen a standard stream."),
         "json" => (
             "JSON encoding, decoding, files, and streams.",
             "Parsed JSON is dynamic; require a schema before trusting fields.",
         ),
         "linux" => (
             "Linux-specific boot, mount, device, and shutdown operations.",
-            "This is a narrow privileged surface with platform and host-global constraints.",
+            "This is a narrow privileged surface with platform and host-global constraints. linux entries act on the host as soon as they are called, including destructive ones (halt, reboot, mount, insmod, link and address changes, write_partition_table). There is no environment gate or dry-run switch; the process effect is what makes these calls explicit. On other platforms entries fail with linux-unsupported, except posix_semaphore_value, posix_message_queue_messages and system_v_semaphore_element, which fail with unsupported-platform. Native tests can install test.linux_fake. Network primitives move bytes between a script and the kernel: packet and message layouts stay in the script, and the system-call wrappers fail with the kernel errno.",
         ),
         "list" => ("List collection helpers.", ""),
         "map" => ("Map collection helpers.", ""),
@@ -171,11 +171,11 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "net" => (
             "HTTP request, transfer, and connection-pool helpers.",
-            "Network failures remain typed error data.",
+            "Network failures remain typed error data. Every HTTP request timeout (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) and a pool's idle_timeout must be positive. HTTPS clients read the optional administrator policy at /etc/laputa/trust-policy: UTF-8 with LF line endings and a final LF, the first line laputa-trust-policy-v1, then a line generation N where N is a positive canonical decimal u64, then zero or more lines blocked-spki-sha256 followed by 64 lowercase hexadecimal digits. Duplicate hashes, unknown lines, CRLF and files larger than 1 MiB fail. XSH does not authenticate the policy or enforce monotonic generations; Laputa authenticates it before it atomically publishes this root-administered file, and Laputa installations must provide it. A truly absent path allows general XSH use; an installed dangling symlink fails. A blocked SHA-256 SPKI digest rejects every supplied peer certificate with that key, including unused intermediates and alternate cross-signed certificates; a custom CA bundle cannot override a block, and blocked anchors are excluded even when the peer omits them from its chain. With a policy installed, tls_verify: false is rejected, because an unverified peer can omit its issuer and hide that issuer's key; without a policy the option remains. Verified TLS keeps hostname and handshake-signature checks. On Linux SSL_CERT_FILE selects the authoritative bundle; otherwise XSH selects the first existing canonical bundle and never scans implicit certificate directories. Directories named by SSL_CERT_DIR add roots from regular files, following symlinks. An unreadable or malformed selected bundle or configured extra root fails closed. macOS uses the native platform verifier unless a CA bundle is selected; supplied peer certificates still follow the SPKI policy, but native anchors the peer omits stay under macOS policy because the platform verifier does not expose its selected anchor, while explicit bundles follow XSH anchor blocks. Custom CA bundles are read when the client is created. The first HTTPS request snapshots the policy and system root bytes. Before each later admission to the HTTP transport, including redirects and pooled connections, XSH compares the current files with that snapshot, and an observed change, removal or malformed replacement permanently rejects further HTTPS requests from that client: recreate the pool with net.close_pool, net.close_all_pools or net.pool, or restart the process, to load new trust. Operations already admitted to the transport may finish, including internal queues, retries, TLS resumption and response streams; operations submitted but not yet admitted must pass the current snapshot check, so immediate cutover requires draining or restarting the workload. Plain HTTP does not load TLS policy or roots.",
         ),
         "sqlite" => (
             "Embedded SQLite databases and transactions.",
-            "Connections are evaluator-owned resources. See the SQLite section of the language reference for values, limits, transactions and errors.",
+            "Connections are evaluator-owned resources: a handle belongs to its evaluator and cannot be used by another worker. Foreign keys are enabled for every connection. The module does not change the journal or synchronization mode and does not load extensions. busy_timeout bounds lock waiting only; cancellation and within deadlines govern computation. Closing a database rolls back unfinished work, and with releases its database on every exit; cleanup never commits. An adapter error does not undo earlier SQL effects, so use an explicit transaction when a group of statements must be atomic. Operations fail with SqliteError, which carries an operation and a message; engine errors carry SQLite's primary and extended numeric codes where available, and errors raised by the adapter have null codes. External commands may run while a database is open; a child created for a command does not use or close the inherited connection before exec or exit. SQLite may create journal or shared-memory files beside a file database. Typed paths and effects do not provide an operating-system sandbox.",
         ),
         "ssh" => (
             "Native SSH connections and remote command execution.",
@@ -191,12 +191,12 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "process" => (
             "Process discovery, command construction, execution, spawning, and signals.",
-            "Process status data and runtime failures are distinct contracts.",
+            "Process status data and runtime failures are distinct contracts. Process-control primitives report the kernel's view and never emulate it; every failure carries failure.errno.",
         ),
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
-            "",
+            "Regex syntax is the common Rust regex surface without Unicode property classes. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
         ),
         "shlex" => (
             "POSIX-like shell word rendering helpers.",
@@ -205,15 +205,15 @@ fn module_docs(module: &str) -> ApiDocs {
         "system" => ("Host system identity records.", ""),
         "test" => (
             "Native XSH test assertions, temp resources, and host-effect mocks.",
-            "Use native tests for focused XSH behavior coverage.",
+            "Use native tests for focused XSH behavior coverage. A test file's imports and module bindings are evaluated once per file, before its first test, and each test then runs in a fresh evaluator started from that state, with its own captured stdout and stderr, environment, mocks, call log and temporary root (ctx.temp_root, removed after the test). Under coverage tracing the module bindings are evaluated again for each test. A test passes when its body returns Ok. It fails when the body propagates an Err, including a failed assert, or raises a runtime diagnostic; an Err of kind test-skip, which test.skip returns, reports it as skipped.",
         ),
         "template" => (
             "Text templates for configuration files and generated documents.",
-            "Templates read data but cannot call XSH functions or reach the host; missing fields are errors.",
+            "Templates read data but cannot call XSH functions, read the environment, or reach the host; missing fields are errors.",
         ),
         "time" => (
             "Clock, sleep, command measurement, and duration display.",
-            "",
+            "Three clocks never mix: time.now is wall-clock time that may step in either direction, time.monotonic has a process-local origin, and time.boottime is shared by every process of one boot. Calendar conversion returns signed epoch nanoseconds, so dates outside that integer range fail. Local conversion follows the process timezone; UTC is explicit. Civil formatting uses the host calendar and locale through time.format. Human and relative date grammar belongs to the XSH lib.date_parse module used by date and touch, which can take an explicit baseline and follows libc for missing DST hours; there is no whole-parser native API.",
         ),
         "tui" => (
             "Terminal styling, control sequences, and width-aware text padding.",
@@ -221,7 +221,7 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "unix" => (
             "Unix process-group, PID 1, hostname, uptime, exec, and reaping helpers.",
-            "Unix host operations have platform, privilege, and process-lifecycle constraints.",
+            "Unix host operations have platform, privilege, and process-lifecycle constraints. unix entries act on the host when called: set_hostname, set_tty_attrs, pid1_setup, process-group spawns and signals, and exec have no environment gate or dry-run switch. Native tests use test.unix_fake instead of the host.",
         ),
         "user" => (
             "Unix user lookup records.",
@@ -359,12 +359,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("archive", "extract") => Some((
             "Extracts an archive below a destination directory through a retained root.",
-            "Entries are written into a private staging directory, never joined to a host path and never through a symbolic link, and published only after the archive and its compression read to their ends. A new destination appears whole; an existing one receives no-replace renames, so a failed extraction leaves it unchanged, and a rename that fails after others succeeded reports how many entries were published. The default policy refuses existing names, allows relative symbolic links that stay inside the destination, refuses devices and FIFOs, keeps permission bits only and applies no ownership. Publication is atomic per entry and is not durable: nothing is synced. Checksums are integrity checks, not proof of who wrote the archive.",
+            "Entries are written into a private staging directory, never joined to a host path and never through a symbolic link, and published only after the archive and its compression read to their ends. A new destination appears whole; an existing one receives no-replace renames, so a failed extraction leaves it unchanged, and a rename that fails after others succeeded reports how many entries were published. The default policy refuses existing names, allows relative symbolic links that stay inside the destination, refuses devices and FIFOs, keeps permission bits only and applies no ownership. Publication is atomic per entry and is not durable: nothing is synced. Checksums are integrity checks, not proof of who wrote the archive. Absolute paths, parent traversal, symbolic-link escapes and overwrites are rejected unless asked. The destination root is opened once and every later create, rename and removal resolves beneath that descriptor, so replacing the destination path or an ancestor with a symlink after the open cannot redirect a write; acquiring the root from a path is the one ambient step. This is pathname confinement, not a process sandbox.",
             &["archive", "extraction", "rooted"],
         )),
         ("archive", "create") => Some((
             "Creates a tar or cpio archive from paths below a source root.",
-            "Entries are read through the source root without following symbolic links, in sorted order, and written through one compression lifecycle. The archive is written to a temporary file in the destination directory and published with a no-replace rename, so a failed create leaves no destination. The compression follows the destination suffix when it is Auto. Levels are checked per algorithm before anything is written. TAR output carries no timestamps or owners; CPIO keeps the source's. Zip creation is not available.",
+            "Entries are read through the source root without following symbolic links, in sorted order, and written through one compression lifecycle. The archive is written to a temporary file in the destination directory and published with a no-replace rename, so a failed create leaves no destination. The compression follows the destination suffix when it is Auto. Levels are checked per algorithm before anything is written. TAR output carries no timestamps or owners; CPIO keeps the source's. Zip creation is not available. Every symbolic link is recorded with mode 0777, so an archive does not depend on the host's symlink permissions.",
             &["archive", "creation", "rooted"],
         )),
         ("archive", "compress" | "decompress" | "decompress_bytes") => Some((
@@ -374,7 +374,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("patch", "apply") => Some((
             "Applies a unified patch below an explicit root.",
-            "Patch paths stay rooted at the supplied directory and traversal escapes are rejected.",
+            "Patch paths stay rooted at the supplied directory and traversal escapes are rejected. Absolute paths, parent traversal, symbolic-link escapes and overwrites are rejected unless asked. The destination root is opened once and every later create, rename and removal resolves beneath that descriptor, so replacing the destination path or an ancestor with a symlink after the open cannot redirect a write; acquiring the root from a path is the one ambient step. Each file is staged and published by rename, which is atomic for readers and not durable. This is pathname confinement, not a process sandbox.",
             &["patch", "rooted"],
         )),
         ("path", "absolute") => Some((
@@ -404,22 +404,22 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "open_root" | "root") => Some((
             "Creates or accesses a rooted filesystem capability.",
-            "Use rooted operations when a workflow must not escape its destination tree.",
+            "Use rooted operations when a workflow must not escape its destination tree. Rooted path parameters of FsRoot methods and fs.root_install_file take RelPath, which excludes absolute paths and a .. that climbs above the starting point; a function that passes a path to a rooted operation should declare it RelPath. Resolution checks the actual path and rejects symbolic-link escapes.",
             &["filesystem", "rooted", "capability"],
         )),
         ("fs", "files" | "walk") => Some((
             "Produces lazy structured filesystem entries.",
-            "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization.",
+            "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "dirs") => Some((
             "Produces lazy structured filesystem entries.",
-            "Order and traversal behavior are explicit in the options; use stream terminals to choose materialization.",
+            "Honors .gitignore files and omits dot-prefixed entries by default, as walk does; gitignore: false and hidden: true change that. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder. Use stream terminals to choose materialization.",
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "scan") => Some((
             "Streams one size-annotated record per directory entry, children before their directory's done record.",
-            "Names, kinds, allocated and apparent sizes, modification times, link counts, mount-boundary and directory-alias exclusions, read errors, and exact root-relative omitted paths are reported without following symbolic links. An entry record whose done flag is false names one entry; a done record closes the directory whose index it repeats. The scan holds at most one open directory and the sorted names of the directories on the current path, so a large tree is consumed incrementally.",
+            "Names, kinds, allocated and apparent sizes, modification times, link counts, mount-boundary and directory-alias exclusions, read errors, and exact root-relative omitted paths are reported without following symbolic links. An entry record whose done flag is false names one entry; a done record closes the directory whose index it repeats. The scan holds at most one open directory and the sorted names of the directories on the current path, so a large tree is consumed incrementally. exclude defaults to an empty list and one_file_system to true. A directory iteration failure keeps the entries read before it; that directory and its ancestors report their first recorded read error.",
             &["filesystem", "scan", "streaming", "sizes"],
         )),
         ("fs", "install" | "install_as") => Some((
@@ -469,7 +469,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("hash", "digest_stream") => Some((
             "Calculates a digest over every chunk of a byte stream.",
-            "Algorithms and length are those of digest_file. Chunks are hashed in order as they are pulled, one at a time, so memory does not grow with the input. A Digest is returned only after the stream reports its end: if pulling a chunk fails, that failure is returned as the Err with its kind and errno and no digest exists. Invalid algorithms and lengths are explicit errors. On any error the stream is closed without being drained, which runs its producer's defers.",
+            "Algorithms and length are those of digest_file. Chunks are hashed in order as they are pulled, one at a time, so memory does not grow with the input. A Digest is returned only after the stream reports its end: if pulling a chunk fails, that failure is returned as the Err with its kind and errno and no digest exists. Invalid algorithms and lengths are explicit errors. On any error the stream is closed without being drained, which runs its producer's defers. An invalid algorithm or length is returned before any pull.",
             &["hash", "digest", "streaming"],
         )),
         ("hash", "sha256" | "sha512" | "sha1" | "md5") => Some((
@@ -484,7 +484,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("sqlite", "open") => Some((
             "Opens a file database in the current working-directory scope.",
-            "mode defaults to .Create; .ReadWrite requires an existing database and .ReadOnly cannot write or create. busy_timeout defaults to 5s and accepts zero through 2147483647ms. Paths retain native bytes and are not SQLite URIs. Foreign keys are enabled. The owning scope closes the connection and rolls back unfinished work.",
+            "mode defaults to .Create; .ReadWrite requires an existing database and .ReadOnly cannot write or create. busy_timeout defaults to 5s and accepts zero through 2147483647ms. Paths retain native bytes and are not SQLite URIs. Foreign keys are enabled. The owning scope closes the connection and rolls back unfinished work. Busy timeout bounds lock waiting only.",
             &["sqlite", "database", "resource"],
         )),
         ("sqlite", "memory") => Some((
@@ -529,7 +529,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "request") => Some((
             "Performs one structured HTTP request; timeouts must be positive.",
-            "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin. With fail_status: true a final response whose status is outside 2xx fails with NetError.Status before its body is read, so max_body_bytes cannot replace the status error with a body-limit failure. A body larger than max_body_bytes (default 10 MiB) fails with NetError.Other unless truncate_body: true is set: the body is then cut at the limit, the connection is closed rather than read to its end, and the response keeps its status and headers and reports truncated: true (false on every other response). truncate_body belongs to net.request, net.request_many and net.start; net.download and net.upload do not take it.",
+            "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin. With fail_status: true a final response whose status is outside 2xx fails with NetError.Status before its body is read, so max_body_bytes cannot replace the status error with a body-limit failure. A body larger than max_body_bytes (default 10 MiB) fails with NetError.Other unless truncate_body: true is set: the body is then cut at the limit, the connection is closed rather than read to its end, and the response keeps its status and headers and reports truncated: true (false on every other response). truncate_body belongs to net.request, net.request_many and net.start; net.download and net.upload do not take it. A supplied User-Agent header replaces the default whatever the case of its name. A response's url is the URL the request was submitted with, effective_url the URL it came from after redirects, and redirect_count how many redirects were followed. A body of exactly max_body_bytes bytes is not truncated.",
             &["net", "http", "status-data"],
         )),
         ("net", "start") => Some((
@@ -567,7 +567,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The host may report an error when the executable path cannot be resolved.",
             &["applet", "path", "host-state"],
         )),
-        ("applet", "login_session" | "su_session" | "sulogin_session") => Some((
+        ("applet", "su_session") => Some((
+            "Starts a login-style session for a selected Unix user.",
+            "This crosses a privilege and process boundary; the returned status is data and environment preservation is explicit. shell is an optional Path: null keeps the selected account's existing passwd-shell policy. command stays Str text passed to that executable with -c.",
+            &["auth", "privileged", "process"],
+        )),
+        ("applet", "login_session" | "sulogin_session") => Some((
             "Starts a login-style session for a selected Unix user.",
             "This crosses a privilege and process boundary; the returned status is data and environment preservation is explicit.",
             &["auth", "privileged", "process"],
@@ -750,7 +755,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "temp_sibling") => Some((
             "Names a hidden temporary path beside a path, for producing a file that is then renamed over it.",
-            "The result is `.NAME.RANDOM.tmp` in the same directory, where NAME is the path's final component and RANDOM is drawn anew by every call, as `write_atomic` names its temporary file. NAME is shortened when the full name would not fit: a NAME longer than 243 bytes is cut from its end so the name stays within 255 bytes. Nothing exists at the result when the call returns, and the call creates nothing, so the name is not reserved: two calls get different names by chance, not by a lock. A path without a final component is an error.",
+            "The result is `.NAME.RANDOM.tmp` in the same directory, where NAME is the path's final component and RANDOM is drawn anew by every call, as `write_atomic` names its temporary file. NAME is shortened when the full name would not fit: a NAME longer than 243 bytes is cut from its end so the name stays within 255 bytes. Nothing exists at the result when the call returns, and the call creates nothing, so the name is not reserved: two calls get different names by chance, not by a lock. A path without a final component is an error. RANDOM is six ASCII letters and digits. Every writer that stages a file beside its destination and publishes it by rename uses this name: both write_atomic forms, fs.install, fs.root_install_file and its _sha256 form, the compression module's output file, and the three module indexes that linux.depmod replaces (modules.dep, modules.alias, modules.softdep). Those writers create the file exclusively, so a name that exists is drawn again; a write that is killed leaves its file under that name, and a cleanup matches that form for each destination NAME. net.download is the exception: it stages as NAME.tmp.PID.COUNT.",
             &["filesystem", "temporary", "rename"],
         )),
         ("fs", "children") => Some((
@@ -765,7 +770,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "mounts") => Some((
             "Reads mounted-filesystem records for the host.",
-            "Mount information is a host-global snapshot and may be unavailable on unsupported platforms. A mount that refuses its statistics with a permission error is left out.",
+            "Mount information is a host-global snapshot and may be unavailable on unsupported platforms. A mount that refuses its statistics with a permission error is left out. A permission error is EACCES or EPERM, and the mount is left out as df leaves it out; any other failure fails the listing at that row.",
             &["filesystem", "mount", "host-state"],
         )),
         ("fs", "mount_for") => Some((
@@ -785,7 +790,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "symlink") => Some((
             "Creates a symbolic link with explicit target and link paths.",
-            "The target is stored as link text and is not required to exist at creation time.",
+            "The target is stored as link text and is not required to exist at creation time. It keeps its two positional operands, target then link. lint.prefer-argument-label rewrites it to link.symlink(to: target), which evaluates the link first, so the rewrite is offered only where the order cannot be observed: one operand is a literal, or both only read (a name, a field path, or text that interpolates those).",
             &["filesystem", "symlink"],
         )),
         ("fs", "root_read" | "root_read_text") => Some((
@@ -800,7 +805,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_read_regular") => Some((
             "Reads a bounded snapshot of one regular file below a rooted filesystem capability.",
-            "The path is opened beneath the root with symbolic links refused in every component and without waiting for a peer. The opened descriptor decides the result: an opened entry that is not a regular file fails with kind not-regular-file, a file larger than max_bytes fails with kind oversize, and kind, mode, size, uid, gid, nlink, dev and ino are read from that same descriptor. A file replaced at the path between two calls is reported by the identity of the descriptor each call opened.",
+            "The path is opened beneath the root with symbolic links refused in every component and without waiting for a peer. The opened descriptor decides the result: an opened entry that is not a regular file fails with kind not-regular-file, a file larger than max_bytes fails with kind oversize, and kind, mode, size, uid, gid, nlink, dev and ino are read from that same descriptor. A file replaced at the path between two calls is reported by the identity of the descriptor each call opened. max_bytes defaults to 1 MiB and accepts 0 through 16 MiB; an oversized file fails after reading at most one byte past the limit. Host failures keep kind fs-root-read-regular and the kernel's errno, including a refused symbolic link (ELOOP) and an entry the kernel will not open, such as a socket. Unlike read_result it never reports a bounded prefix: an oversized file is a failure, not a truncated success.",
             &["filesystem", "rooted", "read", "bounded", "observation"],
         )),
         ("fs", "root_filesystem_stats") => Some((
@@ -815,7 +820,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_children") => Some((
             "Enumerates child paths below a rooted filesystem capability.",
-            "Each child is the listed path joined with the entry name (a bare name when listing `.`), kept lossless as a RelPath so it can be passed straight back to rooted operations; use .name() for the entry name. Children are sorted by raw bytes by default; ordered: false preserves filesystem enumeration order, including partial entries. max_entries defaults to 65536 and accepts 0 through 65536. The result carries partial entries, stable error state, errno, and truncation status. Truncation retains the first max_entries paths in the selected order.",
+            "Each child is the listed path joined with the entry name (a bare name when listing `.`), kept lossless as a RelPath so it can be passed straight back to rooted operations; use .name() for the entry name. Children are sorted by raw bytes by default; ordered: false preserves filesystem enumeration order, including partial entries. max_entries defaults to 65536 and accepts 0 through 65536. The result carries partial entries, stable error state, errno, and truncation status. Truncation retains the first max_entries paths in the selected order. A truncated result reports enumeration_succeeded: false.",
             &[
                 "filesystem",
                 "rooted",
@@ -861,25 +866,35 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_symlink") => Some((
             "Creates a symlink below a rooted filesystem capability.",
-            "Both `target:` and `path:` labels are required: the former gives link text, and the latter names the link below the root. parents creates each missing parent as mkdir without mode does.",
+            "Both `target:` and `path:` labels are required: the former gives link text, and the latter names the link below the root. parents creates each missing parent as mkdir without mode does. target stays a Path because it records link contents; only path is resolved beneath the root. The supplied operands are evaluated in source order.",
             &["filesystem", "rooted", "symlink", "mutation"],
         )),
         ("fs", "root_mkdir") => Some((
             "Creates a directory below a rooted filesystem capability.",
-            "Without mode the directory is created as mkdir(2) creates it for 0777: the process umask narrows it, and on Linux it inherits a set-group-ID bit from its parent. With mode it gets exactly that mode, which also clears an inherited set-group-ID bit. parents creates each missing directory above it the same way and accepts one that already exists. The path is validated against the root and cannot address an outside destination.",
+            "Without mode the directory is created as mkdir(2) creates it for 0777: the process umask narrows it, and on Linux it inherits a set-group-ID bit from its parent. With mode it gets exactly that mode, which also clears an inherited set-group-ID bit. parents creates each missing directory above it the same way and accepts one that already exists. The path is validated against the root and cannot address an outside destination. Directories that already exist keep their bits. Path.mkdir has no mode and leaves intermediate directories to the umask.",
             &["filesystem", "rooted", "mutation"],
         )),
         (
             "fs",
-            "root_remove" | "root_chmod" | "root_install_file" | "root_rename",
+            "root_remove" | "root_chmod",
         ) => Some((
             "Mutates a path below a rooted filesystem capability.",
             "Relative paths are validated against the root before the mutation and cannot address an outside destination.",
             &["filesystem", "rooted", "mutation"],
         )),
+        ("fs", "root_install_file") => Some((
+            "Installs a file between rooted filesystem capabilities.",
+            "Relative paths are validated against the root before the mutation and cannot address an outside destination: source and destination are RelPath names beneath their respective roots. The destination is staged and published by rename, so a failed copy leaves the prior destination intact; publication is atomic for readers and not durable. Directories that parents: true creates follow the rule of FsRoot.mkdir without mode.",
+            &["filesystem", "rooted", "mutation"],
+        )),
+        ("fs", "root_rename") => Some((
+            "Renames a path below a rooted filesystem capability.",
+            "Relative paths are validated against the root before the mutation and cannot address an outside destination. An existing destination is refused unless replace: true. Publication by rename is atomic for readers and never durable on its own: fsync the file and its parent directory.",
+            &["filesystem", "rooted", "mutation"],
+        )),
         ("fs", "root_syncfs") => Some((
             "Flushes the whole filesystem that holds a rooted filesystem capability.",
-            "Linux only (syncfs); other hosts fail with ENOTSUP. It makes writes already issued durable but does not fsync directory entries by name; fsync the published file and its parent directory for that.",
+            "Linux only (syncfs); other hosts fail with ENOTSUP. It makes writes already issued durable but does not fsync directory entries by name; fsync the published file and its parent directory for that. It fails when any parent component of the root path is a symbolic link.",
             &["filesystem", "rooted", "durability"],
         )),
         ("fs", "root_tempdir") => Some((
@@ -894,7 +909,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_fsync") => Some((
             "Flushes a file or directory below a rooted filesystem capability to stable storage.",
-            "Rename and write publication are atomic in visibility only; fsync the published file and its parent directory to make them durable. A symlink or special file fails. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
+            "Rename and write publication are atomic in visibility only; fsync the published file and its parent directory to make them durable. A symlink or special file fails. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux. It fails when any parent component is a symbolic link. A filesystem that refuses the request fails with its errno; neither durability falls back to a weaker call.",
             &["filesystem", "rooted", "durability"],
         )),
         ("fs", "root_path") => Some((
@@ -933,7 +948,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "stat") => Some((
             "Reads complete metadata for a path without following a final symlink unless asked.",
-            "The record is a point-in-time snapshot with nanosecond times, link count, device and inode identity, and the full file kind; fs.metadata keeps the narrower FsEntry shape. A relative path reaches the kernel unchanged (one lstat or stat of the operand, errors naming it as written) while the evaluator's directory is the process directory, and is anchored at the evaluator's directory inside a cd scope.",
+            "The record is a point-in-time snapshot with nanosecond times, link count, device and inode identity, and the full file kind; fs.metadata keeps the narrower FsEntry shape. A relative path reaches the kernel unchanged (one lstat or stat of the operand, errors naming it as written) while the evaluator's directory is the process directory, and is anchored at the evaluator's directory inside a cd scope. The kind includes fifo, socket, block and char. Two paths are one file when dev and ino match. With follow_symlinks: false a missing path fails with NotFound and a dangling link has kind symlink.",
             &["filesystem", "metadata", "inspection"],
         )),
         ("fs", "set_owner") => Some((
@@ -958,7 +973,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "link") => Some((
             "Creates a hard link, optionally following a final symlink in the source.",
-            "By default the link names the symlink itself, as linkat(2) does without AT_SYMLINK_FOLLOW; an existing destination fails with EEXIST.",
+            "By default the link names the symlink itself, as linkat(2) does without AT_SYMLINK_FOLLOW; an existing destination fails with EEXIST. Hard-link attempts keep the host errno: for a directory source and an existing destination, Linux reports EEXIST while macOS reports EPERM.",
             &["filesystem", "hardlink", "mutation"],
         )),
         ("fs", "umask") => Some((
@@ -1023,12 +1038,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "copy_file") => Some((
             "Copies file, FIFO, or device bytes with sparse and reflink control.",
-            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null.",
+            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE, copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS automatic cloning and copy_file_range offloading are not attempted, so reflink_error and offload_error are null.",
             &["filesystem", "copy", "sparse"],
         )),
         ("fs", "fsync") => Some((
             "Flushes a file or directory to stable storage.",
-            "The operation is a durability boundary; success reports the host call, not a cross-device durability guarantee. A symlink at path is followed. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",
+            "The operation is a durability boundary; success reports the host call, not a cross-device durability guarantee. A symlink at path is followed. durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux. A filesystem that refuses the request fails with its errno; neither durability falls back to a weaker call.",
             &["filesystem", "durability"],
         )),
         ("fs", "sync") => Some((
@@ -1138,7 +1153,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("io", "flush_stdout") => Some((
             "Writes the buffered standard output to the host and reports the outcome.",
-            "Output normally leaves the process when the script ends and its write errors are not visible; flush_stdout fails with the host errno (EPIPE, ENOSPC, EBADF) so a utility can exit nonzero. Captured output is not buffered for the host, so there it succeeds and does nothing.",
+            "Output normally leaves the process when the script ends and its write errors are not visible; flush_stdout fails with the host errno (EPIPE, ENOSPC, EBADF) so a utility can exit nonzero. Captured output is not buffered for the host, so there it succeeds and does nothing. The runtime ignores SIGPIPE; process.set_signal_action(\"PIPE\", \"default\") makes a closed pipe end the process as it would a shell utility.",
             &["io", "stdout", "flush"],
         )),
         ("json", "encode") => Some((
@@ -1189,10 +1204,14 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Device paths address host-global resources and may require privilege; no implicit device discovery is performed.",
             &["linux", "device", "privileged"],
         )),
+        ("linux", "mount") => Some((
+            "Changes Linux mount or swap state.",
+            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary.",
+            &["linux", "mount", "privileged", "host-global"],
+        )),
         (
             "linux",
-            "mount" | "mount_all" | "umount_all" | "swapon" | "swapon_all" | "swapoff"
-            | "swapoff_all",
+            "mount_all" | "umount_all" | "swapon" | "swapon_all" | "swapoff" | "swapoff_all",
         ) => Some((
             "Changes Linux mount or swap state.",
             "The operation is host-global, privilege-sensitive, and can affect processes outside the current script.",
@@ -1200,12 +1219,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         (
             "linux",
-            "meminfo" | "disk_usage" | "dmesg" | "is_mountpoint" | "file_attrs" | "file_version"
-            | "open_files" | "partition_table" | "blkid" | "modinfo" | "rfkill_list" | "loop_list"
-            | "modules",
+            "meminfo" | "dmesg" | "is_mountpoint" | "file_attrs" | "file_version" | "open_files"
+            | "partition_table" | "blkid" | "rfkill_list" | "loop_list" | "modules",
         ) => Some((
             "Reads a Linux host-state record or inspection stream.",
             "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface.",
+            &["linux", "inspection", "host-state"],
+        )),
+        ("linux", "disk_usage") => Some((
+            "Reads a Linux host-state record or inspection stream.",
+            "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface. Without a path it lists every mount whose statistics the host gives the process: a mount that refuses them with a permission error (EACCES, EPERM) is left out, as df leaves it out, and any other failure fails the listing at that row. With a path it names one mount and fails with the host's error when that mount refuses.",
+            &["linux", "inspection", "host-state"],
+        )),
+        ("linux", "modinfo") => Some((
+            "Reads a Linux host-state record or inspection stream.",
+            "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface. A Str is only a module name; a file is read only when given a Path. For a Path whose file name is not UTF-8, name uses the reversible byte-quoted representation and filename keeps the original Path bytes.",
             &["linux", "inspection", "host-state"],
         )),
         ("linux", "posix_semaphore_value") => Some((
@@ -1215,7 +1243,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "posix_message_queue_messages") => Some((
             "Reads the number of messages in an existing POSIX message queue.",
-            "Opens the exact name bytes read-only, reads mq_getattr.mq_curmsgs, and closes the descriptor. It neither receives messages nor creates a queue. Missing names and permission failures retain host error causes. Real Linux IPC state is required; fake mode returns an error.",
+            "Opens the exact name bytes read-only, reads mq_getattr.mq_curmsgs, and closes the descriptor. It neither receives messages nor creates a queue. Missing names and permission failures retain host error causes. Real Linux IPC state is required; fake mode returns an error. Embedded NUL bytes are rejected.",
             &["linux", "ipc", "message-queue", "inspection"],
         )),
         ("linux", "system_v_semaphore_element") => Some((
@@ -1317,7 +1345,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "upload") => Some((
             "Uploads a path or byte source in one structured HTTP request; timeouts must be positive.",
-            "All request timeouts must be positive. Request, transport, and response failures remain typed error data and the source is read explicitly.",
+            "All request timeouts must be positive. Request, transport, and response failures remain typed error data and the source is read explicitly. Sends `User-Agent: xsh/<version>` by default; a supplied User-Agent header replaces it. redirects, redirect_limit and fail_status behave as for net.request.",
             &["net", "http", "filesystem"],
         )),
         ("net", "pool") => Some((
@@ -1350,7 +1378,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Resolution reports absence as data and does not start or inspect the target process.",
             &["process", "path", "lookup"],
         )),
-        ("process", "signal" | "kill") => Some((
+        ("process", "signal") => Some((
+            "Looks up a signal by name and returns its name and number.",
+            "Besides the names that process.signals lists it reads SIGRTMIN+N and RTMAX-N and the spellings CLD, IOT and POLL; a number that no name covers is its own name.",
+            &["process", "signal", "pure"],
+        )),
+        ("process", "kill") => Some((
             "Sends a selected signal to a process.",
             "Signal delivery is an explicit host effect; permission, liveness, and target errors are not converted to success.",
             &["process", "signal", "privileged"],
@@ -1377,7 +1410,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "kill_group") => Some((
             "Sends a signal to every member of a process group.",
-            "Unlike unix.kill_process_group it reports a missing group and a refused member as errors; signal 0 only probes.",
+            "Unlike unix.kill_process_group it reports a missing group and a refused member as errors; signal 0 only probes. A missing group fails with kind process-missing.",
             &["process", "signal", "privileged"],
         )),
         ("process", "priority" | "set_priority" | "nice") => Some((
@@ -1397,7 +1430,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "scheduler" | "set_scheduler") => Some((
             "Reads or changes the scheduler policy and priority of a process.",
-            "policy is other, fifo, rr, batch, idle, deadline, or ext. set_scheduler keeps the niceness of the target; reset_on_fork makes children start under the other policy, and runtime_ns, deadline_ns, and period_ns switch to sched_setattr(2) for the deadline reservation or the time slice of other and batch. Real-time and deadline policies need privilege or an rtprio limit, and every failure carries its errno.",
+            "policy is other, fifo, rr, batch, idle, deadline, or ext. set_scheduler keeps the niceness of the target; reset_on_fork makes children start under the other policy, and runtime_ns, deadline_ns, and period_ns switch to sched_setattr(2) for the deadline reservation or the time slice of other and batch. Real-time and deadline policies need privilege or an rtprio limit, and every failure carries its errno. A pid of 0 names the calling thread, which unix.exec carries into the new program; the kernel's answer for a negative or missing pid is reported as the error.",
             &["process", "scheduler", "privileged"],
         )),
         ("process", "scheduler_priorities") => Some((
@@ -1407,7 +1440,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "io_priority" | "set_io_priority") => Some((
             "Reads or changes the I/O scheduling class and level of a process, group, or user.",
-            "which selects a process, a process group, or a user, and 0 is the caller's own. A group or user reads as the highest priority among its members. class is none, realtime, best-effort, or idle; the realtime class needs privilege, and a level outside 0 to 8191 fails with EINVAL. Every failure carries its errno.",
+            "which selects a process, a process group, or a user, and 0 is the caller's own. A group or user reads as the highest priority among its members. class is none, realtime, best-effort, or idle; the realtime class needs privilege, and a level outside 0 to 8191 fails with EINVAL. Every failure carries its errno. A pid of 0 names the calling thread, which unix.exec carries into the new program; the kernel's answer for a negative or missing pid is reported as the error.",
             &["process", "io", "privileged"],
         )),
         ("process", "signal_action" | "set_signal_action") => Some((
@@ -1514,17 +1547,17 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "namespaces") => Some((
             "Lists the namespaces held by running processes.",
-            "One record per namespace, ordered by inode number. ns is the inode and type the /proc/PID/ns name (mnt, uts, ipc, net, pid, user, cgroup, time); path, pid, ppid, uid and command describe the lowest-numbered process holding it that the caller may inspect, and nprocs counts every such process. pns is the parent pid or user namespace and ons the owning user namespace, 0 when there is none or the caller cannot see it. netnsid is the network subsystem's ID of a net namespace as seen from the caller, null when none is assigned. nsfs lists the mount points where the namespace file is bound. Processes the caller may not inspect are left out. pid limits the list to the namespaces of that process while nprocs still counts every process; a pid that does not exist lists nothing. The command is the argument vector joined by spaces, or the process name in brackets when it has none, decoded lossily.",
+            "One record per namespace, ordered by inode number. ns is the inode and type the /proc/PID/ns name (mnt, uts, ipc, net, pid, user, cgroup, time); path, pid, ppid, uid and command describe the lowest-numbered process holding it that the caller may inspect, and nprocs counts every such process. pns is the parent pid or user namespace and ons the owning user namespace, 0 when there is none or the caller cannot see it. netnsid is the network subsystem's ID of a net namespace as seen from the caller, null when none is assigned. nsfs lists the mount points where the namespace file is bound. Processes the caller may not inspect are left out. pid limits the list to the namespaces of that process while nprocs still counts every process; a pid that does not exist lists nothing. The command is the argument vector joined by spaces, or the process name in brackets when it has none, decoded lossily. The linux fake does not implement it: under test.linux_fake it fails with linux-fake-unsupported.",
             &["linux", "namespace", "process"],
         )),
         ("linux", "run_in_namespaces") => Some((
             "Runs a command in a child that first changes namespaces.",
-            "Scripts run on one thread of a multithreaded process, which the kernel will not give a user namespace, so the changes are made in the forked child between fork and exec and the caller's own namespaces never change. In order the child unshares the kinds in unshare (mnt, uts, ipc, net, pid, user, cgroup, time); enters each namespace file in join, all opened before any change so paths resolve in the caller's mount namespace; with map_root_user maps the caller's effective user and group to 0 in the new user namespace and denies setgroups; with fork forks once more so the command is the first process of a pid namespace created or joined above, the intermediate process relaying the exit status and repeating a death by signal; applies propagation (private, shared, slave or unchanged) to the new mount tree; mounts a fresh procfs on mount_proc; enters root as the root directory and cwd as the working directory, both opened before any change; with drop_groups clears the supplementary groups, then sets gid and uid. mount_proc and propagation require mnt in unshare, and map_root_user requires user. A pid or time namespace applies to the children of the process that entered it, so without fork the command stays in the previous one. A failed step is a ProcessError.Spawn whose message is the util-linux wording of the step followed by the OS error text.",
+            "Scripts run on one thread of a multithreaded process, which the kernel will not give a user namespace, so the changes are made in the forked child between fork and exec and the caller's own namespaces never change. In order the child unshares the kinds in unshare (mnt, uts, ipc, net, pid, user, cgroup, time); enters each namespace file in join, all opened before any change so paths resolve in the caller's mount namespace; with map_root_user maps the caller's effective user and group to 0 in the new user namespace and denies setgroups; with fork forks once more so the command is the first process of a pid namespace created or joined above, the intermediate process relaying the exit status and repeating a death by signal; applies propagation (private, shared, slave or unchanged) to the new mount tree; mounts a fresh procfs on mount_proc; enters root as the root directory and cwd as the working directory, both opened before any change; with drop_groups clears the supplementary groups, then sets gid and uid. mount_proc and propagation require mnt in unshare, and map_root_user requires user. A pid or time namespace applies to the children of the process that entered it, so without fork the command stays in the previous one. A failed step is a ProcessError.Spawn whose message is the util-linux wording of the step followed by the OS error text. The linux fake does not implement it: under test.linux_fake it fails with linux-fake-unsupported.",
             &["linux", "namespace", "process", "privileged"],
         )),
         ("linux", "run_confined") => Some((
             "Runs a command in a child the kernel confines to declared paths.",
-            "Requires Landlock ABI 6 or newer; an older kernel, or one with Landlock disabled, fails with ProcessError.Spawn before anything is spawned, as does a declared path that cannot be opened. Each read or write entry may be a Path, opened when the policy is built, or an FsRoot whose retained directory descriptor supplies the authority without reopening its host path. Replacing that root path or its ancestors cannot retarget the policy; symlinks to undeclared trees cannot grant access. The child sets no_new_privs and enters a Landlock domain before exec: beneath each read path it may read files, list directories and execute; beneath each write path it may also create, write, truncate, rename and remove; every other filesystem access is denied, including executing the command itself unless a read or write path covers it and its loader and libraries. TCP bind and connect are denied unless tcp is true. The child cannot signal, or connect to abstract unix sockets of, processes outside its domain, and every descriptor above standard error is closed at exec, so an inherited descriptor cannot reach an undeclared file. Descriptors the command redirects onto standard input, output and error stay usable. Not confined: UDP and other non-TCP sockets, connecting to existing pathname unix sockets, reading file metadata (stat) and resolving paths outside the declared trees, System V IPC, resource use, and what the kernel grants through the declared trees (such as /proc or device nodes beneath them). Linux only.",
+            "Requires Landlock ABI 6 or newer; an older kernel, or one with Landlock disabled, fails with ProcessError.Spawn before anything is spawned, as does a declared path that cannot be opened. Each read or write entry may be a Path, opened when the policy is built, or an FsRoot whose retained directory descriptor supplies the authority without reopening its host path. Replacing that root path or its ancestors cannot retarget the policy; symlinks to undeclared trees cannot grant access. The child sets no_new_privs and enters a Landlock domain before exec: beneath each read path it may read files, list directories and execute; beneath each write path it may also create, write, truncate, rename and remove; every other filesystem access is denied, including executing the command itself unless a read or write path covers it and its loader and libraries. TCP bind and connect are denied unless tcp is true. The child cannot signal, or connect to abstract unix sockets of, processes outside its domain, and every descriptor above standard error is closed at exec, so an inherited descriptor cannot reach an undeclared file. Descriptors the command redirects onto standard input, output and error stay usable. Not confined: UDP and other non-TCP sockets, connecting to existing pathname unix sockets, reading file metadata (stat) and resolving paths outside the declared trees, System V IPC, resource use, and what the kernel grants through the declared trees (such as /proc or device nodes beneath them). Linux only. Stored List[Path] and List[FsRoot] values are accepted; give a mixed list the explicit type List[Union[Path, FsRoot]]. The ruleset holds an FsRoot's directory even after the handle closes. Static effects stay separate: without proves nothing about the child, and confinement adds nothing to what without proves. The linux fake does not implement it.",
             &["linux", "process", "sandbox"],
         )),
         ("linux", "umount" | "blockdev_info" | "blockdev_set_read_only" | "blockdev_flush" | "blockdev_reread_partition_table" | "fstrim" | "fsfreeze") => Some(("Controls mounts, filesystems and block devices.", "Host errors retain errno. Mutations require the relevant kernel permissions. fstrim reports discarded bytes; freeze holds filesystem writes until explicitly thawed.", &["linux", "filesystem", "privileged"])),
@@ -1560,7 +1593,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "recvfrom") => Some((
             "Receives one datagram or stream chunk with its sender and ancillary messages.",
-            "max_bytes bounds the data; a longer datagram is truncated and flags reports MSG_TRUNC. size is the real length of a datagram (the full length even when data was cut) and equals the length of data on a stream socket; an empty datagram has empty data and size 0, and is never end of stream, which is empty data from a stream. Up to 4096 bytes of control data are decoded into control messages; MSG_CTRUNC in flags means the kernel dropped control data that did not fit. MSG_ERRQUEUE reads the IP_RECVERR queue. With rights \"keep\" (the default) descriptors passed with SCM_RIGHTS arrive close-on-exec and are the script's to close. With rights \"close\" every installed descriptor is closed before the call returns, rights_closed counts them, and the SCM_RIGHTS messages are left out of control; descriptors the kernel could not install are counted in neither and are reported by MSG_CTRUNC. Interruption is retried. On a descriptor that netlink_open returned under a native-test linux fake with a netlink_fixture setting, the next recorded netlink_event for the groups the socket joined is returned, and EAGAIN once none is left.",
+            "max_bytes bounds the data; a longer datagram is truncated and flags reports MSG_TRUNC. size is the real length of a datagram (the full length even when data was cut) and equals the length of data on a stream socket; an empty datagram has empty data and size 0, and is never end of stream, which is empty data from a stream. Up to 4096 bytes of control data are decoded into control messages; MSG_CTRUNC in flags means the kernel dropped control data that did not fit. MSG_ERRQUEUE reads the IP_RECVERR queue. With rights \"keep\" (the default) descriptors passed with SCM_RIGHTS arrive close-on-exec and are the script's to close. With rights \"close\" every installed descriptor is closed before the call returns, rights_closed counts them, and the SCM_RIGHTS messages are left out of control; descriptors the kernel could not install are counted in neither and are reported by MSG_CTRUNC. Interruption is retried. On a descriptor that netlink_open returned under a native-test linux fake with a netlink_fixture setting, the next recorded netlink_event for the groups the socket joined is returned, and EAGAIN once none is left. A received address carries its raw sockaddr bytes in raw.",
             &["linux", "network", "socket"],
         )),
         ("linux", "shutdown") => Some((
@@ -1590,12 +1623,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "netlink_request") => Some((
             "Sends one netlink request and collects the reply messages.",
-            "Builds the 16-byte header from message_type, flags and payload, with seq 0 meaning a fresh sequence number, and reads until NLMSG_DONE, an acknowledgement, or a non-multipart reply. An NLMSG_ERROR with a negative code fails with that errno; timeout_ms defaults to 5000 and expiry fails with ETIMEDOUT. Under a native-test linux fake with a netlink_fixture setting a descriptor from netlink_open is answered by the matching recorded netlink_request line and the call is logged with its type, flags and base64 payload.",
+            "Builds the 16-byte header from message_type, flags and payload, with seq 0 meaning a fresh sequence number, and reads until NLMSG_DONE, an acknowledgement, or a non-multipart reply. An NLMSG_ERROR with a negative code fails with that errno; timeout_ms defaults to 5000 and expiry fails with ETIMEDOUT. Under a native-test linux fake with a netlink_fixture setting a descriptor from netlink_open is answered by the matching recorded netlink_request line and the call is logged with its type, flags and base64 payload. A negative status carried by the closing NLMSG_DONE of a dump the kernel could not complete (such as a sock_diag dump for a protocol without a handler) is also the errno.",
             &["linux", "network", "netlink"],
         )),
         ("linux", "netlink_route_request") => Some((
             "Sends one acknowledged route-netlink request and returns the kernel's acknowledgement.",
-            "Opens a private NETLINK_ROUTE socket and builds the header from message_type, flags, and payload. The call owns nlmsg_seq and nlmsg_pid, a fresh sequence and the socket's port id, validates both against the reply, and always sets NLM_F_REQUEST and NLM_F_ACK; flags may add only NLM_F_REPLACE, NLM_F_EXCL, NLM_F_CREATE, and NLM_F_APPEND, message_type must be a route-netlink type from 16 up, the whole request is limited to 16384 bytes, and timeout_ms is 1 to 60000 and bounds the whole exchange, or the call fails with invalid-argument. The first reply datagram must hold exactly one NLMSG_ERROR that echoes the request. Its error number is returned as data in errno, zero for an acknowledgement and otherwise the positive number the kernel refused with, so a refusal such as EEXIST or EPERM is a value. Every other outcome is an error, and unless the failure came before the send, whether the kernel applied the request is unknown: an operating-system failure or an expired deadline fails with the errno under linux-netlink-route-request (ETIMEDOUT on expiry), and linux-netlink-wrong-sequence, linux-netlink-wrong-port, linux-netlink-multipart-reply (a multipart flag, a terminator, or a second message), linux-netlink-malformed-reply (inconsistent headers, a positive code, a data message instead of an acknowledgement as a get request produces, or extended-acknowledgement attributes, which the call never requests), and linux-netlink-oversized-reply report the rest. The socket is closed on every path. Dumps belong to network_dump. Under a native-test linux fake with a netlink_fixture setting no socket is opened: the matching netlink_route_request line supplies the reply datagrams, and the request carries sequence 1 and port id 4242.",
+            "Opens a private NETLINK_ROUTE socket and builds the header from message_type, flags, and payload. The call owns nlmsg_seq and nlmsg_pid, a fresh sequence and the socket's port id, validates both against the reply, and always sets NLM_F_REQUEST and NLM_F_ACK; flags may add only NLM_F_REPLACE, NLM_F_EXCL, NLM_F_CREATE, and NLM_F_APPEND, message_type must be a route-netlink type from 16 up, the whole request is limited to 16384 bytes, and timeout_ms is 1 to 60000 and bounds the whole exchange, or the call fails with invalid-argument. The first reply datagram must hold exactly one NLMSG_ERROR that echoes the request. Its error number is returned as data in errno, zero for an acknowledgement and otherwise the positive number the kernel refused with, so a refusal such as EEXIST or EPERM is a value. Every other outcome is an error, and unless the failure came before the send, whether the kernel applied the request is unknown: an operating-system failure or an expired deadline fails with the errno under linux-netlink-route-request (ETIMEDOUT on expiry), and linux-netlink-wrong-sequence, linux-netlink-wrong-port, linux-netlink-multipart-reply (a multipart flag, a terminator, or a second message), linux-netlink-malformed-reply (inconsistent headers, a positive code, a data message instead of an acknowledgement as a get request produces, or extended-acknowledgement attributes, which the call never requests), and linux-netlink-oversized-reply report the rest. The socket is closed on every path. Dumps belong to network_dump. Under a native-test linux fake with a netlink_fixture setting no socket is opened: the matching netlink_route_request line supplies the reply datagrams, and the request carries sequence 1 and port id 4242. The first reply datagram is read with at most 16404 bytes. The call needs the process effect like the other dedicated netlink operations.",
             &["linux", "network", "netlink", "mutation"],
         )),
         ("linux", "genl_family_id") => Some((
@@ -1605,13 +1638,13 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "ioctl") => Some((
             "Issues a guarded ioctl whose argument is a fixed-layout structure.",
-            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ and SIOCOUTQ requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place.",
+            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ and SIOCOUTQ requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
             &["linux", "network", "ioctl"],
         )),
         ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input and GNU word boundary escapes are rejected. A nonzero offset does not create a new beginning-of-line anchor.", &["regex", "bytes"])),
 
         ("unix", "cpu_features") => Some(("Lists supported host CPU features used by hardware-accelerated utilities.", "Feature names are avx512 (AVX512F and AVX512BW together), avx2, avx, vpclmulqdq, pclmul and sse2 on x86; asimd and vmull on little-endian AArch64. Unsupported features are omitted. Android and other targets return an empty list.", &["unix", "cpu"])),
-        ("unix", "connect_stream") => Some(("Connects a Unix stream socket before a deadline.", "Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. The timeout bounds connection establishment; use polling to bound subsequent I/O. The path is a filesystem socket path.", &["unix", "net"])),
+        ("unix", "connect_stream") => Some(("Connects a Unix stream socket before a deadline.", "Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. The timeout bounds connection establishment; use polling to bound subsequent I/O. The path is a filesystem socket path. Linux and macOS only; timeout is a finite Duration. Shutdown interrupts a pending connection and releases its descriptor. A listener whose backlog is full keeps a Linux connection waiting until the deadline (Timeout); macOS refuses it at once (HostIo, ECONNREFUSED).", &["unix", "net"])),
         ("unix", "read_fd") => Some(("Reads one bounded chunk from a descriptor.", "max_bytes must be positive. A single descriptor read returns short reads as they occur and empty bytes at EOF, without read-ahead; EINTR retries and host errors retain errno.", &["unix", "io"])),
         ("unix", "write_fd") => Some(("Writes one chunk to a descriptor.", "Returns the number of bytes written, which may be less than data.len(); callers must handle short writes. EINTR retries and host errors retain errno.", &["unix", "io"])),
         ("unix", "seek_fd") => Some(("Moves a descriptor relative to its start, current position, or end.", "whence defaults to start; current and end permit negative offsets. The resulting position must be nonnegative and representable by Int. Only seekable descriptors succeed; EINTR retries and host errors retain errno.", &["unix", "io", "file"])),
@@ -1622,7 +1655,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "poll_fds") => Some((
             "Waits for readiness on up to 64 descriptors and for a handled signal.",
-            "Each entry names a distinct descriptor and requests readable and writable; an empty request observes terminal conditions. The result lists only entries that have events, in input order, with events ordered readable, writable, error, hangup, invalid. An empty result means the timeout elapsed; a null timeout waits indefinitely and a zero timeout only observes. A descriptor that is not open reports invalid. Duplicate descriptors, more than 64 entries, unknown events and a negative descriptor fail with unix-poll-fds. A signal the evaluator handles (SIGINT, SIGTERM and signals with an on hook) ends the wait through the same checkpoint as time.sleep: the hook runs, and the script then stops with the shutdown status (or the canceled error when none is set); the call never reports success. A signal that needs no handling does not end the wait, and EINTR resumes toward the original deadline. The wait uses no timer: an idle call makes no wakeups until a descriptor, the deadline or a signal fires. Readiness is level-triggered and a readable datagram or stream is not consumed by the poll.",
+            "Each entry names a distinct descriptor and requests readable and writable; an empty request observes terminal conditions. The result lists only entries that have events, in input order, with events ordered readable, writable, error, hangup, invalid. An empty result means the timeout elapsed; a null timeout waits indefinitely and a zero timeout only observes. A descriptor that is not open reports invalid. Duplicate descriptors, more than 64 entries, unknown events and a negative descriptor fail with unix-poll-fds. A signal the evaluator handles (SIGINT, SIGTERM and signals with an on hook) ends the wait through the same checkpoint as time.sleep: the hook runs, and the script then stops with the shutdown status (or the canceled error when none is set); the call never reports success. A signal that needs no handling does not end the wait, and EINTR resumes toward the original deadline. The wait uses no timer: an idle call makes no wakeups until a descriptor, the deadline or a signal fires. Readiness is level-triggered and a readable datagram or stream is not consumed by the poll. On macOS a wait that includes a FIFO re-polls every 20 ms, because Darwin does not wake a FIFO reader for a write larger than the FIFO's buffer, and end of file on a FIFO whose last writer closed is reported as hangup, as on Linux, although Darwin's poll omits it.",
             &["unix", "io", "poll", "signal"],
         )),
         ("set", "empty") => Some((
@@ -1677,57 +1710,61 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("test", "skip") => Some((
             "Skips the current native XSH test.",
-            "Skipped tests are reported separately from passes and failures by the harness.",
+            "Returns an Err of kind test-skip; a test whose body propagates it is reported as skipped, separately from passes and failures.",
             &["test", "native-tests", "control-flow"],
         )),
         ("test", "timeout") => Some((
             "Sets the current native XSH test's time limit.",
-            "The limit counts from the test's start and replaces the run's `xsht test --timeout` limit unless the run disabled timeouts; a test that overruns it is canceled and reported as a timeout failure.",
+            "Each test runs under a time limit counted from its start: the run's `xsht test --timeout` limit (120s by default; 0 or none disables timeouts), or the limit this call sets, which replaces it unless the run disabled timeouts. On overrun the test's next evaluation checkpoint raises a canceled error, so its defers and other cleanup run, and the process groups it started are signaled to stop. A test that does not unwind within a grace period has its cancellation forced. Either way it is reported as a timeout failure.",
             &["test", "native-tests", "timeout"],
         )),
         ("test", "temp_path" | "temp_dir" | "temp_file") => Some((
             "Creates a test-owned temporary path or resource.",
-            "The returned resource belongs to the test scope and must be cleaned up or retained intentionally.",
+            "The path is under ctx.temp_root, which the harness removes after the test.",
             &["test", "temporary", "native-tests"],
         )),
         ("test", "mock") => Some((
             "Installs a scoped host-effect mock for a native XSH test.",
-            "The mock is active only for its lexical test scope and must match the operation boundary declared by the test.",
+            "Only these operations consult mocks: dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload; a mock for any other op fails with test-mock. A call matches a mock when every field of `matcher` equals the call's argument record, recursively, so a matcher is a partial record. Each mock answers at most `times` calls (default 1; fewer than 1 fails with test-mock), the first matching mock with calls left answers, and `result` must match the operation's return type. When an operation has mocks and none matches, the call fails with test-unmatched-mock; operations without mocks reach the real host. Mocks last for the rest of the test.",
             &["test", "mock", "native-tests"],
         )),
         ("test", "calls") => Some((
             "Reads recorded calls from a native-test mock.",
-            "Call records describe the completed mock scope and are not a substitute for asserting the returned behavior.",
+            "Only calls to operations that have mocks are recorded, matched or not. Call records are not a substitute for asserting the returned behavior.",
             &["test", "mock", "native-tests"],
         )),
         ("test", "linux_fake") => Some((
             "Replaces the `linux` module with fixed results for the rest of a native XSH test.",
-            "The fake never touches the host, logs each call as a JSON line to the `log` setting, and also covers scripts the test runs through `test.run_script` and `test.run_xsh`.",
+            "The fake covers the rest of the test and the scripts it runs through `test.run_script` and `test.run_xsh`. Only the test harness installs it: no environment variable or xsh option enables it. Settings are `log`, `root_device`, `sysctl_value`, `file_attrs_flags`, `file_version`, `file_project` (a u32), `hwclock_epoch_ms`, `storage_fixture`, `netlink_fixture` and `network_replay`. Values are Str, Int or Path; an unknown setting or another value type fails with test-linux-fake. With `log` set, each faked call appends a JSON line with its `op` and its arguments as string fields, except byte fields, which are arrays of byte values: `linux.mount` logs `source` and a Path query to `linux.modinfo` logs `path` that way. A log that cannot be written raises linux-fake-log. The IPC observation functions (posix_semaphore_value, posix_message_queue_messages and system_v_semaphore_element) return linux-ipc-observation without writing a log entry. umount, the blockdev functions, fstrim, fsfreeze, block_signatures, wipe_block_signatures, namespaces, run_in_namespaces and run_confined fail with linux-fake-unsupported. Some functions still reach the host under the fake: socket primitives other than the netlink ones below, the capability and privilege functions, and storage_candidates. \
+`storage_fixture` names a JSON Lines file of recorded device exchanges that answers the storage transport: under the fake no storage function reads its descriptor. The file is re-read on every call and the first matching line answers it. A command with no matching line, or a storage call under a fake with no fixture, fails with linux-storage-fake, so a test cannot reach a device by accident. A line that is not a JSON object, has a missing or unknown `op`, an unknown field or a binary field that is not base64 text is reported with its line number. Each line's `op` is one of these. `sg_io`: request `cdb`, `direction` (none, from_device or to_device; default none) and `data_len` or `data_out`; response `status`, `host_status`, `driver_status`, `sense`, `data` and `resid`, each defaulting to zero or empty, with `resid` defaulting to the length a from_device reply fell short by. `nvme_admin`: request `opcode`, which a line needs to match anything, `nsid` and `cdw10` through `cdw15` (default 0), `direction`, and `data_len` or `data_out`; response `status`, `result` and `data`, defaulting to zero or empty. `nvme_namespace_id`: response `nsid`. `cdb`, `data_out`, `sense` and `data` are base64 text. A line with `errno` fails the matching call with that kernel errno, as a real ioctl would, even when it also has response fields. The call log records each storage call by function name and `fd`, before validation, so it includes calls the function then refused. \
+`netlink_fixture` names a JSON Lines file of recorded netlink exchanges. With it, genl_family_id, netlink_open and netlink_route_request never reach the kernel, and netlink_request, recvfrom, setsockopt_int and set_socket_timeout are answered from the file for the descriptors netlink_open returned under the fake (anonymous in-memory files that unix.close_fd releases). Any other descriptor takes the real path, and without the setting every netlink call does. The file is re-read on every call and the first matching line answers. A call that matches no line fails with linux-netlink-fake; a line with an unknown field or a `payload` that is not base64 text is reported with its line number. Each line's `op` is one of these. `genl_family`: request `name`; response `id` or `errno`. `netlink_request`: request `protocol`, `type`, `flags`, `cmd` (the first payload byte, the generic-netlink command) and `payload` (the exact request bytes), each matched only when present; response `replies`, a list of {type, flags, payload} data messages whose DONE or acknowledgement framing is implied and whose sequence number is the request's (1 when the request's is 0), or `errno` to fail the request as a negative NLMSG_ERROR would. `netlink_route_request`: request `type`, `flags` (as sent, including NLM_F_REQUEST and NLM_F_ACK) and `payload`, each matched only when present; response `datagrams`, the base64 reply datagrams of which the call reads the first, or `errno` to fail it with that operating-system error. No socket is opened: the request carries sequence 1 and port id 4242, so a reply validates only when it does too, and a line without datagrams fails the call with ETIMEDOUT. `netlink_event`: `type`, `flags` (default 0), `payload` and an optional multicast group id `group`. recvfrom on a fake socket returns the events in file order as whole netlink datagrams, skipping those of groups the socket has not joined (with NETLINK_ADD_MEMBERSHIP through setsockopt_int, or the legacy group mask of netlink_open, where bit n is group n+1); a line with no `group` reaches every socket. A line with `errno` instead of `payload` fails the receive at that position, and after the last event a receive fails with EAGAIN. `payload` is base64 text. The call log records genl_family_id with `name`, netlink_open with `protocol` and `groups`, netlink_request with `fd`, `type`, `flags` and base64 `payload`, netlink_route_request with `type`, `flags`, `payload`, `sequence` and `port_id`, recvfrom with `fd`, setsockopt with `fd`, `level`, `option` and `value`, and set_socket_timeout with `fd` and `timeout_ms`, so a test asserts exactly which requests a script sent. \
+`network_replay` names a JSON Lines file that replaces the canned linux.network_dump and the netlink fixture with an ordered script of observations, one line per call: `network_dump` or `netlink_route_request`. Calls must arrive in line order. A `network_dump` line must give `links`, `addresses`, `routes` and `rules`, each the base64 reply datagrams of that dump (sequence 1 to 4, port id 4242) or an operating-system error number that fails the dump. The datagrams go through the decoder of a live dump, so a reply cut short is Truncated or Malformed, a missing terminator is ETIMEDOUT with state limited, an error number of 1 or 13 is a permission denial, and a dump the kernel marked interrupted is reported interrupted, without the live retry. A `netlink_route_request` line takes the optional `type`, `flags` and `payload` checks and the `datagrams` or `errno` reply of the fixture line of that name. netlink_open, netlink_request, genl_family_id, recvfrom, setsockopt_int and set_socket_timeout fail with linux-netlink-replay on any descriptor. A call that is not the next line, a request that fails a check, or a call past the last line fails with linux-netlink-replay. A script run under the fake that ends with lines unconsumed exits non-zero with a linux-netlink-replay message on stderr. A test body that consumed some of the replay but not all of it fails with linux-netlink-replay once it otherwise passes; a body that consumed none, such as one that only runs scripts under the fake, is not checked.",
             &["test", "native-tests", "linux"],
         )),
         ("test", "unix_fake") => Some((
             "Replaces the host-touching `unix` entries with fixed results for the rest of a native XSH test.",
-            "Covers process groups, PID 1 events, tty, identity, hostname, and exec; `kill_all` and `uptime_seconds` still reach the host. Each faked call logs a JSON line to the `log` setting, and the fake also covers scripts the test runs through `test.run_script` and `test.run_xsh`.",
+            "The fake covers the rest of the test and the scripts it runs through `test.run_script` and `test.run_xsh`, and like `test.linux_fake` only the test harness installs it. The faked entries are tty, tty_attrs, set_tty_attrs, id, set_hostname, exec, exec_env, pid1_setup, wait_pid1_event, reap_child_events, notify_ready, notify_close, spawn_process_group, spawn_process_group_log, spawn_logged_process_group, spawn_with_tty, kill_process_group and shutdown_process_groups. Every other entry still reaches the host, including kill_all, uptime_seconds, daemon_start, connect_stream, poll_fds, signal_setup, take_signals, the credential setters, the descriptor operations, the other tty helpers, read_utmp and load_average. Settings are `log`, `replay`, `tty`, `event_kind`, `signal`, `pid`, `child_pid`, `status_kind`, `status_code` and `ready`; the value settings choose what faked entries report. Values are Str, Int or Path; an unknown setting or another value type fails with test-unix-fake. A value no host call reports also fails with test-unix-fake, in a setting or a replay line: `event_kind` is signal, child, children, poll or timeout, `status_kind` is exit or signal, `status_code`, `pid` and `child_pid` are whole numbers, `ready` is 0, 1, true, false, yes or no, and `signal` and `tty` are not empty. Only a signal event names a signal; the other wait_pid1_event kinds report an empty `signal`, as on the host. Each faked call appends a JSON line to `log`, and a log that cannot be written raises unix-fake-log. \
+`replay` names a text file that replaces the fixed values with an ordered, complete, redacted script, one line per expected faked call: `OP [KEY=VALUE]... [?KEY=VALUE]...`. Plain pairs are the results the call reports (any setting except `log` and `replay`); `?` pairs must equal the call's logged field, and a check of a field the call does not log fails. The operation name, keys and values use [A-Za-z0-9_.,-] and at most 32 bytes, so paths, hostnames and free text are refused. A duplicate key and a file with no observations are refused. Blank lines and lines starting with # are skipped. A missing file, and replay combined with another value setting in either order, fail with test-unix-fake. Calls must arrive in line order: a call that is not the next line, a mismatched check, a missing result, or a call past the last line fails with unix-fake-replay. tty needs `tty`, notify_ready needs `ready`, reap_child_events needs `child_pid` (and `status_kind` and `status_code` when it is not 0), and wait_pid1_event needs `event_kind` (and `pid`, `status_kind` and `status_code` for child or children events, `signal` for signal events); other results fall back to the fixed defaults. Under replay, kill_all, daemon_start, connect_stream, poll_fds, signal_setup, take_signals and uptime_seconds fail with unix-fake-replay instead of reaching the host. A script run under the fake that ends with lines unconsumed exits non-zero. A test body that consumed some of the replay but not all of it fails with unix-fake-replay once it otherwise passes; a body that consumed none, such as one that only runs scripts under the fake, is not checked.",
             &["test", "native-tests", "unix"],
         )),
         ("test", "run_script" | "run_xsh" | "run_xsht_trace") => Some((
             "Runs a nested XSH or tracing fixture from a native test.",
-            "The nested process receives explicit arguments and its status/output remain test data for assertions.",
+            "The nested process receives explicit arguments and its status/output remain test data for assertions. While `test.linux_fake` or `test.unix_fake` is installed, run_script and run_xsh run the script under the same fake, run_xsh refuses xsh options, and run_xsht_trace fails because test fakes do not cover xsht trace runs.",
             &["test", "native-tests", "process"],
         )),
         ("test", "expect") => Some((
             "Runs a nested XSH script and requires its exit status and output fragments.",
-            "Runs the script as `test.run_script` does. A status other than `status`, or a `stderr` or `stdout` fragment the captured text does not contain, fails the test with every mismatch and the script's whole output; otherwise the output record is returned for further assertions. The record is discardable: `test.expect(...)?` is a statement.",
+            "Runs the script as `test.run_script` does, with the same `args`, `env`, `stdin` and `name` arguments. `status` is required (0 for success); `stderr` and `stdout` list fragments the captured text must contain and default to none. A status other than `status`, or a fragment the captured text does not contain, is a failed assertion whose message names every mismatch and then gives the script's status, stdout and stderr in full; otherwise the output record of `test.run_script` is returned for further assertions. The record is discardable: `test.expect(...)?` is a statement.",
             &["test", "native-tests", "process"],
         )),
         ("template", "render") => Some((
             "Renders a Go text/template-style template against data.",
-            "Actions are `{{.}}`, `{{.a.b}}`, `{{$var.a}}`, `{{if}}`/`{{else if}}`/`{{else}}`, `{{range}}` with optional `$i, $v :=` and `{{else}}`, `{{with}}`, `{{define \"name\"}}`, `{{template \"name\" pipeline}}`, `{{/* comments */}}`, and `{{-`/`-}}` white-space trimming. Pipelines chain `|` into the fixed functions len, upper, lower, trim, default, join, quote, json, not, and, or, eq, and ne; no XSH function is callable. Data is records, maps, lists, and scalars; maps and records range in sorted key order. false, null, 0, 0.0, and empty Str, List, Map, and record values are falsy. Only Str, Int, Float, and Bool render directly. The whole template parses before rendering; syntax errors report kind `template-syntax` and rendering failures, including a missing field, report `template-render`, each with a `template:LINE:COLUMN:` message prefix.",
+            "The language is a small subset of Go text/template. Rendering is pure: a template reads data and cannot call XSH functions, read the environment, or reach the host. Actions are delimited by {{ and }}. {{.}} is the current value and {{.a.b}} reads fields; {{$}} is the root data and {{$name.a}} reads a declared variable. {{if P}}, {{else if P}}, {{else}} and {{end}} choose a branch. {{range P}}...{{else}}...{{end}} rebinds . to each item, and {{range $v := P}} and {{range $i, $v := P}} also bind the index or key and the item: lists iterate in order, maps and records in sorted key order, null ranges as empty, and any other value is an error. {{with P}}...{{else}}...{{end}} rebinds . when the value is truthy, and {{with $v := P}} also binds it. {{define \"name\"}}...{{end}} declares a named template at top level only, and {{template \"name\" P}} renders it with . and $ bound to the value of P, or null when P is omitted; calls nest at most 64 deep. {{/* comment */}} renders nothing. {{- with a space trims white space before the action and -}} after it; the space is required, so {{-3}} is the number -3. Operands are fields, variables, double-quoted strings with the escapes \\\\ \\\" \\n \\t \\r, backquoted raw strings, decimal integers, true, false and null. A pipeline joins stages with |, and passes each stage's value as the last argument of the next stage, which must be a function. The functions are fixed and no XSH function is callable: len, upper, lower, trim, default DEFAULT X (X when truthy, else DEFAULT), join SEP LIST, quote (the JSON string of a scalar's text), json, not, and A B and or A B (Go's operand-returning semantics), and eq A B and ne A B (same-type scalars; null compares with anything and equals only null). Parentheses and {{$x := ...}} assignment actions are not supported. false, null, 0, 0.0 and empty Str, List, Map and record values are falsy; every other value is truthy. Only Str, Int, Float and Bool render directly: emitting null, a List or a Map is an error, so use default, join or json. The whole template parses before anything renders, so a syntax error in an unexecuted branch still fails. Syntax errors (an unclosed action or block, an unknown function, a wrong argument count, a stray {{end}} or {{else}}, an unknown {{template}} name) report kind template-syntax. Rendering errors (a missing field, a field of a non-map, an undefined variable, a wrong function operand type, an unrenderable value) report template-render. A missing field is always an error, including inside if; represent optional data as null. Messages start with template:LINE:COLUMN:, 1-based, with the column counted in characters.",
             &["template", "text", "configuration"],
         )),
         ("time", "now") => Some((
             "Reads the current wall-clock time.",
-            "The value is a host clock observation and is not a monotonic duration source.",
+            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use it for display and calendar decisions only.",
             &["time", "clock", "host-state"],
         )),
         ("time", "monotonic") => Some((
@@ -1845,7 +1882,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "With wake_fd, readability returns kind poll without consuming data. The caller retains and closes the descriptor; closed, hung-up or errored descriptors fail, except that macOS never reports hangup for a FIFO, which there reads as idle. Pending children and signals are checked with the existing 100 ms lifecycle bound. Without wake_fd, existing timeout and one-poll behavior is preserved.",
             &["unix", "process", "lifecycle", "privileged"],
         )),
-        ("unix", "pid1_setup" | "shutdown_process_groups") => Some((
+        ("unix", "shutdown_process_groups") => Some((
+            "Stops process groups with TERM, then KILL, reaping children while it waits.",
+            "Sends TERM, reaps available children while waiting up to term_timeout, then sends KILL to the groups that still exist and reaps for up to kill_timeout. Each phase returns early when all named groups are gone, so the timeouts are maximum grace periods, not fixed delays. An unreaped zombie still keeps its group present. The result keeps signal counts, every reaped child exit and the remaining groups. Reaping can consume exits of other owned children, so a supervisor must reconcile every returned exit against its child state.",
+            &["unix", "process", "lifecycle", "privileged"],
+        )),
+        ("unix", "pid1_setup") => Some((
             "Coordinates Unix PID 1 or process-group lifecycle state.",
             "The operation owns a process-lifecycle boundary and can affect descendants outside the immediate call.",
             &["unix", "process", "lifecycle", "privileged"],
@@ -1873,20 +1915,20 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Target selection and signal are explicit host effects; permission and liveness failures remain visible.",
             &["unix", "process", "signal", "privileged"],
         )),
-        ("unix", "exec_env") => Some(("Replaces the current process with an explicit environment and optional argv0.", "The supplied map replaces both inherited and command environment completely. Keys must be nonempty and contain neither NUL nor equals; values and argv0 must contain no NUL. Command cwd and ordered redirections apply. Successful exec does not return; validation, setup and host exec failures remain Result data. argv0, when given, replaces the command's argv[0], subject to kernel interpreter handling for scripts. Values may be Str or Bytes. block_signals names signals the new image starts with blocked; the host empties the signal mask of a started command, so only the named signals are blocked, and KILL and STOP cannot be.", &["unix", "process", "exec"])),
+        ("unix", "exec_env") => Some(("Replaces the current process with an explicit environment and optional argv0.", "The supplied map replaces both inherited and command environment completely. Keys must be nonempty and contain neither NUL nor equals; values and argv0 must contain no NUL. Command cwd and ordered redirections apply. Successful exec does not return; validation, setup and host exec failures remain Result data. argv0, when given, replaces the command's argv[0], subject to kernel interpreter handling for scripts. Values may be Str or Bytes. block_signals names signals the new image starts with blocked; the host empties the signal mask of a started command, so only the named signals are blocked, and KILL and STOP cannot be. With no command-plan cwd and no active cd scope, the new program inherits the kernel's held working directory without re-entering its pathname, so this works after its permissions change or it is removed; an explicit cwd or a cd scope selects the directory.", &["unix", "process", "exec"])),
         ("unix", "exec") => Some((
             "Replaces the current Unix process with a typed command.",
-            "Successful execution does not return. Command cwd, environment and ordered file or byte redirections are applied; descriptors without a redirection are inherited. Byte input is materialized before replacement. Setup and exec failures remain errors in the calling process.",
+            "Successful execution does not return. Command cwd, environment and ordered file or byte redirections are applied; descriptors without a redirection are inherited. Byte input is materialized before replacement. Setup and exec failures remain errors in the calling process. Replacement preserves descriptor and signal state. With no command-plan cwd and no active cd scope, the new program inherits the kernel's held working directory without re-entering its pathname, so this works after its permissions change or it is removed; an explicit cwd or a cd scope selects the directory. A plan from FsRoot.command fails with rooted-executable-unsupported.",
             &["unix", "process", "exec", "privileged"],
         )),
         ("unix", "redirect_fd") => Some((
             "Replaces a current process descriptor with an opened path.",
-            "fd must be in 0..2147483647. Read mode never creates a file; write creates and truncates, or appends when append is true. append requires write. mode defaults to 438 (0666), must be in 0..4095, and is filtered by the process umask only on creation. exact_create_mode requires write and sets a newly created file to mode independently of umask; existing file permissions stay unchanged, and a concurrent removal while reopening fails with a host error. The descriptor survives exec; write-only stdin refuses reads. This mutates process state beyond the current scope.",
+            "fd must be in 0..2147483647. Read mode never creates a file; write creates and truncates, or appends when append is true. append requires write. mode defaults to 438 (0666), must be in 0..4095, and is filtered by the process umask only on creation. exact_create_mode requires write and sets a newly created file to mode independently of umask; existing file permissions stay unchanged, and a concurrent removal while reopening fails with a host error. The descriptor survives exec; write-only stdin refuses reads. This mutates process state beyond the current scope. Buffered output is flushed before its descriptor is replaced.",
             &["unix", "descriptor", "process"],
         )),
         ("unix", "dup_fd") => Some((
             "Duplicates a current process descriptor onto another descriptor.",
-            "source and target must be in 0..2147483647. Replaces target, shares the open file offset and clears close-on-exec even when source equals target. Invalid or closed descriptors remain host errors.",
+            "source and target must be in 0..2147483647. Replaces target, shares the open file offset and clears close-on-exec even when source equals target. Invalid or closed descriptors remain host errors. Buffered output is flushed before its descriptor is replaced.",
             &["unix", "descriptor", "process"],
         )),
         ("unix", "duplicate_fd") => Some((
@@ -1921,7 +1963,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "id") => Some((
             "Returns Unix identity information for the selected process or user.",
-            "The record reflects host account and process state at lookup time and does not grant privileges.",
+            "The record reflects host account and process state at lookup time and does not grant privileges. groups is the sorted membership set with the primary GID added; supplementary is the kernel's own list in the order getgroups(2) returns it, which is what a privilege dump must show.",
             &["unix", "identity", "host-state"],
         )),
         ("unix", "uptime_seconds") => Some((
@@ -1961,12 +2003,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "tty_table") => Some((
             "Returns the termios flag, control character, and baud rate names of the host.",
-            "The table is constant for a host; it lets a script edit UnixTtyAttrs words by name without hard-coding platform bit values.",
+            "The table is constant for a host; it lets a script edit UnixTtyAttrs words by name without hard-coding platform bit values. On Darwin the table includes dsusp and status.",
             &["unix", "tty", "pure"],
         )),
         ("unix", "tty_mode") => Some((
             "Applies raw, cooked, cbreak, or sane to a terminal attributes record.",
-            "The result is a changed copy that follows stty's definitions of the modes; the terminal changes only when the copy is passed to set_tty_attrs.",
+            "The result is a changed copy that follows stty's definitions of the modes; the terminal changes only when the copy is passed to set_tty_attrs. On Darwin sane uses the host's disabled value for eol and eol2.",
             &["unix", "tty", "pure"],
         )),
         ("unix", "window_size" | "set_window_size") => Some((
@@ -1981,7 +2023,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "read_utmp") => Some((
             "Reads the login session records of a utmp or wtmp file.",
-            "The default file is /var/run/utmp; a missing file is an error and a file with no whole records is an empty list. Linux only; other hosts fail with an unsupported error.",
+            "The default file is /var/run/utmp; a missing file is an error and a file with no whole records is an empty list. Linux only; other hosts fail with an unsupported error. A trailing partial record is ignored.",
             &["unix", "sessions", "host-state"],
         )),
         ("unix", "load_average") => Some((
@@ -1989,7 +2031,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The values are a point-in-time host observation.",
             &["unix", "system", "host-state"],
         )),
-        ("unix", "tty" | "tty_attrs" | "set_tty_attrs") => Some((
+        ("unix", "set_tty_attrs") => Some((
+            "Reads or changes Unix terminal state.",
+            "Terminal descriptors and attributes are host resources; mutation must preserve the caller's restoration policy. when is now, drain or flush. On Darwin it changes extproc through TIOCEXT.",
+            &["unix", "tty", "terminal"],
+        )),
+        ("unix", "tty" | "tty_attrs") => Some((
             "Reads or changes Unix terminal state.",
             "Terminal descriptors and attributes are host resources; mutation must preserve the caller's restoration policy.",
             &["unix", "tty", "terminal"],
@@ -2046,7 +2093,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
     if receiver == "FsRoot" && method == "command" {
         return Some(DocRow {
             summary: "Builds a command plan that runs an executable resolved beneath a retained filesystem root.",
-            contract: "The executable is resolved beneath the root's descriptor, refusing escapes, and opened when the plan is built; the child starts that open file with execveat, so replacing the path, an ancestor or the root path afterwards cannot change what runs. It must be a readable executable regular file; an interpreter script (#!) is refused. The child's argv[0] is path; cwd, env and the other arguments are those of process.command_argv. Run the plan with spawn, process.run or process.spawn. Linux only. The kernel still resolves an ELF interpreter by host path, and the program resolves its own arguments and libraries by host path.",
+            contract: "The executable is resolved beneath the root's descriptor, refusing escapes, and opened when the plan is built; the child starts that open file with execveat, so replacing the path, an ancestor or the root path afterwards cannot change what runs. It must be a readable executable regular file; an interpreter script (#!) is refused. The child's argv[0] is path; cwd, env and the other arguments are those of process.command_argv. Run the plan with spawn, process.run or process.spawn. Linux only. The kernel still resolves an ELF interpreter by host path, and the program resolves its own arguments and libraries by host path. It returns Result[Command]. argv includes argv[0]. A #! interpreter script fails with interpreted-executable, because the kernel would resolve its interpreter by host path, and any other entry that is not a readable executable regular file fails with not-executable. time.measure also starts the plan; a consumer that would resolve the executable by pathname, such as unix.exec, fails with rooted-executable-unsupported. Other hosts fail with unsupported-platform.",
             tags: &["process", "rooted", "exec"],
         });
     }
@@ -2085,12 +2132,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
     ) {
         ("SqliteDb", "execute") => Some((
             "Executes one statement without result columns.",
-            "params defaults to an empty list. Values bind to ? and ?NNN; named placeholders and incorrect counts fail. SQLite counts through the highest parameter index, including gaps. NULL, Int, finite Float, Str, Bytes and Bool are accepted; Bool binds as 0 or 1. Result columns are rejected before stepping. The result is SQLite's latest INSERT, UPDATE or DELETE change count; other statements leave it unchanged.",
+            "params defaults to an empty list. Values bind to ? and ?NNN; named placeholders and incorrect counts fail. SQLite counts through the highest parameter index, including gaps. NULL, Int, finite Float, Str, Bytes and Bool are accepted; Bool binds as 0 or 1. Result columns are rejected before stepping. The result is SQLite's latest INSERT, UPDATE or DELETE change count; other statements leave it unchanged. The SQL must prepare exactly one statement; only whitespace and comments may follow it. Repeated numbered parameters share one binding. null, Int, finite Float, Str and Bytes bind as NULL, INTEGER, REAL, TEXT and BLOB; unsupported values and non-finite floats fail.",
             &["sqlite", "sql", "binding"],
         )),
         ("SqliteDb", "query") => Some((
             "Executes one statement with result columns and materializes its rows.",
-            "The result is {columns: List[Str], rows: List[List[SqlCell]]}, including duplicate column names and metadata for zero rows. Rows follow SQLite order. INTEGER, REAL, TEXT, BLOB and NULL become Int, Float, Str, Bytes and null. Invalid UTF-8 and non-finite REAL fail. Results are limited to one million cells and 16 MiB of text, blob and column-name bytes. Parameter rules are the same as execute.",
+            "The result is {columns: List[Str], rows: List[List[SqlCell]]}, including duplicate column names and metadata for zero rows. Rows follow SQLite order. INTEGER, REAL, TEXT, BLOB and NULL become Int, Float, Str, Bytes and null. Invalid UTF-8 and non-finite REAL fail. Results are limited to one million cells and 16 MiB of text, blob and column-name bytes. Parameter rules are the same as execute. The SQL must prepare exactly one statement; only whitespace and comments may follow it, and the statement runs to completion. Column and row order are preserved, and every row has one cell per column. Empty text, empty blobs, embedded NUL bytes and null remain distinct. Exceeding either result limit fails.",
             &["sqlite", "sql", "query"],
         )),
         ("SqliteDb", "begin") => Some((
@@ -2235,12 +2282,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "executable") => Some((
             "Checks a filesystem property for a path.",
-            "The result describes the host at lookup time; permission and other lookup failures remain errors.",
+            "The result describes the host at lookup time; permission and other lookup failures remain errors. It does not follow a symbolic link in the last component: a link is not executable whatever it names. A missing path fails with kind fs-executable.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
             "Tests what kind of filesystem entry a path is.",
-            "The answer is the kind metadata reports for the path itself: a symbolic link in the last component is not followed, so only is_symlink is true for a link. A path that does not exist is an error, as it is for metadata.",
+            "The answer is the kind metadata reports for the path itself: a symbolic link in the last component is not followed, so only is_symlink is true for a link. A path that does not exist is an error, as it is for metadata. p.is_dir() is exactly p.metadata()?.kind == \"dir\", and likewise for \"file\" and \"symlink\", without building the entry. A missing path fails with kind fs-metadata, not false; ask exists() first where absence is expected. Every other kind of entry, such as a socket or a device, is false for all three. lint.prefer-path-kind rewrites a kind comparison to the call, and != to the negated call.",
             &["path", "filesystem", "metadata", "kind"],
         )),
         ("Path", "du") => Some((
@@ -2250,12 +2297,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "metadata") => Some((
             "Reads a path's filesystem metadata record.",
-            "Metadata is a host snapshot and follows the path's permissions and symlink behavior.",
+            "Metadata is a host snapshot and follows the path's permissions and symlink behavior. It answers for the entry itself and does not follow a symbolic link in the last component: a missing path fails with NotFound, and a dangling link has kind symlink.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "read_bytes") => Some((
             "Reads a file as Bytes.",
-            "The operation preserves arbitrary file bytes and does not perform UTF-8 validation.",
+            "The operation preserves arbitrary file bytes and does not perform UTF-8 validation. It reads through end of file even when the reported file size is zero, as for procfs files and FIFOs: the size is an allocation hint, not proof of end of file.",
             &["path", "filesystem", "bytes"],
         )),
         ("Path", "read_prefix") => Some((
@@ -2265,7 +2312,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "read_lines") => Some((
             "Reads a UTF-8 file into a list of its lines.",
-            "Exactly read_text()?.lines(): the whole file is read and decoded at the call, and lines carry no terminators. Use lines for a lazy stream consumed once.",
+            "Exactly read_text()?.lines(): the whole file is read and decoded at the call, and lines carry no terminators. Use lines for a lazy stream consumed once. It fails as read_text fails, including on bytes that are not UTF-8. It returns what write_lines wrote when no element contains a line feed or ends with a carriage return.",
             &["path", "filesystem", "utf8", "lines"],
         )),
         ("Path", "lines") => Some((
@@ -2280,7 +2327,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "write") => Some((
             "Writes text or bytes to a path.",
-            "The input type selects the boundary explicitly and the destination policy is owned by the filesystem call. With a mode the file has exactly those permission bits before any data is in it: a new file is never wider than the mode, and an existing file has its bits set before it is truncated.",
+            "The input type selects the boundary explicitly and the destination policy is owned by the filesystem call. With a mode the file has exactly those permission bits before any data is in it: a new file is never wider than the mode, and an existing file has its bits set before it is truncated. mode is 0 through 0o7777, as chmod sets it. A new file is created with the mode narrowed by the process umask and then set to the mode. An existing file is not replaced: its bits are set first, then it is truncated and written, so a process that already has it open keeps that access, and a failure to set the bits (fs-chmod) leaves its contents alone. A mode out of range fails with fs-chmod before the file is opened. Without mode a new file gets 0o666 narrowed by the umask and an existing file keeps its bits. lint.prefer-write-mode merges a write that is directly followed by a chmod of the same path.",
             &["path", "filesystem", "write"],
         )),
         ("Path", "write_lines") => Some((
@@ -2290,7 +2337,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "glob") => Some((
             "Expands a relative glob pattern below a path.",
-            "Each match is the receiver joined with the matched components, in byte order without duplicates, using the matcher of glob literals; the receiver is never read as a pattern. A missing root matches nothing; an empty or absolute pattern and an unreadable directory are errors.",
+            "Each match is the receiver joined with the matched components, in byte order without duplicates, using the matcher of glob literals; the receiver is never read as a pattern. A missing root matches nothing; an empty or absolute pattern and an unreadable directory are errors. The pattern is an ordinary Str computed at run time. *, ? and [...] match inside one component and never match a leading . unless the pattern component starts with one; ** as a whole component matches any depth of directories, hidden ones included, and does not follow a symbolic link to a directory. A root that is not a directory also matches nothing. Unlike fs.walk, fs.files and fs.dirs, which stream entries lazily in traversal order and skip hidden and git-ignored entries by default, a glob is eager and sorted, returns paths alone, and never reads .gitignore.",
             &["path", "filesystem", "glob", "pattern"],
         )),
         ("Path", "rglob") => Some((
@@ -2300,12 +2347,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "copy") => Some((
             "Copies a path to an explicit destination.",
-            "Overwrite behavior is explicit and filesystem failures remain errors.",
+            "Overwrite behavior is explicit and filesystem failures remain errors. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "copy"],
         )),
         ("Path", "rename") => Some((
             "Renames a path to an explicit destination.",
-            "The operation is a host rename boundary and does not silently copy across filesystems.",
+            "The operation is a host rename boundary and does not silently copy across filesystems. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "rename"],
         )),
         ("Path", "mkdir") => Some((
@@ -2315,7 +2362,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "remove") => Some((
             "Removes a file, symlink, or directory tree, leaving the path gone.",
-            "A directory is removed with everything below it; a symlink is removed itself and never followed. A missing path is success by default; missing_ok: false makes it an error. Use remove_dir to remove only an empty directory.",
+            "A directory is removed with everything below it; a symlink is removed itself and never followed. A missing path is success by default; missing_ok: false makes it an error. Use remove_dir to remove only an empty directory. lint.redundant-default removes a written missing_ok: true.",
             &["path", "filesystem", "remove"],
         )),
         ("Path", "remove_dir") => Some((
@@ -2335,17 +2382,17 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "chmod") => Some((
             "Changes permission bits on a path.",
-            "The mode is an explicit host permission value and the operation may require privilege. A final symlink is followed unless `follow_symlinks: false`, which changes the link itself; Linux cannot change a symlink's mode, so there that call fails with `EOPNOTSUPP` and leaves the target alone.",
+            "The mode is an explicit host permission value and the operation may require privilege. A final symlink is followed unless `follow_symlinks: false`, which changes the link itself; Linux cannot change a symlink's mode, so there that call fails with `EOPNOTSUPP` and leaves the target alone. macOS applies the process umask to symlink mode bits at creation; Linux symlinks report mode 0777.",
             &["path", "filesystem", "permissions"],
         )),
         ("Path", "hardlink") => Some((
             "Creates a hard link to the path at another path.",
-            "The target must satisfy host filesystem link rules and remains a shared inode, not a copied file.",
+            "The target must satisfy host filesystem link rules and remains a shared inode, not a copied file. The receiver is the file that exists and the new name takes the required label at:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "link"],
         )),
         ("Path", "symlink") => Some((
             "Creates a symbolic link at the path that names a target.",
-            "The target is stored as written and is not resolved or required to exist; an existing entry at the path is an error.",
+            "The target is stored as written and is not resolved or required to exist; an existing entry at the path is an error. The receiver is the link and the target takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "symlink"],
         )),
         ("Path", "unlink") => Some((
@@ -2557,7 +2604,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Str", "replace") => Some((
             "Replaces text occurrences.",
-            "Replacement is literal according to the method contract and returns a new Str value.",
+            "Replacement is literal according to the method contract and returns a new Str value. The replacement takes the required label with:; passing it by position is rejected with check.named-arg.",
             &["text", "replace"],
         )),
         ("Str", "wrap") => Some((
@@ -2762,7 +2809,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Regex", "replace") => Some((
             "Replaces regex matches in text.",
-            "Replacement syntax follows the regex method contract and returns a new string.",
+            "Replacement syntax follows the regex method contract and returns a new string. The replacement takes the required label with:; passing it by position is rejected with check.named-arg.",
             &["regex", "replace"],
         )),
         ("ProcessHandle", "cancel") => Some((

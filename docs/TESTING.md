@@ -373,6 +373,36 @@ disk-backed native test unless the Rust API must inspect or construct source.
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
 | Fixtures | `tests/fixtures/` |
 
+## Writing native tests
+
+A native test file is an XSH file under a test root. Its tests are
+`test NAME [effects] { |ctx| ... }` declarations next to the `use`, `const`,
+`let` and declaration lines a module may hold. Each test body returns
+`Result[Unit]`: it fails when it propagates an `Err`, including a failed
+`assert`, and `ctx` carries its name, file and temporary root.
+
+`docs/snippets/api/native-tests.xsh` is a small test file, and
+`xsht api language:core.native-tests` shows it.
+
+The rules live in code, and `xsht api` prints them:
+
+- `xsht api language:core.native-tests`: what a test file may contain and how
+  a test declaration checks.
+- `xsht api module:test`: how each test runs (fresh evaluator, captured
+  output, temporary root, pass, fail and skip), and the `test` module:
+  assertions, temporary paths, mocks for `dns` and `net`, `test.timeout`,
+  `test.expect` and the `test.run_*` runners.
+- `xsht api api:test.linux_fake` and `xsht api api:test.unix_fake`: the
+  `linux` and `unix` fakes, with the storage and netlink fixture formats and
+  the replay files.
+- `xsht api record:TestContext`: the fields of `ctx`.
+
+`crates/xsh-registry/tests/standard_module_contracts.rs` fails when one of
+those contracts loses a rule, and the declaration syntax is the
+`test_declaration` production of
+`formal/Xsh/Syntax/Grammar/Productions.lean`, which only
+`top_level_declaration` reaches.
+
 ## Finding tests
 
 `xsht test --list FILTER` lists tests matching a path prefix or test-name
@@ -409,7 +439,9 @@ Every file under `formal/` has the Formal owner. The gate image has no Lean
 toolchain, so its cases are the raw-export test, the grammar-export test
 (`test-formal-grammar-export`: the Rust grammar data matches the Lean grammar,
 the token module matches the lexer, and the lookahead digest matches the Rust
-lookahead code), the connected conformance tests that read
+lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
+`formal/Xsh/Runtime/Codes.lean` matches the Rust error and trace code
+tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
@@ -947,6 +979,19 @@ prints and rerun the matching corpus below:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
+```
+
+The runtime's error and trace codes are generated the same way:
+`formal/Xsh/Runtime/Codes.lean` comes from the code enums in `src/trace.rs`
+and the error vocabulary in `crates/xsh-registry/src/errors.rs`, and
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. After a change to those tables, regenerate it and
+build `Xsh.Runtime.CodeFacts`, whose facts (complete code lists, distinct
+spellings, a built-in source for every facet) must still hold:
+
+```sh
+cargo test -p xsh --lib trace::lean::tests::write_lean_runtime_codes -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Runtime.CodeFacts
 ```
 
 The parser stays hand-written Rust and reads its operator, keyword, stage and

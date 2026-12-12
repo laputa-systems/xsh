@@ -49,6 +49,22 @@ regenerate the token module, compare the recognizer with the parser and
 compare the Lean lexer with the Rust lexer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
 
+## Runtime codes
+
+[`Xsh/Runtime/Codes.lean`](Xsh/Runtime/Codes.lean) holds the codes that a
+script or a trace consumer sees: the trace event kinds, process status kinds,
+traceback frame kinds and retry stop reasons of `src/trace.rs`, and the error
+facets and built-in error families (variants and the facets each implements)
+of `crates/xsh-registry/src/errors.rs`. The Rust tables are the source, and
+the module is generated from them; do not edit it. The Cargo test
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. `CodeFacts.lean` proves that each code list is
+complete and its spellings are distinct, and that every facet has a built-in
+source. The wording of error messages and tracebacks is not a contract;
+`TraceEvent` and `Traceback` in `src/trace.rs` describe what traces and
+tracebacks hold. `docs/TESTING.md` (Grammar proofs) has the command that
+regenerates the module.
+
 ### Checking a candidate arithmetic translation
 
 After building the Lean project, run the private checker from the repository root.

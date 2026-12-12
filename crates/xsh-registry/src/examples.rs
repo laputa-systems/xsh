@@ -25,6 +25,9 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "language.core.compatibility-vocabulary" => {
             include_str!("../../../docs/snippets/api/compatibility-vocabulary.xsh")
         }
+        "language.core.native-tests" | "module.test" => {
+            include_str!("../../../docs/snippets/api/native-tests.xsh")
+        }
         "language.core.bare-blocks" => include_str!("../../../docs/snippets/api/bare-blocks.xsh"),
         "language.core.bindings" => include_str!("../../../docs/snippets/api/record-bindings.xsh"),
         "module.bytes" => include_str!("../../../docs/snippets/api/bytes-base64.xsh"),
@@ -68,6 +71,15 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "method.Path.glob" | "method.Path.rglob" => {
             include_str!("../../../docs/snippets/api/path-glob.xsh")
         }
+        "method.Path.is_dir" | "method.Path.is_file" | "method.Path.is_symlink" => {
+            include_str!("../../../docs/snippets/api/path-kind.xsh")
+        }
+        "method.Path.copy"
+        | "method.Path.rename"
+        | "method.Path.hardlink"
+        | "method.Path.symlink"
+        | "method.Str.replace"
+        | "method.Regex.replace" => include_str!("../../../docs/snippets/api/argument-labels.xsh"),
         "method.Path.read_lines" => {
             include_str!("../../../docs/snippets/api/path-read-lines.xsh")
         }

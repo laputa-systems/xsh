@@ -7,6 +7,7 @@ import Xsh.Core.ReferenceControls
 import Xsh.Core.MembershipControls
 import Xsh.Core.ContractSubstitution
 import Xsh.Foundation
+import Xsh.Runtime.CodeFacts
 import Xsh.Syntax.Core
 import Xsh.Syntax.Foundation.ResolvedIdentity
 import Xsh.Syntax.Grammar.Lexer

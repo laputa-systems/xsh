@@ -111,7 +111,7 @@ use super::modules::{
 };
 #[cfg(feature = "native-tests")]
 use super::modules::{
-    test_error_kind, test_failure, test_mock_expected_return_type, test_temp_path,
+    TEST_MOCKABLE_OPS, test_error_kind, test_failure, test_mock_expected_return_type, test_temp_path,
 };
 use super::net_job::NetJobTask;
 use crate::runtime::eval::indexed::IrVerifyError;
