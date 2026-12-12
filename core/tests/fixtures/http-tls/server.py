@@ -1,9 +1,11 @@
+# The TLS peer for the curl and wget tests. It stays in Python because XSH
+# cannot accept TLS connections yet (TODO.md XSH-407); core/tests/support/http_tls.xsh
+# starts it and probes it.
 import http.server
 import os
 import socket
 import ssl
 import sys
-import urllib.request
 from pathlib import Path
 
 
@@ -38,13 +40,6 @@ def main() -> None:
     root = Path(__file__).resolve().parent
     if not ssl.OPENSSL_VERSION.startswith("Rustls "):
         raise RuntimeError(f"HTTP TLS fixture requires Rustls, got {ssl.OPENSSL_VERSION}")
-
-    if sys.argv[1] == "probe":
-        context = ssl.create_default_context(cafile=str(root / "ca.pem"))
-        with urllib.request.urlopen(sys.argv[2], context=context, timeout=1) as response:
-            if response.status != 200 or response.read() != b"http-tls fixture\n":
-                raise RuntimeError("unexpected TLS fixture response")
-        return
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(root / "leaf.pem", root / "leaf.key")

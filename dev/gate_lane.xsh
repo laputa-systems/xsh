@@ -130,7 +130,7 @@ export const other_platform = "the test covers a platform other than Linux"
 
 ## Tests no gate lane can run: the lane lacks a service, resource, platform or the skip outcome is the subject.
 export const lane_exclusions: List[Exclusion] = [
-  Exclusion(missing: "private IPC, mount and PID namespaces supplied by dev/util-linux/check.py parity", tests: [
+  Exclusion(missing: "private IPC, mount and PID namespaces supplied by dev/util-linux/check.xsh parity", tests: [
     "core/tests/test-lsipc.xsh::test_lsipc_missing_system_v_table",
     "core/tests/test-lsipc.xsh::test_lsipc_proc_subset_diagnostic",
     "core/tests/test-lsipc.xsh::test_lsipc_global_page_sum_exceeds_int",

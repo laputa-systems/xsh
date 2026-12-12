@@ -1,0 +1,31 @@
+{
+  "name": "float-equality-source-witnesses",
+  "test_id": "tests/xsh/float-equality.xsh::test_float_runtime_equality_uses_ieee_values",
+  "evidence_class": "RUST_CONFORMANCE",
+  "binary_sha256s": {
+    "xsht": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "xsh": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "profile": "release",
+  "target": "x86_64-unknown-linux-musl",
+  "command": [
+    "target/x86_64-unknown-linux-musl/release/xsht",
+    "test",
+    "--exact",
+    "tests/xsh/float-equality.xsh::test_float_runtime_equality_uses_ieee_values"
+  ],
+  "expected_result": {
+    "test_id": "tests/xsh/float-equality.xsh::test_float_runtime_equality_uses_ieee_values",
+    "exit_code": 0,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "filtered": null
+  },
+  "actual_result": {
+    "exit_code": 0,
+    "stdout": "running 1 tests\ntests/xsh/float-equality.xsh::test_float_runtime_equality_uses_ieee_values ... ok 0ms\ntest result: ok. 1 passed; 0 failed; 0 skipped\n",
+    "stderr": ""
+  },
+  "status": "passed"
+}

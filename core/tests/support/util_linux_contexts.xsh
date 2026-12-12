@@ -57,6 +57,38 @@ export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words:
   Err(error.failure("terminal capture ended without observing child"))
 }
 
+## Captures stdout from a terminal of the given width, zero included, and stderr from a file.
+## Owns the child until observed completion and cancels it on failure, with a 1 MiB stdout limit.
+export proc terminal_stdout_observe(s: uu.Scene, command: Str, args: List[Path], words: List[Path], columns: Int, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+  assert columns >= 0 and columns <= 512
+  let output = unix.open_pty()?
+  defer unix.close_fd(output.master)
+  defer unix.close_fd(output.replica)
+  unix.set_window_size(24, columns, fd: output.replica)
+  assert unix.window_size(output.replica)?.cols == columns
+  let errors = uu.at(s, ".terminal-stderr")
+  let plan = process.command_argv(words[0], words, s.root, vars, b"", fp"{output.name}", errors, timeout: 30s)
+  let child = spawn plan?
+  defer child.cancel(signal: "TERM", kill_after: 100ms)
+  let deadline = time.now() + 36000
+  var stdout = b""
+  while true {
+    stdout = terminal_drain(output.master, stdout)?
+    if let completed = process.wait_timeout([child], 0ms)? {
+      stdout = terminal_drain(output.master, stdout)?
+      let status = completed.status
+      let termination = if status.signaled() { ul.Signaled(status.signal_number()?) } else { .Exited(status.exit_code()?) }
+      let stderr = errors.read_bytes()?
+      errors.remove()
+      return Ok({util: command, args: [word.display() for word in args], termination: termination, stdout: stdout, stderr: stderr})
+    }
+    assert time.now() < deadline, "terminal command timed out"
+    let events = unix.poll_fd(output.master, ["readable"], timeout_ms: 20)?
+    assert ! ("invalid" in events or "error" in events), "terminal descriptor failed"
+  }
+  Err(error.failure("terminal capture ended without observing child"))
+}
+
 ## Runs the qualified reference through the shared launcher with both output streams on terminals.
 export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, ul.reference_argv(s, command, args, vars)?, columns, vars)
@@ -70,8 +102,11 @@ export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], colu
 ## Starts an owned keeper as UID and GID 10002 with empty groups and all capability sets dropped.
 ## The caller owns release and completion through the shared keeper protocol.
 export proc start_identity_keeper(s: uu.Scene, script: Path, args: List[Str]) [fs, process, env, net, time, error] -> Result[ul.Keeper, Error] {
-  let launcher = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/contexts/as_owner.py"
-  ul.start_keeper(s, launcher, [script.display()].extend(args))
+  let launcher = [
+    p"/bin/setpriv", p"--reuid=10002", p"--regid=10002", p"--clear-groups",
+    p"--bounding-set=-all", p"--inh-caps=-all", p"--ambient-caps=-all", p"--no-new-privs",
+  ]
+  ul.start_keeper(s, script, args, launcher:)
 }
 
 ## Sends the keeper release request and observes successful completion while its owning scope is live.

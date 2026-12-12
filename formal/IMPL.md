@@ -335,7 +335,7 @@ dev/verify/aeneas/mutant.sh
 cargo test --locked --manifest-path dev/verify/aeneas/slice/Cargo.toml
 cargo test --locked --profile verification --target x86_64-unknown-linux-musl \
   -p xsh --lib runtime::eval::indexed::full::arith_route_tests::
-python3 formal/scripts/check-inventory.py
+xsh formal/scripts/check-inventory.xsh
 ```
 
 `extract.sh` downloads the Aeneas release and checks its SHA-256, builds the

@@ -8,11 +8,11 @@ cargo build --locked --target x86_64-unknown-linux-musl --profile dist \
 PROBE="$PWD/target/x86_64-unknown-linux-musl/dist/examples/archive_codec_probe"
 ```
 
-Build the independent [ruzstd CLI](https://github.com/laputa-systems/zstd-rs/tree/7745aae11de4d50b66d99e2a4a21e7e9c1e26aa0) with `cargo build --locked --release -p ruzstd-cli`. Set `RUZSTD` to that executable. Set `LAPUTA` to the Laputa checkout and `WINDOW_LOCK` to the performance suite's lock. Choose a physical core in `CPU` for the archive probes. Launch the driver with the host affinity available to readiness checks. Use a fresh directory in `RESULT`.
+Build the independent [ruzstd CLI](https://github.com/laputa-systems/zstd-rs/tree/7745aae11de4d50b66d99e2a4a21e7e9c1e26aa0) with `cargo build --locked --release -p ruzstd-cli`. Set `RUZSTD` to that executable. Set `LAPUTA` to the Laputa checkout and `WINDOW_LOCK` to the performance suite's lock. Choose a physical core in `CPU` for the archive probes. GNU gzip decodes every gzip output independently. Launch the driver with the host affinity available to readiness checks. Use a fresh directory in `RESULT`.
 
 ```sh
-python3 -B -m dev.performance.compression.backend \
-  --xsh "$PWD" --laputa "$LAPUTA" --probe "$PROBE" --ruzstd "$RUZSTD" \
+xsh dev/performance/compression/backend.xsh -- \
+  --xsh "$PWD" --laputa "$LAPUTA" --probe "$PROBE" --ruzstd "$RUZSTD" --gzip "$(command -v gzip)" \
   --cpu "$CPU" --lock "$WINDOW_LOCK" --out "$RESULT" \
   > "$RESULT.jsonl"
 ```

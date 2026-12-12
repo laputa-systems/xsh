@@ -68,6 +68,50 @@ test test_util_linux_observation_distinguishes_signal_from_shell_exit { |ctx|
   assert ! ul.observed_equal(observed_signal, {...observed_signal, termination: observed_exit.termination})
 }
 
+proc outer_runner(ctx: TestContext, root: Path, command: List[Str]) [env, process] -> Command {
+  let keeper = fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_keeper.xsh"
+  let argv = [ctx.xsh_bin.display(), keeper.display(), "outer", "--"].extend(command)
+  process.command_argv(argv[0], argv, root, {TMPDIR: root}, b"", fp"{root}/runner.out", fp"{root}/runner.err", timeout: 30s)
+}
+
+test test_util_linux_outer_runner_exports_its_holder_and_returns_the_command_status { |ctx|
+  requires.linux_kernel("the outer runner's holder is read from /proc/locks")
+  let root = test.temp_dir(ctx, name: "outer-runner")?
+  let report = fp"{root}/report"
+  let probe = "printf '%s\\n' \"$XSH_UTIL_LINUX_OUTSIDE_PID\" \"$XSH_UTIL_LINUX_OUTSIDE_LOCK_PATH\" \"$XSH_UTIL_LINUX_OUTSIDE_DEV\" \"$XSH_UTIL_LINUX_OUTSIDE_INO\" >\"$1\"; stat -c '%d %i' \"$XSH_UTIL_LINUX_OUTSIDE_LOCK_PATH\" >>\"$1\"; grep -c \"FLOCK  *ADVISORY  *WRITE $XSH_UTIL_LINUX_OUTSIDE_PID [0-9a-f]*:[0-9a-f]*:$XSH_UTIL_LINUX_OUTSIDE_INO \" /proc/locks >>\"$1\"; exit 4"
+  let status = process.run(outer_runner(ctx, root, ["/bin/sh", "-c", probe, "probe", report.display()]))?
+  assert status.exited_with(4), fp"{root}/runner.err".read_text()?
+  let lines = report.read_lines()?
+  assert lines.len() == 6, lines.join("\n")
+  let holder = fp"{lines[1]}"
+  assert holder.parent() == root and holder.name().starts_with("util-linux-outside-")
+  assert lines[4] == f"{lines[2]} {lines[3]}", "exported device and inode name the lock file"
+  assert lines[5] == "1", "the exported pid holds an exclusive flock on the exported inode"
+  assert ! holder.exists()?, "the runner removes its lock file"
+  let signaled = process.run(outer_runner(ctx, root, ["/bin/sh", "-c", "kill -TERM $$"]))?
+  assert signaled.exited_with(143)
+}
+
+test test_util_linux_outer_runner_stops_its_command_group_on_termination { |ctx|
+  requires.linux_kernel("the outer runner's process group is observed through /proc")
+  let root = test.temp_dir(ctx, name: "outer-runner-stop")?
+  let started = fp"{root}/started"
+  let runner = spawn outer_runner(ctx, root, ["/bin/sh", "-c", "echo $$ >\"$1.partial\"; mv \"$1.partial\" \"$1\"; exec sleep 30", "child", started.display()])?
+  defer runner.cancel(signal: "KILL", kill_after: 0ms)
+  let deadline = time.now() + 10000
+  while ! started.exists() {
+    assert time.now() < deadline, "the command did not start"
+    time.sleep(20ms)
+  }
+  let child = started.read_text()?.trim() as Int
+  assert fp"/proc/{child}".exists()?
+  process.kill(runner.pid, signal: "TERM")
+  let status = wait runner?
+  assert status.exited_with(143), fp"{root}/runner.err".read_text()?
+  assert ! fp"/proc/{child}".exists()?, "the command outlived its runner"
+  assert [entry for entry in fs.children(root)? if entry.name.starts_with("util-linux-outside-")].is_empty()
+}
+
 test test_util_linux_private_namespace_and_unprivileged_identity { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?

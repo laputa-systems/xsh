@@ -2,19 +2,19 @@
 
 Run this family on a single native host using the shipping XSH and Bun products. It shares the performance window lock with the core suite. Use the paired public scripting operations for product comparisons. The archive example measures the underlying Rust library separately.
 
-The corpus uses immutable Git objects from XSH `bc6a40dacc7a9ca18523b772dd78852bafa3109f` and Laputa `caabb6706ebb6b4e6646dcb9de126de28f4865ca`. [The manifest](corpus.json) pins each uncompressed length and SHA-256. The three tuning files cover a tiny real recipe, approximately one MiB of generated JSON and log lines, and the first eight MiB of the unpacked Mesa Venus generated tar. Two held-out files cover a tar containing XSH and Laputa source, metadata, PNG and PDF entries, and an already-compressed Mesa source bundle. All files are local during a measurement.
+The corpus uses immutable Git objects from XSH `bc6a40dacc7a9ca18523b772dd78852bafa3109f` and Laputa `caabb6706ebb6b4e6646dcb9de126de28f4865ca`. [The manifest](corpus.xsh) pins each uncompressed length and SHA-256. The three tuning files cover a tiny real recipe, approximately one MiB of generated JSON and log lines, and the first eight MiB of the unpacked Mesa Venus generated tar. Two held-out files cover a tar containing XSH and Laputa source, metadata, PNG and PDF entries, and an already-compressed Mesa source bundle. All files are local during a measurement.
 
-For each codec and product, select one explicit level using the **sum of fresh stdin/stdout median wall times over the three tuning files**. Each file must fit within 105% of its reference compressed size, rounded up, plus 32 bytes. Reference sizes come from Python gzip at level 6, mtime zero, and the system zstd CLI at level 3 with checksum and one compression thread. If no measured level meets every budget, report that outcome. Freeze the choice before evaluating the two held-out files. Report bytes and budget failures per file. This selection rule applies to this corpus.
+For each codec and product, select one explicit level using the **sum of fresh stdin/stdout median wall times over the three tuning files**. Each file must fit within 105% of its reference compressed size, rounded up, plus 32 bytes. Reference sizes come from GNU gzip at level 6 without a name or time (`gzip -6 -n`), and the system zstd CLI at level 3 with checksum and one compression thread. If no measured level meets every budget, report that outcome. Freeze the choice before evaluating the two held-out files. Report bytes and budget failures per file. This selection rule applies to this corpus.
 
-Use the independent [fleet ruzstd implementation](https://github.com/laputa-systems/zstd-rs/tree/7745aae11de4d50b66d99e2a4a21e7e9c1e26aa0) for both zstd validation and independent frozen streams. Build its existing CLI at that revision with `cargo build --locked --release -p ruzstd-cli` and point `RUZSTD` to the resulting binary. Its independent encoder uses level 1. Python gzip supplies the gzip reference. Both products decode the identical independent bytes and the bytes from each product's default encoder. The runner independently decodes each distinct compressed output and compares every uncompressed byte, length, header and digest outside the timed interval.
+Use the independent [fleet ruzstd implementation](https://github.com/laputa-systems/zstd-rs/tree/7745aae11de4d50b66d99e2a4a21e7e9c1e26aa0) for both zstd validation and independent frozen streams. Build its existing CLI at that revision with `cargo build --locked --release -p ruzstd-cli` and point `RUZSTD` to the resulting binary. Its independent encoder uses level 1. GNU gzip supplies the gzip reference and decodes every gzip output independently. The December 4 budgets came from Python zlib at level 6, whose sizes differ from GNU gzip by up to one percent on the larger files. Both products decode the identical independent bytes and the bytes from each product's default encoder. The runner independently decodes each distinct compressed output and compares every uncompressed byte, length, header and digest outside the timed interval.
 
 Pass a fresh output directory, a common lock, and the exact binaries and core checkout. Run from the XSH checkout that contains these adapters. Select the CPU from the host's available physical cores. Omit `--measure` for parity only. The measured invocation repeats parity, then runs one warmup, seven alternating fresh-process pairs and three dedicated RSS runs per row. Repeated operations report their first call and every subsequent call separately. The clock starts before process creation and stops after output is drained and the process exits. The timing window requires both host readiness checks to pass.
 
 ```sh
-python3 -B -m dev.performance.compression.shootout \
+xsh dev/performance/compression/shootout.xsh -- \
   --xsh "$XSH" --xsh-source "$XSH_SOURCE" --xsh-revision "$XSH_REV" --xsh-sha256 "$XSH_SHA" \
   --bun "$BUN" --bun-sha256 "$BUN_SHA" --laputa "$LAPUTA" \
-  --ruzstd "$RUZSTD" --zstd "$(command -v zstd)" --cpu "$CPU" \
+  --ruzstd "$RUZSTD" --zstd "$(command -v zstd)" --gzip "$(command -v gzip)" --cpu "$CPU" \
   --out "$RESULT" --lock "$WINDOW_LOCK" --measure
 ```
 
@@ -22,30 +22,21 @@ The tiny recipe also runs through fresh and repeated zstd file publication at le
 
 The report records executable and adapter hashes, fixture and compressed-stream identities, the selected levels, frame settings, output bytes, first/warm timings and dedicated RSS. A failed command, oracle or readiness check leaves the run without a completion record. The [adapter contracts](OPERATIONS.md) describe framing, checksums, publication and supported modes. Brotli has no production XSH operation in this family.
 
-Render the per-file results table with `python3 -B -m dev.performance.compression.report "$RESULT"`. Absolute startup and throughput from different architectures require separate windows.
+Render the per-file results table with `xsh dev/performance/compression/report.xsh -- "$RESULT"`. Each stream case writes its input through a FIFO, so both products read a pipe and write a pipe. SIGINT exits 130, and TERM, HUP or QUIT exit 128 plus the signal number after the temporary run directory is removed. Absolute startup and throughput from different architectures require separate windows.
 
 An isolated `xsh-archive` experiment moved the existing 64 KiB buffer before the encoder. Five paired runs on three published trees showed no repeatable CPU-time improvement. The change altered the PM fingerprint fixture and increased its compressed output by one byte. Commit `9a4c67e4c` preserves the rejected patch and all samples.
 
-## Measure gzip levels 4 and 5
+## Gzip levels 4 and 5
 
-Use the same binaries, core checkout and corpus to compare the explicit gzip levels 1, 4, 5, 6 and 9. Launch the driver with the host affinity available to readiness checks. Give `--cpu` the physical core for the benchmark children. This run uses the registered streaming cases to select a level for each product, then measures both selected levels and level 6 on the two holdouts.
-
-```sh
-python3 -B -m dev.performance.compression.gzip_levels \
-  --xsh "$XSH" --xsh-source "$XSH_SOURCE" --xsh-revision "$XSH_REV" --xsh-sha256 "$XSH_SHA" \
-  --bun "$BUN" --bun-sha256 "$BUN_SHA" --laputa "$LAPUTA" --cpu "$CPU" \
-  --out "$RESULT" --lock "$WINDOW_LOCK"
-```
-
-Add `--parity-only` to validate all explicit levels on every fixture without timing. Timed runs start after the full parity pass. A `completion` row qualifies the timings after all samples pass validation and both readiness checks pass.
+The shootout sweeps the explicit gzip levels 1, 4, 5, 6 and 9 on the tuning files, selects one level per product and then measures the held-out files at that level and at level 6. The separate gzip level driver that recorded the evidence below was retired with the Python harnesses; its rows remain in the commit that introduced it.
 
 The archived diagnostic sweep records 339 stream observations and control rows. The 105% reference-size budget plus 32 bytes governs this stream selection. The separate Laputa publication replay allows zero gzip-byte growth over level 6 and records member metadata and the encoding fingerprints. The archived timings have readiness status 75.
 
-Restore both raw ledgers and the publication replay instructions from the commit that introduces this driver.
+Restore both raw ledgers and the publication replay instructions from the commit that introduced that driver.
 
 ```sh
 REV=$(git log -1 --format=%H --fixed-strings \
-  --grep='test(perf): register intermediate gzip levels' -- dev/performance/compression/gzip_levels.py)
+  --grep='test(perf): register intermediate gzip levels')
 test -n "$REV" || exit 1
 EVIDENCE=$(mktemp -d)
 git show -s --format=%B "$REV" \
@@ -96,7 +87,7 @@ test -n "$result" || exit 1
 git show -s --format=%B "$result" |
   awk '/^BUN_SHIPPING_EVIDENCE_BEGIN$/{p=1;next}/^BUN_SHIPPING_EVIDENCE_END$/{p=0}p' |
   base64 -d | tar -xz -C .work/tmp/bun-shootout/integrated
-python3 -B -m dev.performance.compression.report .work/tmp/bun-shootout/integrated/codec
+xsh dev/performance/compression/report.xsh -- .work/tmp/bun-shootout/integrated/codec
 cat .work/tmp/bun-shootout/integrated/glue-report.md
 ```
 

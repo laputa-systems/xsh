@@ -15,7 +15,6 @@ import tempfile
 sys.dont_write_bytecode = True
 ADAPTER_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ADAPTER_ROOT))
-from dev import gate_source
 from dev.performance import owned_containers as owned
 
 
@@ -67,8 +66,23 @@ def canonical(value):
     return path
 
 
+def git_environment():
+    """The environment for Git without inherited GIT_* overrides, optional locks or replace refs."""
+    return {**{name: value for name, value in os.environ.items() if not name.startswith('GIT_')},
+            'GIT_OPTIONAL_LOCKS': '0', 'GIT_NO_REPLACE_OBJECTS': '1'}
+
+
+def git_output(root, *args, timeout=15):
+    """Runs Git in root as dev/gate_source.xsh does and returns its standard output."""
+    root = os.fsencode(root)
+    command = [b'git', b'-C', root, b'-c', b'safe.directory=' + root, b'-c', b'core.excludesFile=/dev/null',
+               *(os.fsencode(arg) for arg in args)]
+    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=git_environment(), timeout=timeout, check=True).stdout
+
+
 def git(root, *args):
-    return gate_source.git(os.fsencode(root), *(os.fsencode(arg) for arg in args), timeout=15).decode().strip()
+    return git_output(root, *args).decode().strip()
 
 
 def owned_digest(path):

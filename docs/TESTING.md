@@ -333,8 +333,8 @@ Util-linux `resources --check` passed on `ad9bb05a4` against a release
 baseline prepared from the base commit. Existing commands stayed within
 1.4 MiB of the baseline product's peak RSS. New cohort commands peaked at
 33–100 MiB against 11–16 MiB for the C reference under the same fixtures;
-these are reported, not limited. See
-[util-linux acceptance](../dev/util-linux/README.md) for the commands.
+these are reported, not limited. The resource check was removed after it
+passed; see [util-linux acceptance](../dev/util-linux/README.md#acceptance).
 
 ## Historical P0 loop measurements
 
@@ -367,7 +367,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, and `showcase/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
@@ -414,13 +414,15 @@ the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
 builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
-runs the axiom audit and its self-test, and then runs the inventory check and
-its tests on the full history, because the check requires the frozen source
+runs the axiom audit and its self-test, and then runs the inventory check
+(`formal/scripts/check-inventory.xsh`, through the pinned XSH bootstrap) on the
+full history, because the check requires the frozen source
 commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
 `formal/lean-toolchain` must update that job's version and checksum. Files under
-`.github/workflows/` select `verification/workflows`, which parses each workflow
-and checks that every `cargo dev` command, Makefile target, script and unittest
-module it names exists (`python3 dev/check_workflows.py` runs the same check).
+`.github/workflows/`, `.github/forge.env` and `.github/tools.lock.json` select
+`dev/tests/test-check-workflows.xsh`, which decodes each workflow and checks that
+every `cargo dev` command, Makefile target, script and unittest module it names
+exists (`xsh dev/check_workflows.xsh` runs the same check).
 
 Every workspace library and test harness that lists tests has a Change case, and
 `dev/tests/test-gates.xsh` checks the manifests against the catalogue. A Cargo
@@ -629,7 +631,7 @@ container gets no added capability and no device, and `/proc` stays masked and i
 paths stay read-only. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
 namespace, or credential transitions that depend on one), so they are declared outside every
 lane. The private `lsipc` and `lslocks` cases run through
-`dev/util-linux/check.py parity`, which sets up their IPC, mount and PID namespaces.
+`dev/util-linux/check.xsh parity`, which sets up their IPC, mount and PID namespaces.
 A native file whose every test is declared outside the unprivileged lane is a reported gap
 that names these scenarios, not a case. A single native file with only some tests outside the
 lane is incomplete, exit 2, whether it is requested by path or by `--case native-FILE`: planning
@@ -881,6 +883,18 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 core archive. Use its `--help` for archive and output paths. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
+The release workflow starts each hosted test lane with
+`cargo dev release test-runner linux|darwin --target TRIPLE`. Linux lifts
+`kernel.apparmor_restrict_unprivileged_userns` when the kernel has it. Darwin
+links Homebrew's `gtimeout` as `timeout` in a scratch directory under
+`.work/tmp` (installing coreutils first when needed) and sets `TMPDIR` to the
+resolved `.work/tmp`. Both then run `cargo dev test ... --ci`. After the
+per-product assets are validated, `cargo dev release archive` builds
+`dist/xsh-TAG-TRIPLE.tar.xz` for each release target and writes
+`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`,
+`xshi` and `xsht` with mode 0755, owner 0 and modification time 0, so the same
+inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
+
 ## Remove a Docker-backed worktree
 
 Before removing a Docker-backed worktree, check every directory as the user
@@ -1012,7 +1026,7 @@ for checker, lowering, runtime and syntax changes, and
 
 ## Route differential
 
-`dev/route_differential.py` generates loop programs from a seed and compares the
+`dev/route_differential.xsh` generates loop programs from a seed and compares the
 default execution route with `XSH_INTERNAL_TEST_FORCE_FRAMES=1`. The programs
 mix rows the statement driver runs in place, statements it hands to frames
 (`print`, `defer`, `eprint`) and assigned procedure calls (`Call` rows that are
@@ -1021,17 +1035,20 @@ pure, effectful or failing). Stdout, stderr and exit status must match; with
 too.
 
 ```sh
-python3 dev/route_differential.py --xsh target/verification/xsh \
+target/verification/xsh dev/route_differential.xsh --xsh target/verification/xsh \
   --xsht target/verification/xsht --seed 0 --count 8 --coverage --keep .work/tmp/route-diff
 ```
 
 Program `N` is fixed by its seed `N` and cycles through four kinds (mixed or
 frames-heavy, in a proc or at top level), so a count of 4 or more covers each.
 The default seed 0 and count 8 take under a minute. A failing run prints each
-differing seed with a diff and writes its program to `--keep`. The Rust test
-`generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
-in `crates/xsht/tests/cli.rs` runs seeds 0 to 7 with coverage; the unit tests
-are `python3 -m unittest dev.test_route_differential`.
+differing seed with a diff and writes its program to `--keep`. The native test
+`test_generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
+in `dev/tests/test-route-differential.xsh` runs seeds 0 to 7 with coverage and
+`cargo dev gate dev/route_differential.xsh` selects that file; the rest of the
+file covers the generator and the runner with fake binaries. A generated
+program that does not check is a failure on its own, because both routes would
+otherwise agree on the same check error.
 
 ## Linux
 
@@ -1166,9 +1183,11 @@ as a limit.
 renderer and limiter files are pure native tests. `test-syslog-service.xsh`
 starts the real service the way a supervisor does (a readiness descriptor, one
 append-only log for stdout and stderr, signals to stop it) with the socket under
-a test directory, so it needs no namespace. Its senders are XSH and
-`core/tests/support/syslog_sender.py` (`python3`), which passes descriptors and
-floods. `test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
+a test directory, so it needs no namespace. Its senders are XSH, including
+`core/tests/support/syslog_sender.xsh` for floods and numbered or piped
+datagrams, and `core/tests/support/syslog_sender.py` (`python3`), which passes
+descriptors because XSH cannot send ancillary data yet (XSH-406).
+`test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
 the image's `clang-23` (`CC` overrides) and runs it against the service inside
 new user and mount namespaces whose `/dev` is a private tmpfs, because
 `syslog(3)` hard-codes `/dev/log` and the host already has one. The test
