@@ -29,9 +29,9 @@ trap 'signal_status=143; exit "$signal_status"' 15
 truncate -s 4K "$scratch/device.img"
 printf 'aBcD' | dd of="$scratch/device.img" conv=notrunc status=none
 loop_device="$(losetup --find --show "$scratch/device.img")"
-device_numbers=$(python3 "$(dirname "$0")/device_numbers.py" "$loop_device")
-major=${device_numbers%% *}
-minor=${device_numbers#* }
+device_numbers=$(stat -c '%t %T' "$loop_device")
+major=$((0x${device_numbers%% *}))
+minor=$((0x${device_numbers#* }))
 mknod /dev/sda1 b "$major" "$minor"
 created_node=1
 cd "$repo_root"

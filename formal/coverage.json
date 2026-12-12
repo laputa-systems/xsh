@@ -16918,11 +16918,7 @@
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "fa3527a89b9050c43d51c2e5b6d004648e4024569305bceae221a029f2b576e5"
-        },
-        {
-          "path": "dev/verify/aeneas/mutate.py",
-          "sha256": "3c59274b37a2cf2665ab21e65436fe947986b44dd29863951647674b07294abb"
+          "sha256": "0ac32bb96f735a48981f2907361858245286726845c7fd0893dd7497efbabbe5"
         },
         {
           "path": "dev/verify/aeneas/slice/Cargo.lock",
@@ -17166,11 +17162,7 @@
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "fa3527a89b9050c43d51c2e5b6d004648e4024569305bceae221a029f2b576e5"
-        },
-        {
-          "path": "dev/verify/aeneas/mutate.py",
-          "sha256": "3c59274b37a2cf2665ab21e65436fe947986b44dd29863951647674b07294abb"
+          "sha256": "0ac32bb96f735a48981f2907361858245286726845c7fd0893dd7497efbabbe5"
         },
         {
           "path": "dev/verify/aeneas/slice/Cargo.lock",

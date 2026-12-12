@@ -33,7 +33,11 @@ mutate() {
   mutate_replacement=$3
   match_count=$(rg -cF "$mutate_original" "$mutate_file")
   [ "$match_count" = 1 ]
-  python3 -I "$here/mutate.py" "$mutate_file" "$mutate_original" "$mutate_replacement"
+  case $mutate_replacement in *'$'*) exit "$usage_status" ;; esac
+  mutate_output=$(mktemp "$mutate_file.XXXXXX")
+  rg --no-config --passthru --fixed-strings --replace "$mutate_replacement" -- "$mutate_original" "$mutate_file" >"$mutate_output"
+  cat "$mutate_output" >"$mutate_file"
+  rm "$mutate_output"
   match_count=$(rg -cF "$mutate_replacement" "$mutate_file")
   [ "$match_count" = 1 ]
 }

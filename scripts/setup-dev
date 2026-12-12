@@ -8,7 +8,7 @@ if [ "$os_id" != ubuntu ] || [ "$os_version" != 24.04 ]; then
   echo 'setup-dev supports Ubuntu 24.04 only' >&2
   exit 1
 fi
-set -- build-essential ca-certificates curl docker.io git git-lfs musl-tools pkg-config python3 sudo zip
+set -- build-essential ca-certificates curl docker.io git git-lfs musl-tools pkg-config python3 sudo xz-utils zip
 uid=$(id -u)
 account=$(id -un)
 if [ "$uid" -eq 0 ]; then
@@ -55,7 +55,14 @@ timeout 120 curl --fail --location --silent --show-error "$release/$asset" -o "$
 awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print; count++ } END { exit count != 1 }' \
   "$tools_dir/SHA256SUMS" > "$tools_dir/rg.sha256"
 (cd "$tools_dir" && sha256sum -c rg.sha256)
-python3 scripts/extract-owned-tool.py "$tools_dir/$asset" "rg-$target" "$tools_dir/rg-$target"
+mkdir "$tools_dir/unpacked"
+tar -xJf "$tools_dir/$asset" -C "$tools_dir/unpacked" "rg-$target"
+if [ -L "$tools_dir/unpacked/rg-$target" ] || [ ! -f "$tools_dir/unpacked/rg-$target" ]; then
+  echo "rg-$target is not a regular file in $asset" >&2
+  exit 1
+fi
+mv "$tools_dir/unpacked/rg-$target" "$tools_dir/rg-$target"
+chmod 755 "$tools_dir/rg-$target"
 test -x "$tools_dir/rg-$target"
 apt_get=$(command -v apt-get)
 bindir=$(dirname "$apt_get")
