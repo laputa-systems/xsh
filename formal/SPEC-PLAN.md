@@ -1,10 +1,16 @@
-# Moving the language reference into Lean
+# Moving the language definition into Lean
 
-`docs/SPEC.md` is the contract for XSH, but it is prose. Prose can be read in
-more than one way, and nothing checks it. The end state is no `docs/SPEC.md`
-at all, generated or not: every rule of the language is a Lean definition in
-this project, checked against the implementation, and agents and people read
-the Lean. Generated markdown is not the goal for any part of the reference.
+Principle: nothing in XSH is defined in prose. Every normative rule (syntax,
+types, semantics, the behavior of the tools and the interactive shell) is
+codified: a Lean definition, or a table in code that a test ties to the
+implementation. Prose can be read in more than one way, and nothing checks it.
+Prose stays only where it defines nothing: rationale and teaching.
+Generated markdown is not the goal either; agents and people read the
+Lean and the code.
+
+The end state has no `docs/SPEC.md`, generated or not. The section order below
+gets there; [Other normative documents](#other-normative-documents) covers the
+rest of `docs/`.
 
 ## How one section moves
 
@@ -96,3 +102,29 @@ hold that kind of text, not to Lean:
 - 16 Runtime errors and traces: the codes become Lean data; their wording is
   not a contract.
 - 17 Native tests goes to `docs/TESTING.md`.
+
+## Other normative documents
+
+Each document below defines behavior today. For each: whether it is generated
+now, what its codified source is or should be, and when it can be deleted.
+
+| Document | Generated now? | Codified source | Delete when |
+| --- | --- | --- | --- |
+| `docs/SPEC.md` | Yes, from prose in `docs/templates/SPEC.md` | Lean, section by section (this plan) | The last section has moved |
+| `docs/reference/grammar.md` | Yes, from `src/syntax/grammar.rs` | `formal/Xsh/Syntax/Grammar/` | In the grammar flip (step 1) |
+| `docs/reference/stdlib.md` | Yes, from the API registry through `xsht api` | `crates/xsh-registry` signatures; `xsht api` answers queries | Now, once `docs/agent-context.md` points at `xsht api`. Types of the signatures become Lean data with step 4 |
+| `docs/reference/cli.md` | Yes, from the command definitions through `--help` | The Rust command definitions; `xsht help` | Now, with links pointed at `xsht help` |
+| `docs/reference/lints.md` | Yes, from `xsht lint --list` | The lint catalogue in `crates/xsht`; `xsht lint --list` | Now, with links pointed at `xsht lint --list` |
+| `docs/SPEC-INTERACTIVE.md` | No, hand prose | Lean over an abstract terminal trace: the `xshi` line language reuses the Lean lexer and grammar; editing and history become a state machine | After steps 1 to 3, when its sections have moved |
+| `docs/XSHT-FMT.md` | No, hand prose | Formatter laws (idempotence, parse and lint preservation) as Lean statements over syntax trees, checked by the existing `lint_format_invariance` tests | After step 3 gives Lean syntax trees |
+| `docs/CORE.md` | No, hand prose | The core commands' native tests in `core/tests/`, plus Lean laws where a rule is one (terminal restore order) | When each rule it states has a test or a law |
+| `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
+| `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | No, hand prose | The JSON v1 report as a schema in code with a round-trip test; the applets' native tests | When the schema and tests exist |
+| `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
+
+These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it
+will point at the Lean, not at `SPEC.md`), `docs/ARCHITECTURE.md`,
+`docs/DEVELOPMENT.md`, `docs/TESTING.md`, `docs/RELENG.md`, `docs/roadmap.md`,
+`docs/SYNTAX-AUDIT.md`, `docs/PERFORMANCE-INFERENCE.md`, and the teaching
+pages (`docs/user-tour.md`, `docs/getting-started.md`, `docs/agent-context.md`,
+`docs/python-porting-guide.md`).
