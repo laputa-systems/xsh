@@ -420,7 +420,7 @@ match internal.linux_ci_test(ctx) {{
 }}
 """,
     status: 0,
-    stdout: ["[test-products target=x86_64-unknown-linux-musl] cargo build --locked --profile verification --target x86_64-unknown-linux-musl", "StageError.Failed"],
+    stdout: ["[test-build-xsh target=x86_64-unknown-linux-musl] cargo test --no-run --locked --profile verification --target x86_64-unknown-linux-musl", "StageError.Failed"],
     args: [],
     env: {
       PATH: tools,
