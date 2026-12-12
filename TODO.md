@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 368
+Next: 379
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -163,6 +163,24 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-370 · P2 · `.require` on a statically imported module's value checks callable exports by type alone
+
+- **Area:** Runtime, modules
+- **Where:** `value_callable_schema_requirement` and `module_export_schema_requirement` in `src/runtime/eval/lowered_run/module_utils.rs`; the entry image carries no checked declaration for a static module's functions (`indexed_dynamic_functions` holds them only for `module.load`)
+- **Problem:** `use settings; use tuner; type C = module { export pure tune(s: settings.Bare) -> settings.Bare }; let raw: Any = tuner; raw.require(C)` succeeds at run time, while `module.load(Path("tuner.xsh"))?.require(C)` refuses (`tune` takes `settings.Settings`, which has a default). The runtime finds an export's checked declaration through `indexed_dynamic_functions`, which only `module.load` fills, so a static namespace's callable has no declaration, `keeps_schemas_of(None)` is false for a plain contract schema, and the entry is compared by ground type alone. The static check refuses `let m: C = tuner`; only the `Any` route admits the wrong schema. Base `a8af81e72` behaves the same (review-scratch-95 `f/req.xsh`, `f/req2.xsh`).
+- **Recommendation:** Carry the checked declaration contract of each exported function of a statically imported module in the entry's prepared program (keyed like `indexed_dynamic_functions`) and look it up in `value_callable_schema_requirement` when the identity is static. Failing test first in `tests/xsh/module-contract-types.xsh`: the two programs above must agree.
+- **Fix with:** single-source-of-truth
+- **Effort:** M
+
+### XSH-376 · P2 · A join of two static modules keeps only the first module's identity at a contract position
+
+- **Area:** Sema, modules
+- **Where:** `defer_joined_static_module_contracts` in src/sema/check/callable_contract.rs; the checker's join wrappers `merge_checked_branches` and `merge_list_item`
+- **Problem:** With `goodtuner` meeting contract `C` and `tuner` not (`.require(C)` refuses it), `[goodtuner, tuner][1]`, `match 2 { 1 => goodtuner else => tuner }`, an `if` over records holding each, nested lists, and union or optional selection (`let u: Union[C, Str] = [goodtuner, tuner][1]`) all pass `tuner` to a `C` parameter statically. The two module types are equal once origin is ignored, so the merged type keeps `Static(goodtuner)` and a pair is recorded only when the merged type carries a contract. Master behaves the same. Found by the lane 95 round-three review (fixtures k02, k33, k39, k41, k50, k56 to k58 in .work/tmp/review-scratch-95/f/).
+- **Recommendation:** Record a pending pair for every static module joined into a merged type, not only when the merged type is a contract, and compare each at the contract position the merged value reaches.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -208,15 +226,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-236 · P3 · The shared module fact-row cache test never replays against a grown arena
-
-- **Area:** Checker, tests
-- **Where:** `loads_sharing_module_records_match_their_rows_once_and_match_full_publication` and `CompactImport::body_fact_rows` in `src/sema/check/module_record.rs`
-- **Problem:** `301d3c28a` caches, per shared module record, the arena rows each imported module's body facts name, and replays them on later loads. Its safety argument is that the workspace arena only grows. The test parses both entries and both modules into one `ArenaProgram` up front, so the cache is never replayed against a later, larger arena; its reuse assertion cannot fail because a `OnceLock` cannot be set twice; and the two modules never write the same row, so later-import-wins and collect-yield removal go untested. The cache is also valid only if a module's checked output names spans in module sources alone, and nothing checks that. An independent review (2026-12-05) found no defect in the code itself.
-- **Recommendation:** Replay the second load against an arena grown by a newly parsed entry and module, include two imports that publish facts for the same row, and compare with full publication fact by fact. Pass the module's source to `body_fact_rows` and assert that cached rows name only module sources.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-258 · P3 · `process.list()` fails with ENOMEM on macOS while processes start
 
 - **Area:** Runtime, process listing, macOS
@@ -252,15 +261,6 @@ match total() {
 - **Recommendation:** Make `LoweredValue::RecordVec` carry its producer's owner (or an owner-checked field list built only from a frame's program), so conversion never depends on the active owner and a missed boundary cannot drop a name. Price the owner clone per record against the record rows and both Laputa oracles first.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
-
-### XSH-267 · P3 · The gate has no verification owner for the Lean sources under `formal/`
-
-- **Area:** Tooling, gates, formal models
-- **Where:** the component catalogue in `dev/gates.xsh`; `formal/README.md`
-- **Problem:** `cargo dev gate PATH...` with a changed file under `formal/` (seen with `formal/Xsh/IR/Raw/Certificate.lean`, `FeaturesCertificate.lean`, `Conformance/Connected/RawRows.lean` and `RawRecordDocuments.lean`) stops at planning with "incomplete: unknown verification owner" and exits 2, so a change set that touches a Lean file cannot be gated by path at all; the batch gate of 2026-12-06 had to drop those paths and rely on a separate `lake build`. Twice in this campaign a Rust change shifted preloaded symbol IDs that a Lean document or certificate names, and only a manual `lake build` or a Rust conformance test found it.
-- **Recommendation:** Give `formal/` an owner whose Change case runs the lake build that `formal/README.md` documents (or the connected conformance tests that read those files, if the toolchain cannot be in the gate image), and select the same case for the Rust files whose constants the Lean documents mirror.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-270 · P3 · The IR verifier accepts a path literal of the wrong path type in a positional argument
 
@@ -352,30 +352,12 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-326 · P3 · The static module contract check holds a module to the contract's retained schemas only in `let m: C = ident`
-
-- **Area:** Sema, modules
-- **Where:** `check_static_module_schemas` in `src/sema/check/callable_contract.rs`, called only from `check_binding_arena`; `ModuleType::unmet_by` and `module_export_mismatch` in `src/sema/types.rs`
-- **Problem:** With `rows.xsh` exporting `type Row[T] = {value: Int}` and `p.xsh` exporting `pure r(x: Int) -> rows.Row[Int]`, the contract `type C = module { export pure r(x: Int) -> rows.Row[Str] }` refuses `let m: C = p` statically and refuses `.require(C)`, but these are all accepted and print `accepted`: `need(p)` with `proc need(m: C)`, `let ms: List[C] = [p]`, `let box: {m: C} = {m: p}`, `let q = p; let m: C = q`, `let n: C = if true { p } else { p }`, and `pure give() -> C { p }`. A nested entry is also accepted statically where `.require` refuses: `let m: B = fwd` with `type B = module { export let sub: T }` (reviewer programs in `.work/tmp/review-scratch-91/t2/form*.xsh` and `t3/st2.xsh`). The assignability check is a pure function of two `Type`s and lacks three facts: the contract's `SchemaExpectation` (built from the annotation, not part of `Type::Module`); the exporting module's identity or each export's checked `TypeScheme` with its schema identities, which `Type::Module` loses once the value flows through a binding, `if`, return, field, item or nested entry; and the checker's `record_constructors`/`wire_enums` to build schema identities.
-- **Recommendation:** Carry an `Arc` of the annotation's schema context on contract `ModuleType`s that name retained schemas, and carry per-export checked contracts (or the namespace) on module types produced from a static import, keeping both through inference; then call the `.require` comparison from `unmet_by` and delete the statement-form hook. Add one test per form listed above.
-- **Fix with:** single-source-of-truth
-- **Effort:** L
-
-### XSH-327 · P3 · A static value-callable export and `.require` disagree on a module contract
-
-- **Area:** Sema, modules
-- **Where:** `module_export_mismatch` in `src/sema/types.rs` (value entries use only `Type::matches_expected`); `check_static_module_schemas` in `src/sema/check/callable_contract.rs` skips every entry that is not `ModuleExportType::Callable`
-- **Problem:** With `pure tune(s: shared.Settings) -> shared.Settings` (`Settings = {name: Str, level: Int = 1}`) and `export let tunev = tune`, a static `let m: C = plugin` is accepted where `C` names `export let tunev: pure(s: shared.Other) -> shared.Other` (`Other` has the same fields without the default), while `.require(C)` refuses it by content. In the other direction a value callable taking `NonEmpty[Int]` is refused statically at a `List[Int]` contract while `.require` accepts it by the callable widening rule. Observed on the round-two head `e60b0034c`; no later commit changes the static value-entry path, which still skips value entries.
-- **Recommendation:** Route static value entries that hold callables through the same comparison `.require` uses; this falls out of the plumbing for the static-contract ticket above, so fix both together. Test both directions in `tests/xsh/module-contract-parameters.xsh`.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
-
 ### XSH-328 · P3 · Calling an export directly on a chained `.require` result fails to build
 
 - **Area:** Lowering, IR
-- **Where:** typed callee receiver typing in `src/runtime/eval/lower.rs` for a `?` on a `.require` call
-- **Problem:** `use settings; type C = module { export pure tune(s: settings.Settings) -> settings.Settings }; let raw = module.load(Path(args[0]))?; print raw.require(C)?.tune({name: "a"}).level` fails with `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: typed callee receiver has no checked type`. `let m = raw.require(C)?; print m.tune({name: "a"}).level` works. It needs a callable export with a schema parameter in `C`. Observed on the round-two head `e60b0034c`; not rechecked on the final head.
-- **Recommendation:** Record the checked type of the unwrapped `.require` result as the typed callee receiver, as the `let` form does. Failing test first in `tests/xsh/module-contract-parameters.xsh`.
+- **Where:** lowering of a typed callable call whose callee is a field of an unbound receiver (`src/runtime/eval/lower.rs`, `src/runtime/eval/lower/calls.rs`); the typed callee verifier in `src/runtime/eval/indexed/full.rs` (`typed callee receiver has no checked type`)
+- **Problem:** Reproduced on `a8af81e72` and `ff77466be`, narrowed: only a contract's value entry that holds a callable fails. With `VALUE_PICK` from `tests/xsh/module-contract-parameters.xsh`, `print raw.require(Tunes)?.tune(value_pick.Settings(name: "a")).level` (a callable entry) works, and `print raw.require(Tunes)?.tuned(value_pick.Settings(name: "a")).level` (`export let tuned: pure(...)`) fails to build. `let tunes = raw.require(Tunes)?` then `tunes.tuned(...)` works. Lane 95 tried two fixes and withdrew both: recording a checked contract fact for every expression of a module type that holds a typed callable (the verifier refuses such facts, `checked expression type row is neither callable, a structured error, nor a With error source`, and accepting them in the two verifier sites was not enough), and recording the receiver's module type at the two `typed_callable_calls` lowering sites (`calls.rs` and the scheme path in `lower.rs`); the build still fails, so this call is lowered through another path.
+- **Recommendation:** Find the lowering path that builds this `TypedCall` (trace `typed callee receiver has no checked type` back to the producing row), then record the unwrapped `.require` result's checked type there, as a binding's slot type does for the `let` form. Failing test first: add the `?.tuned(...)` line to `test_value_callable_export_takes_the_rule_of_a_callable_export`.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -388,39 +370,12 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-343 · P3 · No route-comparison test covers handed-off statements and call rows under coverage
-
-- **Area:** Tests, profiler, runtime
-- **Where:** `crates/xsht/tests/fixtures/coverage/routes.xsh`; `run_immediate_rows::<COVERED>`, `stop_at_frames_row`, `run_call_row` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** Lane 90 hands statements the driver cannot run to frames and resumes, and runs assigned procedure calls as `Call` rows. Coverage parity was checked only by a sweep at `a8af81e72` (516 files the same between default and forced frames, 1 load flake) and by the reviewer's scratch script `cov3.sh`. No checked-in test compares coverage hits between the default route and `XSH_INTERNAL_TEST_FORCE_FRAMES=1` for a hand-off inside a nested block, a pending call row whose operand frames evaluate, or a call row that fails midway.
-- **Recommendation:** Add cases to the coverage route fixture: a driver block with a Frames row in a nested `if` arm, a `Call` row that stores, one that goes pending, and one that raises; assert the coverage JSON equals forced frames.
-- **Fix with:** test-audit
-- **Effort:** S
-
-### XSH-344 · P3 · The lane 90 reviewer's route-differential generators live only in scratch
-
-- **Area:** Tests, dev tooling, fuzzing
-- **Where:** `.work/evidence/lane90/route-differential/gen.py`, `gen3.py`, `run3.sh`, `cov3.sh` (scratch, disposable); destination `dev/fuzz.xsh` or a new route-differential tool under `dev/`
-- **Problem:** The reviewer generated random programs mixing driver rows, Frames rows, pure, effectful and failing helper calls (`gen.py`, 119 lines; `gen3.py`, 60 lines), ran each on the candidate default route, forced frames and a base binary (`run3.sh`, comparing stdout, stderr and exit status), and compared coverage JSON the same way (`cov3.sh`). These found the issues fixed in rounds 2 and 3, and lane 92 rewrites the same driver. They hard-code scratch binary paths and are not checked in.
-- **Recommendation:** Port the generator and the three-way comparison into a checked-in dev tool (preferably XSH, beside `dev/fuzz.xsh`) that takes two binaries and a seed range, runs output and coverage comparisons, and minimizes a failing seed; run it in lane 92's acceptance.
-- **Fix with:** test-audit
-- **Effort:** M
-
 ### XSH-347 · P3 · net.download stages as NAME.tmp.PID.COUNT, not the .NAME.RANDOM.tmp form of the filesystem writers
 
 - **Area:** Standard library, network, filesystem
 - **Where:** temp_download_path in crates/xsh-net/src/lib.rs; the net.download paragraph of docs/templates/SPEC.md (documented as the exception)
 - **Problem:** xsh-net sits below xsh and cannot reach atomic_temp_builder without a new tempfile dependency, so a download's staged file is visible (no leading dot) and a killed download needs its own cleanup pattern beside the one every other writer uses.
 - **Recommendation:** Let xsh pass the staging name (or create the exclusive staged file and hand xsh-net the open file and its path), keeping exclusive creation, then remove the exception from the SPEC. Alternatively accept the exception and keep it documented.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-351 · P3 · xshi parity: completion_replaces_the_whole_word_around_the_cursor fails in the pinned test container
-
-- **Area:** Tests, xshi
-- **Where:** `completion_replaces_the_whole_word_around_the_cursor` in crates/xshi/tests/parity/editor.rs; tests/fixtures/interactive-parity/linux/completion_replaces_the_whole_word_around_the_cursor.txt
-- **Problem:** Gate case `test-xshi-parity` fails in the pinned Linux container on c5adca9e7 and every later head (first selected by a batch gate in batch 20, when crates/xshi/src/app.rs changed). The golden, recorded in c6c638157, holds `cat: can't open 'next': No such file or directory` at line 49 of frame `later_argument_submitted`; the container's `cat` prints `cat: next: No such file or directory`. The scenario runs the external `cat` from /usr/bin:/bin, so the golden depends on which `cat` the recording machine had. Evidence: `.work/tmp/gate-b20.4.log` (head) and `.work/tmp/gate-b20-base-parity.log` (c5adca9e7, same failure).
-- **Recommendation:** Make the scenario print no external program's diagnostic (give `cat` two existing files, or run a fixture executable), or record the Linux goldens inside the pinned container. Then run `cargo dev gate --case test-xshi-parity`.
 - **Fix with:** none
 - **Effort:** S
 
@@ -496,6 +451,51 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
+
+- **Area:** Sema, modules
+- **Where:** the value-entry comparison in `module_export_mismatch` (`src/sema/types.rs`) against the inferred type of an unannotated record literal export
+- **Problem:** An unannotated export whose initializer is a binding of declared type is now compared at its checked type (round three, `value_export_contracts` takes the binding's checked schema), so `let h: hs.H = {f: keep}; export let ua = h` agrees with `.require` for honest `hs.H` and forged `hs.G`. What still differs: `q.xsh` = `use rows; use hs; pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }; export let plain = {f: keep}` with `hs.H = {f: pure(r: rows.Row[Int]) -> rows.Row[Int]}`. `type K = module { export let plain: hs.H }; need(q)` is refused statically (`mismatched export `plain`: the value type is Record, the contract declares Record`) while `module.load(Path("q.xsh"))?.require(K)` accepts. Same on base `505fa50b6`, so this is not a regression. The note also names neither the field nor the differing types.
+- **Recommendation:** Find why the inferred record type of the literal `{f: keep}` does not match `hs.H` at the type level (likely the field's inferred callable form), fix it, and name the first differing field in the note. Failing test first in `tests/xsh/module-generalized-exports.xsh` beside the `ua` cases, with honest `hs.H` and forged `hs.G`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-373 · P3 · A function returning a module contract from an `if` over a contract value and a static module fails to build
+
+- **Area:** Lowering, IR
+- **Where:** ground producer verification in `src/runtime/eval/indexed/full.rs` (`ground producer value disagrees with its checked contract`) for a branch join of module values
+- **Problem:** Reproduced on master `505fa50b6` with honest modules: `settings.xsh` (`export type Bare = {name: Str, level: Int}`), `goodtuner.xsh` and a copy `second.xsh`, each `export pure tune(s: settings.Bare) -> settings.Bare { s }`, so both modules meet `type C = module { export pure tune(s: settings.Bare) -> settings.Bare }`. `let cv: C = goodtuner; pure need(x: C) -> Int { 1 }; pure pick(b: Bool) -> C { if b { cv } else { second } }; print need(pick(false))` fails with `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: ground producer value disagrees with its checked contract`. The checker accepts the program.
+- **Recommendation:** Trace which producer the verifier compares for the `if` tail of a contract-typed return, and give the static-module branch the checked contract type the join took (or record the join's checked type on both branches). Failing test first in `tests/xsh/module-contract-types.xsh`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-374 · P3 · Iterating a list that joins a contract value and a static module fails to build
+
+- **Area:** Lowering, IR
+- **Where:** temporary module slots in lowering (`temporary module slot has no unique local initializer`, verifier in `src/runtime/eval/indexed/full.rs`)
+- **Problem:** Reproduced on master `505fa50b6` with honest modules: `settings.xsh` (`export type Bare = {name: Str, level: Int}`), `goodtuner.xsh` and a copy `second.xsh`, each `export pure tune(s: settings.Bare) -> settings.Bare { s }`, so both modules meet `type C = module { export pure tune(s: settings.Bare) -> settings.Bare }`. `let cv: C = goodtuner; pure need(x: C) -> Int { 1 }; let ms = [cv, second]; for m in ms { print need(m) }` fails with `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: temporary module slot has no unique local initializer`. `need(ms[1])` works.
+- **Recommendation:** Find the temporary slot the `for` lowering creates for a module item and give it one initializer (the loop's item binding). Failing test first in `tests/xsh/module-contract-types.xsh`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-375 · P3 · A nested module contract mismatch reports two errors at one span and its note names no differing parameter
+
+- **Area:** Sema, diagnostics
+- **Where:** `check_static_module_contracts` and the schema note in `static_module_contract_reasons` (`src/sema/check/callable_contract.rs`)
+- **Problem:** With `Inner = module { export pure tune(s: settings.Settings) -> settings.Settings }`, `InnerC` the same over `settings.Bare`, `Good = module { export let sub: Inner }`, `C = module { export let sub: InnerC }`, the program `pure up(g: Good) -> C { g }` reports two `check.type-mismatch` errors at the same span (`expected InnerC, found Inner` and `expected C, found Good`). The verdict is right. Each note reads `the export does not satisfy the contract's schema declarations` without naming the first parameter or return whose schema differs (`s`: `settings.Settings` against `settings.Bare`). Reproduced on lane 95 head (review-scratch-95 `h/cc7.xsh`); base `505fa50b6` accepts the program.
+- **Recommendation:** Report one error per refused binding at its outermost pair (drop pending pairs whose span and root are covered by an enclosing pair), and make the note name the export path and the first differing parameter or return with both schema names. Failing test first in `tests/xsh/module-contract-types.xsh` asserting one error and the named parameter.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-377 · P3 · An unannotated value export built from a schema-typed binding through a list or a join skips the contract comparison
+
+- **Area:** Sema, modules
+- **Where:** `value_export_contracts` in src/sema/check
+- **Problem:** With `let h: hs.H = {f: keep}`, `export let ul = [h]` against `ul: List[hs.G]` and `export let uj = if true { h } else { mk() }` against `uj: hs.G` are accepted statically while `.require` refuses. The direct forms (`ua = h`, a call result, a field, a record) were fixed in lane 95; the binding's schema expectation is not carried through a list literal or a join. Master behaves the same.
+- **Recommendation:** Carry the binding's schema expectation through list literals and joins when deriving an unannotated export's contract.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -509,8 +509,8 @@ match total() {
 
 - **Area:** Modules
 - **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
-- **Problem:** From review, not reproduced. Cases 1 and 3 are fixed (`fix(modules): hold a callable value export to the callable export rule`, `fix(modules): keep a retained schema requirement on callable values`). Left: case 2. An export whose parameters mix a generic schema parameter (such as `x: rows.Row[T]` inferred generic) with a plain record parameter is matched through `specialize_module_callable`, so the plain record parameter does not get SPEC 4.9 parameter widening: a contract naming a narrower record or `Any` for it is refused where a monomorphic callable export with the same parameter is accepted.
-- **Recommendation:** Apply the SPEC 4.9 parameter widening to each plain parameter of a generic export in `specialize_module_callable`, as `module_export_schema_requirement` does for callable exports. Failing test first in `tests/xsh/module-contract-parameters.xsh`.
+- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn.
+- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
@@ -595,24 +595,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-330 · P4 · Module type diagnostics say "expected Module, found Module" and print full file paths
-
-- **Area:** Diagnostics
-- **Where:** `Type` display for `Type::Module` in `src/sema/types.rs`; module identity text in `.require` and module contract messages
-- **Problem:** `use rows; use p; type S = module { export pure s(x: Int) -> Union[rows.Row[Int], Str] }; let m: S = p` with `p` exporting `s(x: Int) -> Str` reports `err[check.type-mismatch]` with the label `expected Module, found Module`; only the note says which export differs. The review also found module contract messages that name a module by its full file path rather than its module name (not reproduced here).
-- **Recommendation:** Render a module type by its contract or module name (for example `module S` and `module p`), and name modules by their module name in contract messages, keeping the path only where it disambiguates.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-331 · P4 · A declaration that reuses a builtin error family name is accepted but can never be named
-
-- **Area:** Sema
-- **Where:** declaration checking of `type` and record schema names; `is_builtin_error_family` in `src/sema/constants.rs` gives the builtin family precedence in every resolution
-- **Problem:** `type NetError = {code: Int}` is accepted, but every later `NetError` means the builtin error family, so `let n: NetError = {code: 1}` fails with `check.type-mismatch` and `Box[NetError]` no longer takes the record (since `fix(sema)!: resolve a builtin error family name alike in applications`). The declaration is dead and nothing says so.
-- **Recommendation:** Refuse a type declaration whose name is a builtin error family, with a diagnostic that names the family and asks for another name; add the case to `tests/xsh/checker-boundaries.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-332 · P4 · An exported callable that captures a loaded module's stream passes `.require` and fails at the call
 
 - **Area:** Modules
@@ -621,24 +603,6 @@ match total() {
 - **Recommendation:** Have the loaded module record, per exported callable, whether its body or captures reach a stream owned by that module's evaluator, and refuse such an entry at `.require` with a reason that names it; then replace the SPEC limit sentence with the rule.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-333 · P4 · An export whose parameter is a union containing the contract's retained schema is refused
-
-- **Area:** Modules
-- **Where:** union member comparison in `BoundEquivalence::schema` and `module_export_schema_requirement` in `src/runtime/eval/lowered_run/module_utils.rs`
-- **Problem:** `p.xsh` exports `pure w(x: Union[rows.Row[Int], Str]) -> Int { 1 }`; `module.load(Path("p.xsh"))?.require(module { export pure w(x: rows.Row[Int]) -> Int })` is refused, though the export admits every value the contract's parameter admits (`.work/tmp/review-scratch-91/t2/main.xsh`, case `W`). The base refuses it too, so this is a missing acceptance, not a regression.
-- **Recommendation:** Let a parameter widening match the contract's retained schema against the union member that holds it, as the return rule already does for a single member. Failing test first in `tests/xsh/module-generalized-exports.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-334 · P4 · A static module contract refuses an export parameter of `Any` that `.require` accepts
-
-- **Area:** Sema, modules
-- **Where:** the `check.dynamic-boundary` rule applied to module export parameters in `module_export_mismatch` (`src/sema/types.rs`)
-- **Problem:** With `wide.xsh` exporting `pure show(s: Any) -> Str`, `let m: T = wide` where `T = module { export pure show(s: tokens.Token) -> Str }` fails with `check.dynamic-boundary`, while `module.load(...)?.require(T)` accepts it; SPEC 4.9 therefore says `Any` admits a nominal `Token` only "at `.require`". The base behaves the same.
-- **Recommendation:** Decide whether a static binding should accept a wider `Any` parameter as `.require` does. If so, apply SPEC 4.9 parameter widening in the static check; if not, state the difference in SPEC 4.9 with this program.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-335 · P4 · Schema content identities are computed for every callable declaration though only module contract comparisons read them
 
@@ -707,7 +671,7 @@ match total() {
 
 - **Area:** CLI, interactive shell
 - **Where:** crates/xshi/src/app.rs Command::Version
-- **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled', so no host build of the shipped xshi prints its version; the revision-bearing -V line was checked with cargo check --features laputa-asterinas only.
+- **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled' and cannot print the version line, because xsh::version::version_line lives in the optional xsh dependency; the -V line is run only by crates/xshi/tests/cli.rs under the feature (version_and_help_need_no_terminal), which asserts the plain package version. Left open: letting the stub print it would make xshi depend on xsh without the feature, a product change.
 - **Recommendation:** Run xshi -V in the Asterinas guest proof, or let the stub print the version line too.
 - **Fix with:** none
 - **Effort:** S
@@ -772,6 +736,42 @@ match total() {
 - **Where:** SPEC 8.7 (block leaves with an error), 12.3
 - **Problem:** SPEC 8.7 lists `exit` with a nonzero status as leaving with an error but not a final top-level Int, so `errdefer` is skipped for `7` as the last statement and runs for `exit 7`. The outcome decision follows 8.7: a run whose last statement yields 7 is decided as leaving without an error, and a signal after that keeps status 7 with only `defer` actions run. Base behavior; the two ways to choose a status disagree.
 - **Recommendation:** Decide whether a final nonzero Int is an error for 8.7; if so, add it to the 8.7 list and to the outcome decision.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-368 · P4 · Shared module fact rows: later-import-wins and collect-yield removal have no reachable input
+
+- **Area:** Checker, tests
+- **Where:** `BodyFactRows`/`publish_rows` in src/sema/check/compact.rs; `cached_module_rows_replay_against_a_grown_arena_and_match_full_publication` in src/sema/check/module_record.rs
+- **Problem:** XSH-236 asked for two imports that publish facts for the same row. The new test asserts every module record names spans of its own source only, so within one load no two imports name the same row (generic helpers called from two modules do not change that). The later-wins ordering and the `collect_yields` removal in `publish_rows` therefore have no test input and may be dead.
+- **Recommendation:** Decide whether imports can ever overlap (for example one module checked under two args domains in one load). If not, simplify publish_rows to plain insertion and drop the removal; if so, add the input that reaches it.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-369 · P4 · Three xshi parity scenarios fail on a busy host with an inherited signal mask
+
+- **Area:** Tests, xshi
+- **Where:** a_stopped_pipeline_continued_from_outside_waits_for_fg, fg_reports_a_stopped_pipeline_killed_from_outside, external_commands_restore_terminal_signals_in_every_context in crates/xshi/tests/parity/
+- **Problem:** On this host (load 40, tests started from an agent shell) the first two time out waiting for 'stopped:' and the third sees SigIgn 0000000000000000 where the golden holds 0000000200000000; one passed on rerun. Not caused by XSH-351 and not in the container gate failures.
+- **Recommendation:** Make the SigIgn scenario independent of the ignore mask it inherits from its parent, and give the stopped-pipeline scenarios a deadline that holds under load.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-371 · P4 · A list built by `map` at a module contract type is refused as `expected List[Module], found List[Module]`
+
+- **Area:** Sema, modules
+- **Where:** expectation of a `map` callback result against a `List[Contract]` annotation in `src/sema/check`
+- **Problem:** `type C = module { export pure value() -> Int }; use plugin; let ms: List[C] = [1] |> map { plugin }` is refused with `check.type-mismatch` `expected List[Module], found List[Module]`, though `plugin` exports `value() -> Int` and `let ms: List[C] = [plugin]` is accepted. The contract names no schema. Base `a8af81e72` behaves the same. The same holds for a generalized helper that builds a list, `pure wrap(x) { [x] }; let ms: List[C] = wrap(tuner)` (`inferred types disagree`, `expected List[Module], found List[Module]`), so such helpers are refused for honest modules too; no wrong-schema module gets through them.
+- **Recommendation:** Check the callback's result against the list's item type as a list literal's items are, so the module's exact type meets the contract. Failing test first in `tests/xsh/module-contract-types.xsh`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-378 · P4 · SPEC 4.9 says a contract meets another only when every module it admits meets the other, but an `Any` parameter is an exception
+
+- **Area:** Docs, modules
+- **Where:** SPEC 4.9 in docs/templates/SPEC.md
+- **Problem:** Contract-to-contract binding (lane 95) lets an `Any` parameter in the first contract meet any parameter of the second, checked at the call as XSH-334 rules for modules. So `let g: Good = xb; let m: C = g` is accepted though `.require(C)` on `xb` refuses; a wrong value stops at the export's own parameter check. The SPEC states both the general rule and the `Any` rule without saying the second is an exception to the first.
+- **Recommendation:** State the `Any` parameter rule in 4.9 as an explicit exception to the 'every module it admits' sentence, with the run-time check it relies on, and run `make docs`.
 - **Fix with:** none
 - **Effort:** S
 
