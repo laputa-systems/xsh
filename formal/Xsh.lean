@@ -266,3 +266,6 @@ import Xsh.Core.Arith
 import Xsh.Host.Trace
 import Xsh.Host.ExitStatus
 import Xsh.Host.Argv
+import Xsh.Host.SignalNames
+import Xsh.Host.SignalShutdown
+import Xsh.Host.SignalCapture

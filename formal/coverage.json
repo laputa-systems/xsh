@@ -16344,6 +16344,33 @@
       "status": "fragment",
       "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
       "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.SignalNames.normalizeUpper_sig",
+      "module": "Xsh.Host.SignalNames",
+      "declaration": "Xsh.Host.SignalNames.normalizeUpper_sig",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.2 hook-name model, every hook signal is named by its canonical spelling with SIG in front, so TERM and SIGTERM name the same signal.",
+      "boundary": "Names are compared as character lists already upper-cased; case folding of the written name and the checker's diagnostics are checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.SignalShutdown.trace_enters_hook_at_most_once",
+      "module": "Xsh.Host.SignalShutdown",
+      "declaration": "Xsh.Host.SignalShutdown.trace_enters_hook_at_most_once",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.1 and 12.2 shutdown machine, any sequence of arming, arriving signals, decisions, checkpoints and hook ends enters a signal hook at most once.",
+      "boundary": "The machine abstracts the runtime to its inputs at checkpoints; that the runtime emits the machine's signal events and exit status is checked on the host trace corpus, not proved. Timing, grace periods and SIGKILL delivery are not modelled."
+    },
+    {
+      "id": "fragment.Xsh.Host.SignalCapture.setup_counts_each_once",
+      "module": "Xsh.Host.SignalCapture",
+      "declaration": "Xsh.Host.SignalCapture.setup_counts_each_once",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 12.2 signal-capture model, unix.signal_setup keeps each named signal once, so unix.take_signals coalesces repeats.",
+      "boundary": "Signals are Linux numbers; installing handlers, the thread signal mask and asynchronous delivery are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
     }
   ],
   "artifact_certificates": [
