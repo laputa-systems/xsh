@@ -1,6 +1,6 @@
 #!/bin/xsh
-##! lslocks: list file locks from `/proc/locks`, resolving OFD owners and
-##! descriptor holders through `/proc/PID/fdinfo`. `--output`, `--output-all` and
+##! lslocks: list file locks using the locks API. Open-file records identify
+##! OFD owners and descriptor holders. `--output`, `--output-all` and
 ##! `LSLOCKS_COLUMNS` choose among the columns; `--pid` and `--filter` choose
 ##! rows. With no rows collected nothing is written, but a `--pid` or `--filter`
 ##! that empties collected rows still writes an empty JSON container. `HOLDERS`

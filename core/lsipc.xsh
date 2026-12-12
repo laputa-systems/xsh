@@ -1,8 +1,6 @@
 #!/bin/xsh
-##! lsipc: show IPC facilities. System V objects come from `/proc/sysvipc`;
-##! POSIX message queues from `/dev/mqueue`, and POSIX shared memory and
-##! semaphores from `/dev/shm`. `--global` reads limits from `/proc/sysvipc`,
-##! `/proc/sys/kernel` and `/proc/sys/fs/mqueue`. Selecting one object with
+##! lsipc: list System V and POSIX queues, shared memory and semaphores using
+##! the typed IPC API. `--global` reports resource usage and limits. Selecting one object with
 ##! `--id` or `--name` uses pretty output unless another format is chosen.
 use core.lib.ipc_report as report
 use core.lib.sys_ipc as ipc
