@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import tempfile
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -122,7 +124,7 @@ class InventoryCheckerTests(unittest.TestCase):
             {root["id"] for root in coverage["fragment_roots"]},
             result["fragment_roots"],
         )
-        self.assertEqual(1386, len(result["fragment_roots"]))
+        self.assertEqual(1390, len(result["fragment_roots"]))
         self.assertEqual({"artifact.integer-arithmetic-locals", "artifact.integer-calls-conditional", "artifact.integer-assignments", "artifact.boolean-comparison-control", "artifact.checked-facts", "artifact.scoped-checked-facts", "artifact.result-construction-control", "artifact.result-propagation-control", "artifact.integer-let-calls", "artifact.integer-computed-let-calls", "artifact.integer-several-let-calls", "artifact.integer-record-local-ir", "artifact.integer-record-local-pair", "artifact.raw-ir-structure", "artifact.raw-ir-features"}, result["artifact_certificates"])
         self.assertEqual(77, len(result["obligations"]))
         self.assertEqual(["BASE-NUM", "EFF-BOUNDS", "EFF-LATTICE", "EFF-SOLVE", "PAR-BOUND", "VAL-ERASE", "VAL-PRESERVE", "VAL-REQUIRE", "VAL-STORE", "VAL-UNION", "VAL-WIDEN"], result["closed_obligations"])
@@ -1589,6 +1591,34 @@ class InventoryCheckerTests(unittest.TestCase):
         coverage["source_identity"]["commit"] = "0" * 40
         with self.assertRaisesRegex(CHECKER.InventoryError, "commit does not exist"):
             CHECKER.validate_coverage(ROOT, coverage)
+
+    def test_frozen_source_commit_must_be_in_the_history_of_head(self) -> None:
+        coverage = self.frozen_coverage_with_case()
+        tree = self.git_object("HEAD^{tree}")
+        git_objects = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-path", "objects"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as objects:
+            # The side commit goes to a scratch object store, so the repository is not changed.
+            environment = {
+                **os.environ,
+                "GIT_OBJECT_DIRECTORY": objects,
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": git_objects,
+            }
+            side = subprocess.run(
+                ["git", "-C", str(ROOT), "commit-tree", tree, "-p", "HEAD", "-m", "side"],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={**environment, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},
+            ).stdout.strip()
+            coverage["source_identity"] = {"commit": side, "tree": tree}
+            with mock.patch.dict(os.environ, environment):
+                with self.assertRaisesRegex(CHECKER.InventoryError, "not in the history of HEAD"):
+                    CHECKER.validate_coverage(ROOT, coverage)
 
     def test_frozen_source_tree_must_match_commit_root_tree(self) -> None:
         coverage = self.frozen_coverage_with_case()

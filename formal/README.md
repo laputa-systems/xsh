@@ -2748,6 +2748,8 @@ python3 -B tests/test_check_fresh.py
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
 `sorry`; its permitted dependency list is defined in the linked script. The
+Test workflow's `formal` job runs the audit and its self-test on every pull
+request and every push to master; the audit builds every module first. The
 paranoid kernel check is separate. It requires `bubblewrap` on `PATH` and
 enabled user namespaces or a working setuid installation, and checks a
 temporary workspace under `.work/tmp/`. Its sandbox passes the Lake thread
