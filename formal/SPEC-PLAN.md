@@ -70,18 +70,25 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   diagnostics. The Rust parser implements it by hand. The lexer corpus
   compares the two on every quoted literal of its sources and on literal edge
   cases, and a digest of the Rust code makes CI flag a change.
+- **Number literals and width specs** (was the size rule of 2.6, the width
+  spec rules of 2.6 and the size range rule of 4.2).
+  `Xsh/Syntax/Grammar/NumberLiteral.lean` defines `readNumber`, from a number
+  token to its `Int`, byte count, binary64 or milliseconds, or the check
+  diagnostic of one out of range, reusing `Values/IntegerOps`,
+  `Values/DurationOps` and `Values/FloatLiterals`, and `splitWidthSpec` and
+  `parseWidthSpec`, from an f-string part to its width spec. The Rust parser
+  and checker implement them by hand. The lexer corpus compares the two on
+  every number token and f-string part of its sources and on edge cases, and
+  a digest of the Rust code makes CI flag a change.
 
 ## Proposed order
 
 Each step depends on the steps before it.
 
-1. **The rest of section 2.** What a number, duration or size literal stands
-   for (connecting `lexNumber` to `Values/FloatLiterals`, `Values/IntegerOps`
-   and `Values/DurationOps`), the width spec of an f-string part, the bare
-   path rule, the documentation-block rules of 2.2, the nesting limit and
-   diagnostic rendering of 2.1, and the reserved and contextual names of 2.3
-   and 2.4. The `$name` rule of f-strings is a check over bindings and moves
-   with step 2.
+1. **The rest of section 2.** The bare path rule, the documentation-block
+   rules of 2.2, the nesting limit and diagnostic rendering of 2.1, and the
+   reserved and contextual names of 2.3 and 2.4. The `$name` rule of
+   f-strings is a check over bindings and moves with step 2.
 2. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
    `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
    The parser's remaining context rules go here too: the one `_` hole of a

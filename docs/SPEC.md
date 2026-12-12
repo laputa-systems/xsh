@@ -228,11 +228,9 @@ map literals, blocks, named arguments, and slices all work inside. Because
 a space: `f"{ {a: 1}.a }"`. Command words keep `${expr}` and `$name`.
 
 - **Width.** `{expr:>N}` right-aligns, `{expr:<N}` left-aligns, and
-  `{expr:0N}` zero-pads to at least `N` characters (`N >= 1`). An expression
-  never contains a bare top-level `:` (named arguments and entries are
-  bracketed, slices use `..`), so the spec starts exactly where the
-  expression ends; anything else after that `:` is an error. There are no
-  other format specs, conversions, or debug forms.
+  `{expr:0N}` zero-pads to at least `N` characters. `splitWidthSpec` and
+  `parseWidthSpec` in [NumberLiteral.lean](../formal/Xsh/Syntax/Grammar/NumberLiteral.lean)
+  define where a part's width spec starts and which specs there are.
 - **Dollar signs.** `$name` in an f-string's text is
   `check.fmt-dollar-name` when `name` is a binding in scope (write `{name}`,
   or `\$` for a literal dollar sign).
@@ -301,9 +299,11 @@ spelling both reads and sets a variable; read a computed name with
 `env.get(name)`.
 
 **Numbers, durations and sizes.** `lexNumber` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean)
-defines how they are written. A size literal is an integer that counts bytes:
-`4KiB` is `4096` and `64MB` is `64000000`. Binary units are powers of 1024 and
-decimal units powers of 1000. The literal has type `UInt` (4.2).
+defines how they are written, and `readNumber` in
+[NumberLiteral.lean](../formal/Xsh/Syntax/Grammar/NumberLiteral.lean) what each
+stands for, with the check diagnostic of one out of range: an integer's `Int`,
+a size's count of bytes, a float's rounded binary64 and a duration's
+milliseconds. A size literal has type `UInt` (4.2).
 
 ## 3. Programs And Modules
 
@@ -774,9 +774,7 @@ Use `value.require(UInt)?` to validate untrusted integers recoverably.
 
 A size literal (2.6) is a `UInt` number of bytes, not a separate type: it
 displays, compares, and computes as the integer it stands for, so
-`f"{64MiB}"` is `67108864` and `limit / 1MiB` is an `Int`. A size literal
-whose byte count exceeds `9223372036854775807` is a check error
-(`check.size-literal`).
+`f"{64MiB}"` is `67108864` and `limit / 1MiB` is an `Int`.
 
 ```xsh
 const chunk = 64KiB
