@@ -902,6 +902,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         .map(|info| (Name::intern(key.to_string()), info))
                 })
                 .or_else(|| {
+                    let key = QualifiedName::new(self.program.root_nominal_namespace?, family);
+                    self.declarations
+                        .qualified_error_families
+                        .get(&key)
+                        .cloned()
+                        .map(|info| (Name::intern(key.to_string()), info))
+                })
+                .or_else(|| {
                     self.declarations
                         .error_families_by_name
                         .get(&family)

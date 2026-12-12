@@ -596,6 +596,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         match key {
             CompactErrorFamilyKey::Local(name) => self
                 .current_namespace
+                .or(self.program.root_nominal_namespace)
                 .map(|namespace| QualifiedName::new(namespace, name))
                 .filter(|qualified| {
                     self.declarations

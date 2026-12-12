@@ -59,6 +59,7 @@ pub struct CheckedTypeDeclaration {
 pub struct CheckedErrorDeclaration {
     pub name: Name,
     pub namespace: Option<Name>,
+    pub identity_namespace: Option<Name>,
     pub family: ErrorFamilyInfo,
     pub variant_count: usize,
     pub field_count: usize,
@@ -130,10 +131,10 @@ impl CheckedDeclarations {
             output.error_families += 1;
             output.error_variants += declaration.variant_count;
             output.error_fields += declaration.field_count;
-            if let Some(namespace) = declaration.namespace {
+            if let Some(namespace) = declaration.identity_namespace {
                 output.qualified_error_families.insert(QualifiedName::new(namespace, declaration.name), declaration.family.clone());
             }
-            output.error_families_by_name.insert(declaration.name, declaration.family);
+            if declaration.namespace.is_none() { output.error_families_by_name.insert(declaration.name, declaration.family); }
         }
         for (_, declaration) in self.functions {
             let CheckedFunctionDeclaration {
@@ -293,7 +294,7 @@ impl Checker {
         let def = program.arena.error_def(id);
         let variants = program.arena.error_variants(def.variants);
         self.checked_declarations.errors.insert(id, CheckedErrorDeclaration {
-            name: def.name, namespace: self.current_namespace,
+            name: def.name, namespace: self.current_namespace, identity_namespace: self.current_namespace.or(program.root_nominal_namespace),
             family: self.error_families[&def.name].clone(), variant_count: variants.len(),
             field_count: variants.iter().map(|variant| program.arena.error_fields(variant.fields).len()).sum(),
         });

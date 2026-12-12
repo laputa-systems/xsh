@@ -165,3 +165,98 @@ test test_stream_producer_delegates_to_a_loaded_module_export { |ctx|
   }
   assert module_images(cache)?.len() == 1, "the cold run should cache the loaded module program"
 }
+
+const PRIVATE_FAMILY = """##! A module with a private error family that shares a name.
+
+error SameName = Invalid | Failed
+
+## Fails with the module's own family.
+export pure theirs() -> Result[Int, Error] {
+  Err(SameName.Failed("theirs"))
+}
+
+## Whether `failure` is the module's own `SameName.Failed`.
+export pure is_theirs(failure: Error) -> Bool {
+  failure is SameName.Failed
+}
+
+## The arm that matches `failure` inside the module.
+export pure arm(failure: Error) -> Str {
+  match failure {
+    SameName.Failed => "theirs"
+    else => "other"
+  }
+}
+"""
+
+const SAME_NAME_IMPORTER = """use private_family
+
+error SameName = Usage | Failed
+
+pure mine() -> Result[Int, Error] {
+  Err(SameName.Failed("mine"))
+}
+
+pure here(failure: Error) -> Str {
+  match failure {
+    SameName.Failed => "mine"
+    SameName.Usage => "usage"
+    else => "other"
+  }
+}
+
+proc report(result: Result[Int, Error]) [error] -> Str {
+  match result {
+    Ok(_) => "ok"
+    Err(failure) => f"{failure is SameName.Failed} {here(failure)} {private_family.is_theirs(failure)} {private_family.arm(failure)}"
+  }
+}
+
+print (report(mine()))
+print (report(private_family.theirs()))
+print (report(Err(SameName.Usage("usage"))))
+"""
+
+const SAME_NAME_LOADER = """error SameName = Usage | Failed
+
+type Private = module {
+  export pure theirs() -> Result[Int, Error]
+  export pure is_theirs(failure: Error) -> Bool
+}
+
+let loaded = module.load(Path(args[0]))?.require(Private)?
+match loaded.theirs() {
+  Ok(_) => print "ok"
+  Err(failure) => print f"{failure is SameName.Failed} {loaded.is_theirs(failure)}"
+}
+let mine: Result[Int, Error] = Err(SameName.Failed("mine"))
+match mine {
+  Ok(_) => print "ok"
+  Err(failure) => print f"{failure is SameName.Failed} {loaded.is_theirs(failure)}"
+}
+"""
+
+# A module's private error family keeps its identity beside an importer's
+# family of the same name, in both directions, with the prepared cache off,
+# cold and warm, and through `module.load`.
+test test_private_error_families_do_not_enter_the_importer_namespace { |ctx|
+  let root = test.temp_dir(ctx, name: "private-error-family")?
+  let cache = fp"{root}/cache"
+  let module_file = fp"{root}/private_family.xsh"
+  module_file.write(PRIVATE_FAMILY)
+  let script = fp"{root}/importer.xsh"
+  script.write(SAME_NAME_IMPORTER)
+  let loader = fp"{root}/loader.xsh"
+  loader.write(SAME_NAME_LOADER)
+  let xsh = ctx.xsh_bin
+  let imported = "true mine false other\nfalse other true theirs\nfalse usage false other\n"
+  let loaded = "false true\ntrue false\n"
+  for setting in ["off", cache.display(), cache.display()] {
+    let direct = run.capture --text XSH_PREPARED_CACHE=$setting env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+    assert direct.status.ok, direct.stderr
+    assert direct.stdout == imported, direct.stdout + direct.stderr
+    let dynamic = run.capture --text XSH_PREPARED_CACHE=$setting env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $loader $module_file
+    assert dynamic.status.ok, dynamic.stderr
+    assert dynamic.stdout == loaded, dynamic.stdout + dynamic.stderr
+  }
+}

@@ -1362,7 +1362,10 @@ of them is always a type error. Other fields are passed by name
 Arguments evaluate once in source order, and the error is the same value
 whether a field was passed by name or by position.
 An imported `mod.E` names the same family as `E` inside its module, so an
-error raised there matches `Err(mod.E.A { .. })` in the importer.
+error raised there matches `Err(mod.E.A { .. })` in the importer. A module's
+families, exported or private, never enter the importer's own names: the
+importer may declare its own `E`, and an error of either family never matches
+the other's patterns, also for a module loaded with `module.load`.
 Every error has `.message`. A failed host operation also carries `.errno: Int?`,
 the raw OS error number (`null` for errors the kernel did not raise). Host
 error message wording can differ by platform. Exact
