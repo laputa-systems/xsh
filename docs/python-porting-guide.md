@@ -125,6 +125,33 @@ print (output.trim())
   resource-disjoint batches, while Python used rolling dispatch. Buildlib
   [later adopted XSH work lists](https://github.com/laputa-systems/buildlib/blob/abbf568a373f9617c9571dc0a86be0f9000a54bc/docs/roadmap.md#xsh-216-work-list-reconcile)
   and added a rolling-dispatch parity case.
+- **Check for a codec before porting a parser.** `dev/check_workflows.py`
+  carried its own parser for a YAML subset; the XSH port calls `yaml.decode`
+  and narrows the result. YAML 1.2 resolution keeps a key such as `on` a
+  string. `Map.get` returns a `Result`, so unwrap it before narrowing:
+  `(fields.get("run") ?? null).require(Str)`. `.require` on the `Result`
+  itself checks but always fails at run time (XSH-397).
+- **`process.argv_words` is not `shlex.split`.** It refuses shell operators
+  and `$`, so it cannot read workflow `run:` lines. `shlex` has `join` and
+  `quote` but no `split` (XSH-398); `dev/check_workflows.xsh` keeps a small
+  POSIX quote splitter (`shell_words`) with its own test.
+- **Start host entries through the pinned bootstrap.** A CI step that ran
+  `python3 tool.py` on the runner now runs `dev/bootstrap/xsh-run TARGET
+  dev/bootstrap/xsh-runtime.lock tool.xsh -- ARGS`, which fetches and
+  verifies a released runtime before loading any XSH. To run the same
+  script inside a container, mount `applet.current_exe()` read-only, as
+  `dev/ci_container.xsh` does, rather than installing a second interpreter.
+  Test the script with the pinned runtime too, not only with the checkout's
+  build, since it may lag the language.
+- **Remove inherited variables with `env(1)`.** Python often runs a child
+  with a filtered copy of `os.environ`, for example without every `GIT_*`
+  variable. An XSH `env` scope sets or replaces variables, but does not
+  remove them. Build `-u NAME` arguments from `env.entries()`, which also
+  holds the names that enclosing `env` scopes set, and run the command as
+  `run.capture --bytes env @unset NAME=value command @args`. The gate source
+  observer (`dev/gate_source.xsh`) does this, and its native test checks it
+  with `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG_*` set both in the caller
+  and in an `env` scope.
 
 ## Prove parity before comparing speed
 
@@ -174,6 +201,30 @@ print (output.trim())
   validation on every read; validating once also reports malformed data closer
   to its source. Normalize missing fields at the boundary if the Python
   implementation treats them as null or empty.
+- When a port computes a digest that need not equal Python's bytes, compare
+  how digests change, not the digests: record each step's status and digest
+  in both implementations, and check that the same steps give equal and
+  different digests. Build the hashed input as one length-prefixed text
+  token per entry, and parse each `git ls-files --debug` record with one
+  regex. A first version that built `Bytes` fields per value took 13 s on a
+  debug build. With these changes, the gate source observer takes about
+  7 s on a debug build, 0.78 s on a verification build and 0.39 s in Python
+  for a tree of 10,097 files (Linux x86_64, xsh 0.0.1 at `0efce5e`).
+- A Python test that patches a function to change the tree in the middle
+  of a run has no XSH equivalent. Port the invariant that it protects,
+  for example that a stat refresh leaves every rechecked value unchanged,
+  and name the adaptation in the test.
+- When the port runs an XSH script in a child process with the running
+  interpreter (`/proc/self/exe` or `applet.current_exe()`), a test that
+  calls it in the `xsht test` process starts `xsht`, which runs no scripts.
+  Python tools did not depend on the host binary, so such a test passed
+  before the port. Run that call under `xsh` with `test.expect`, as
+  `test_invalid_gate_dispatch_never_starts_docker_or_cargo` in
+  `dev/tests/test-gates.xsh` does.
+- Review each rule's changes after `xsht lint --fix`. `missing-f-prefix`
+  adds `f` to any plain string whose `{name}` names a binding in scope. In
+  a test with a local `tree`, it changed the Git revision `"HEAD^{tree}"`
+  into an interpolation. Write a literal brace in a string as `r"..."`.
 
 ## How to update this guide
 

@@ -237,7 +237,7 @@ def _qualify(config, lease_owner):
                   'Tokei scenario report path must be fresh under owned scratch')
     revision = focused._source_revision(config)
     source = focused._source_snapshot(config.source_root)
-    source_digest = focused._gate_source_digest(config.source_root)
+    source_digest = focused._gate_source_digest(config.source_root, config.xsh)
     check.require(source_digest == config.source_digest, 'source differs from gate selection')
     xsh_product = _product(config.xsh, config.xsh_digest, config.xsh_mode, 'XSH')
     tokei_product = _product(config.tokei, config.tokei_digest, config.tokei_mode, 'Tokei')
@@ -261,7 +261,7 @@ def _qualify(config, lease_owner):
                   'XSH source revision changed during Tokei scenario')
     check.require(focused._source_snapshot(config.source_root) == source,
                   'XSH source changed during Tokei scenario')
-    check.require(focused._gate_source_digest(config.source_root) == source_digest,
+    check.require(focused._gate_source_digest(config.source_root, config.xsh) == source_digest,
                   'gate source selection changed during Tokei scenario')
     check.require(_product(config.xsh, config.xsh_digest, config.xsh_mode, 'XSH') == xsh_product,
                   'XSH product changed during Tokei scenario')

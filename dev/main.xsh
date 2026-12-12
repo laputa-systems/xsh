@@ -38,9 +38,16 @@ enum ReleaseOperation {
     Package,
     Core,
     Validate,
+    Archive,
+    TestRunner,
 }
 
-type ReleaseOptions = {action: Str, tag: Str}
+enum RunnerPlatform {
+    LinuxRunner,
+    DarwinRunner,
+}
+
+type ReleaseOptions = {action: Str, platform: Str, tag: Str}
 
 pure test_kind(value: Str) -> Result[TestKind] {
   match value {
@@ -58,7 +65,17 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "package" => Package
     "core" => Core
     "validate" => Validate
+    "archive" => Archive
+    "test-runner" => TestRunner
     else => Err(usage(f"unsupported release action {value}"))
+  }
+}
+
+pure runner_platform(value: Str) -> Result[RunnerPlatform] {
+  match value {
+    "linux" => LinuxRunner
+    "darwin" => DarwinRunner
+    else => Err(usage("release test-runner requires linux or darwin"))
   }
 }
 
@@ -109,7 +126,7 @@ commands:
   bench --tier TIER | --workload NAME [--full] | --fast | --syscalls
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
-  release smoke|package|core|validate [--tag RELEASE-TAG]
+  release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG]
 
 internal container commands are intentionally omitted from public help.
 """
@@ -309,6 +326,10 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
             form: "ACTION",
             required: true,
           },
+          platform: {
+            form: "PLATFORM",
+            default: "",
+          },
           tag: {
             form: "--tag RELEASE-TAG",
             default: default_tag,
@@ -317,11 +338,22 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       )?
 
       let options: ReleaseOptions = parsed.require()?
+      guard options.platform == "" or options.action == "test-runner" else {
+        return Err(usage(f"release {options.action} accepts no platform"))
+      }
+
       match release_operation(options.action)? {
         Smoke => return releases.smoke(ctx)
         Package => return releases.package_binaries(ctx, options.tag)
         Core => return releases.package_core(ctx, options.tag)
         Validate => return releases.validate_artifacts(ctx, options.tag)
+        Archive => return releases.package_archives(ctx.artifact_dir, options.tag)
+        TestRunner => {
+          match runner_platform(options.platform)? {
+            LinuxRunner => return releases.test_runner_linux(ctx)
+            DarwinRunner => return releases.test_runner_darwin(ctx)
+          }
+        }
       }
     }
     "internal" => {

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 395
+Next: 399
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -550,6 +550,15 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-395 · P3 · `set.from(collect { ... })` fails indexed IR lowering with no receiver contract for `to_set`
+
+- **Area:** Lowering, indexed IR
+- **Where:** indexed IR encoding of `set.from` when its argument is a `collect` block (`full_ir_verification`, method `to_set`)
+- **Problem:** `set.from(collect { for name in names { yield name } })` passes the checker's type rules but fails in `xsh` and in `xsht check` with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: ground method has no receiver contract ... method to_set`. It fails at top level and inside a `proc` that returns `Set[Str]`. The error points at line 1 of the file, not at the call. When the collected list is bound first (`let listed = collect { ... }` and then `set.from(listed)`), it works. Found while porting the gate source observer to XSH; `capture` in `dev/gate_source.xsh` uses the workaround.
+- **Recommendation:** Give the `to_set` receiver a contract when the receiver is the value of a `collect` block, or lower `collect` to a typed list before the call. Add a native test for `set.from(collect { ... })` at top level and in a `proc`, and point the diagnostic at the call when lowering fails.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -874,3 +883,29 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-396 · P4 · `xsht lint --fix` applies `missing-f-prefix`, which changes a literal's value
+
+- **Area:** Lint
+- **Where:** the `lint.missing-f-prefix` fix (`docs/SPEC.md`, plain strings whose `{name}` names a binding)
+- **Problem:** In a test with a local `tree`, `xsht lint --fix` rewrote the Git revision `"HEAD^{tree}"` to `f"HEAD^{tree}"`. The rewritten program passed `xsht check`, but it would have passed `HEAD^<tree id>` to Git. The other fixes in the same run kept the program's meaning; this one silently changes a value. Found while porting the gate source observer to XSH. `r"HEAD^{tree}"` keeps the literal and gets no warning.
+- **Recommendation:** Keep the warning, but show the `f` prefix as a suggestion that `--fix` does not apply, or offer both `f"..."` and `r"..."` as choices. Add a lint test that `--fix` leaves `"HEAD^{tree}"` unchanged when a binding `tree` is in scope.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
+
+- **Area:** checker
+- **Where:** src/sema (method check for `require` on a `Result[Any, Error]` receiver)
+- **Problem:** `m.get("a").require(Map[Any])` with `m: Map[Any]` passes `xsht check`, but `Map.get` returns a `Result`, so the call always fails with "schema check failed at $: expected Map, found Result". The intended form is `(m.get("a") ?? null).require(Map[Any])` or `m.get("a")?.require(Map[Any])`. Found porting `dev/check_workflows.py` to XSH, where every job read as missing its steps until the `Result` was unwrapped.
+- **Recommendation:** Reject `require` on a receiver whose static type is `Result` with a help that suggests `?` or `?? fallback`; add a checker fixture with the `Map.get(...).require(T)` shape.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-398 · P4 · `shlex` renders shell words but cannot split them
+
+- **Area:** stdlib
+- **Where:** src/modules (shlex)
+- **Problem:** `shlex.join` and `shlex.quote` exist, but there is no `shlex.split`, and `process.argv_words` refuses shell operators and `$` (for example `a && b` or `echo "$X"`), so it cannot read a shell line that it does not run. `dev/check_workflows.xsh` keeps a local quote-aware splitter (`shell_words`) to read workflow `run:` lines, as Python's `shlex.split` did.
+- **Recommendation:** Add `shlex.split(text) -> Result[List[Str], Error]` with POSIX quoting, no expansion, and operators kept inside words unless spaces separate them; replace `shell_words` with it.
+- **Fix with:** none
+- **Effort:** S

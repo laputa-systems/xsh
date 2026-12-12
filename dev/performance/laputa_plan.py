@@ -96,13 +96,13 @@ def repository(value):
         raise ValueError('repository root must be an absolute canonical path')
     output = subprocess.check_output(
         ['git', '-C', str(path), '-c', f'safe.directory={path}', 'rev-parse', '--show-toplevel'],
-        text=True, timeout=15, env=check.gate_source.git_environment(),
+        text=True, timeout=15, env=check.git_environment(),
     ).removesuffix('\n')
     if output != str(path):
         raise ValueError('repository root must be the Git top level')
     common = subprocess.check_output(
         ['git', '-C', str(path), '-c', f'safe.directory={path}', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-        text=True, timeout=15, env=check.gate_source.git_environment(),
+        text=True, timeout=15, env=check.git_environment(),
     ).removesuffix('\n')
     metadata = Path(common)
     if not metadata.is_absolute() or metadata != metadata.resolve(strict=True) or not metadata.is_dir():
@@ -127,9 +127,9 @@ def product(path):
     return digest, stat.S_IMODE(after.st_mode)
 
 
-def snapshot(owner, root):
+def snapshot(owner, root, observer):
     return subprocess.check_output(
-        [sys.executable, '-B', str(owner / 'dev/gate_source.py')], cwd=root,
+        [str(observer), str(owner / 'dev/gate_source.xsh')], cwd=root,
         text=True, timeout=30, env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'},
     ).strip()
 
@@ -272,7 +272,8 @@ def verify_image(image):
         raise ValueError('Docker image declares writable volumes')
 
 
-def run(owner, laputa, xsh, xsht, scratch, image, lease_owner, expected=None, platform="linux/amd64", case=CASE, xshi=None):
+def run(owner, laputa, xsh, xsht, scratch, image, lease_owner, expected=None, platform="linux/amd64", case=CASE, xshi=None,
+        observer=None):
     owner, _ = repository(str(owner))
     laputa, metadata = repository(str(laputa))
     xsh, xsht = Path(xsh), Path(xsht)
@@ -287,7 +288,8 @@ def run(owner, laputa, xsh, xsht, scratch, image, lease_owner, expected=None, pl
         try:
             selected = selected_ids(case)
             argv = command(image, laputa, metadata, xsh, xsht, work, platform, case, xshi)
-            before = (snapshot(owner, owner), snapshot(owner, laputa), product(xsh), product(xsht))
+            observer = xsh if observer is None else observer
+            before = (snapshot(owner, owner, observer), snapshot(owner, laputa, observer), product(xsh), product(xsht))
             if xshi is not None:
                 before += (product(xshi),)
             if expected is not None and before[:2] != expected:
@@ -311,7 +313,7 @@ def run(owner, laputa, xsh, xsht, scratch, image, lease_owner, expected=None, pl
                 verdict = 130 if evidence == 'cancelled' else 1 if evidence == 'failed' else 2
                 return verdict, status, stdout, stderr
             try:
-                after = (snapshot(owner, owner), snapshot(owner, laputa), product(xsh), product(xsht))
+                after = (snapshot(owner, owner, observer), snapshot(owner, laputa, observer), product(xsh), product(xsht))
                 if xshi is not None:
                     after += (product(xshi),)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -375,6 +377,7 @@ def main(argv=None):
     parser.add_argument('--observe', type=Path, required=True)
     parser.add_argument('--owner', type=Path, required=True)
     parser.add_argument('--xsh', type=Path)
+    parser.add_argument('--observer', type=Path, help='XSH interpreter that runs dev/gate_source.xsh')
     parser.add_argument('--xsht', type=Path)
     parser.add_argument('--xshi', type=Path)
     parser.add_argument('--scratch', type=Path)
@@ -387,7 +390,9 @@ def main(argv=None):
         owner, _ = repository(str(args.owner))
         root, _ = repository(str(args.observe))
         if args.xsh is None:
-            print(snapshot(owner, root))
+            if args.observer is None:
+                raise ValueError('source observation requires --observer')
+            print(snapshot(owner, root, args.observer))
             return 0
         if any(value is None for value in (args.xsht, args.scratch, args.image, args.xsh_source, args.laputa_source)):
             raise ValueError('execution requires products, image, scratch and selection observations')
@@ -397,7 +402,7 @@ def main(argv=None):
             raise ValueError('XSHI is only accepted for the PM reuse case')
         verdict, status, stdout, stderr = run(owner, root, args.xsh, args.xsht, args.scratch, args.image,
             load_leases(owner), expected=(args.xsh_source, args.laputa_source), platform=args.platform,
-            case=args.case, xshi=args.xshi)
+            case=args.case, xshi=args.xshi, observer=args.observer)
         sys.stdout.buffer.write(stdout)
         sys.stderr.buffer.write(stderr)
         print(f'{args.case}: raw_status={status}, verdict={verdict}')

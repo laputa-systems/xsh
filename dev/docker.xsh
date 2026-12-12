@@ -1,5 +1,6 @@
 ##! Docker image, mount, platform, and direct internal-XSH invocation policy.
 use context
+use gate_source
 use stage as stages
 use stage_contract as contract
 use targets
@@ -348,10 +349,7 @@ proc internal_command(
   var common_git = null
   let git_entry = fp"{ctx.root}/.git"
   if gate_operation(operation) or (linux_test_operation(operation) and git_entry.exists() and git_entry.is_file()) {
-    cd (ctx.root) {
-      let output = run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --common-dir
-      common_git = fp"{output.trim()}"
-    }
+    common_git = gate_source.common_dir(ctx.root)?
   }
   var shared_lease_dir = null
   if common_git != null {

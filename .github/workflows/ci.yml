@@ -65,7 +65,7 @@ jobs:
       - name: Ensure Linux tests pass
         env:
           XSH_CI_TEST_PART: ${{ matrix.part }}
-        run: python3 dev/ci_container.py test
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
       - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         if: matrix.part == 'rust'
