@@ -46,17 +46,21 @@ output-token and 180-second limits on both arms (`luna-trials`; budget breaches
 and missing evidence never score). Spend is authorized. The credential
 question is settled: no `OPENAI_API_KEY` is needed, the per-run `--agent-dir`
 maps the `openai` provider to the `CODEX_API_KEY` vault entry, and
-`luna-trials` refuses to start without it. Resume: the boundary is frozen and hash-verified on the arm64 Mac
-(`.work/codemode-runs/toolchain`, `xsh-codemode-ts:local`), which cannot score
-trials itself: the emulated vCPU lacks the `adx` feature the runtime's crypto
-and TLS paths require, so service-capability tasks fail there. (Host-side
-`xsht` calls already route through the pinned container.) On a Linux x86_64
-Docker host, rebuild or copy the frozen artifacts per the
-[Setup](../bench/codemode/README.md#setup) recipe, then run one matched
-development pair from a terminal that can unlock vault (`luna-trials --out
-.work/codemode-runs/luna-dev --task <id>`), and confirm it attests in
-`luna-report` before scaling the dev set. Live model availability and
-comparative scores remain unverified.
+`luna-trials` refuses to start without it. Resume: the boundary is frozen and qualified for native arm64
+(`aarch64` toolchain and tree pins in the harness, two independent builds
+bit-identical; 40 references, 86 wrong-program rejections, 50 guide checks and
+46 smoke controls green on this Mac). The x86_64 pins stand for Linux runs.
+Run trials from a case-sensitive volume (`CODEMODE_RUNS`, see the
+[Setup](../bench/codemode/README.md#setup) recipe): case-distinct task names
+collide on case-insensitive APFS, and emulated x86_64 additionally lacks the
+`adx` feature the runtime's crypto paths require. The live route qualified on
+2026-12-12: one matched development pair (`dev-audit-errors`, both arms) ran
+from this Mac against `openai/gpt-6-luna` at medium through the vault-backed
+agent dir, every attempt attested from provider-reported identity, xsh repaired
+to correct after a checker rejection and TypeScript correct first shot. Next:
+scale the dev set (the remaining five tasks, `luna-trials --out
+<runs>/luna-dev --resume`), then freeze the aids and preregister fresh tasks
+before scoring a larger matrix. Comparative scores remain unverified.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
