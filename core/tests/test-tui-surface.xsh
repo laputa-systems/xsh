@@ -130,3 +130,16 @@ test test_tui_surface_cell_diff_emits_styles_and_only_changes {
   assert "bc" in delta
   assert ! ("a" in delta)
 }
+
+test test_tui_surface_modal_is_centered {
+  assert surface.modal_area({x: 0, y: 0, width: 100, height: 30}, 94, 9) == {x: 3, y: 10, width: 94, height: 9}
+  assert surface.modal_area({x: 4, y: 2, width: 10, height: 5}, 50, 3) == {x: 6, y: 3, width: 5, height: 3}
+  let drawn = surface.cell_modal(surface.cell_screen(20, 11)?, "T", ["a"])?
+  let rows = surface.cell_plain(drawn).split("\n")
+  assert rows[1].trim() == ""
+  assert rows[2].starts_with(" ┌")
+  assert rows[2].ends_with("┐ ")
+  assert rows[8].starts_with(" └")
+  assert rows[8].ends_with("┘ ")
+  assert rows[9].trim() == ""
+}

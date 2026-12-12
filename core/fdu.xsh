@@ -1,4 +1,10 @@
 #!/bin/xsh
+##! Browses disk usage in a terminal or writes a summary of directory sizes.
+##!
+##! This applet parses the browser options and drives `fdu_ui`, `fdu_model`,
+##! `fdu_scan` and `fdu_delete`, which build on the `tui_*` libraries. The
+##! filesystem boundary is `fs.scan`; the XSH side builds the tree, adds up
+##! sizes, orders and filters rows, and plans deletion.
 use core.lib.fdu_delete
 use core.lib.fdu_model as model
 use core.lib.fdu_scan
@@ -50,7 +56,7 @@ type Handled = {app: App, quit: Bool}
 
 type Drawn = {app: App, screen: tui_surface.CellScreen}
 
-const USAGE = "Usage: fdu [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes.\n"
+const USAGE = "Usage: fdu [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes.\n\nThe scan never follows symbolic links and does not cross mount boundaries.\nAn excluded PATH is relative to the scanned root and names one exact entry.\nDeletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. --read-only disables deletion.\n"
 
 proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   var read_only = false
@@ -289,14 +295,12 @@ pure go_parent(app: App, columns: Int, rows: Int) -> App {
 }
 
 pure begin_delete(app: App) -> App {
-  if app.read_only {
-    return {...app, message: "This session is read only; deletion is disabled."}
-  }
+  return {...app, message: fdu_delete.READ_ONLY_REASON} when app.read_only
   if app.browser.focus != .Marked {
     return {...app, message: "Press Tab to review marks, then Ctrl-R."}
   }
   return {...app, message: "Nothing is marked."} when app.browser.marks.is_empty()
-  let result = fdu_delete.browser_plan(app.tree, app.browser.marks)
+  let result = fdu_delete.session_plan(app.tree, app.browser.marks, app.read_only)
   if ! result.ok {
     let first = result.rejected[0]
     let more = result.rejected.len() - 1

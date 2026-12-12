@@ -310,6 +310,12 @@ proc state_remove_iface(state_path: Path, physical: Str) [fs, error] {
   state_path.write_atomic(new_lines.join("\n"))
 }
 
+## Takes a DHCP interface down. A running dhcpc is asked to release through its
+## control socket: it sends a unicast RELEASE, withdraws the state it owns and
+## its resolver contribution, and keeps the link up so that ifup can bring it
+## back without a new process. Without a running client, ifdown releases the
+## recorded lease itself, withdraws the same state and then takes the link
+## down, as every other method does.
 proc teardown_dhcp(physical: Str, wait_seconds: Int, verbose: Bool) [fs, process, net, env, time, error, io] {
   let settings = live.settings_from_environment(physical)?
   guard let held = live.lock_interface(settings)? else {
@@ -333,6 +339,8 @@ proc teardown_dhcp(physical: Str, wait_seconds: Int, verbose: Bool) [fs, process
   linux.link_down(physical)
 }
 
+## Takes a static interface down: removes its default routes and, when the
+## stanza has an address, its IPv4 addresses, then takes the link down.
 proc teardown_static(physical: Str, stanza: Interface, verbose: Bool) [fs, process, env, error, io] {
   let state = net_state.observe()?
 
@@ -442,13 +450,16 @@ proc main(...argv: List[Str]) [fs, process, net, env, time, error, io] {
       all: {
         form: "-a --all",
         default: false,
+        help: "deconfigure every configured interface",
       },
       verbose: {
         form: "-v --verbose",
         default: false,
+        help: "report each action",
       },
       patience: {
         form: "--wait SECONDS",
+        help: "wait this long for a running dhcpc to release (default 10); it keeps the link up, while without one ifdown releases the recorded lease and takes the link down",
       },
       operands: {
         form: "...INTERFACE",

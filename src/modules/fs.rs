@@ -3049,6 +3049,14 @@ pub(crate) fn lock_path(
     }
 }
 
+pub(crate) fn lock_identity(file: &std::fs::File, span: Span) -> Result<Value, RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))?;
+    Ok(Value::Record(RecordMap::from([
+        (K_DEV.clone(), Value::Int(metadata.dev() as i64)),
+        (K_INO.clone(), Value::Int(metadata.ino() as i64)),
+    ])))
+}
+
 pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
     rfs::flock(file, FlockOperation::Unlock)
         .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))

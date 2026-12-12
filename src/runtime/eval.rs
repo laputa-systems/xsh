@@ -4794,6 +4794,9 @@ impl Evaluator {
         let guard = install_hook_signal_handler(signal.number)
             .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
         self.signal_handler_guards.push(guard);
+        #[cfg(feature = "native-tests")]
+        crate::runtime::process::native_test_pause_signal_hook_arming()
+            .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
         let ignore_pending_primary = signal_snapshot().primary == Some(signal.number);
         self.signal_hooks.insert(
             signal.name.clone(),
