@@ -29,7 +29,7 @@ and add any reusable lessons from your port.
 |---|---|
 | language, OS, streams, JSON, interactive behavior | [SPEC](docs/SPEC.md), [interactive SPEC](docs/SPEC-INTERACTIVE.md) |
 | native SSH and remote execution | [SSH](docs/ssh.md) |
-| API signatures and generated references | `xsht api`, [stdlib](docs/reference/stdlib.md), [CLI](docs/reference/cli.md), [grammar](docs/reference/grammar.md), [lints](docs/reference/lints.md) |
+| API signatures and generated references | `xsht api`, [stdlib](docs/reference/stdlib.md), [CLI](docs/reference/cli.md), [grammar](formal/Xsh/Syntax/Grammar/Productions.lean), [lints](docs/reference/lints.md) |
 | architecture, invariants, contribution and content tiers | [Architecture](docs/ARCHITECTURE.md) |
 | design principles and syntax rationale | [Design](docs/DESIGN.md) |
 | builds, test gates, profiles, platforms, generated docs | [Testing](docs/TESTING.md) |

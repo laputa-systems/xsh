@@ -263,7 +263,7 @@ const fn family_name(family: OperatorFamily) -> &'static str {
     }
 }
 
-/// The grammar reference document: sections of EBNF productions and the
+/// The grammar as JSON for `xsht grammar --format json`: sections of EBNF productions and the
 /// operator, keyword, literal, stage, and run-form tables.
 pub fn reference_json(grammar: &Grammar) -> String {
     let sections = Section::ALL.iter().map(|section| {

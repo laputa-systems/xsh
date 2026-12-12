@@ -25,7 +25,8 @@ describes how it is checked against this grammar.
 ## Rules not yet in these definitions
 
 These rules hold for the token stream and the parser but are not yet Lean
-definitions (`formal/SPEC-PLAN.md`, step 2):
+definitions. The token stream adjustments move with the lexer
+(`formal/SPEC-PLAN.md`, step 2), the other rules with the lookaheads (step 1):
 
 - The productions read the lexer's tokens after these adjustments: comments
   are dropped; a line break followed (after any blank or comment lines) by a

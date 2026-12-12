@@ -35,30 +35,34 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
-- **Grammar, first half** (Appendix A, the keyword list of 2.3, the operator
-  table of 6.1 and 6.2). `Xsh/Syntax/Grammar/` holds the token classes,
-  keywords, the 165 productions and the binary-operator table. For now they
-  are generated from `src/syntax/grammar.rs`. `Language.lean` defines which
-  token lists are sentences, including grouped mode and the extended-BNF
-  forms. `Lookahead.lean` transcribes the lookaheads that the Rust grammar
-  computes in code, guarded by a digest of that code. `Recognizer.lean` is an
-  executable recognizer, and `recognize_sound` proves that it accepts only
-  sentences. `WellFormed.lean` proves that the grammar is closed and every
-  rule is reachable, and states the operator table's precedence and
-  associativity facts. The corpus compares the recognizer with the Rust
-  parser on every top-level part of the repository's sources.
+- **Grammar** (was Appendix A, the keyword list of 2.3, the operator table of
+  6.1 and 6.2). `Xsh/Syntax/Grammar/Productions.lean` is the definition: the
+  165 productions and the binary-operator table. `scripts/ExportGrammar.lean`
+  writes `src/syntax/grammar/productions.rs` and `operators.rs` from it, and a
+  Cargo test renders that Rust data back to Lean and fails CI when it differs.
+  `docs/reference/grammar.md`, its generation and Appendix A are deleted.
+  `Tokens.lean` holds the token classes and keywords, generated from the lexer.
+  `Language.lean` defines which token lists are sentences, including grouped
+  mode and the extended-BNF forms. `Lookahead.lean` transcribes the lookaheads
+  that the Rust grammar computes in code, guarded by a digest of that code.
+  `Recognizer.lean` is an executable recognizer, and `recognize_sound` proves
+  that it accepts only sentences. `WellFormed.lean` proves that the grammar is
+  closed and every rule is reachable, and states the operator table's
+  precedence and associativity facts. The corpus compares the recognizer with
+  the hand-written Rust parser on every top-level part of the repository's
+  sources.
 
 ## Proposed order
 
 Each step depends on the steps before it.
 
-1. **Grammar, second half (Appendix A, 6.1).** Make the Lean grammar the
-   definition: generate the Rust grammar data from Lean and fail CI on drift.
-   The hand-written parser stays Rust and stays checked on the corpus. Delete
-   `docs/reference/grammar.md`, its generation and Appendix A, and point every
-   reference at `Xsh/Syntax/Grammar/`.
-   Needs: a Lean program that writes the Rust tables, and the lookaheads
-   expressed as data or as Lean functions that the Rust code mirrors.
+1. **Grammar lookaheads.** The lookaheads are still computed in Rust and
+   transcribed by hand in `Lookahead.lean`. Express them as data in
+   `Productions.lean`, or as Lean functions that the exporter writes, and
+   delete the transcription and its digest. The rules that
+   `Productions.lean` still states in its module comment (comparison chains,
+   pipeline holes, commas in match arms) move into the definitions here too.
+   Needs: a data form for the lookaheads that the Rust grammar can read.
 2. **Lexical structure (2.1 to 2.6).** Model the lexer as a Lean function from
    bytes to tokens, with the token-stream adjustments (comments, line
    continuation, `NEWLINE` runs), so the corpus starts from source text.
@@ -111,7 +115,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | Document | Generated now? | Codified source | Delete when |
 | --- | --- | --- | --- |
 | `docs/SPEC.md` | Yes, from prose in `docs/templates/SPEC.md` | Lean, section by section (this plan) | The last section has moved |
-| `docs/reference/grammar.md` | Yes, from `src/syntax/grammar.rs` | `formal/Xsh/Syntax/Grammar/` | In the grammar flip (step 1) |
+| `docs/reference/grammar.md` | Deleted | `formal/Xsh/Syntax/Grammar/Productions.lean` | Done |
 | `docs/reference/stdlib.md` | Yes, from the API registry through `xsht api` | `crates/xsh-registry` signatures; `xsht api` answers queries | Now, once `docs/agent-context.md` points at `xsht api`. Types of the signatures become Lean data with step 4 |
 | `docs/reference/cli.md` | Yes, from the command definitions through `--help` | The Rust command definitions; `xsht help` | Now, with links pointed at `xsht help` |
 | `docs/reference/lints.md` | Yes, from `xsht lint --list` | The lint catalogue in `crates/xsht`; `xsht lint --list` | Now, with links pointed at `xsht lint --list` |

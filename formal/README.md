@@ -29,16 +29,18 @@ are not conformance cases.
 
 ## Grammar
 
-[`Xsh/Syntax/Grammar/`](Xsh/Syntax/Grammar) is the normative statement of the
-XSH grammar. `Tokens.lean` and `Productions.lean` are generated from
-`src/syntax/grammar.rs`; do not edit them. `Lookahead.lean` transcribes by hand
+[`Xsh/Syntax/Grammar/`](Xsh/Syntax/Grammar) defines the XSH grammar.
+`Productions.lean` is the definition: the productions and the operator table.
+`scripts/ExportGrammar.lean` writes the Rust grammar data that the parser and
+its tests read from it, and a Cargo test fails when that data drifts.
+`Tokens.lean` is generated from the lexer; do not edit it. `Lookahead.lean` transcribes by hand
 the lookaheads that the Rust grammar computes in code, and records a digest of
 that code, so a Cargo test fails when the code changes. `Language.lean`
 defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.
-`docs/TESTING.md` (Grammar proofs) has the commands that regenerate the modules
-and compare the recognizer with the parser.
+`docs/TESTING.md` (Grammar proofs) has the commands that write the Rust data,
+regenerate the token module and compare the recognizer with the parser.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
 
 ### Checking a candidate arithmetic translation
