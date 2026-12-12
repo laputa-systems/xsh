@@ -8,7 +8,8 @@ first or in the same change.
 Related documents:
 
 - `docs/user-tour.md` explains why XSH exists and teaches it by example; read it first.
-- `docs/DESIGN.md` records the design taste behind new syntax; it is not a contract.
+- `docs/DESIGN.md` records the design principles, stream performance advice and
+  what XSH leaves out on purpose; it is not a contract.
 - `docs/SPEC-INTERACTIVE.md` is the contract for the interactive shell `xshi`.
   Its interactive implementation requires the `laputa-asterinas` feature of
   the `xshi` crate. It does not change how `.xsh` files parse, check, or run.
@@ -19,39 +20,6 @@ Related documents:
 
 Diagnostic codes such as `check.bool-statement` are quoted where they help
 locate a rule; `xsht lint` and `xsht check` report the complete set.
-
-## 1. Design
-
-XSH is a language for system glue: scripts that orchestrate processes, files,
-paths, byte streams, structured data, and host state. It keeps the shell's
-composition model and replaces its semantics.
-
-- **Explicit boundaries.** Nothing crosses into a subprocess, the filesystem,
-  or the environment without a visible form. `run` starts a process, `@xs`
-  splices a list into argv, `${expr}` interpolates one value into a command
-  word, `?` propagates an error. Command words are never split, globbed, or expanded.
-- **Types without ceremony.** Every value has a type. Locals infer their types;
-  annotations appear at module, function, and data boundaries.
-- **Results, not exceptions.** Fallibility is part of a signature. A failure
-  leaves a function only through a form that is visible at the site: the `?`
-  operator; an `assert`, a `fail`, or a `run` form whose command fails, unless
-  `try` or `run.status` captures it; a conversion `value as T` that fails; and
-  a `Result` in a control position, where it cannot be a value, which is a
-  statement-position `Result[Unit]` or a `Result[Bool]` condition. Nothing
-  else propagates: a `Result` in a binding, an argument, an operand, or a
-  return is data and needs `?`, whatever type the context expects.
-- **Effects are tracked.** Pure functions cannot touch the host. Procs infer
-  which host effects they use; a declared clause is a checked upper bound.
-- **Predictable execution.** Evaluation order is source order. The concurrency
-  units are host processes and bounded stream stages; there are no futures,
-  asynchronous callbacks, event loops, or green threads.
-- **Methods first.** Operations on a value are methods (`xs.len()`,
-  `p.read_text()`). Module functions exist where there is no natural receiver,
-  such as `map.empty()` or `regex.compile(...)`.
-- **Greppable.** No sigil changes meaning by context, and there are no
-  implicit coercions. A call to `f` is found by searching for `f(`.
-- **Traceable.** Every run can produce a structured trace of processes, scopes,
-  calls, and failures anchored to source spans.
 
 ## 2. Source And Lexical Structure
 
@@ -5534,24 +5502,6 @@ converts each key to text. A callable that requires both domains accepts only
 their intersection. Generic key requirements do not admit `Any`, callable
 values, or resource handles.
 
-### 13.6 Guidance
-
-- Recursive walks follow filesystem order, which is not sorted. Add
-  `|> sort-by .path` when order matters, including before `take` or `first`.
-- For per-key counts or sums, use `reduce-by` or `count { key }`. `group-by`
-  keeps every item.
-- `par-map` pays for coordination; use it for heavy independent items such as
-  hashing or running processes. Plain `map` is faster for cheap work.
-- Binding a pipeline with `let` materializes it. Laziness and early stopping
-  apply only when the pipeline is consumed in place by `for` or a terminal.
-- Put `take` before `par-map` when a producer must stop early.
-- When finishing one item decides what starts next, as in a dependency graph,
-  push ready items to a queue and loop over `queue |> par-map`: a work list
-  refills a worker as soon as it is free, where repeated list `par-map`
-  batches wait for their slowest item.
-- Prefer builtin methods inside stage blocks to small helper functions; each
-  user call has a cost per item.
-
 ## 14. JSON
 
 JSON is a boundary format. Decode it at the edge, check the shape the program
@@ -6884,25 +6834,3 @@ fake that ends with lines unconsumed exits non-zero. Keys and values use
 `[A-Za-z0-9_.,-]` and at most 32 bytes, so paths, hostnames, and free text are
 refused when the fake is installed, as are a missing file and any other value
 setting. Lines starting with `#` are comments.
-
-## 18. Not In XSH
-
-These are deliberately absent:
-
-- shell-string execution, `eval`, implicit word splitting, implicit globbing,
-  tilde and brace expansion;
-- truthiness and implicit conversions between strings, numbers, and Booleans;
-- exceptions and `try`/`catch` (failures are `Result` data);
-- futures, `await`, asynchronous callbacks, and event loops. A work list
-  (13.5) runs callbacks on a bounded pool for one `for` loop and hands each
-  result to its body; nothing runs outside that loop;
-- higher-rank callable contracts and expression-level type arguments.
-  Inferred rank-1 callables support direct calls and checked values with a
-  finite family of actual targets (9.2, 9.4);
-- first-class command blocks and script-level job control;
-- tagged JSON.
-
-Spellings borrowed from shells and Python that have an XSH equivalent
-(`elif`, `function`/`def`, `local x=1`, `x++`, `c ? a : b`, `[ -f x ]`,
-`} catch`) are `parse.foreign-syntax` errors that name the XSH form; `'...'`
-strings and `$(...)` substitutions are `lex.unexpected-character`.

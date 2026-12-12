@@ -959,7 +959,7 @@ The following is the historical pre-campaign baseline at `b2db8559b`, not a clai
   trace spans; there is no branch-edge coverage; the API `tests` field counts
   events, not distinct tests (`:129`); only `.xsh` paths count (`:308`), so
   Laputa's suffixless scripts are missed; no test-to-source matrix is kept.
-- SPEC 13.6 (`docs/SPEC.md:6209`) advises built-in methods over small helpers
+- [Using streams well](DESIGN.md#using-streams-well) advises built-in methods over small helpers
   in stage blocks for per-item cost: clean factoring costs speed today.
 - `xsht-config.ini` excludes 52 default-on migration lints across the whole
   corpus until it is converted.

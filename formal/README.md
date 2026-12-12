@@ -1584,7 +1584,7 @@ it. `threadStep` is `CoreEval.step` with the frame threaded and the same
 `binary`, `unary`, `indexAt` and `fieldOf`: operands, list elements, record
 fields, branch tests, call arguments, assignment selectors and omitted
 defaults evaluate left to right, each in the frame the one before it left
-(SPEC 1: "Evaluation order is source order"). A value block nested in an
+(docs/DESIGN.md, Purpose: "Evaluation order is source order"). A value block nested in an
 expression runs as a block in the current frame, so `[{ x = 2; 1 }]` writes a
 cell that existed before it. Every call that runs a body goes through
 `callBlock`, which returns through `returnTo`, so a captured mutable cell
