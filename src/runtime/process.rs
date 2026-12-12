@@ -527,6 +527,32 @@ pub(crate) fn drain_signal_wake() {
     }
 }
 
+/// Native-test seam: pauses a signal hook after its handler is installed so a
+/// test can record a signal inside the arming window and observe the pending
+/// decision without a wall-clock race. The test names a directory; arming
+/// writes `ready`, then waits for the test to write `release`.
+#[cfg(feature = "native-tests")]
+pub(crate) fn native_test_pause_signal_hook_arming() -> io::Result<()> {
+    const ENV: &str = "XSH_INTERNAL_TEST_SIGNAL_HOOK_ARMING";
+    let Some(root) = std::env::var_os(ENV) else {
+        return Ok(());
+    };
+    let root = std::path::PathBuf::from(root);
+    std::fs::write(root.join("ready"), b"")?;
+    let release = root.join("release");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !release.exists() {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{ENV} release marker did not appear"),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SignalSnapshot {
     pub primary: Option<i32>,

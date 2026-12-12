@@ -440,8 +440,8 @@ test test_awk_command_getline_reads_shared_stream { |ctx|
 # awk 5.3.2 (default mode, UTF-8 locale) printed for an argument vector, stdin
 # and fixture files. Run only against this applet, so no container is needed.
 # `xsh` holds the output this implementation intentionally gives instead, and
-# `loose` names a channel deliberately left uncompared (regenerate.py documents
-# each deviation). The directory the case ran in is rendered as @DIR@.
+# `loose` names a channel deliberately left uncompared (tests/data/awk/cases.xsh
+# documents each deviation). The directory the case ran in is rendered as @DIR@.
 type MatrixCase = {
   name: Str, args: List[Str], stdin: Str, stdin_b64: Str, files: List[List[Str]], files_b64: List[List[Str]],
   modes: List[List[Str]], links: List[List[Str]], dirs: List[Str], env: List[List[Str]], stdout: Str, stdout_b64: Str,
@@ -799,3 +799,24 @@ test test_awk_matrix_dialect_options_shard_017 { |ctx| check_matrix_shard(ctx, "
 test test_awk_matrix_dialect_options_shard_018 { |ctx| check_matrix_shard(ctx, "dialect_options", 18) }
 test test_awk_matrix_dialect_options_shard_019 { |ctx| check_matrix_shard(ctx, "dialect_options", 19) }
 test test_awk_matrix_dialect_options_shard_020 { |ctx| check_matrix_shard(ctx, "dialect_options", 20) }
+
+# Runs core/awk.xsh in a UTF-8 locale and returns its standard output bytes.
+proc awk_utf8(ctx: TestContext, program: Str, input: Path) [fs, process, error] -> Result[Bytes] {
+  let root = test.temp_dir(ctx, name: "awk-utf8")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/awk.xsh".display(), "--", program, input.display()]
+  let status = process.run(process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C.UTF-8"}, b"", out, err))?
+  assert status.exit_code()? == 0, err.read_text()?
+  out.read_bytes()
+}
+
+test test_awk_classes_are_c_locale_and_bytes_above_0x7f_have_no_case { |ctx|
+  let input = test.temp_file(ctx, name: "classes", contents: b"\xc3\xa9\nA\n\xff\n")?
+  # Bytes above 0x7F belong to no class, so é and a stray 0xFF never match.
+  assert awk_utf8(ctx, "/[[:alpha:]]/", input)? == b"A\n"
+  assert awk_utf8(ctx, "/[[:print:]]/", input)? == b"A\n"
+  # Case folding maps ASCII letters only.
+  assert awk_utf8(ctx, "BEGIN { IGNORECASE = 1 } /\u{c9}/", input)? == b""
+  assert awk_utf8(ctx, "BEGIN { IGNORECASE = 1 } /a/", input)? == b"A\n"
+}

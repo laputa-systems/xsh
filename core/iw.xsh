@@ -1,12 +1,12 @@
 #!/bin/xsh
-# iw: show and change nl80211 wireless devices through generic netlink.
-#
-# Commands: dev, dev DEV info|link|scan|station|set type|channel|freq|txpower,
-# phy, list, phy PHY info|reg get|set txpower|channel|freq, reg get|set, event,
-# help, and --version. Message layouts, decoders, and report formats live in
-# `lib/nl80211.xsh`; this file owns the command line, usage text, and the
-# order of requests. Association, authentication, mesh, AP, and the other
-# `iw` commands are absent and are not listed in the help.
+##! iw: show and change nl80211 wireless devices through generic netlink.
+##!
+##! Commands: dev, dev DEV info|link|scan dump|trigger|abort|station|set
+##! type|channel|freq|txpower, phy, list, phy PHY info|reg get|set
+##! txpower|channel|freq, reg get|set|reload, event, help, and --version. Message layouts, decoders, and report formats live in
+##! `lib/nl80211.xsh`; this file owns the command line, usage text, and the
+##! order of requests. Association, authentication, mesh, AP, and the other
+##! `iw` commands are absent and are not listed in the help.
 use lib.gnu
 use lib.monotonic
 use lib.nl80211 as nl

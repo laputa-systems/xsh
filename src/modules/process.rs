@@ -1928,6 +1928,35 @@ fn macos_process_record(pid: i32) -> Option<ProcessRecord> {
 }
 
 #[cfg(target_os = "macos")]
+const KINFO_PROC_SIZE: usize = 648;
+
+/// Reads a `KERN_PROC_ALL` snapshot with headroom for a table that grows
+/// between the size query and the read. macOS answers `ENOMEM` when it grew
+/// past the buffer, so re-query and widen a bounded number of times.
+#[cfg(target_os = "macos")]
+fn macos_process_table_bytes(
+    mut query_size: impl FnMut() -> std::io::Result<usize>,
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+) -> std::io::Result<Vec<u8>> {
+    const ATTEMPTS: usize = 4;
+    let mut attempt = 0;
+    loop {
+        let size = query_size()?;
+        let capacity = size.saturating_add((size / 4).max(KINFO_PROC_SIZE));
+        let mut buffer = vec![0u8; capacity];
+        match read(&mut buffer) {
+            Ok(returned) => {
+                buffer.truncate(returned);
+                return Ok(buffer);
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENOMEM) && attempt + 1 < ATTEMPTS => {}
+            Err(error) => return Err(error),
+        }
+        attempt += 1;
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn macos_process_records(span: Span) -> Result<Vec<ProcessRecord>, RuntimeError> {
     use std::ffi::c_void;
     use std::process::Command;
@@ -1936,7 +1965,6 @@ fn macos_process_records(span: Span) -> Result<Vec<ProcessRecord>, RuntimeError>
     // snapshot. macOS does not expose the complete command line through that
     // record, so ps supplies the same full-width command field used by the
     // host pstree implementation.
-    const KINFO_PROC_SIZE: usize = 648;
     const PID_OFFSET: usize = 40;
     const STATUS_OFFSET: usize = 36;
     const UID_OFFSET: usize = 420;
@@ -1944,45 +1972,49 @@ fn macos_process_records(span: Span) -> Result<Vec<ProcessRecord>, RuntimeError>
     const START_TIME_MICROSECONDS_OFFSET: usize = 8;
 
     let mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0];
-    let mut size = 0usize;
-    let result = unsafe {
-        libc::sysctl(
-            mib.as_ptr().cast_mut(),
-            mib.len() as u32,
-            std::ptr::null_mut(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if result != 0 {
-        return Err(
-            RuntimeError::new("process-list", std::io::Error::last_os_error().to_string())
-                .with_span(span),
-        );
-    }
+    let buffer = macos_process_table_bytes(
+        || {
+            let mut size = 0usize;
+            // SAFETY: `mib` is an initialized four-integer control array and
+            // `size` is a live out-parameter; no output buffer is written.
+            let result = unsafe {
+                libc::sysctl(
+                    mib.as_ptr().cast_mut(),
+                    mib.len() as u32,
+                    std::ptr::null_mut(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(size)
+        },
+        |buffer| {
+            let mut returned_size = buffer.len();
+            // SAFETY: `mib` is initialized and `buffer` owns `returned_size`
+            // writable bytes that sysctl fills up to that length.
+            let result = unsafe {
+                libc::sysctl(
+                    mib.as_ptr().cast_mut(),
+                    mib.len() as u32,
+                    buffer.as_mut_ptr().cast::<c_void>(),
+                    &mut returned_size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(returned_size)
+        },
+    )
+    .map_err(|error| RuntimeError::new("process-list", error.to_string()).with_span(span))?;
 
-    let mut buffer = vec![0u8; size.saturating_add(KINFO_PROC_SIZE)];
-    let mut returned_size = buffer.len();
-    let result = unsafe {
-        libc::sysctl(
-            mib.as_ptr().cast_mut(),
-            mib.len() as u32,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            &mut returned_size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if result != 0 {
-        return Err(
-            RuntimeError::new("process-list", std::io::Error::last_os_error().to_string())
-                .with_span(span),
-        );
-    }
-    buffer.truncate(returned_size);
-
-    let mut metadata = Vec::with_capacity(returned_size / KINFO_PROC_SIZE);
+    let mut metadata = Vec::with_capacity(buffer.len() / KINFO_PROC_SIZE);
     for row in buffer.as_chunks::<KINFO_PROC_SIZE>().0 {
         let pid = i32::from_ne_bytes(row[PID_OFFSET..PID_OFFSET + 4].try_into().unwrap());
         if pid <= 0 {
@@ -2398,5 +2430,56 @@ mod linux_sample_process_tests {
             .expect_err("unexpected process stat I/O error stays an error");
         assert_eq!(error.kind, "linux-sample");
         assert!(matches!(error.payload.get("errno"), Some(Value::Int(errno)) if *errno == libc::EISDIR as i64));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_process_table_tests {
+    use super::macos_process_table_bytes;
+
+    #[test]
+    fn retries_with_wider_headroom_when_the_table_grew() {
+        let mut sizes = [100usize, 1000].into_iter();
+        let mut capacities = Vec::new();
+        let bytes = macos_process_table_bytes(
+            || Ok(sizes.next().unwrap_or(1000)),
+            |buffer| {
+                capacities.push(buffer.len());
+                if buffer.len() < 1000 {
+                    Err(std::io::Error::from_raw_os_error(libc::ENOMEM))
+                } else {
+                    Ok(1000)
+                }
+            },
+        )
+        .expect("the second snapshot fits the grown table");
+        assert_eq!(bytes.len(), 1000);
+        assert_eq!(capacities.len(), 2);
+        assert!(capacities[1] >= 1000);
+    }
+
+    #[test]
+    fn reports_enomem_after_bounded_attempts() {
+        let error = macos_process_table_bytes(
+            || Ok(10),
+            |_| Err(std::io::Error::from_raw_os_error(libc::ENOMEM)),
+        )
+        .expect_err("persistent ENOMEM is reported");
+        assert_eq!(error.raw_os_error(), Some(libc::ENOMEM));
+    }
+
+    #[test]
+    fn reports_other_errors_without_retrying() {
+        let mut reads = 0;
+        let error = macos_process_table_bytes(
+            || Ok(10),
+            |_| {
+                reads += 1;
+                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+            },
+        )
+        .expect_err("other failures are reported");
+        assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+        assert_eq!(reads, 1);
     }
 }

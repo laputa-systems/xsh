@@ -6,6 +6,7 @@ use docker
 use docs as documentation
 use gate_execution
 use gate_lane
+use gate_source
 use stage as stages
 use stage_contract as contract
 use test_workflows as tests
@@ -286,6 +287,13 @@ const ratchet_native_files = [
   "dev/tests/test-ratchets.xsh",
 ]
 
+# Only the repository contract checks in `dev/checks` read the origin data in
+# `core/tests/origins`, so those files select the checks' tests, not core/tests.
+const repository_contract_native_files = [
+  "dev/tests/test-repository-contracts.xsh",
+  "dev/tests/test-repository-checks.xsh",
+]
+
 const formal_inventory_case_id = "check-formal-inventory"
 
 ## Rust declarations tracked by the formal inventory checker.
@@ -309,7 +317,6 @@ export const formal_inventory_rust_paths = [
   "src/syntax/node.rs",
 ]
 
-const manual_lean_conformance = "production_matches_lean_"
 const manual_raw_full_tests = [
   "formal_bridge::raw_full::image_round_trip::awk_program_image_write",
   "formal_bridge::raw_full::image_round_trip::awk_program_image_checked_start",
@@ -337,8 +344,6 @@ const tokei_adapter_case_id = "verification/tokei-scenario"
 const resource_diagnostics_case_id = "verification/resource-diagnostics"
 const laputa_adapter_case_id = "verification/laputa-adapter"
 const native_leases_case_id = "verification/native-leases"
-const workflows_case_id = "verification/workflows"
-const route_differential_case_id = "verification/route-differential"
 const focused_json_case_id = "performance/json-n/correctness"
 const frontend_scenario_case_id = "performance/frontend-edit/correctness"
 
@@ -532,7 +537,24 @@ pure cargo_caller_tests(changed_path: Str) -> List[Str] {
     ]
     "dev/cargo_test_runner.sh" => ["dev/tests/test-cargo-steps.xsh"]
     "dev/test_workflows.xsh" => cargo_caller_native_files
-    else => []
+    "dev/route_differential.xsh" => ["dev/tests/test-route-differential.xsh"]
+    "dev/gate_source.xsh" => ["dev/tests/test-gate-source.xsh"]
+    "dev/check_workflows.xsh" => ["dev/tests/test-check-workflows.xsh"]
+    "dev/ci_container.xsh" => ["dev/tests/test-ci-container.xsh"]
+    ".github/forge.env" => ["dev/tests/test-check-workflows.xsh", "dev/tests/test-ci-container.xsh"]
+    ".github/tools.lock.json" => ["dev/tests/test-check-workflows.xsh"]
+    "dev/util_linux.xsh" => ["dev/tests/test-util-linux-check.xsh"]
+    "dev/leases.xsh" => ["dev/tests/test-util-linux-check.xsh"]
+    "dev/util-linux/check.xsh" => ["dev/tests/test-util-linux-check.xsh"]
+    else => {
+      if changed_path.starts_with(".github/workflows/") {
+        ["dev/tests/test-check-workflows.xsh"]
+      } else if changed_path.starts_with("dev/bootstrap/") {
+        ["dev/tests/test-ci-container.xsh"]
+      } else {
+        []
+      }
+    }
   }
 }
 
@@ -582,6 +604,12 @@ export pure select(paths: List[Str]) -> Result[Selection, Error] {
     }
     if changed_path in ["dev/source_metrics.xsh", "dev/ratchets.xsh", "dev/ratchets.json"] or changed_path in ratchet_native_files {
       for file in ratchet_native_files {
+        native_files += [file] when file not in native_files
+      }
+      continue
+    }
+    if changed_path.starts_with("core/tests/origins/") {
+      for file in repository_contract_native_files {
         native_files += [file] when file not in native_files
       }
       continue
@@ -680,7 +708,7 @@ pure required_products(selection: Selection) -> List[tests.Product] {
   for area in selection.areas {
     return tests.all_products() when requires_process_products(area)
   }
-  return [tests.Xsh, tests.Xsht] when Docs in selection.areas
+  return [tests.Xsh, tests.Xsht] when Docs in selection.areas or Formal in selection.areas
   return [tests.Xsht] when Memory in selection.areas
   []
 }
@@ -734,7 +762,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-sema-bundle-view", [@root_target, "sema_bundle_view::"])?,
     ]
     Runtime => [
-      rust_gate(ctx, profile, "test-runtime-unit", [@root_lib, "runtime::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
+      rust_gate(ctx, profile, "test-runtime-unit", [@root_lib, "runtime::", "--", @skipping(manual_raw_full_tests)], debug: true)?,
       rust_gate(ctx, profile, "test-runner-unit", [@root_lib, "runner::"], debug: true)?,
       rust_gate(ctx, profile, "test-trace-unit", [@root_lib, "trace::"], debug: true)?,
       rust_gate(ctx, profile, "test-net-unit", ["-p", "xsh-net", "--lib"], debug: true)?,
@@ -781,8 +809,8 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         ctx.root, tests.cargo_environment(ctx)?)],
       Syntax => plan += [rust_gate(ctx, profile, "test-syntax", [@xsht_target, "syntax::", "--", @tests.sibling_syntax_exclusions])?, rust_gate(ctx, profile, "test-grammar-rust", [@root_target, "grammar::"])?, native_gate(ctx, profile, "tests/xsh/formatter.xsh")],
       Grammar => plan += [rust_gate(ctx, profile, "test-grammar", ["-p", "xsh-fuzz", "--test", "soundness", "generated_programs_are_grammar_sentences"])?, native_gate(ctx, profile, "tests/xsh/tooling-commands.xsh")],
-      Checker => plan += [rust_gate(ctx, profile, "test-sema", [@root_target, "sema::"])?, rust_gate(ctx, profile, "test-sema-unit", [@root_lib, "sema::", "--", "--skip", "sema::check::resource::tests::w9_resource_scope_attribution", "--skip", manual_lean_conformance], debug: true)?, native_gate(ctx, profile, "tests/xsh/checker-")],
-      Lowering => plan += [rust_gate(ctx, profile, "test-lowering", [@root_lib, "runtime::eval", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?, rust_gate(ctx, profile, "test-type-agreement", [@root_lib, "corpus_annotations_agree_with_binding_facts"], debug: true)?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
+      Checker => plan += [rust_gate(ctx, profile, "test-sema", [@root_target, "sema::"])?, rust_gate(ctx, profile, "test-sema-unit", [@root_lib, "sema::", "--", "--skip", "sema::check::resource::tests::w9_resource_scope_attribution"], debug: true)?, native_gate(ctx, profile, "tests/xsh/checker-")],
+      Lowering => plan += [rust_gate(ctx, profile, "test-lowering", [@root_lib, "runtime::eval", "--", @skipping(manual_raw_full_tests)], debug: true)?, rust_gate(ctx, profile, "test-type-agreement", [@root_lib, "corpus_annotations_agree_with_binding_facts"], debug: true)?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
       Runtime => plan += [rust_gate(ctx, profile, "test-runtime", [@root_target, "runtime::", "--", "--skip", "runtime::coverage::"])?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
       RouteWitness => {
         plan += [rust_gate(ctx, profile, "test-route-witness-unit", [@root_lib, "runtime::eval::route_witness::tests"], debug: true)?]
@@ -802,8 +830,11 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
       Formal => plan += [
         rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
         rust_gate(ctx, profile, "test-formal-grammar-export", [@root_lib, "syntax::grammar::lean::"], debug: true)?,
-        rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
-        stages.command("check-formal-inventory", ctx.target.triple, "python3", ["python3", "formal/scripts/check-inventory.py"], ctx.root, {}),
+        rust_gate(ctx, profile, "test-formal-corpora", [@root_lib, "production_matches_lean_", "--", "lean_corpus::"], debug: true)?,
+        rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", @skipping(manual_raw_full_tests)], debug: true)?,
+        stages.command("check-formal-inventory", ctx.target.triple, tests.product_path(ctx, profile, tests.Xsh).display(),
+          [tests.product_path(ctx, profile, tests.Xsh).display(), "formal/scripts/check-inventory.xsh"], ctx.root, {}),
+        native_gate(ctx, profile, "formal/tests/scripts"),
       ],
       Automation => plan += [native_gate(ctx, profile, "dev/tests")],
       Core => plan += [native_gate(ctx, profile, "core/tests")],
@@ -820,7 +851,7 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
 }
 
 proc docs_gate(ctx: context.Context, profile: tests.TestProfile) [fs, process, env, error, io] {
-  documentation.check(ctx.root, documentation.DocTools(
+  documentation.check_repository(ctx.root, documentation.DocTools(
     xsh: tests.product_path(ctx, profile, tests.Xsh), xsht: tests.product_path(ctx, profile, tests.Xsht)))
 }
 
@@ -1073,11 +1104,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     reasons: ["par-map measurement contract"],
     execution: RunCommand(stages.command("verification/par-map", ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_par_map"], ctx.root, {})))]
-  entries += [CatalogCase(id: "verification/source", tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
-    reasons: ["source snapshot contract"],
-    execution: RunCommand(stages.command("verification/source", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_gate_source"], ctx.root, {})))]
   entries += [CatalogCase(id: focused_adapter_case_id, tier: Change,
     limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
     reasons: ["focused workload and Docker cleanup adapter contracts"],
@@ -1149,18 +1175,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     reasons: ["native lease and cleanup quarantine contract"],
     execution: RunCommand(stages.command(native_leases_case_id, ctx.target.triple, "python3",
       ["python3", "-B", "dev/util-linux/test_leases.py"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
-  entries += [CatalogCase(id: workflows_case_id, tier: Change,
-    limit: RuntimeSeconds(60), products: [], prerequisite_ids: [],
-    reasons: ["workflow files parse and name existing dev commands, Makefile targets and scripts"],
-    execution: RunCommand(stages.command(workflows_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.test_check_workflows"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
-  entries += [CatalogCase(id: route_differential_case_id, tier: Change,
-    limit: RuntimeSeconds(60), products: [], prerequisite_ids: [],
-    reasons: ["route differential generator and runner contract"],
-    execution: RunCommand(stages.command(route_differential_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.test_route_differential"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_case_id, tier: Scenario,
     limit: RuntimeSeconds(300), products: laputa_products(laputa_case_id), prerequisite_ids: [],
@@ -1309,7 +1323,7 @@ export pure full_plan(ctx: context.Context, profile: tests.TestProfile) -> Resul
 }
 
 pure all_areas() -> List[Area] {
-  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Interactive]
+  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Formal, Automation, Core, Showcase, Soundness, Interactive]
 }
 
 ## Plans known ownership, discovers owned native-file IDs, and records unknown scope.
@@ -1373,10 +1387,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/par-map"] when "verification/par-map" not in selected_ids
       continue
     }
-    if changed_path in ["dev/gate_source.py", "dev/performance/test_gate_source.py"] {
-      selected_ids += ["verification/source"] when "verification/source" not in selected_ids
-      continue
-    }
     if changed_path in ["dev/performance/focused.py", "dev/performance/test_focused.py"] {
       selected_ids += [focused_adapter_case_id] when focused_adapter_case_id not in selected_ids
       continue
@@ -1433,14 +1443,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     }
     if changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py"] {
       selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
-      continue
-    }
-    if changed_path.starts_with(".github/workflows/") or changed_path in [".github/forge.env", ".github/tools.lock.json", "dev/check_workflows.py", "dev/test_check_workflows.py"] {
-      selected_ids += [workflows_case_id] when workflows_case_id not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/route_differential.py", "dev/test_route_differential.py"] {
-      selected_ids += [route_differential_case_id] when route_differential_case_id not in selected_ids
       continue
     }
     if changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
@@ -1530,8 +1532,8 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/source", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
-      native_leases_case_id, workflows_case_id, route_differential_case_id]
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
+      native_leases_case_id]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
     chosen += [entry]
@@ -1649,10 +1651,8 @@ proc inspect_plan(plan: CatalogPlan, machine: Bool) [error, io] {
 
 proc changed_paths(ctx: context.Context) [fs, process, env, error] -> Result[List[Str], Error] {
   let discovered = try {
-    cd (ctx.root) {
-      let paths = run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --changed
-      paths.split("\0") |> where . != ""
-    }?
+    let paths = gate_source.changed_paths(ctx.root)?.utf8()?
+    paths.split("\0") |> where . != ""
   }
   match discovered {
     Ok(paths) => paths
@@ -1667,7 +1667,8 @@ proc bind_laputa_source(ctx: context.Context, root: Str, case_id: Str) [fs, proc
   let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
   let output = fp"{scratch.host_path()?}/digest"
   let command = stages.command("laputa-source", ctx.target.triple, "python3",
-    ["python3", "-B", "-m", "dev.performance.laputa_plan", "--owner", ctx.root.display(), "--observe", root], ctx.root, {})
+    ["python3", "-B", "-m", "dev.performance.laputa_plan", "--owner", ctx.root.display(), "--observe", root,
+      "--observer", applet.current_exe()?.display()], ctx.root, {})
   match gate_execution.execute(command, 30000, output:)? {
     gate_execution.Finished(status) => {
       let raw = status.shell_code()?
@@ -1708,7 +1709,7 @@ proc run_laputa(ctx: context.Context, profile: tests.TestProfile, case_id: Str, 
   let scratch = fp"{ctx.root}/.work/tmp"
   let command = stages.command(case_id, ctx.target.triple, "python3", [
     "python3", "-B", "-m", "dev.performance.laputa_plan", "--case", case_id, "--owner", ctx.root.display(), "--observe", root,
-    "--xsh", tests.product_path(ctx, profile, tests.Xsh).display(),
+    "--xsh", tests.product_path(ctx, profile, tests.Xsh).display(), "--observer", applet.current_exe()?.display(),
     "--xsht", tests.product_path(ctx, profile, tests.Xsht).display(), "--scratch", scratch.display(),
     @if case_id == laputa_reuse_case_id { ["--xshi", tests.product_path(ctx, profile, tests.Xshi).display()] } else { [] },
     "--image", image, "--platform", ctx.target.docker_platform,
@@ -1736,8 +1737,8 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
     product: ProductObservation, image: Str, case_id: Str, case_name: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   return Err(ExecutionError.Incomplete(case_id:, raw_status: 0)) when ctx.target.os != "linux"
   let xsh = tests.product_path(ctx, profile, tests.Xsh)
-  let commit = cd (ctx.root) { run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --commit }?.trim()
-  let tree = cd (ctx.root) { run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --tree }?.trim()
+  let commit = gate_source.object_id(ctx.root, "HEAD")?
+  let tree = gate_source.object_id(ctx.root, "HEAD^{tree}")?
   stages.ensure_dir(fp"{ctx.root}/.work/tmp")
   let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
   let scratch_path = scratch.host_path()?
@@ -1837,8 +1838,8 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
 proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: Str,
     xsh_product: ProductObservation, tokei_path: Str, corpus_root: Str, image: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let xsh = tests.product_path(ctx, profile, tests.Xsh)
-  let commit = cd (ctx.root) { run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --commit }?.trim()
-  let tree = cd (ctx.root) { run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --tree }?.trim()
+  let commit = gate_source.object_id(ctx.root, "HEAD")?
+  let tree = gate_source.object_id(ctx.root, "HEAD^{tree}")?
   stages.ensure_dir(fp"{ctx.root}/.work/tmp")
   let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
   let scratch_path = scratch.host_path()?
@@ -2248,10 +2249,10 @@ proc observe_input(ctx: context.Context, observer: InputObserver, arguments: Lis
   let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
   let output = fp"{scratch.host_path()?}/output"
   let diagnostics = fp"{scratch.host_path()?}/stderr"
-  let executable = match observer { ProductObserver => product_observer_program()?.display(), SourceObserver => "python3" }
+  let executable = product_observer_program()?.display()
   let argv = match observer {
     ProductObserver => [executable, fp"{ctx.root}/dev/gate_product.xsh".display(), "--", @arguments]
-    SourceObserver => [executable, "-B", fp"{ctx.root}/dev/gate_source.py".display()]
+    SourceObserver => [executable, fp"{ctx.root}/dev/gate_source.xsh".display(), "--", @arguments]
   }
   let command = process.command_argv(executable, argv,
     cwd: ctx.root, stdout: output, stderr: diagnostics, timeout: time.millis(available_ns / 1000000))

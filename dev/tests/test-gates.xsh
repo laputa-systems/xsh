@@ -1,7 +1,9 @@
 use docker
 use fixtures
+use formal.scripts.inventory
 use gate_execution
 use gate_lane
+use gate_source
 use gates
 use internal as container_internal
 use stage_contract as contract
@@ -55,7 +57,7 @@ const harnesses_without_tests = [
 proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] {
   let dev = fp"{root}/dev"
   dev.mkdir()
-  fp"{dev}/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
+  fp"{dev}/gate_source.xsh".write(fp"{repository}/dev/gate_source.xsh".read_bytes()?)
   fp"{dev}/performance".mkdir()
   fp"{dev}/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
   fp"{root}/.gitignore".write(".work/\ntarget/\ntools/\nstdout\nstderr\nready\nchild\ncargo-calls\nharness-calls\n")
@@ -109,8 +111,6 @@ proc init_laputa_gate_repository(root: Path, repository: Path) [fs, process, env
 test test_changed_path_discovery_preserves_git_filename_boundaries_and_staged_changes { |ctx|
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-git-paths")?
-  fp"{root}/dev".mkdir()
-  fp"{root}/dev/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
   fp"{root}/docs".mkdir()
   fp"{root}/docs/staged.md".write("original\n")
   let _ = run.capture --text git -C $root init --quiet
@@ -138,26 +138,27 @@ proc main() [fs, process, env, time, error, io] {{
   assert flags.stdout.starts_with("h "), flags.stdout + flags.stderr
   let flagged = test.expect(ctx, source, status: 2, args: [],
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
-  assert "assume-unchanged" in flagged.stderr, flagged.stderr
+  assert "assume-unchanged" in flagged.stdout, flagged.stdout + flagged.stderr
   let explicit = f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
-  gates.lane(fixtures.linux_context(p"{root}")?, ["--plan", "--json", "--case", "verification/source"])?
+  gates.lane(fixtures.linux_context(p"{root}")?, ["--plan", "--json", "--case", "verification/results"])?
 }}
 """
   let explicit_plan = test.expect(ctx, explicit, status: 0, args: [],
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
-  assert "verification/source" in explicit_plan.stdout
+  assert "verification/results" in explicit_plan.stdout
   let _ = run.capture --text git -C $root update-index --no-assume-unchanged docs/staged.md
-  let opaque = run.capture --text python3 -c "import os,sys; open(os.fsencode(sys.argv[1]) + b'/docs/\\xff.md', 'wb').close()" $root
-  if opaque.status.shell_code()? == 0 {
+  let opaque = fp"{root}/docs/{b"\xff.md" as Path}"
+  let created = opaque.write("")
+  if created is Ok {
     let invalid = test.expect(ctx, source, status: 2, args: [],
       env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
     assert "UTF-8" in invalid.stderr or "UTF-8" in invalid.stdout, f"stdout={invalid.stdout} stderr={invalid.stderr}"
-    let _ = run.capture --text python3 -c "import os,sys; os.unlink(os.fsencode(sys.argv[1]) + b'/docs/\\xff.md')" $root
+    opaque.remove()
   } else {
-    assert system.uname()?.sysname == "Darwin" and "Illegal byte sequence" in opaque.stderr, opaque.stderr
+    assert system.uname()?.sysname == "Darwin", "only APFS rejects a non-UTF-8 filename"
     print "non-UTF-8 filename check unavailable: APFS rejects non-UTF-8 names"
   }
   let _ = run.capture --text git -C $root update-ref -d HEAD
@@ -171,7 +172,7 @@ test test_gate_rejects_source_changed_after_host_selection { |ctx|
   let root = test.temp_dir(ctx, name: "gate-selection-source")?
   fp"{root}/Cargo.toml".write("original\n")
   init_gate_repository(root, repository)
-  let snapshot = cd (root) { run.text python3 -B dev/gate_source.py }?
+  let snapshot = gate_source.capture(root)?
   fp"{root}/Cargo.toml".write("changed\n")
   fp"{root}/tools".mkdir()
   let marker = fp"{root}/started"
@@ -200,11 +201,11 @@ test test_source_observation_ignores_user_git_excludes { |ctx|
   let config = fp"{root}/tools/gitconfig"
   config.write(f"[core]\n  excludesFile = {root}/tools/excludes\n")
   fp"{root}/local-input".write("input\n")
-  let with_excludes = cd (root) { run.text env GIT_CONFIG_GLOBAL=$config python3 -B dev/gate_source.py }?
-  let without_excludes = cd (root) { run.text env GIT_CONFIG_GLOBAL=/dev/null python3 -B dev/gate_source.py }?
+  let with_excludes = env ({GIT_CONFIG_GLOBAL: config.display()}) { gate_source.capture(root)? }?
+  let without_excludes = env ({GIT_CONFIG_GLOBAL: "/dev/null"}) { gate_source.capture(root)? }?
   assert with_excludes == without_excludes
   fp"{root}/local-input".write("changed\n")
-  let changed = cd (root) { run.text env GIT_CONFIG_GLOBAL=$config python3 -B dev/gate_source.py }?
+  let changed = env ({GIT_CONFIG_GLOBAL: config.display()}) { gate_source.capture(root)? }?
   assert changed != with_excludes
 }
 
@@ -216,10 +217,17 @@ test test_result_reconciler_changes_select_its_tests {
   let result_tests = gates.plan_paths(ctx, tests.Verification, ["dev/performance/test_results.py"], [], gates.Change)?
   assert [entry.id for entry in result_tests.cases] == ["verification/results"]
   assert result_tests.products.is_empty()
-  for changed_path in ["dev/gate_source.py", "dev/performance/test_gate_source.py"] {
-    let plan = gates.plan_paths(ctx, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in plan.cases] == ["verification/source"]
-    assert plan.products.is_empty()
+}
+
+test test_the_source_observer_selects_its_native_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/gate_source.xsh", "dev/tests/test-gate-source.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty()
+    assert selection.native_files == ["dev/tests/test-gate-source.xsh"]
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == ["dev/tests/test-gate-source.xsh"]
   }
 }
 
@@ -464,7 +472,7 @@ test test_native_gate_rejects_source_changes_during_execution { |ctx|
   fp"{root}/xsht-config.ini".write("test_roots = tests\n")
   fp"{root}/dev".mkdir()
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
-  fp"{root}/dev/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
+  fp"{root}/dev/gate_source.xsh".write(fp"{repository}/dev/gate_source.xsh".read_bytes()?)
   fp"{root}/dev/performance".mkdir()
   fp"{root}/dev/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
   fp"{root}/tests".mkdir()
@@ -549,16 +557,16 @@ proc main() [fs, process, env, time, error, io] {{
       HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
   link.unlink()
-  let opaque = run.capture --text python3 -c "import os,sys; open(os.fsencode(sys.argv[1]) + b'/opaque-\\xff', 'wb').close()" $root
-  if opaque.status.shell_code()? == 0 {
+  let opaque = fp"{root}/{b"opaque-\xff" as Path}"
+  if opaque.write("") is Ok {
     let _ = run.capture --text git -C $root add -A
     let _ = run.capture --text git -C $root -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m opaque
-    test.expect(ctx, source, status: 2, stdout: ["source unavailable", "utf-8"], args: [],
+    test.expect(ctx, source, status: 2, stdout: ["source unavailable", "not UTF-8"], args: [],
       env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
         HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
     assert ! marker.exists()?
   } else {
-    assert system.uname()?.sysname == "Darwin" and "Illegal byte sequence" in opaque.stderr, opaque.stderr
+    assert system.uname()?.sysname == "Darwin", "only APFS rejects a non-UTF-8 filename"
     print "non-UTF-8 filename check unavailable: APFS rejects non-UTF-8 names"
   }
   test.expect(ctx, source, status: 2, stdout: ["source unavailable"], args: [],
@@ -583,7 +591,7 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
   assert gates.areas_for("formal/Xsh/IR/Raw/Exported.lean")? == [gates.Formal]
   assert gates.areas_for("formal/README.md")? == [gates.Formal]
   assert gates.areas_for("formal/scripts/MembershipCases.lean")? == [gates.Formal]
-  assert gates.areas_for("formal/tests/inventory/test_check_inventory.py")? == [gates.Formal]
+  assert gates.areas_for("formal/tests/scripts/test-check-inventory.xsh")? == [gates.Formal]
   let baseline = gates.select(["dev/ratchets.json"])?
   assert baseline.areas.is_empty()
   assert baseline.native_files == ["dev/tests/test-source-metrics.xsh", "dev/tests/test-ratchets.xsh"]
@@ -595,7 +603,7 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
 
 test test_formal_inventory_covers_the_checkers_exact_rust_owners {
   let ctx = fixtures.linux_context(p"/repo")?
-  let owners = (run.text python3 -B -c "import runpy; specs = runpy.run_path('formal/scripts/check-inventory.py')['OWNER_SPECS']; print(*sorted({spec.source for spec in specs.values()}), sep=chr(10))")?.trim().split("\n")
+  let owners = inventory.sorted([spec.source for spec in inventory.owner_specs()])
   assert gates.formal_inventory_rust_paths == owners
   for source_path in owners {
     let plan = gates.plan_paths(ctx, tests.Verification, [source_path], [], gates.Change)?
@@ -609,7 +617,7 @@ test test_formal_inventory_covers_the_checkers_exact_rust_owners {
   }
   let explicit = gates.plan_paths(ctx, tests.Verification, [], ["check-formal-inventory"], gates.Change)?
   assert [entry.id for entry in explicit.cases] == ["check-formal-inventory"]
-  assert explicit.products.is_empty()
+  assert explicit.products == [tests.Xsh, tests.Xsht]
 }
 
 test test_formal_inventory_keeps_regular_rust_verification_scope {
@@ -638,6 +646,7 @@ test test_generated_formal_artifacts_and_examples_select_their_checks {
   let stages = plan |> map .stage
   assert "test-formal-raw-export" in stages
   assert "test-formal-grammar-export" in stages
+  assert "test-formal-corpora" in stages
   assert "check-formal-inventory" in stages
   assert "check-examples" in stages
   assert "test-formal-connected" in stages
@@ -651,43 +660,67 @@ test test_every_formal_path_has_the_formal_owner {
     assert gates.areas_for(changed_path)? == [gates.Formal]
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert plan.unresolved.is_empty()
-    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-connected", "check-formal-inventory"]
+    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-corpora", "test-formal-connected", "check-formal-inventory", "native-formal/tests/scripts"]
   }
 }
 
-# Workflow files, the CI settings they read and the checker select one Python case.
+test test_formal_corpora_gate_can_be_selected_by_case {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
+  assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
+}
+
+# Workflow files and the checker that reads them select the checker's native test.
 test test_workflow_files_select_the_workflow_checker {
-  let context = fixtures.linux_context(p"/repo")?
-  for changed_path in [
-    ".github/workflows/release.yml",
-    ".github/workflows/ci.yml",
-    ".github/forge.env",
-    ".github/tools.lock.json",
-    "dev/check_workflows.py",
-    "dev/test_check_workflows.py",
-  ] {
-    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert plan.unresolved.is_empty()
-    assert [entry.id for entry in plan.cases] == ["verification/workflows"]
-    if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.test_check_workflows"]
-    } else {
-      test.fail("workflow owner did not select its checker")
-    }
+  let ctx = fixtures.linux_context(p"/repo")?
+  for changed_path in [".github/workflows/release.yml", ".github/workflows/ci.yml", "dev/check_workflows.xsh", "dev/tests/test-check-workflows.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty(), changed_path
+    assert selection.native_files == ["dev/tests/test-check-workflows.xsh"], changed_path
+
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == ["dev/tests/test-check-workflows.xsh"], changed_path
   }
 }
 
-# The route differential tool's Python contract is its own Change case.
-test test_route_differential_files_select_their_python_contract {
-  let context = fixtures.linux_context(p"/repo")?
-  for changed_path in ["dev/route_differential.py", "dev/test_route_differential.py"] {
-    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in plan.cases] == ["verification/route-differential"]
-    if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.test_route_differential"]
-    } else {
-      test.fail("route differential owner did not select its contract test")
-    }
+# The CI container entry and its bootstrap select their native test.
+test test_ci_entry_and_bootstrap_select_their_native_test {
+  for changed_path in ["dev/ci_container.xsh", "dev/bootstrap/xsh-run", "dev/bootstrap/xsh-runtime.lock", "dev/tests/test-ci-container.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty(), changed_path
+    assert selection.native_files == ["dev/tests/test-ci-container.xsh"], changed_path
+  }
+  # The Forge settings feed both the workflows and the CI entry.
+  assert gates.select([".github/forge.env"])?.native_files == ["dev/tests/test-check-workflows.xsh", "dev/tests/test-ci-container.xsh"]
+  assert gates.select([".github/tools.lock.json"])?.native_files == ["dev/tests/test-check-workflows.xsh"]
+}
+
+test test_route_differential_source_selects_its_native_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/route_differential.xsh", "dev/tests/test-route-differential.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty()
+    assert selection.native_files == ["dev/tests/test-route-differential.xsh"]
+
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == ["dev/tests/test-route-differential.xsh"]
+  }
+}
+
+# The util-linux adapter, its lease module and its entry script select the
+# adapter's native test.
+test test_util_linux_adapter_selects_its_native_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for changed_path in ["dev/util_linux.xsh", "dev/leases.xsh", "dev/util-linux/check.xsh", "dev/tests/test-util-linux-check.xsh"] {
+    let selection = gates.select([changed_path])?
+    assert selection.areas.is_empty(), changed_path
+    assert selection.native_files == ["dev/tests/test-util-linux-check.xsh"], changed_path
+
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == ["dev/tests/test-util-linux-check.xsh"], changed_path
   }
 }
 
@@ -849,7 +882,7 @@ test test_sema_gate_runs_the_library_unit_tests_of_the_files_it_owns {
   assert "--lib" in unit[0].argv
   assert "sema::" in unit[0].argv
   assert "sema::check::resource::tests::w9_resource_scope_attribution" in unit[0].argv
-  assert "production_matches_lean_" in unit[0].argv
+  assert "production_matches_lean_" not in unit[0].argv
   let integration = [spec for spec in plan |> where .stage == "test-sema"]
   assert integration.len() == 1
   assert "--lib" not in integration[0].argv
@@ -1247,9 +1280,48 @@ test test_batch_automatic_checks_use_retained_repository_gates {
     assert spec.executable != "python3"
     assert [arg for arg in spec.argv |> where .starts_with("dev/compat/")].is_empty()
   }
-  let retained = gates.select(["dev/checks/check_inventory.py"])?
+  let retained = gates.select(["dev/checks/inventory.xsh"])?
   assert retained.areas == [gates.Automation]
   assert retained.native_files.is_empty()
+  let origin_data = gates.select(["core/tests/origins/freeze.json"])?
+  assert origin_data.areas.is_empty()
+  assert origin_data.native_files == ["dev/tests/test-repository-contracts.xsh", "dev/tests/test-repository-checks.xsh"]
+}
+
+pure cargo_flag_values(argv: List[Str], flag: Str) -> List[Str] {
+  var expects_value = false
+  collect {
+    for word in argv {
+      break when word == "--"
+      yield word when expects_value
+      expects_value = word == flag
+    }
+  }
+}
+
+test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_library_tests {
+  for ctx in [fixtures.linux_context(p"/repo")?, fixtures.linux_aarch64_context(p"/repo")?] {
+    for privileged in [true, false] {
+      let plan = tests.rust_plan(ctx, tests.Verification, privileged:)?
+      let prebuilds = tests.rust_prebuilds(ctx, tests.Verification, privileged:)?
+      for spec in prebuilds {
+        assert spec.argv[..3] == ["cargo", "test", "--no-run"]
+        assert ctx.target.triple in spec.argv
+        assert ! spec.environment.keys().is_empty()
+      }
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"]]
+      for spec in plan |> where .argv[1] == "test" {
+        let package = cargo_flag_values(spec.argv, "-p")[0]
+        let target = cargo_flag_values(spec.argv, "--test")
+        let covering = if target.is_empty() {
+          [build for build in prebuilds |> where "--lib" in .argv and package in cargo_flag_values(.argv, "-p")]
+        } else {
+          [build for build in prebuilds |> where package in cargo_flag_values(.argv, "-p") and target[0] in cargo_flag_values(.argv, "--test")]
+        }
+        assert covering.len() == 1 or (package == "xsh-allocator" and target.is_empty())
+      }
+    }
+  }
 }
 
 test test_batch_preserves_rust_plan_and_bounds_native_case_admission { |ctx|
@@ -1420,17 +1492,31 @@ exit 99
 """, mode: 0o755)
   }
   let inherited = env.get_or("PATH", "")?
-  let context = fixtures.linux_context(root)?
-  env ({PATH: f"{tools}:{inherited}", XSH_TOKEI_REFERENCE: "", XSH_TOKEI_CORPUS_ROOT: ""}) {
-    for arguments in [["--batch"], ["--full", "src/sema.rs"], ["--case", "full"], ["--tier", "full"], ["--from-plan", "plan.json"]] {
-      match gates.execute_request(context, arguments) {
-        Err(gates.PlanError.Invalid {..}) => {}
-        Err(failure) => test.fail(f"unexpected error: {failure.message}")
-        Ok(_) => test.fail("invalid gate request was accepted")
-      }
-      assert ! marker.exists()?
-    }
-  }
+  # The source observer runs under the running interpreter, which is xsht
+  # in this process, so the requests run under xsh as the gate does.
+  test.expect(ctx, f"""
+use gates
+use fixtures
+proc main() [fs, process, env, time, error, io] {{
+  let context = fixtures.linux_context(p"{root}")?
+  for arguments in [["--batch"], ["--full", "src/sema.rs"], ["--case", "full"], ["--tier", "full"], ["--from-plan", "plan.json"]] {{
+    match gates.execute_request(context, arguments) {{
+      Err(gates.PlanError.Invalid {{..}}) => {{}}
+      Err(failure) => fail f"unexpected error for {{arguments.join(" ")}}: {{failure.message}}"
+      Ok(_) => fail f"invalid gate request was accepted: {{arguments.join(" ")}}"
+    }}
+    assert ! p"{marker}".exists()?
+  }}
+  print "every request was invalid"
+}}
+main()?
+""", status: 0, stdout: ["every request was invalid"], args: [], env: {{
+    PATH: f"{tools}:{inherited}",
+    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+    XSH_TOKEI_REFERENCE: "",
+    XSH_TOKEI_CORPUS_ROOT: "",
+  }})?
+  assert ! marker.exists()?
   for arguments in [
     ["--case", "showcase/tokei/uutils-rust-correctness"],
     ["--case", "showcase/tokei/uutils-rust-correctness", "--case", "core/cat/byte-stream"],
@@ -2264,30 +2350,36 @@ main()?
     assert "--source-digest" in invocation.read_lines()?
   }
   invocation.unlink()
-  for scenario in [{inspect: "1", identity: "0", raw: 1}, {inspect: "0", identity: "1", raw: 1}, {inspect: "130", identity: "0", raw: 130}, {inspect: "0", identity: "130", raw: 130}] {
-    env ({PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(), INSPECT_STATUS: scenario.inspect,
-      IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture"}) {
-      match gates.execute_request(fixtures.linux_context(root)?, ["--case", "showcase/tokei/correctness"]) {
-        Err(docker.ImageError.Unavailable {raw_status: raw}) => assert raw == scenario.raw and raw == 1
-        Err(docker.ImageError.Cancelled {raw_status: raw}) => assert raw == scenario.raw and raw == 130
-        Err(failure) => test.fail(f"unexpected error: {failure.message}")
-        Ok(_) => test.fail("failed image inspection was accepted")
-      }
-    }
+  let inspect = f"""
+use docker
+use fixtures
+use gates
+proc main() [fs, process, env, time, error, io] {{
+  match gates.execute_request(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"]) {{
+    Err(docker.ImageError.Unavailable {{raw_status: raw}}) => print f"unavailable {{raw}}"
+    Err(docker.ImageError.Cancelled {{raw_status: raw}}) => print f"cancelled {{raw}}"
+    Err(docker.ImageError.InvalidIdentity {{detail: detail}}) => print f"invalid identity: {{detail}}"
+    Err(failure) => return Err(failure)
+    Ok(_) => print "accepted"
+  }}
+}}
+main()?
+"""
+  let image_env = {PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(),
+    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_TEST_IMAGE_BUILD: "0"}
+  for scenario in [{inspect: "1", identity: "0", expected: "unavailable 1"}, {inspect: "0", identity: "1", expected: "unavailable 1"}, {inspect: "130", identity: "0", expected: "cancelled 130"}, {inspect: "0", identity: "130", expected: "cancelled 130"}] {
+    test.expect(ctx, inspect, status: 0, stdout: [scenario.expected], args: [], env: {
+      ...image_env, INSPECT_STATUS: scenario.inspect, IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE: "xsh-test:status-fixture",
+    })?
     assert ! invocation.exists()?
   }
   for scenario in [
     {image: "xsh-test:status-fixture", bad: "1", detail: "Docker returned an invalid image ID"},
     {image: "sha256:1111111111111111111111111111111111111111111111111111111111111111", bad: "", detail: "Docker resolved a different image ID"},
   ] {
-    env ({PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(), BAD_IMAGE_ID: scenario.bad,
-      XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: scenario.image}) {
-      match gates.execute_request(fixtures.linux_context(root)?, ["--case", "showcase/tokei/correctness"]) {
-        Err(docker.ImageError.InvalidIdentity {detail: detail}) => assert detail == scenario.detail
-        Err(failure) => test.fail(f"unexpected error: {failure.message}")
-        Ok(_) => test.fail("invalid image identity was accepted")
-      }
-    }
+    test.expect(ctx, inspect, status: 0, stdout: [f"invalid identity: {scenario.detail}"], args: [], env: {
+      ...image_env, BAD_IMAGE_ID: scenario.bad, XSH_TEST_IMAGE: scenario.image,
+    })?
     assert ! invocation.exists()?
   }
   assert ! invocation.exists()?
@@ -3010,8 +3102,7 @@ main()?
   let config = json.decode(adapter_config.read_text()?)?.require(Record)?
   assert config.get("image_id")?.require(Str)? == image
   let binding = config.get("gate_binding")?.require(Record)?
-  let source_digest = cd (root) {{ run.text python3 -B dev/gate_source.py }}?
-  assert binding.get("source_digest")?.require(Str)? == source_digest.trim()
+  assert binding.get("source_digest")?.require(Str)? == gate_source.capture(root)?
   assert binding.get("product_digest")?.require(Str)? == hash.sha256(product)?.hex()
   assert binding.get("product_mode")?.require(Int)? == 0o755
   let unavailable = test.expect(ctx, source, status: 2, stdout: ["incomplete", "results unavailable"],

@@ -109,3 +109,23 @@ test test_tui_input_a_clock_stepped_backward_keeps_the_escape_pending_for_at_mos
   assert input.wait_ms(pending, 5, 50) == 50
   assert input.timeout(pending, 100035).events == [input.Pressed(input.Escape)]
 }
+
+test test_tui_input_paste_and_sequences_stay_bounded {
+  let long = bytes.concat([b"a" for _ in range(2000)])
+  let pasted = input.push(input.initial(), bytes.concat([b"\x1b[200~", long, b"\x1b[201~"]), 600)
+  let kept = ["a" for _ in range(input.MAX_PASTE_BYTES)].join("")
+  assert pasted.events == [input.Paste({text: kept, truncated: true})]
+
+  let overlong = bytes.concat([b"\x1b["].extend([b"1;" for _ in range(10)]))
+  assert overlong.len() > input.MAX_SEQUENCE_BYTES
+  let discarded = input.push(input.initial(), overlong, 700)
+  assert discarded.events.is_empty()
+  assert discarded.state.pending.len() <= input.MAX_SEQUENCE_BYTES
+  let resumed = input.push(discarded.state, b"Ax", 701)
+  assert resumed.events == [input.Pressed(.Text("x"))]
+  assert resumed.state.pending.len() <= input.MAX_SEQUENCE_BYTES
+
+  let open = input.push(input.initial(), b"\x1b[200~abc", 800)
+  assert open.events.is_empty()
+  assert input.finish(open.state).events == [input.Paste({text: "abc", truncated: true}), input.Eof]
+}
