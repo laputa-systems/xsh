@@ -375,35 +375,38 @@ fn grammar_recognizes_every_parsed_repository_source() {
     );
 }
 
+/// Sources the parser rejects.
+const PARSER_REJECTED: [&str; 22] = [
+    "let = 1\n",
+    "if ready { } else\n",
+    "proc build { }\n",
+    "let x = 1 +\n",
+    "run\n",
+    "match x { 1 => f() 2 => g() }\n",
+    "cd /tmp\n",
+    "if ready { }\nelse { }\n",
+    "test inner { test nested { } }\n",
+    "export var x = 1\n",
+    "run ls | echo\n",
+    "on TERM { }\n",
+    "enum Empty { }\n",
+    "f (x\n",
+    "exit when ready\n",
+    "fail unless ready\n",
+    "exit ?\n",
+    "fail ?\n",
+    "exit as\n",
+    "fail as\n",
+    "exit is\n",
+    "fail is\n",
+];
+
 /// The recognizer rejects what the parser rejects, so recognition is not
 /// vacuous.
 #[test]
 fn grammar_rejects_sources_the_parser_rejects() {
     let recognizer = Recognizer::new(grammar());
-    for source in [
-        "let = 1\n",
-        "if ready { } else\n",
-        "proc build { }\n",
-        "let x = 1 +\n",
-        "run\n",
-        "match x { 1 => f() 2 => g() }\n",
-        "cd /tmp\n",
-        "if ready { }\nelse { }\n",
-        "test inner { test nested { } }\n",
-        "export var x = 1\n",
-        "run ls | echo\n",
-        "on TERM { }\n",
-        "enum Empty { }\n",
-        "f (x\n",
-        "exit when ready\n",
-        "fail unless ready\n",
-        "exit ?\n",
-        "fail ?\n",
-        "exit as\n",
-        "fail as\n",
-        "exit is\n",
-        "fail is\n",
-    ] {
+    for source in PARSER_REJECTED {
         assert!(
             !Parser::parse_source_arena_only(SourceId::new(0), source)
                 .diagnostics
@@ -1508,4 +1511,96 @@ fn a_type_name_before_a_range_is_not_a_qualified_name() {
 fn an_error_facet_before_a_range_is_not_a_qualified_facet() {
     assert_parser_and_grammar_agree("let v = c[y is is f ..]\n", true);
     assert_parser_and_grammar_agree("let v = x is Err(is a.b)\n", true);
+}
+
+/// One JSON line of the Lean corpus: the grammar tokens of a part and whether
+/// the parser accepts it. Tokens are `[tag, keyword, text, glued, next_glued]`
+/// with tags and keywords as positions in `TokenTag::ALL` and `Keyword::ALL`
+/// (`-1` for no keyword).
+fn lean_corpus_line(
+    source: &str,
+    tokens: &[xsh::frontend::syntax::grammar::GrammarToken<'_>],
+    accepted: bool,
+) -> String {
+    use std::fmt::Write as _;
+    use xsh::frontend::syntax::token::{Keyword, TokenTag};
+    fn string(out: &mut String, text: &str) {
+        out.push('"');
+        for c in text.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                c if (c as u32) < 0x20 => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    let mut line = String::from("{\"source\":");
+    string(&mut line, source);
+    let _ = write!(line, ",\"accepted\":{accepted},\"tokens\":[");
+    for (index, token) in tokens.iter().enumerate() {
+        if index > 0 {
+            line.push(',');
+        }
+        let tag = TokenTag::ALL.iter().position(|tag| *tag == token.tag).expect("listed tag");
+        let keyword = token
+            .keyword
+            .map_or(-1, |keyword| Keyword::ALL.iter().position(|k| *k == keyword).expect("listed keyword") as i64);
+        let _ = write!(line, "[{tag},{keyword},");
+        string(&mut line, token.text);
+        let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
+    }
+    line.push_str("]}");
+    line
+}
+
+/// Writes `.work/grammar-corpus.jsonl` for `formal/scripts/GrammarCorpus.lean`:
+/// every top-level part of every repository source the parser accepts,
+/// generated sentences, and the sources the parser rejects, each with the
+/// parser's verdict.
+#[test]
+#[ignore = "writes the Lean grammar corpus to .work"]
+fn write_lean_grammar_corpus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    xsh_files(root, &mut paths);
+    paths.sort();
+    let mut lines = Vec::new();
+    for path in &paths {
+        let Ok(source) = std::fs::read_to_string(path) else { continue };
+        if !Parser::parse_source_arena_only(SourceId::new(0), &source).diagnostics.is_empty() {
+            continue;
+        }
+        let tokens = lex_grammar_tokens(&source).expect("a parsed source lexes cleanly");
+        let name = path.strip_prefix(root).unwrap_or(path).display().to_string();
+        for (index, part) in top_level_parts(&tokens).into_iter().enumerate() {
+            lines.push(lean_corpus_line(&format!("{name}#{index}"), part, true));
+        }
+    }
+    let grammar = grammar();
+    let recognizer = Recognizer::new(grammar);
+    for depth in SENTENCE_DEPTHS {
+        for seed in 0..200 {
+            let mut generator = Generator::new(grammar);
+            let Some(source) = generator.sentence(Grammar::START, seed, depth) else { continue };
+            let Some(tokens) = lex_grammar_tokens(&source) else { continue };
+            if recognizer.recognize(&tokens).is_err()
+                || !Parser::parse_source_arena_only(SourceId::new(0), &source).diagnostics.is_empty()
+            {
+                continue;
+            }
+            lines.push(lean_corpus_line(&format!("generated:{depth}:{seed}"), &tokens, true));
+        }
+    }
+    for (index, source) in PARSER_REJECTED.iter().enumerate() {
+        let tokens = lex_grammar_tokens(source).expect("lexes");
+        lines.push(lean_corpus_line(&format!("rejected:{index}"), &tokens, false));
+    }
+    let out = root.join(".work/grammar-corpus.jsonl");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&out, lines.join("\n") + "\n").unwrap();
+    eprintln!("wrote {} corpus parts to {}", lines.len(), out.display());
 }
