@@ -1,5 +1,6 @@
 use docker
 use fixtures
+use formal.scripts.inventory
 use gate_execution
 use gate_lane
 use gate_source
@@ -590,7 +591,7 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
   assert gates.areas_for("formal/Xsh/IR/Raw/Exported.lean")? == [gates.Formal]
   assert gates.areas_for("formal/README.md")? == [gates.Formal]
   assert gates.areas_for("formal/scripts/MembershipCases.lean")? == [gates.Formal]
-  assert gates.areas_for("formal/tests/inventory/test_check_inventory.py")? == [gates.Formal]
+  assert gates.areas_for("formal/tests/scripts/test-check-inventory.xsh")? == [gates.Formal]
   let baseline = gates.select(["dev/ratchets.json"])?
   assert baseline.areas.is_empty()
   assert baseline.native_files == ["dev/tests/test-source-metrics.xsh", "dev/tests/test-ratchets.xsh"]
@@ -602,7 +603,7 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
 
 test test_formal_inventory_covers_the_checkers_exact_rust_owners {
   let ctx = fixtures.linux_context(p"/repo")?
-  let owners = (run.text python3 -B -c "import runpy; specs = runpy.run_path('formal/scripts/check-inventory.py')['OWNER_SPECS']; print(*sorted({spec.source for spec in specs.values()}), sep=chr(10))")?.trim().split("\n")
+  let owners = inventory.sorted([spec.source for spec in inventory.owner_specs()])
   assert gates.formal_inventory_rust_paths == owners
   for source_path in owners {
     let plan = gates.plan_paths(ctx, tests.Verification, [source_path], [], gates.Change)?
@@ -616,7 +617,7 @@ test test_formal_inventory_covers_the_checkers_exact_rust_owners {
   }
   let explicit = gates.plan_paths(ctx, tests.Verification, [], ["check-formal-inventory"], gates.Change)?
   assert [entry.id for entry in explicit.cases] == ["check-formal-inventory"]
-  assert explicit.products.is_empty()
+  assert explicit.products == [tests.Xsh, tests.Xsht]
 }
 
 test test_formal_inventory_keeps_regular_rust_verification_scope {
@@ -658,7 +659,7 @@ test test_every_formal_path_has_the_formal_owner {
     assert gates.areas_for(changed_path)? == [gates.Formal]
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert plan.unresolved.is_empty()
-    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-connected", "check-formal-inventory"]
+    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-connected", "check-formal-inventory", "native-formal/tests/scripts"]
   }
 }
 

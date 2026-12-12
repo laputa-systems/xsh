@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 424
+Next: 428
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -23,7 +23,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
-- **Where:** `formal/scripts/check-fresh.py:19-20` (`WALL_LIMIT_SECONDS`, `PARANOID_WALL_LIMIT_SECONDS = 1620`), run log from the EFF-LATTICE integration on 2026-11-21
+- **Where:** `formal/scripts/fresh.xsh:5-7` (`WALL_LIMIT_MS`, `PARANOID_WALL_LIMIT_MS = 1620000`), run log from the EFF-LATTICE integration on 2026-11-21
 - **Problem:** After a clean build (298 jobs), the bundled lean4lean paranoid check of all 35,093 project declarations ran past its 1,620-second cap on one 4-CPU Lean slot and was terminated. Several decode certificates take 1-4.5 s each in lean4lean (`actual_scoped_facts_are_checked` 4.0 s, `scoped_fixture_accepted` 4.6 s). The plan requires every production proof root to pass a separate fresh kernel recheck, and G10 runs it over the whole root import, so the fixed gate cannot pass as the project grows. An exceeded cap is inconclusive evidence, not a pass.
 - **Recommendation:** Recheck each closed root's import closure (`leanchecker --fresh <module>`) as the per-closure gate. Size the whole-project paranoid run from a measured baseline: give it its own budget within the plan's 45-minute clean-room cap, or run the paranoid kernel with more threads in a dedicated slot. Record the measured time per run, and treat certificate-heavy modules as the first optimization target.
 - **Fix with:** make-it-fast
@@ -559,6 +559,74 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-424 · P3 · A child spawned with `new_session: true` outlives the script that owns it
+- **Area:** Runtime, process lifecycle
+- **Where:** spawned-child cleanup at scope exit and on `exit` from a signal hook (`spawn` of a `process.command_argv(..., new_session: true)` plan)
+- **Problem:** A spawned child is signalled when the scope that owns it ends, and when a signal hook ends the script with `exit`. When the plan has `new_session: true`, neither happens: the child and its descendants keep running after the script exits. `formal/scripts/fresh.xsh` therefore does not put the guarded Lean build in a new session, which it needs only so that its own timeout can stop the whole group (`process.kill_group`). Reproduction (the child is still running after `xsh` exits 0; without `new_session: true` its trap writes `got-signal`):
+- **Recommendation:** Give a new-session child the same owned cleanup as other children: signal its process group at scope exit and on hook exit. Add a native test for both exits with `new_session: true`.
+- **Fix with:** root-cause, lifecycle-concurrency
+```xsh
+proc main() [process, error, io, time] {
+  let plan = process.command_argv("/bin/sh", ["sh", "-c", "trap 'echo got-signal >> /tmp/log; exit 1' INT TERM; sleep 30 & wait"], new_session: true)
+  let child = spawn plan ?
+  eprint f"child {child.pid}"
+  time.sleep(1s)?
+}
+```
+### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
+- **Area:** checker
+- **Where:** src/sema (local inference of a `var` reassigned in a loop from a `match` whose arms read `Record.get` and `List[Any]` items)
+- **Problem:** The function below takes 9.6 s to check and then fails with `check.local-inference: type exceeds the supported nesting depth`, although `current` is declared `Any`. A test file with a few callers of such a function did not finish checking in four minutes. Moving the `match` into a helper with an explicit `-> Any` result checks in milliseconds; `formal/tests/scripts/test-check-inventory.xsh` (`get` and `step`) does that.
+- **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
+```xsh
+pure get(value: Any, keys: List[Str]) -> Any {
+  var current: Any = value
+  for key in keys {
+    current = match current {
+      record is Record => record.get(key) ?? null
+      entries is List[Any] => {
+        let index = key.parse_int() ?? -1
+        if index >= 0 and index < entries.len() { entries[index] } else { null }
+      }
+      else => null
+    }
+  }
+  current
+}
+```
+### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
+- **Area:** Runtime, stdlib JSON
+- **Where:** `json.decode` object values (`Record`) against `is Map[Any]`, index assignment and `Map.remove`
+- **Problem:** A decoded JSON object passes `is Map[Any]`, and the checker accepts it as a `var m: Map[Any]`. Then `m["c"] = "y"` fails at run time (`assignment path requires a compatible collection`), and `m = m.remove("c")` stops the build with `compact.indexed-build: ... checked value input disagrees with its contract`. `Record` has only `get` and `keys`, so a script cannot change a decoded document: the inventory tests write the changed document as JSON text and decode it again (`rewritten` in `formal/tests/scripts/test-check-inventory.xsh`).
+- **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
+- **Fix with:** make-invalid-states-unrepresentable
+```xsh
+let v = json.decode("{\"c\": \"x\"}")?
+if v is Map[Any] {
+  var m: Map[Any] = v
+  m["c"] = "y"
+  print json.encode(m)?
+}
+```
+### XSH-427 · P3 · An optional proved present by a guard stops the build when an `if` expression reads it in arithmetic
+- **Where:** `compact.indexed-build` (`full_ir_verification`); narrowing after `return ... when x == null`
+- **Problem:** After `return null when digit == null`, the checker treats `digit` as present, and `lint.redundant-optional-fallback` tells the author to drop `digit ?? 0`. With the fallback dropped, `value * 16 + (if digit >= 10 { digit } else { digit })` passes the checker but stops the build: `indexed IR could not encode full_ir_verification: ground producer form has no executable type proof: ExprBinary`. A plain `value * 16 + digit`, or the `if` bound to a local first, builds. So the lint's own fix makes `formal/scripts/inventory.xsh` fail to build; `hex_value` there binds the `if` to a local.
+- **Recommendation:** Give the narrowed operand its proof in the `if` expression's branches the same way it has one in a plain operand. Add the program below as a native test.
+```xsh
+pure hex(text: Str) -> Int? {
+  var value = 0
+  for scalar in text {
+    let digit = "0123456789abcdef".find(scalar)
+    return null when digit == null
+    value = value * 16 + (if digit >= 10 { digit } else { digit })
+  }
+  value
+}
+proc main() [io] {
+  let parsed = hex("ff") ?? 0
+  print $parsed
+}
+```
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks

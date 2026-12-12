@@ -183,6 +183,27 @@ showed these differences from Python's `re` and `json`:
   defaults skip hidden and ignored files. Sort the paths, because Python's
   `sorted(...)` was usually what fixed the order.
 
+- **Match Python's tree walks and error text when they are output.** The
+  formal inventory port ([P6](roadmap.md#slices)) walks module trees with
+  `fs.walk(root, gitignore: false, stat: false, hidden: true)`, which, like
+  Python 3.13's `Path.rglob`, sees dot entries and does not follow directory
+  symbolic links. Python prints an `OSError` as
+  `[Errno 2] No such file or directory: '/abs/path'`; XSH words the same
+  failure differently, so map the error (`NotFound`, `PermissionDenied`, or the
+  `(os error N)` suffix) where stderr is part of the contract.
+- **`byte_slice` takes a length.** `text.byte_slice(start, length: n)` reads
+  `n` bytes from `start`, unlike Python's `text[start:end]`. A positional
+  second argument checks either way, so name it; P6 found a duplicate
+  obligation that came from reading an end offset as a length.
+- **Own a child's process group without a new session.** A spawned child
+  leads its own process group, so `process.kill_group(child.pid, "TERM")`
+  stops its descendants, as Python's `start_new_session=True` with
+  `os.killpg` did. Do not set `new_session: true` for this yet: such a child
+  outlives the script when a signal hook exits or the owning scope ends
+  (XSH-424). To relay a child's output while a deadline runs, give it the
+  write end of a FIFO and read the nonblocking read end with
+  `unix.poll_fds`, as `formal/scripts/fresh.xsh` does.
+
 ## Prove parity before comparing speed
 
 - Run `xsht check`, `xsht lint`, and native `xsht test` on the port. Add a
@@ -191,6 +212,12 @@ showed these differences from Python's `re` and `json`:
   timeout. Compare structured output, relevant text, statuses, and resulting
   state. Normalize only genuinely variable fields, and test deterministic
   IDs with frozen inputs rather than ignoring them everywhere.
+- Run the native tests again after `xsht lint --fix`. A plain `--fix` also
+  reformats the file, so use `--fix --only RULES` and fix the rest by hand.
+  In P6 two of its fixes broke the checker: an `f` prefix added to the Git
+  revision `"^{commit}"` changed its meaning (XSH-396), and a dropped
+  `?? 0` made the build fail (XSH-427). `xsht check` found only the second;
+  the native tests found the first.
 - Include negative controls: malformed data and unknown keys, reordered
   inputs, stale or missing cache, rejected operations with unchanged files,
   and relevant process lifecycle cases. Stuff used frozen conformance fixtures
@@ -379,6 +406,16 @@ Linux x86_64.
   `docker create` and `docker commit` from the local copy, with no network,
   and route `docker` through a wrapper on `PATH` for both implementations.
   Say which results came from the derived image.
+
+- Port a Python test's pinned behavior, not its fixtures' mechanics. Decoded
+  JSON objects cannot be changed in place (XSH-426), so the inventory tests
+  write a changed document as JSON text and decode it again. Python's
+  `lru_cache` hid repeated work across 90 tests; the XSH checker takes the
+  expensive live state as an optional argument (`validate_coverage(root,
+  coverage, live:)`), and each native test computes it once and checks a table
+  of cases. A native test file is found only under a `test_roots` entry in
+  `xsht-config.ini`, and every `.xsh` file under that entry must be a test, so
+  give tests their own directory beside fixture scripts.
 
 ## How to update this guide
 

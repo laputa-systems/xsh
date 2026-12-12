@@ -91,11 +91,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The audit script lists modules with rg and reads coverage.json with jaq;
-      # the inventory check and its tests run on cpython.
+      # The audit script lists modules with rg and reads coverage.json with jaq.
       - uses: laputa-systems/buildlib/setup@744920192f2697d78a8c6a1f35f08e7b042de237 # main after v0.14.0
         with:
-          tools: cpython rg jaq
+          tools: rg jaq
           lock: .github/tools.lock.json
 
       # The release is pinned by checksum; bump it together with formal/lean-toolchain.
@@ -124,8 +123,6 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
+      # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory
-        run: python3 formal/scripts/check-inventory.py
-
-      - name: Test the inventory checker
-        run: python3 -B -m unittest formal/tests/inventory/test_check_inventory.py
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-inventory.xsh

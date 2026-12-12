@@ -367,7 +367,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, and `showcase/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
@@ -414,8 +414,9 @@ the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
 builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
-runs the axiom audit and its self-test, and then runs the inventory check and
-its tests on the full history, because the check requires the frozen source
+runs the axiom audit and its self-test, and then runs the inventory check
+(`formal/scripts/check-inventory.xsh`, through the pinned XSH bootstrap) on the
+full history, because the check requires the frozen source
 commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
 `formal/lean-toolchain` must update that job's version and checksum. Files under
 `.github/workflows/`, `.github/forge.env` and `.github/tools.lock.json` select

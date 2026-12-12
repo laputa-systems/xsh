@@ -709,7 +709,7 @@ pure required_products(selection: Selection) -> List[tests.Product] {
   for area in selection.areas {
     return tests.all_products() when requires_process_products(area)
   }
-  return [tests.Xsh, tests.Xsht] when Docs in selection.areas
+  return [tests.Xsh, tests.Xsht] when Docs in selection.areas or Formal in selection.areas
   return [tests.Xsht] when Memory in selection.areas
   []
 }
@@ -832,7 +832,9 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
         rust_gate(ctx, profile, "test-formal-grammar-export", [@root_lib, "syntax::grammar::lean::"], debug: true)?,
         rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
-        stages.command("check-formal-inventory", ctx.target.triple, "python3", ["python3", "formal/scripts/check-inventory.py"], ctx.root, {}),
+        stages.command("check-formal-inventory", ctx.target.triple, tests.product_path(ctx, profile, tests.Xsh).display(),
+          [tests.product_path(ctx, profile, tests.Xsh).display(), "formal/scripts/check-inventory.xsh"], ctx.root, {}),
+        native_gate(ctx, profile, "formal/tests/scripts"),
       ],
       Automation => plan += [native_gate(ctx, profile, "dev/tests")],
       Core => plan += [native_gate(ctx, profile, "core/tests")],
