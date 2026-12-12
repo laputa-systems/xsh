@@ -551,7 +551,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         details: help_text::API,
         notes: &[
             "Queries:",
-            "  summary | module:NAME | api:MODULE.FUNCTION | enum:NAME",
+            "  summary | module:NAME | api:MODULE.FUNCTION | enum:NAME | error:FAMILY",
             "  method:RECEIVER.METHOD | record:NAME | language:ID | search:TERMS",
             "enum:NAME takes a qualified enum (enum:archive.Format) or a module",
             "  (enum:archive) and lists each variant with its purpose.",

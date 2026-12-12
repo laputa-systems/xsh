@@ -224,6 +224,44 @@ fn enum_jsonl_reports_every_variant_with_its_purpose() {
 }
 
 #[test]
+fn error_query_lists_each_ssh_error_variant_with_its_purpose() {
+    let text = xsht_text(&["api", "error:SshError"]);
+    let mut fragments = vec![
+        "query: error:SshError\n".to_string(),
+        "status: exact\n".to_string(),
+        "api: error.SshError\n".to_string(),
+        "kind: error\n".to_string(),
+        format!(
+            "purpose: {}\n",
+            xsh_registry::errors::error_family_summary("SshError").unwrap()
+        ),
+        "Fields: message: Str, certainty: ssh.Certainty".to_string(),
+        format!("variants: {}\n", xsh_registry::errors::SSH_ERROR_VARIANTS.len()),
+    ];
+    for (name, summary) in xsh_registry::errors::SSH_ERROR_VARIANT_SUMMARIES {
+        fragments.push(format!("variant: {name}\n"));
+        fragments.push(format!("variant-purpose: {summary}\n"));
+    }
+    assert_contains_in_order(&text, &fragments);
+}
+
+#[test]
+fn error_query_lists_every_builtin_error_family() {
+    for family in xsh_registry::errors::builtin_error_families() {
+        let query = format!("error:{}", family.name);
+        let text = xsht_text(&["api", &query]);
+        let mut fragments = vec![
+            format!("api: error.{}\n", family.name),
+            format!("variants: {}\n", family.variants.len()),
+        ];
+        for variant in family.variants {
+            fragments.push(format!("variant: {}\n", variant.name));
+        }
+        assert_contains_in_order(&text, &fragments);
+    }
+}
+
+#[test]
 fn enum_query_without_a_match_is_missing() {
     let output = xsht(&["api", "--strict", "enum:archive.Nope"]);
     assert_eq!(output.status.code(), Some(1));

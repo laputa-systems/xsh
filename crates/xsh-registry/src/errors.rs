@@ -489,6 +489,53 @@ pub const SSH_ERROR_VARIANTS: &[ErrorVariant] = &[
     ErrorVariant { name: "Disabled", facets: &[] },
 ];
 
+/// What each `SshError` variant means, in `SSH_ERROR_VARIANTS` order. `xsht api error:SshError`
+/// prints these.
+pub const SSH_ERROR_VARIANT_SUMMARIES: &[(&str, &str)] = &[
+    ("Options", "An option is missing, has the wrong type or is out of range, a command string holds NUL, or an env name or value cannot be sent."),
+    ("HostKeyMismatch", "The server's host key is not the pinned or listed one, at connect or at a later key exchange."),
+    ("HostKeyUnknown", "No known_hosts entry names the endpoint."),
+    ("HostKeyRevoked", "known_hosts marks the server's host key @revoked."),
+    ("HostKeyInvalid", "The server's host key or its signature over the exchange does not verify."),
+    ("TrustMaterial", "A fingerprint or known_hosts file is malformed, missing, or uses hashed names or @cert-authority."),
+    ("Algorithm", "The server offers no supported key exchange, ssh-ed25519 host key, AEAD cipher or none compression, or no strict key exchange."),
+    ("Hardware", "The processor lacks a feature the cryptographic provider requires."),
+    ("Key", "The key file is unusable, encrypted or not Ed25519, or the agent cannot supply the identity or its signature."),
+    ("Authentication", "The server refused the identity."),
+    ("Rejected", "The server refused an env or exec request; the command did not run."),
+    ("Channel", "The server refused or broke the session channel."),
+    ("Protocol", "The server violated the SSH protocol or a client bound."),
+    ("Transport", "The connection failed or ended."),
+    ("Timeout", "A deadline passed."),
+    ("Canceled", "A signal cancelled the operation."),
+    ("OutputLimit", "A captured stream passed max_output."),
+    ("Unusable", "An earlier failure left the session in an unknown state."),
+    ("Busy", "Another call is using the session."),
+    ("Session", "The session is closed or unknown."),
+    ("Local", "A local stdin, stdout or stderr path cannot be opened or written."),
+    ("Disabled", "This build has no ssh feature."),
+];
+
+/// What a built-in error family is, for the families that document it.
+pub fn error_family_summary(family: &str) -> Option<&'static str> {
+    match family {
+        "SshError" => Some("The failures of the ssh module; a remote nonzero exit status or signal is a result, never an error. Every variant carries certainty: ssh.Certainty.NotSubmitted when the failed request never reached the server, so retrying is safe, and ssh.Certainty.Submitted when it may have, so the outcome must be observed before any retry."),
+        _ => None,
+    }
+}
+
+/// What one variant of a built-in error family means, where the family documents it.
+pub fn error_variant_summary(family: &str, variant: &str) -> Option<&'static str> {
+    let summaries = match family {
+        "SshError" => SSH_ERROR_VARIANT_SUMMARIES,
+        _ => return None,
+    };
+    summaries
+        .iter()
+        .find(|(name, _)| *name == variant)
+        .map(|(_, summary)| *summary)
+}
+
 const HOST_IO_VARIANT_FACETS: &[ErrorFacet] = &[
     ErrorFacet::NotFound,
     ErrorFacet::PermissionDenied,
@@ -500,6 +547,18 @@ const HOST_IO_VARIANT_FACETS: &[ErrorFacet] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_ssh_error_variant_has_one_summary_in_order() {
+        let documented: Vec<&str> = SSH_ERROR_VARIANT_SUMMARIES.iter().map(|(name, _)| *name).collect();
+        let variants: Vec<&str> = SSH_ERROR_VARIANTS.iter().map(|variant| variant.name).collect();
+        assert_eq!(documented, variants);
+        for (name, summary) in SSH_ERROR_VARIANT_SUMMARIES {
+            assert!(summary.ends_with('.') && summary.len() > 10, "{name}: {summary}");
+            assert_eq!(error_variant_summary("SshError", name), Some(*summary));
+        }
+        assert!(error_family_summary("SshError").is_some());
+    }
 
     #[test]
     fn facet_names_round_trip() {

@@ -709,6 +709,14 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
         rust_gate(ctx, profile, "test-ssh-unit", ["-p", "oxish-client", "--lib"], debug: true)?,
         rust_gate(ctx, profile, "test-ssh-fifo", ["-p", "oxish-client", "--test", "fifo"], debug: true)?,
         rust_gate(ctx, profile, "test-ssh-hash-wipe", ["-p", "oxish-client", "--test", "hash_wipe"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-policy", ["-p", "oxish-client", "--test", "policy"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-protocol", ["-p", "oxish-client", "--test", "protocol"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-hostile", ["-p", "oxish-client", "--test", "hostile"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-authentication", ["-p", "oxish-client", "--test", "authentication"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-descriptors", ["-p", "oxish-client", "--test", "descriptors"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-review-probes", ["-p", "oxish-client", "--test", "review_probes"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-wipe", ["-p", "oxish-client", "--test", "wipe"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-private-key-wipe", ["-p", "oxish-client", "--test", "private_key_wipe"], debug: true)?,
       ]
       compile_gates += [
         rust_gate(ctx, profile, "test-root-unit", ["-p", "xsh-root", "--lib"], debug: true)?,
