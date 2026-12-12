@@ -59,8 +59,8 @@ composition model and replaces its semantics.
 
 ### 2.1 Source files and diagnostics
 
-Source files are UTF-8; invalid UTF-8 is a source-loading error. `\n` and
-`\r\n` both end a line. Spans are byte ranges; diagnostics render one-based
+Source files are UTF-8; invalid UTF-8 is a source-loading error.
+[Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) defines how a source becomes tokens. Spans are byte ranges; diagnostics render one-based
 line and column numbers, with columns counted in Unicode scalar values.
 Every diagnostic from loading, parsing, checking, linting, or evaluation
 carries a source span when one exists, and human and machine output render the
@@ -84,9 +84,6 @@ inner part with `let` or move it into a function.
 
 ### 2.2 Comments and documentation
 
-`#` starts a comment that runs to the end of the line, outside strings. A
-comment may stand on its own line or follow a complete statement.
-
 `##!` starts a module documentation block and `##` starts a declaration
 documentation block; consecutive lines with the same prefix form one block. A
 module that exports anything must begin with one `##!` block, and every
@@ -97,14 +94,8 @@ error.
 
 ### 2.3 Keywords
 
-Reserved keywords:
-
-```text
-and assert atomically backoff break const continue defer else enum errdefer
-every export false for guard if in let loop match not null or proc pure retry
-return run spawn stream true try type unless until use var wait when while with
-within yield
-```
+The reserved keywords are `Keyword` in
+[Tokens.lean](../formal/Xsh/Syntax/Grammar/Tokens.lean).
 
 `not` appears only in the binary operator `not in`; unary negation is `!`.
 `with` begins the resource scope (10.4); an `else` handler after its body is
@@ -153,9 +144,8 @@ Stream UInt Union Unit
 
 ### 2.4 Identifiers and reserved names
 
-Expression identifiers match `[A-Za-z_][A-Za-z0-9_]*`. Proc names and module
-path segments may also contain `-` after the first character. A hyphenated
-final module segment requires an `as` alias (`check.hyphenated-module-alias`).
+A hyphenated final module segment requires an `as` alias
+(`check.hyphenated-module-alias`).
 
 Standard module names are reserved in binding and alias positions, so a module
 namespace cannot be shadowed. Two names are exceptions:
@@ -181,20 +171,13 @@ shorthand or punning.
 
 ### 2.5 Statement terminators and line continuation
 
-A newline or `;` ends a statement. An expression continues onto a following
-line, after any blank or comment lines, only when that line begins with one of
-the continuation tokens listed in the
-[Lean grammar](../formal/Xsh/Syntax/Grammar/Productions.lean) (`.name`, `|>`,
-and the binary operators other than `-` and `/`), none of which can begin a
-statement.
-
-So a line never silently extends the previous one: a line beginning with `-`
-(negation) or `is` starts a new statement. Inside an item expression, which cannot begin such a line, `.name`
-is always postfix. A line that ends with a binary operator or `is`, or inside
-an open bracket, also continues; so to split around `-` or `/`, leave the
-operator at the end of the first line. `else` is not a continuation token:
-it must follow the `}` of its `if` on the same line, and an `else` that starts
-a line is `parse.detached-else`.
+`grammarTokens` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean)
+defines which line breaks reach the grammar: a line that begins with a token
+that `continuesLine` accepts joins the line before it, and any other run of
+line breaks and comments is one `NEWLINE`. The
+[Lean grammar](../formal/Xsh/Syntax/Grammar/Productions.lean) defines where a
+`NEWLINE` or `;` may stand. An `else` that starts a line is
+`parse.detached-else`.
 
 ```xsh
 let files = fs.files(p"src")?
@@ -205,14 +188,13 @@ let ready = config.enabled
   and target.exists()?
 ```
 
-**Command continuation.** A command, and only a command, also continues when
-a line ends with `\`. The backslash follows whitespace and is the last
-character of its line; it and the line break then read as the whitespace
-between two parts of the command, so the next line supplies more of it:
-arguments, `run` options and environment assignments, redirections, the `|`
-of a byte pipeline, or the trailing `?`. The first
-word of the command (`print`, `run`, `run.capture --text`) stays on the first
-line.
+**Command continuation.** `lexToken` defines the `\` that joins a command's
+line to the next. The parser accepts one only between two parts of a command
+whose first word (`print`, `run`, `run.capture --text`) stays on the first
+line. One with nothing of the command after it (a blank line, a comment line,
+`}`, or the end of the file), inside an expression (including a parenthesized
+typed argument), or after anything that is not a command is
+`parse.line-continuation`.
 
 ```xsh
 run muon setup \
@@ -224,30 +206,12 @@ run make "ARCH=arm64" -j${jobs} Image \
   > $log
 ```
 
-A comment runs to the end of its line, so only the last line of a continued
-command can carry one. Every other backslash outside a string is an error:
-
-- A `\` followed by anything but the line break, including a space or a
-  comment, or written directly after a word, is `lex.unexpected-character`.
-  A continuation never joins two halves of one word.
-- A `\` with nothing of the command after it (a blank line, a comment line,
-  `}`, or the end of the file), inside an expression (including a
-  parenthesized typed argument), or after anything that is not a command is
-  `parse.line-continuation`. Expressions continue only by the rules above.
-
-Inside a quoted word a backslash begins an escape (2.6), never a
-continuation; `"a\` at the end of a line is `lex.invalid-escape`.
-
 ### 2.6 Literals
 
-**Strings.** `"..."` supports the escapes `\\`, `\"`, `\$`, `\n`, `\r`,
-`\t`, `\0`, `\xNN`, and `\u{HEX}`, and must decode to valid UTF-8. Any other
-escape, including a backslash before a line end, is `lex.invalid-escape`; a
-string still open at the end of input, even just after a backslash, is
-`lex.unterminated-string`. Raw strings
-`r"..."` decode no escapes. Expression strings never interpolate: `"$name"` is
-literal text (`lint.dollar-in-expression-string` warns when it names a
-binding).
+**Strings.** `lexQuoted` and `decodeEscape` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean) define the
+quoted literals, their escapes and the bytes each escape stands for.
+Expression strings never interpolate: `"$name"` is literal text
+(`lint.dollar-in-expression-string` warns when it names a binding).
 
 **Display strings.** `f"..."`, `f"""..."""`, and `fp"..."` interpolate
 `{expr}` using display conversion. The ordinary expression parser reads each
@@ -302,8 +266,7 @@ let unit = f"""
   """
 ```
 
-**Bytes.** `b"..."` produces `Bytes` and supports the string escapes except
-`\u{...}`.
+**Bytes.** `b"..."` produces `Bytes`.
 
 **Regex.** `rx"..."` and `rx"""..."""` produce a compiled `Regex`. Contents are
 passed to the regex engine unchanged (no escapes, no interpolation). Each
@@ -348,19 +311,10 @@ is reported as attempted interpolation; read a computed name with
 `env.get(name)`. Identifiers are the names `env ({NAME: value}) { ... }` can set, so
 one spelling both reads and sets a variable.
 
-**Numbers.** Integer literals are decimal or octal (`0o755`); a leading `-` is
-unary minus. Float literals need a digit after the decimal point or an
-exponent: `1.0`, `0.25`, `1.5e6`, `10e-3`.
-
-**Durations.** A decimal integer followed immediately by `ms`, `s`, `m`, or
-`h`: `250ms`, `30s`, `2h`.
-
-**Sizes.** A decimal integer followed immediately by `KiB`, `MiB`, `GiB`,
-`KB`, `MB`, or `GB` is an integer literal that counts bytes: `4KiB` is `4096`
-and `64MB` is `64000000`. Binary units are powers of 1024 and decimal units
-powers of 1000. Like a duration, a size has no fractional form (write
-`1536KiB`, not `1.5MiB`) and no space before its unit, and a unit that runs
-on into more letters is not one (`1KBps`). The literal has type `UInt` (4.2).
+**Numbers, durations and sizes.** `lexNumber` in [Lexer.lean](../formal/Xsh/Syntax/Grammar/Lexer.lean)
+defines how they are written. A size literal is an integer that counts bytes:
+`4KiB` is `4096` and `64MB` is `64000000`. Binary units are powers of 1024 and
+decimal units powers of 1000. The literal has type `UInt` (4.2).
 
 ## 3. Programs And Modules
 

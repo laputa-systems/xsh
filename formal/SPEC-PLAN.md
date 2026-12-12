@@ -52,17 +52,29 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   precedence and associativity facts. The corpus compares the recognizer with
   the hand-written Rust parser on every top-level part of the repository's
   sources.
+- **Lexer** (was the lexical rules of 2.1 to 2.6: line ends, comments,
+  identifiers, the keyword list, which lines continue, the `\` continuation,
+  escapes and the spelling of numbers, durations and sizes).
+  `Xsh/Syntax/Grammar/Lexer.lean` defines `lex`, from a source's bytes to
+  tokens with spans, line continuations and diagnostics, including the
+  interpolation scans and their nesting limit, and `lexGrammarTokens`, the
+  stream that the grammar reads. The Rust lexer implements it by hand. The
+  lexer corpus compares the two on every repository source, mutated windows
+  of each, every pair of representative tokens and edge cases, and a digest
+  of the Rust code makes CI flag a change.
 
 ## Proposed order
 
 Each step depends on the steps before it.
 
-1. **Lexical structure (2.1 to 2.6).** Model the lexer as a Lean function from
-   bytes to tokens, with the token-stream adjustments (comments, line
-   continuation, `NEWLINE` runs), so the corpus starts from source text.
-   Literal values connect to `Values/FloatLiterals`, `Values/IntegerOps` and
-   `Values/DurationOps`.
-   Needs: a byte-level lexer in Lean and a lexer corpus from the Rust lexer.
+1. **The rest of section 2.** Literal values: what a number, duration or size
+   literal stands for (connecting `lexNumber` to `Values/FloatLiterals`,
+   `Values/IntegerOps` and `Values/DurationOps`), the parts of an f-string
+   (`{{`, width specs, the dollar-sign rules), block layout of triple-quoted
+   strings, and the path, glob, environment and regex literal rules. Also the
+   documentation-block rules of 2.2, the nesting limit and diagnostic
+   rendering of 2.1, and the reserved and contextual names of 2.3 and 2.4.
+   Needs: a corpus of decoded literal values from the Rust parser.
 2. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
    `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
    The parser's remaining context rules go here too: the one `_` hole of a

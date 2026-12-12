@@ -33,7 +33,11 @@ are not conformance cases.
 `Productions.lean` is the definition: the productions and the operator table.
 `scripts/ExportGrammar.lean` writes the Rust grammar data that the parser and
 its tests read from it, and a Cargo test fails when that data drifts.
-`Tokens.lean` is generated from the lexer; do not edit it. `Lookahead.lean` defines
+`Lexer.lean` defines the lexer and the token stream that the grammar reads; the
+Rust lexer implements them by hand, the lexer corpus compares the two on every
+source of the repository and on mutated copies and edge cases, and a recorded
+digest of the Rust code makes a Cargo test fail when that code changes.
+`Tokens.lean` is generated from the lexer's token kinds; do not edit it. `Lookahead.lean` defines
 the lookaheads; the Rust grammar implements them by hand, the corpus checks
 the two at every position, and a recorded digest of the Rust code makes a
 Cargo test fail when that code changes. `Language.lean`
@@ -41,7 +45,8 @@ defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.
 `docs/TESTING.md` (Grammar proofs) has the commands that write the Rust data,
-regenerate the token module and compare the recognizer with the parser.
+regenerate the token module, compare the recognizer with the parser and
+compare the Lean lexer with the Rust lexer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
 
 ### Checking a candidate arithmetic translation
@@ -2743,6 +2748,8 @@ python3 -B tests/test_check_fresh.py
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
 `sorry`; its permitted dependency list is defined in the linked script. The
+Test workflow's `formal` job runs the audit and its self-test on every pull
+request and every push to master; the audit builds every module first. The
 paranoid kernel check is separate. It requires `bubblewrap` on `PATH` and
 enabled user namespaces or a working setuid installation, and checks a
 temporary workspace under `.work/tmp/`. Its sandbox passes the Lake thread
