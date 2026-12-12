@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 354
+Next: 368
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -109,24 +109,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-254 · P2 · A SIGTERM that lands as `main` finishes exits 3 with the error cleanup skipped
-
-- **Area:** Runtime, signals, cleanup order; runtime integration tests
-- **Where:** the `PipelineStatus` scenario of `signal_storm_leaves_no_orphans_and_runs_cleanup_once_in_order` in `tests/runtime/signal_storm.rs`, and `check_cleanup_sequence` there, which expects `["outer-err", "outer"]` from any run that exits 3
-- **Problem:** When SIGTERM arrives after the body of `main` has completed (its stdout is complete), xsh exits 3 having run only the `outer` defer: the `errdefer` was already skipped because the body succeeded. The test rejects that outcome, so `test-runtime` fails intermittently; seeds 69 and 80 failed this way in two gate runs on 2026-12-05. It is not a regression: running the `PIPELINE_STATUS` script by hand and sending SIGTERM 262 to 287 ms after its `ready` marker appears reproduced it in 5 of 200 runs on `0a2154958` and 4 of 200 with the XSH-226 fix. The gate hits it more often under load, when the body finishes closer to the injected signal. Whether a signal observed after the body succeeds should fail the run is undecided; if it should, the skipped `errdefer` contradicts the cleanup order the test pins.
-- **Recommendation:** Decide the contract for a signal observed after `main` returns successfully: either exit with the completed status and cleanup sequence, or fail the run before the defers start so `errdefer` runs. Then make `check_cleanup_sequence` accept exactly that outcome, and add a deterministic case that sends the signal from inside the `outer` defer.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-255 · P2 · The signal storm's fixed 10 s exit bound fails ordinary runs on a busy host
-
-- **Area:** Runtime integration tests, signals, verification gates
-- **Where:** `EXIT_BOUND` in `tests/runtime/signal_storm.rs`, used by `execute` (kill the run and panic with "did not exit within"), by `check_outcome` ("cancellation took") and by the escaped-descendant readiness wait
-- **Problem:** The bound exists to catch a run that never exits: a cancellation that never completes, a cleanup that blocks, or a child that keeps xsh alive. It is one fixed wall-clock limit for the whole run, so it cannot tell a hung run from a slow one. At load 60 to 120, ordinary passing runs come close to it (up to 9.17 s for `LiveStream`, whose unloaded run takes about 0.6 s), and `SpawnSetup` seed 83 exceeded it with no signal injected, so `test-runtime` fails on a busy host without any defect. On 2026-12-05, `LiveStream` seed 19 timed out in a gate run and passed when rerun alone.
-- **Recommendation:** Separate hung from slow. Fail a run only when it makes no progress for a bounded interval, counting stdout bytes, new marker files and changes to the live tagged process set as progress, and keep a generous hard cap (for example 60 s) for a run that keeps making progress without exiting. Report each run's elapsed time in the failure detail so slow hosts are visible without failing the case.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-256 · P2 · Breaking out of a `run.stream` loop intermittently hangs on Linux arm64
 
 - **Area:** Runtime, process streams, cancellation
@@ -163,15 +145,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-320 · P2 · A signal that arrives while a program is checked waits for the checker, and SIGINT is then dropped
-
-- **Area:** Runtime
-- **Where:** signal handling between process start and the evaluator's first interruption check (`src/main.rs` startup, the checker in `src/sema/check`); compare XSH-254 and XSH-274
-- **Problem:** With a program whose check takes about 11 s (the XSH-315 program at n = 22, master `623ebd33e`, verification build, cache off), `kill -TERM` sent 1 s after start is acted on only when checking ends, 10 s later, with exit status 3; `kill -INT` sent at the same point is not acted on at all: the program runs to its end and exits 0. At n = 30 a `timeout 60` wrapper did not stop the process, which ran 2,375 s until SIGKILL (lane 91, 2026-12-06). The handlers set a flag that only the evaluator polls, so no phase before evaluation (parse, check, lower, verify, prepared-cache work) can be interrupted, and an interrupt that lands there is lost once evaluation of a short program starts and ends without a poll.
-- **Recommendation:** Until the evaluator owns signal service, leave SIGINT and SIGTERM at their default disposition (or exit from the handler with the conventional status when no evaluator has started), and make the first evaluator poll honor a flag set earlier. Test with a slow-checking fixture and with a signal sent before the first statement runs: exit 130 for SIGINT and the SIGTERM status the SPEC gives, within a bound.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-346 · P2 · Investigate a live descendant after run.capture cancellation on the pinned usr runtime
 
 - **Area:** Runtime · process capture and cancellation
@@ -180,6 +153,15 @@ match total() {
 - **Recommendation:** Reproduce using a locally owned inert process tree and an actual pinned runtime. Add a bounded regression for SIGINT and SIGTERM requiring nonzero failure without complete success output and termination or reaping of the descendants. Diagnose the observed cleanup before changing runtime behavior; qualify the current master product separately.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-362 · P2 · A forged image can make the driver's operand decode exponential before verification refuses it
+
+- **Area:** Runtime, IR verifier
+- **Where:** `FullDecoder::decoded_operand` and the lazy recursion in `immediate_operand_within` in src/runtime/eval/indexed/full.rs
+- **Problem:** The operand decode runs when a statement is entered, before the walk checks that each instruction has one parent and no cycle. It keeps no visited set and no total budget; only the depth is capped at HEIGHT_LIMIT (128). A forged image whose binary nodes name the same child twice doubles the work at every level and records a node per visit (about 2^40 nodes for a 40-term chain) before the walk would report `owned by multiple parents`. Lane 90's lazy `and`/`or` recursion has the same shape. Not a soundness break (a refused image installs nothing), but verification of a forged image is unbounded. Found by the lane 92 slice 1 review (argued from code; no forged store built).
+- **Recommendation:** Cap nodes and lazy rows per operand at the owner's instruction count and give up the decode when the cap is hit, or decode in `finish` after the walk has proved the subtree. Add a DAG forged-store test for both paths.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -234,15 +216,6 @@ match total() {
 - **Recommendation:** Replay the second load against an arena grown by a newly parsed entry and module, include two imports that publish facts for the same row, and compare with full publication fact by fact. Pass the module's source to `body_fact_rows` and assert that cached rows name only module sources.
 - **Fix with:** test-audit
 - **Effort:** S
-
-### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
-
-- **Area:** Runtime, signals, filesystem
-- **Where:** cancellation of blocking host filesystem reads, observed in `fs.copy_file`
-- **Problem:** On macOS arm64 at `4c98de932`, a script running `fs.copy_file(p"in.fifo", p"out.bin", reflink: "never")` whose writer has written some bytes and then stalls ignores SIGTERM and SIGINT until the writer closes, then exits 3. SIGHUP kills it at once. The same signals cancel a stalled `net.download` promptly (`canceled: process work was canceled by signal 15`, exit 3). A parent that sends TERM to stop an XSH child cannot stop one blocked on a pipe or slow device. Found by usr's sync library-acquisition interruption tests (usr `tools/sync/test_xsh_acquire.py`), which now stall an HTTPS loopback download instead. Reproduce: `mkfifo in.fifo`, start the script, open the FIFO for writing, write `abc`, send SIGTERM to the xsh process, and observe that it stays alive until the writer closes.
-- **Recommendation:** Let a pending cancellation interrupt a blocking read in host filesystem operations, for example by reading in bounded slices that check cancellation or by polling a non-regular source, and add a native test that cancels a copy from a stalled FIFO with SIGTERM and SIGINT.
-- **Fix with:** none
-- **Effort:** M
 
 ### XSH-258 · P3 · `process.list()` fails with ENOMEM on macOS while processes start
 
@@ -415,15 +388,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-337 · P3 · Peak RSS rises by 2 to 5 MiB on the hit rows and the cache-off plan from the first statement-driver slice
-
-- **Area:** Runtime, checker, memory
-- **Where:** Commit `5e446a3fb` (`perf(eval): run returns, lazy conditions and path lets on the driver`, pre-rebase `7b621ab0c`); verifier row derivation in `src/runtime/eval/indexed/full.rs` (`immediate_rows`, `immediate_row`) and `in_place.rs`; whatever else that commit grows during preparation
-- **Problem:** Measured with `perf stat -e instructions:u` and peak RSS from `/usr/bin/time -v`, interleaved pairs, verification profile, base `4b3a975b5` against lane 90 at `3b4f49ced` plus round 3 (`a8af81e72` after rebase). Static hit: 59.1 to 61.3 MiB. Dynamic hit: 114.3 to 119.1 MiB. Laputa cache-off plan: about 106 to 111 MB. Bisect: `5e446a3fb` alone adds about 4 MB on the static hit; a master control build reproduces the base. Ruled out: the row table (catalog 464,908 bytes for 5,545 rows, plan 522,808 bytes for 5,920 rows, both under 0.5 MB), and the open-instruction record (packing it to 16 bytes with `OpenRole` in `9a61e3041` left the RSS rise in place). The hit program verifies 40,648 IR instructions and gets one row, so row derivation itself is not the cause. Not yet profiled for allocations.
-- **Recommendation:** Profile peak heap on the static hit at `5e446a3fb` against its parent (heaptrack or a counting allocator), find the allocation that grew, and remove it or bound it by the rows actually admitted. Acceptance: static and dynamic hit and cache-off plan peak RSS within 0.5 MiB of the parent with instructions unchanged.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-343 · P3 · No route-comparison test covers handed-off statements and call rows under coverage
 
 - **Area:** Tests, profiler, runtime
@@ -466,6 +430,69 @@ match total() {
 - **Where:** rooted_exists in src/modules/fs.rs (root.open_file with follow_symlinks: true)
 - **Problem:** FsRoot.exists(path) opens the entry for reading to test it, so a FIFO with no writer blocks the call forever (reproduced on the base binary 505fa50b6 and on this lane's build with a FIFO made by fs.mkfifo and fs.open_root(dir).exists(p"fifo")). A device that blocks on open does the same. FsRoot.exists(path, follow_symlinks: false) uses the rooted stat and does not block.
 - **Recommendation:** Make the following lookup open without waiting (O_NONBLOCK or O_PATH through the existing open_stat_target) so an existing FIFO is true, keeping the ELOOP, EXDEV and absence results; add a native test with a FIFO.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-354 · P3 · fs.copy_file blocks in open() on a FIFO with no peer
+
+- **Area:** fs, signals
+- **Where:** src/modules/fs/prims.rs copy_file_unnamed (source open without O_NONBLOCK; destination FIFO open)
+- **Problem:** Copying from a FIFO that no writer has opened (or to a FIFO no reader has opened) blocks in open(2) before the cancelable read loop starts, so INT/TERM are recorded but the copy never ends (review program f1.xsh: `fs.copy_file(p"/tmp/nowriter", p"/tmp/out1", reflink: "never")?` with nowriter a fresh FIFO).
+- **Recommendation:** Open FIFOs with O_NONBLOCK, then wait for a peer with poll on the descriptor and the signal wake pipe under the evaluator's wait gate, then clear O_NONBLOCK; apply the same to a FIFO destination.
+- **Fix with:** XSH-252
+- **Effort:** S
+
+### XSH-355 · P3 · One statement's, function's or module's preparation passes run without a checkpoint
+
+- **Area:** runner, sema, lowering, verification
+- **Where:** src/syntax/parser.rs (inside one top-level statement), src/sema/check (inside one top-level statement or function; scope analysis, module fact publication and projection, public docs check), src/runtime/eval/lower.rs (per-expression work inside one function), src/runtime/eval/indexed/full verification of one function, program_image decode
+- **Problem:** Checkpoints are per top-level statement, function and module. One huge top-level statement has no checkpoint inside its parse or check: 10 MB takes 2.2 s from signal to exit (review); a single 10 MB function takes 4.2 s. One generated module of 8000 procs showed gaps of 0.5 to 3 s under load in whole-module passes (fact publication, analyze_scope, compact projection) and in quadratic per-function work before the per-function check checkpoint (now median 28 ms, max 184 ms). Decoding a 17 MB cached image (about 60 to 100 ms under load) runs before any checkpoint; warm-cache latency reached 327 to 433 ms at signal delays near the end of a 0.38 s warm preparation.
+- **Recommendation:** Add checkpoints inside the parser and checker per nested statement or expression list, at the per-item loops of the whole-module passes and in the image decoder; for one huge function, check once per lowered or verified block. Fix the quadratic work first; it is most of the remaining module gap.
+- **Fix with:** XSH-320
+- **Effort:** M
+
+### XSH-357 · P3 · time.sleep in a defer ignores a signal and an escalation
+
+- **Area:** signals, cleanup
+- **Where:** time.sleep checkpoint during cleanup
+- **Problem:** `defer { time.sleep(2s); print "slept" }` after the last statement: INT then a second INT 0.3 s later still sleeps the full 2 s and prints `slept` before exiting 3 (latency 1.7 s). unix.poll_fds in the same place ends on the escalation in 0.3 s. Pre-existing.
+- **Recommendation:** Make the sleep wait consult the evaluator's wait gate (waits_outlive_primary): continue on the first signal in cleanup, end on escalation.
+- **Fix with:** XSH-254
+- **Effort:** S
+
+### XSH-360 · P3 · Cleanup after a failure cancels its waits on the first signal; cleanup after a decided success does not
+
+- **Area:** signals, cleanup
+- **Where:** src/runtime/eval.rs waits_outlive_primary, service_pending_signal; SPEC 12.1
+- **Problem:** Review program c3: an ordinary error starts cleanup, an errdefer runs `run sleep 1003`, a first INT kills the sleep and the errdefer fails (exit 3). After a decided success, or after a handled signal, the same wait runs to completion and only a second signal ends it. The wait rule covers a decided success and a handled signal but not a decided failure, because outcome_decided is recorded only for success and shutdown_complete is still false when the signal arrives in failure cleanup, so the first signal is handled as an ordinary cancellation of the running wait. Left as is in lane 93: the SPEC sentence covers cleanup after a handled signal or a decided outcome, a failure's outcome is already failure so status does not change (3 either way), and extending the rule needs a failure decision recorded at the same checkpoint, which the ruling did not ask for.
+- **Recommendation:** Decide whether the wait rule covers all cleanup: if yes, record the outcome decision for failure as well at the scope's cleanup checkpoint and let waits_outlive_primary read it; state it in 12.1 and test with c3 for INT and TERM.
+- **Fix with:** XSH-254
+- **Effort:** S
+
+### XSH-361 · P3 · Signal behavior untested: unix.poll_fds and network waits in cleanup, foreground job control, xshi
+
+- **Area:** signals, tests
+- **Where:** tests/runtime/signal_storm.rs; tests/xsh; xshi
+- **Problem:** The lane 93 tests cover process and pipeline waits, run.capture, run.text, byte pipelines, fs.copy_file and par-map in cleanup and hooks. unix.poll_fds and network job waits in cleanup were checked only by hand (poll_fds: runs on after the first signal, ends on escalation in 0.3 s); network waits were not exercised. Ctrl-C from a foreground terminal (the terminal's process group receives INT, children included) and xshi were not tested by the review or the lane.
+- **Recommendation:** Add storm cases for unix.poll_fds and a network job wait in cleanup after a handled signal and after the decided outcome; add a pty-driven test that sends Ctrl-C to a foreground xsh with a running child; add an xshi interrupt test.
+- **Fix with:** XSH-254
+- **Effort:** M
+
+### XSH-365 · P3 · Lowering one large module is quadratic in its statement count
+
+- **Area:** lowering, performance
+- **Where:** src/runtime/eval/lower.rs lower_compact_function_units_into (pass_memo: Default per function) and lower/names.rs find_imported_module_owner; src/sema/check/infer_return.rs check_body_before_callers with BTreeMap ExtractIf in publish_function_generalization
+- **Problem:** For one module of 8000 procs (2 MB, generated: each proc a comprehension, a loop and a record), lowering spends most samples in AstArena::stmt_kind under compact_imported_module_owner, because the memo is rebuilt per function and each miss scans every module statement; checking spends most samples in BTreeMap<Span, Type>::extract_if per function. Cold preparation of that module takes 3.6 to 4.4 s; 16 modules of 500 procs take about 2 s.
+- **Recommendation:** Keep the imported-module-owner memo for the whole pass (it depends on namespace and alias only); replace the per-function extract_if over the module-wide fact map with a per-function range.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-366 · P3 · Escalation's status 3, and a hook's nonzero exit after the outcome, come with no message
+
+- **Area:** signals, diagnostics
+- **Where:** src/runtime/eval.rs service_pending_signal escalation branch; run-end status selection
+- **Problem:** A run that escalates (second signal) exits 3 with nothing on stderr, and a hook that runs `exit N` after the outcome was decided makes the run fail with status N (errdefer actions run) without saying a signal hook ended it. Pre-existing for escalation.
+- **Recommendation:** Print one line naming the signal and that cleanup was escalated or ended by a hook, as cancellation does.
 - **Fix with:** none
 - **Effort:** S
 
@@ -636,7 +663,7 @@ match total() {
 - **Area:** Runtime performance
 - **Where:** `dev/performance/abstraction/` (`abs-branch-a`); `run_immediate_rows` and `step_statement_rows` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
 - **Problem:** `abs-branch-a` was -1.52% instructions against base `4b3a975b5` at the end of round 2 (`3b4f49ced`) and is +0.08% at `a8af81e72` (`perf stat -e instructions:u`, interleaved pairs, verification profile), while `abs-above-limit-b` kept -3.07%. Round 3's commits (`567d1dd87` inline helpers, `ffa90cfc1` Frames-only loop bodies stay on frames, `9a61e3041` one decode, `a8af81e72` resume before the interruption check) were not bisected for this row.
-- **Recommendation:** Bisect the four round 3 commits on `abs-branch-a`; if `ffa90cfc1` sends its loop body back to frames, decide whether that body should be admitted, and if it is placement, record it and close.
+- **Recommendation:** Lane 92 slice 1 found the cause: an `if` expression whose arms are value blocks is not admitted as a driver row, so abs-branch-a still runs its branch on frames (unchanged by slice 1: -0.00%). Admit an if-expression with value-block arms in the next driver slice, then remeasure the row.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
@@ -692,5 +719,59 @@ match total() {
 - **Problem:** XSH-237 gave net.request, net.request_many and net.start truncate_body, as the owner ruled for the request calls. net.download still fails an over-limit body as net-body-limit and keeps neither status nor headers, and net.upload fails the same way though it returns no body. The download response has no body field to hold a cut body and no truncated field.
 - **Recommendation:** Decide whether net.download should write the first max_body_bytes to the destination and report truncated: true (a partial file under an atomic rename needs a ruling), and whether net.upload needs it at all; add the field to those responses only with the option.
 - **Fix with:** api-surface-and-module-boundaries
+- **Effort:** S
+
+### XSH-356 · P4 · A canceled preparation writes no prepared-cache receipt
+
+- **Area:** prepared cache, signals
+- **Where:** src/runtime/process.rs end_canceled_preparation (std::process::exit(3)); src/runner.rs receipt::write_if_requested
+- **Problem:** When INT or TERM ends preparation, the process exits from the checkpoint and the receipt a caller requested is never written, so tooling that reads receipts sees no record of the run.
+- **Recommendation:** Write the receipt (lookup outcome, store not attempted, canceled) before exiting, or unwind to the runner with a canceled attempt instead of exiting from the checkpoint.
+- **Fix with:** XSH-320
+- **Effort:** S
+
+### XSH-358 · P4 · Reading stdin in cleanup aborts once any signal was handled
+
+- **Area:** signals, io
+- **Where:** src/runtime/eval/lowered_run.rs service_stdin_signal (`if self.signal_state.shutdown_complete`)
+- **Problem:** By reading: the stdin read checkpoint aborts on shutdown_complete instead of consulting the wait gate, so a read in a defer after a handled signal or after the decided outcome fails where other waits continue.
+- **Recommendation:** Use the evaluator's wait gate; make sure an escalation still ends the read.
+- **Fix with:** XSH-254
+- **Effort:** S
+
+### XSH-359 · P4 · PREPARING is process-global, so one embedded preparation can end another thread's run
+
+- **Area:** runner, signals, embedding
+- **Where:** src/runtime/process.rs PREPARING, Preparation, end_canceled_preparation
+- **Problem:** The preparation flag and the recorded signal are process-wide. An embedding host that prepares one run on one thread while another run executes on a second thread would exit the whole process with status 3 from the preparing thread when INT or TERM is recorded, ending the executing run without its cleanup. Not reachable from xsh (one run per process); xshi prepares in-process but records no INT or TERM; xsht test uses the test-fakes path.
+- **Recommendation:** If concurrent in-process runs become supported, make preparation return a canceled outcome to its own runner instead of exiting the process, and scope the flag to the preparing run.
+- **Fix with:** XSH-320
+- **Effort:** S
+
+### XSH-363 · P4 · The decoded-operand forged-store test forges only an IntSlot's slot word
+
+- **Area:** Runtime, IR verifier, tests
+- **Where:** `decoded_operands_come_from_the_verified_instructions_of_their_statement` in src/runtime/eval/indexed/full.rs
+- **Problem:** The test does not cover a child index naming another statement's or function's instruction, a forward reference or cycle, a node kind that disagrees with its child's tag, `Param` on a slot that is not plain data, an `and`/`or`/`??` inside a `Binary`, truncation of a half-decoded operand after an earlier operand recorded nodes, rebasing across owners, or `IntByteAt` without a default after rebasing.
+- **Recommendation:** Add one forged store per case beside the existing test.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-364 · P4 · A hooked signal after the outcome runs its hook only after the current wait in a defer
+
+- **Area:** signals, hooks
+- **Where:** src/runtime/eval.rs check_process_group (waits_outlive_primary returns Continue before the hook branch)
+- **Problem:** Before the outcome is decided a hooked signal runs its hook from inside a process wait; after it, the wait in the defer continues and the hook runs at the next statement checkpoint. Both satisfy 12.1, but hook latency differs by phase.
+- **Recommendation:** If hook latency in cleanup matters, run a not-yet-started hook from the wait without forwarding the signal to the defer's children.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-367 · P4 · A final top-level non-zero Int does not run errdefer while `exit N` does
+
+- **Area:** language, cleanup
+- **Where:** SPEC 8.7 (block leaves with an error), 12.3
+- **Problem:** SPEC 8.7 lists `exit` with a nonzero status as leaving with an error but not a final top-level Int, so `errdefer` is skipped for `7` as the last statement and runs for `exit 7`. The outcome decision follows 8.7: a run whose last statement yields 7 is decided as leaving without an error, and a signal after that keeps status 7 with only `defer` actions run. Base behavior; the two ways to choose a status disagree.
+- **Recommendation:** Decide whether a final nonzero Int is an error for 8.7; if so, add it to the 8.7 list and to the outcome decision.
+- **Fix with:** none
 - **Effort:** S
 
