@@ -2323,8 +2323,8 @@ Restricted-call permission keeps its separate known-bound rule.
 The proof covers the shared effect domain, not source admission or Rust
 conformance. It closes no universal obligation.
 
-[`check-inventory.py`](scripts/check-inventory.py) and its
-[tests](tests/inventory/test_check_inventory.py) validate inventory structure,
+[`check-inventory.xsh`](scripts/check-inventory.xsh) and its
+[tests](tests/scripts/test-check-inventory.xsh) validate inventory structure,
 owner coverage, root reachability, and evidence records. They do not test Lean
 theorem behavior or Rust conformance. [`xsh-lean.md`](../xsh-lean.md) is the
 owner-managed plan and is parsed by the inventory checker; preserve its
@@ -2469,8 +2469,8 @@ Use the pinned toolchain on `PATH`. From the repository root, check the
 inventory:
 
 ```sh
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 ```
 
 After building the model, generate the effect decision corpus from the
@@ -2690,8 +2690,8 @@ Host verification with Lean 4.35.0 used these commands from the repository root:
 export TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache"
 mkdir -p "$TMPDIR" "$LAKE_CACHE_DIR"
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipCases.lean > "$TMPDIR/membership-cases.txt"
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipPreparedCases.lean > "$TMPDIR/membership-prepared-cases.txt"
 wc -l "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
@@ -2737,14 +2737,16 @@ the 216-row prepared corpus has SHA-256
 `05e19b43625c88be161c19eb4acc85982f0c475e5cbb978e183e76149256d50e`.
 
 From `formal/`, run the [project axiom audit](scripts/audit-axioms.sh), its
-self-test, and the [fresh paranoid check](scripts/check-fresh.py):
+self-test, and the [fresh paranoid check](scripts/check-fresh.xsh):
 
 ```sh
 /bin/bash scripts/audit-axioms.sh
 /bin/bash scripts/audit-axioms.sh --self-test
-python3 scripts/check-fresh.py
-python3 -B tests/test_check_fresh.py
+xsh scripts/check-fresh.xsh
 ```
+
+The fresh check's [tests](tests/scripts/test-check-fresh.xsh) run from the
+repository root with `xsht test formal/tests/scripts/test-check-fresh.xsh`.
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
 `sorry`; its permitted dependency list is defined in the linked script. The
@@ -2836,8 +2838,8 @@ The model and inventory checks run with:
 
 ```sh
 (cd formal && lake build)
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 (cd formal && /bin/bash scripts/audit-axioms.sh)
 ```
 
@@ -2879,8 +2881,8 @@ The model and inventory checks run with:
 ```sh
 lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build
 (cd formal && bash scripts/audit-axioms.sh)
-python3 formal/scripts/check-inventory.py
-python3 -m unittest formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 ```
 
 ### Cleanup order and precedence composition

@@ -6349,9 +6349,12 @@ Contracts worth knowing without consulting the reference:
 - Civil formatting uses the host calendar and locale through `time.format`;
   date input grammar is implemented in XSH.
 - Regex syntax is the common Rust regex surface without Unicode property
-  classes. Match offsets are byte offsets. `^` and `$` anchor to the start and
-  end of the whole text, so `rx"(\d+)$"` does not match `"42\n"`: trim
-  line-oriented input (`.trim()`) or use `(?m)` to anchor at line breaks.
+  classes, lookaround or backreferences. `\w`, `\d`, `\s` and `\b` are ASCII
+  classes, and `(?i)` folds ASCII case only: `rx"\bfoo"` matches in
+  `"éfoo"`. `.` and negated classes match any character. Match offsets are
+  byte offsets. `^` and `$` anchor to the start and end of the whole text, so
+  `rx"(\d+)$"` does not match `"42\n"`: trim line-oriented input (`.trim()`)
+  or use `(?m)` to anchor at line breaks.
 - `linux` entries act on the host as soon as they are called, including
   destructive ones (`halt`, `reboot`, `mount`, `insmod`, link and address
   changes, `write_partition_table`). There is no environment gate or dry-run

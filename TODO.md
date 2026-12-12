@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 395
+Next: 428
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -23,7 +23,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
-- **Where:** `formal/scripts/check-fresh.py:19-20` (`WALL_LIMIT_SECONDS`, `PARANOID_WALL_LIMIT_SECONDS = 1620`), run log from the EFF-LATTICE integration on 2026-11-21
+- **Where:** `formal/scripts/fresh.xsh:5-7` (`WALL_LIMIT_MS`, `PARANOID_WALL_LIMIT_MS = 1620000`), run log from the EFF-LATTICE integration on 2026-11-21
 - **Problem:** After a clean build (298 jobs), the bundled lean4lean paranoid check of all 35,093 project declarations ran past its 1,620-second cap on one 4-CPU Lean slot and was terminated. Several decode certificates take 1-4.5 s each in lean4lean (`actual_scoped_facts_are_checked` 4.0 s, `scoped_fixture_accepted` 4.6 s). The plan requires every production proof root to pass a separate fresh kernel recheck, and G10 runs it over the whole root import, so the fixed gate cannot pass as the project grows. An exceeded cap is inconclusive evidence, not a pass.
 - **Recommendation:** Recheck each closed root's import closure (`leanchecker --fresh <module>`) as the per-closure gate. Size the whole-project paranoid run from a measured baseline: give it its own budget within the plan's 45-minute clean-room cap, or run the paranoid kernel with more threads in a dedicated slot. Record the measured time per run, and treat certificate-heavy modules as the first optimization target.
 - **Fix with:** make-it-fast
@@ -550,6 +550,83 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-395 · P3 · `set.from(collect { ... })` fails indexed IR lowering with no receiver contract for `to_set`
+
+- **Area:** Lowering, indexed IR
+- **Where:** indexed IR encoding of `set.from` when its argument is a `collect` block (`full_ir_verification`, method `to_set`)
+- **Problem:** `set.from(collect { for name in names { yield name } })` passes the checker's type rules but fails in `xsh` and in `xsht check` with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: ground method has no receiver contract ... method to_set`. It fails at top level and inside a `proc` that returns `Set[Str]`. The error points at line 1 of the file, not at the call. When the collected list is bound first (`let listed = collect { ... }` and then `set.from(listed)`), it works. Found while porting the gate source observer to XSH; `capture` in `dev/gate_source.xsh` uses the workaround.
+- **Recommendation:** Give the `to_set` receiver a contract when the receiver is the value of a `collect` block, or lower `collect` to a typed list before the call. Add a native test for `set.from(collect { ... })` at top level and in a `proc`, and point the diagnostic at the call when lowering fails.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-424 · P3 · A child spawned with `new_session: true` outlives the script that owns it
+- **Area:** Runtime, process lifecycle
+- **Where:** spawned-child cleanup at scope exit and on `exit` from a signal hook (`spawn` of a `process.command_argv(..., new_session: true)` plan)
+- **Problem:** A spawned child is signalled when the scope that owns it ends, and when a signal hook ends the script with `exit`. When the plan has `new_session: true`, neither happens: the child and its descendants keep running after the script exits. `formal/scripts/fresh.xsh` therefore does not put the guarded Lean build in a new session, which it needs only so that its own timeout can stop the whole group (`process.kill_group`). Reproduction (the child is still running after `xsh` exits 0; without `new_session: true` its trap writes `got-signal`):
+- **Recommendation:** Give a new-session child the same owned cleanup as other children: signal its process group at scope exit and on hook exit. Add a native test for both exits with `new_session: true`.
+- **Fix with:** root-cause, lifecycle-concurrency
+```xsh
+proc main() [process, error, io, time] {
+  let plan = process.command_argv("/bin/sh", ["sh", "-c", "trap 'echo got-signal >> /tmp/log; exit 1' INT TERM; sleep 30 & wait"], new_session: true)
+  let child = spawn plan ?
+  eprint f"child {child.pid}"
+  time.sleep(1s)?
+}
+```
+### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
+- **Area:** checker
+- **Where:** src/sema (local inference of a `var` reassigned in a loop from a `match` whose arms read `Record.get` and `List[Any]` items)
+- **Problem:** The function below takes 9.6 s to check and then fails with `check.local-inference: type exceeds the supported nesting depth`, although `current` is declared `Any`. A test file with a few callers of such a function did not finish checking in four minutes. Moving the `match` into a helper with an explicit `-> Any` result checks in milliseconds; `formal/tests/scripts/test-check-inventory.xsh` (`get` and `step`) does that.
+- **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
+```xsh
+pure get(value: Any, keys: List[Str]) -> Any {
+  var current: Any = value
+  for key in keys {
+    current = match current {
+      record is Record => record.get(key) ?? null
+      entries is List[Any] => {
+        let index = key.parse_int() ?? -1
+        if index >= 0 and index < entries.len() { entries[index] } else { null }
+      }
+      else => null
+    }
+  }
+  current
+}
+```
+### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
+- **Area:** Runtime, stdlib JSON
+- **Where:** `json.decode` object values (`Record`) against `is Map[Any]`, index assignment and `Map.remove`
+- **Problem:** A decoded JSON object passes `is Map[Any]`, and the checker accepts it as a `var m: Map[Any]`. Then `m["c"] = "y"` fails at run time (`assignment path requires a compatible collection`), and `m = m.remove("c")` stops the build with `compact.indexed-build: ... checked value input disagrees with its contract`. `Record` has only `get` and `keys`, so a script cannot change a decoded document: the inventory tests write the changed document as JSON text and decode it again (`rewritten` in `formal/tests/scripts/test-check-inventory.xsh`).
+- **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
+- **Fix with:** make-invalid-states-unrepresentable
+```xsh
+let v = json.decode("{\"c\": \"x\"}")?
+if v is Map[Any] {
+  var m: Map[Any] = v
+  m["c"] = "y"
+  print json.encode(m)?
+}
+```
+### XSH-427 · P3 · An optional proved present by a guard stops the build when an `if` expression reads it in arithmetic
+- **Where:** `compact.indexed-build` (`full_ir_verification`); narrowing after `return ... when x == null`
+- **Problem:** After `return null when digit == null`, the checker treats `digit` as present, and `lint.redundant-optional-fallback` tells the author to drop `digit ?? 0`. With the fallback dropped, `value * 16 + (if digit >= 10 { digit } else { digit })` passes the checker but stops the build: `indexed IR could not encode full_ir_verification: ground producer form has no executable type proof: ExprBinary`. A plain `value * 16 + digit`, or the `if` bound to a local first, builds. So the lint's own fix makes `formal/scripts/inventory.xsh` fail to build; `hex_value` there binds the `if` to a local.
+- **Recommendation:** Give the narrowed operand its proof in the `if` expression's branches the same way it has one in a plain operand. Add the program below as a native test.
+```xsh
+pure hex(text: Str) -> Int? {
+  var value = 0
+  for scalar in text {
+    let digit = "0123456789abcdef".find(scalar)
+    return null when digit == null
+    value = value * 16 + (if digit >= 10 { digit } else { digit })
+  }
+  value
+}
+proc main() [io] {
+  let parsed = hex("ff") ?? 0
+  print $parsed
+}
+```
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -874,3 +951,154 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-396 · P4 · `xsht lint --fix` applies `missing-f-prefix`, which changes a literal's value
+
+- **Area:** Lint
+- **Where:** the `lint.missing-f-prefix` fix (`docs/SPEC.md`, plain strings whose `{name}` names a binding)
+- **Problem:** In a test with a local `tree`, `xsht lint --fix` rewrote the Git revision `"HEAD^{tree}"` to `f"HEAD^{tree}"`. The rewritten program passed `xsht check`, but it would have passed `HEAD^<tree id>` to Git. The other fixes in the same run kept the program's meaning; this one silently changes a value. Found while porting the gate source observer to XSH. `r"HEAD^{tree}"` keeps the literal and gets no warning.
+- **Recommendation:** Keep the warning, but show the `f` prefix as a suggestion that `--fix` does not apply, or offer both `f"..."` and `r"..."` as choices. Add a lint test that `--fix` leaves `"HEAD^{tree}"` unchanged when a binding `tree` is in scope.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
+
+- **Area:** checker
+- **Where:** src/sema (method check for `require` on a `Result[Any, Error]` receiver)
+- **Problem:** `m.get("a").require(Map[Any])` with `m: Map[Any]` passes `xsht check`, but `Map.get` returns a `Result`, so the call always fails with "schema check failed at $: expected Map, found Result". The intended form is `(m.get("a") ?? null).require(Map[Any])` or `m.get("a")?.require(Map[Any])`. Found porting `dev/check_workflows.py` to XSH, where every job read as missing its steps until the `Result` was unwrapped.
+- **Recommendation:** Reject `require` on a receiver whose static type is `Result` with a help that suggests `?` or `?? fallback`; add a checker fixture with the `Map.get(...).require(T)` shape.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-398 · P4 · `shlex` renders shell words but cannot split them
+
+- **Area:** stdlib
+- **Where:** src/modules (shlex)
+- **Problem:** `shlex.join` and `shlex.quote` exist, but there is no `shlex.split`, and `process.argv_words` refuses shell operators and `$` (for example `a && b` or `echo "$X"`), so it cannot read a shell line that it does not run. `dev/check_workflows.xsh` keeps a local quote-aware splitter (`shell_words`) to read workflow `run:` lines, as Python's `shlex.split` did.
+- **Recommendation:** Add `shlex.split(text) -> Result[List[Str], Error]` with POSIX quoting, no expansion, and operators kept inside words unless spaces separate them; replace `shell_words` with it.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-399 · P4 · Regexes have no Unicode word, digit or space class
+
+- **Area:** Standard library, regex
+- **Where:** the `regex-lite` dependency in `Cargo.toml` (`third_party/regex-lite`), used by `rx` literals and `regex.compile`
+- **Problem:** `\w`, `\d`, `\s` and `\b` match ASCII only, `(?u)` changes nothing, `\p{...}` is rejected, and `(?i)` folds ASCII case only. Python's `str` patterns are Unicode by default, so a ported pattern changes meaning next to non-ASCII text, and no XSH pattern can say "a Unicode letter". The Python-to-XSH slice P2 (`dev/checks/inventory.xsh`) met this in `(?<![\w-])NAME(?![\w-])` and kept ASCII semantics; the tree has no case where the two differ. The SPEC now states the ASCII classes. Reproduction (XSH `94e4443`): the program below prints `[true,false,false]`; Python's `re` gives `False`, `True` and `True`.
+- **Recommendation:** Decide whether Unicode classes are worth their tables in the product. If they are, offer them by an explicit flag or a separate class syntax, so that existing ASCII patterns keep their meaning; if not, keep the SPEC statement and point ports at `Str` methods for character tests.
+- **Fix with:** none
+- **Effort:** M
+
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
+
+### XSH-400 · P4 · json.encode sorts record keys and has no option to keep field order or escape non-ASCII text
+
+- **Area:** stdlib, JSON
+- **Where:** `json.encode`, `json.write`, `json.write_lines` and `codec.encode("json", ...)`
+- **Problem:** A port of a Python writer that must keep its bytes (`json.dump(rows, ensure_ascii=False, separators=(",", ":"))` in `core/tests/data/awk/regenerate.py`, `json.dumps(row)` in `core/tests/data/sed/regenerate.py`) cannot use these functions for records: they always sort record keys, and they have no ASCII-only mode. The P3 ports encode each field with `json.encode` and join the fields by hand (`encoded` in `core/tests/data/awk/regenerate.xsh`), and the sed port decodes UTF-8 by hand to write `\uXXXX` escapes (`ascii_json` in `core/tests/data/sed/regenerate.xsh`). Reproduction: with `type Row = {name: Str, args: List[Str], status: Int}`, `let row: Row = {name: "a", args: ["x"], status: 0}`, `let text = json.encode(row) ?? "err"` and `print $text`, the script prints `{"args":["x"],"name":"a","status":0}`; `codec.encode("json", row)` gives the same text.
+- **Recommendation:** Add named options to `json.encode` (and the writers that call it): one that keeps record fields in declaration order, and one that escapes every non-ASCII scalar as `\uXXXX` with surrogate pairs, as Python's `ensure_ascii=True` does. Test both against Python's output for the same values. Then replace the hand-written encoders in the two P3 generators.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-401 · P4 · Building a one-byte Bytes value costs 6 to 14 µs
+
+- **Area:** runtime performance
+- **Where:** `bytes.from_ints`, `bytes.from_text` and Bytes slicing in a loop
+- **Problem:** With `xsh` 0.0.1 on Linux, a loop of 200,000 iterations that only does `total += 1` takes 0.15 s. The same loop takes 1.45 s when it adds `data[index..index + 1].len()`, 2.5 s with `bytes.from_text("A").len()`, and 3.1 s with `(bytes.from_ints([65]) ?? b"").len()`. A per-byte escaper in the sed generator port took 85 s for the transcript until it copied runs of plain bytes as one slice (37 s).
+- **Recommendation:** Profile the three forms with `xsht profile` and remove the per-value cost (allocation, Result wrapping or list construction for `from_ints`). Add a benchmark row for a per-byte loop.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-402 · P4 · No byte-range or lease file locks: only whole-file `flock` through `fs.lock`
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** `fs.lock` (src/modules/fs.rs, `rfs::flock`); no `fcntl` lock or lease operation exists
+- **Problem:** `fs.lock(path, shared:, nonblocking:)` takes a whole-file `flock` on a descriptor that it opens itself. XSH has no POSIX record lock (`F_SETLK`/`F_SETLKW`), no open-file-description lock (`F_OFD_SETLK`/`F_OFD_SETLKW`) and no lease (`F_SETLEASE`), so it cannot lock a byte range or a range from an offset to EOF, and it cannot start a blocking wait whose kernel record another task observes before the lock is granted. The `lslocks` fixtures need all of these, so `core/tests/fixtures/util-linux/locks/keeper.py` (used by `test-lslocks.xsh`, `test-util-linux-support.xsh`, `test-util-linux-contexts.xsh` and `test-util-linux-race-boundaries.xsh`), `core/tests/data/lslocks-nondumpable.py` (which wraps it) and the `exited-acquirer.py` script that `test_lslocks_exited_flock_acquirer` writes stay Python after the Python-to-XSH slice P4. The keeper also creates its file exclusively with mode 0600 and holds the lock at descriptor 17, with a duplicate at 18; `unix.dup_fd` can place a descriptor, but `fs.lock` does not expose its own.
+- **Recommendation:** Add a lock handle over a descriptor the script owns: `F_SETLK`/`F_SETLKW` and the OFD variants with a type, start and length, and `F_SETLEASE`, all released with their owning scope like `FsLock`. Give the blocking forms a cancellable wait that a script can start and observe, for example a handle that `unix.poll_fds` or a task can wait on. Then port `locks/keeper.py` and drop the Python wrappers around it.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-403 · P4 · No prctl for the process name or the dumpable flag
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** src/modules/linux (the capability and securebits functions use prctl; `PR_SET_NAME` and `PR_SET_DUMPABLE` are not exposed)
+- **Problem:** A script cannot set its own `comm` (`PR_SET_NAME`) or make itself non-dumpable (`PR_SET_DUMPABLE` 0), which hides its `/proc/PID/fd` from other processes of the same user. The `lslocks` tests use both: `core/tests/data/lslocks-comm-keeper.py` names its holder with arbitrary bytes and spaces, and `core/tests/data/lslocks-nondumpable.py` and `core/tests/data/lslocks-mount-keeper.py` (fallback mode) make the holder non-dumpable before `lslocks` reads it. They stay Python after the Python-to-XSH slice P4. `lslocks-mount-keeper.py` needs nothing else that XSH lacks: `linux.mount`, `fs.lock` and `unix.dup_fd` cover its other steps.
+- **Recommendation:** Add `process.set_name(name: Bytes)` (at most 15 bytes) and `process.set_dumpable(Bool)` on the calling process, with tests that read `/proc/self/comm` and `/proc/self/status`. Then port the three files; `lslocks-nondumpable.py` also needs XSH-402.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-404 · P4 · System V and POSIX IPC objects can be read but not created or used
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** src/modules/linux/ipc.rs (`posix_semaphore_value`, `posix_message_queue_messages`, `system_v_semaphore_element` are read-only)
+- **Problem:** XSH can read a POSIX semaphore's value, a POSIX queue's message count and a System V semaphore element, but cannot create, change or remove any IPC object: no `msgget`/`msgsnd`/`msgrcv`/`msgctl`, `shmget`/`shmat`/`shmdt`/`shmctl`, `semget`/`semop`/`semctl` (including `IPC_STAT`/`IPC_SET`/`IPC_RMID`), `mq_open`/`mq_send`/`mq_receive`/`mq_unlink`, `shm_open`/`shm_unlink` or `sem_open`/`sem_post`/`sem_unlink`. `ipcmk` exits after it creates an object, so it cannot keep the creator PID alive or seed activity. The `lsipc` fixtures therefore stay Python after the Python-to-XSH slice P4: `core/tests/fixtures/util-linux/ipc/keeper.py` (six object classes, ownership changes and snapshots), `core/tests/fixtures/util-linux/waiters/keeper.py` (System V semaphore waiters blocked in `semop`) and `core/tests/fixtures/util-linux/contexts/identity_ipc.py` (one shared-memory segment created by UID 10002). The keepers also switch only the effective UID and GID around each call (`seteuid`/`setegid`).
+- **Recommendation:** Add owned IPC handles whose scope removes the object unless the script releases it, with create, send/receive, attach/detach, `semop` (including a blocking form a task can wait on) and `IPC_STAT`/`IPC_SET`. Check that `unix.set_resuid` and `unix.set_resgid` can change only the effective IDs and restore them. Then port the three keepers in the order identity_ipc, waiters, ipc.
+- **Fix with:** none
+- **Effort:** L
+
+### XSH-405 · P4 · No way to stop a child at a chosen system call
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** no ptrace operation exists (`linux.set_ptracer` only sets the Yama ptracer)
+- **Problem:** `core/tests/fixtures/util-linux/races/owner_disappearance.py` makes the lock owner exit between `lslocks` reading `/proc/locks` and reading the owner's `/proc/PID` entries. It forks each tracee with `PTRACE_TRACEME`, follows its threads with `PTRACE_SYSCALL` and `PTRACE_GET_SYSCALL_INFO`, reads the `read(2)` buffer with `PTRACE_PEEKDATA` and holds the tracee after the read that returned the holder's row. XSH has no ptrace operation, so the fixture stays Python after the Python-to-XSH slice P4. `test-util-linux-race-boundaries.xsh` is its only caller.
+- **Recommendation:** Decide whether a general ptrace binding belongs in the stdlib. A narrower host boundary would serve this test: spawn a traced child that stops after its Nth return from a named system call on a named path, and resume it on request. Otherwise keep the fixture and record it as a permanent exception in the roadmap.
+- **Fix with:** none
+- **Effort:** L
+
+### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
+
+- **Area:** stdlib, sockets
+- **Where:** `linux.sendto` (src/modules/linux/net_prims/sockets.rs); `linux.recvfrom` already returns `LinuxControlMessage` records
+- **Problem:** A script can receive descriptors and credentials with `linux.recvfrom`, but it cannot send a control message, so it cannot pass descriptors over a Unix socket. `test-syslog-service.xsh` checks that `syslogd` closes descriptors that clients send with their datagrams. After the Python-to-XSH slice P4, `core/tests/support/syslog_sender.xsh` sends every other scenario, and `core/tests/support/syslog_sender.py` stays only for the `rights` scenario.
+- **Recommendation:** Add a `control: List[LinuxControlMessage]` argument to `linux.sendto` (or a `linux.sendmsg`) for `SCM_RIGHTS` and `SCM_CREDENTIALS`, with the same limits as `recvfrom`. Then move the `rights` scenario into `syslog_sender.xsh` and delete the Python sender.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-407 · P4 · XSH can make TLS requests but cannot serve TLS
+
+- **Area:** stdlib, net
+- **Where:** `net` (crates/xsh-net); `linux.listen` and `linux.accept` give plain sockets only
+- **Problem:** `net.request` verifies a server against `ca_certificate`, and rustls is linked, but no function completes a server-side TLS handshake with a certificate chain and key. The curl and wget TLS tests need a local HTTPS peer, so `core/tests/fixtures/http-tls/server.py` stays Python (it needs a Python whose `ssl` is backed by Rustls). After the Python-to-XSH slice P4, `core/tests/support/http_tls.xsh` probes the server with `net.request` instead of a second Python process.
+- **Recommendation:** Add a minimal TLS listener, for example `net.tls_accept(fd, cert_chain: Path, key: Path)` returning a stream that `unix.read_fd`/`unix.write_fd` or a new stream type can use, enough for a one-route HTTP/1.1 fixture. Then port `server.py` to XSH.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-420 · P4 · Files have no exclusive create
+
+- **Area:** stdlib, filesystem
+- **Where:** `Path.write`, `fs` module (no `O_CREAT | O_EXCL` form); found in `write_marker` in `dev/leases.xsh`
+- **Problem:** A program cannot create a file only when no entry has its name. Python's `os.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)` did this in one call for the util-linux cleanup marker. The XSH port writes a sibling from `fs.temp_sibling`, syncs it, publishes it with `fs.rename_noreplace` and syncs the directory, which costs a second name and a rename and leaves a temporary file behind if the process dies between the write and the rename.
+- **Recommendation:** Add an exclusive mode to `Path.write` (for example `create: .New`) that fails with `EEXIST` when any entry, a dangling symlink included, has the name, and never follows a symlink. Test it against an existing file, a dangling symlink and a race between two writers; then use it in `write_marker`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-421 · P4 · Path kind tests fail on a missing path
+
+- **Area:** stdlib, filesystem
+- **Where:** `Path.is_dir`, `Path.is_file`, `Path.is_symlink` (contract: "A path that does not exist is an error"); `entry_kind` in `dev/leases.xsh`
+- **Problem:** Python's `is_dir`, `is_file` and `is_symlink` answer `False` for a missing path, and ported code reads them that way. In XSH each one fails with `No such file or directory`, so a literal port such as `marker.exists()? or marker.is_symlink()?` fails on the common case where the marker is absent; the P5 port met this in its first differential run. `exists()` answers `false`, but it follows symlinks, so it cannot see a dangling one. Reproduction (XSH 0.0.1, `308d42e`): `p"/tmp/none".is_symlink()` returns `Err("/tmp/none: No such file or directory (os error 2)")`.
+- **Recommendation:** Add one query that reports absence as a value, for example `Path.kind(follow: Bool = false) -> Result[Str?, Error]` that returns null for `ENOENT` and `ENOTDIR`, and point the porting guide at it. Keep the existing predicates strict. Then replace `leases.entry_kind`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-422 · P4 · A held FsLock cannot read or write the file it locks
+
+- **Area:** stdlib, filesystem
+- **Where:** `fs.lock` and `FsLock` (only `path` and `shared` are readable); `mark_cleanup_unresolved` in `dev/leases.xsh`
+- **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
+- **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-423 · P4 · `lint.prefer-record-constructor` suggests a spread with an override that the checker rejects
+
+- **Area:** Lint
+- **Where:** the `lint.prefer-record-constructor` rule and the checker's `check.named-arg` and `check.record-constructor` rules for record constructors
+- **Problem:** For `let changed: Row = {...base, size: 2}` with `type Row = {name: Str, size: Int}`, lint warns "schema record can use its named constructor". The constructor form `Row(...base, size: 2)` fails `xsht check` with "parameter `size` supplied more than once" and "duplicate constructor field". So a typed record literal that overrides a spread field cannot satisfy both tools. The P5 port met this in `dev/tests/test-util-linux-check.xsh` and replaced each spread with a helper that builds the whole record. Reproduction (XSH 0.0.1, `308d42e`): the two forms above, in a `main` that prints `changed.size`; the literal form prints `2`.
+- **Recommendation:** Either let a named argument after a spread replace the spread field, as the record literal does, or stop the lint from suggesting the constructor when the literal overrides a spread field. Add a lint test for the override case.
+- **Fix with:** none
+- **Effort:** S

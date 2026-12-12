@@ -529,8 +529,8 @@ proc as_user(ctx: TestContext, lay: svc.Layout, tag: Str, uid: Int, scenario: St
   let root = fp"{lay.root}/{tag}"
   root.mkdir()
   root.chmod(0o755)
-  let script = fp"{ctx.core_dir}/tests/support/syslog_sender.py"
-  let argv = ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "python3", "-I", script.display(), scenario, lay.socket.display()].extend(args)
+  let launcher = ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups"]
+  let argv = svc.sender_argv(ctx, [scenario, lay.socket.display()].extend(args), launcher:)
   Ok(process.command_argv("setpriv", argv, root, {LC_ALL: "C"}, stdin, fp"{root}/sender.out", timeout: 120s))
 }
 

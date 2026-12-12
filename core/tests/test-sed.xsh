@@ -302,7 +302,7 @@ test sed_nul_bytes_are_ordinary_text_for_regexes { |ctx|
 # Differential table. Each row of tests/data/sed/cases.jsonl runs the applet in
 # a fresh copy of tests/data/sed/fixtures and its status, stdout, stderr, and
 # the state of the files named in `show` must equal the transcript recorded in
-# expected.txt, which tests/data/sed/regenerate.py produced from GNU sed 4.10.
+# expected.txt, which tests/data/sed/regenerate.xsh records from GNU sed 4.10.
 type CaseRow = {name: Str, args: List[Str], stdin: Str, show: List[Str], env: List[Str], setup: List[Str], skip: Str}
 
 pure escape_bytes(data: Bytes) -> Str {

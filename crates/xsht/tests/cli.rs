@@ -2000,15 +2000,6 @@ fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
 }
 
 #[test]
-fn generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage() {
-    let xsht = coverage_xsht_binary();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
-    let output = Command::new("python3").args(["-B", "dev/route_differential.py", "--seed", "0", "--count", "8", "--coverage", "--xsh"])
-        .arg(xsht.with_file_name("xsh")).arg("--xsht").arg(&xsht).current_dir(root).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-}
-
-#[test]
 fn coverage_reports_fused_line_scan_decisions() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();

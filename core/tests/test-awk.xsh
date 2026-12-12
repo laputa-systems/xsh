@@ -440,8 +440,8 @@ test test_awk_command_getline_reads_shared_stream { |ctx|
 # awk 5.3.2 (default mode, UTF-8 locale) printed for an argument vector, stdin
 # and fixture files. Run only against this applet, so no container is needed.
 # `xsh` holds the output this implementation intentionally gives instead, and
-# `loose` names a channel deliberately left uncompared (regenerate.py documents
-# each deviation). The directory the case ran in is rendered as @DIR@.
+# `loose` names a channel deliberately left uncompared (tests/data/awk/cases.xsh
+# documents each deviation). The directory the case ran in is rendered as @DIR@.
 type MatrixCase = {
   name: Str, args: List[Str], stdin: Str, stdin_b64: Str, files: List[List[Str]], files_b64: List[List[Str]],
   modes: List[List[Str]], links: List[List[Str]], dirs: List[Str], env: List[List[Str]], stdout: Str, stdout_b64: Str,

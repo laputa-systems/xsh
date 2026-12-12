@@ -145,10 +145,22 @@ export proc signal(lay: Layout, name: Str) [fs, process, time, error] -> Result[
 ## queue, or failed otherwise.
 export type Sent = {pid: Int, sent: Int, again: Int, other: Int}
 
-## The Python sender used for descriptor passing and floods.
+## The sender's command line, `SCENARIO SOCKET ARGS...`, run by an optional
+## launcher such as `setpriv`. Only the descriptor-passing `rights` scenario
+## runs the Python sender: XSH cannot send ancillary data yet (XSH-406).
+export pure sender_argv(ctx: TestContext, args: List[Str], launcher: List[Str] = []) -> List[Str] {
+  if args[0] == "rights" {
+    let script = fp"{ctx.core_dir}/tests/support/syslog_sender.py"
+    return [@launcher, "python3", "-I", script.display(), @args]
+  }
+  let script = fp"{ctx.core_dir}/tests/support/syslog_sender.xsh"
+  [@launcher, ctx.xsh_bin.display(), script.display(), @args]
+}
+
+## The sender, writing its report to `root/sender.out`.
 export proc sender_command(ctx: TestContext, root: Path, args: List[Str], stdin = b"") [process] -> Command {
-  let script = fp"{ctx.core_dir}/tests/support/syslog_sender.py"
-  process.command_argv("python3", ["python3", "-I", script.display()].extend(args), root, {LC_ALL: "C"}, stdin, fp"{root}/sender.out", timeout: 120s)
+  let argv = sender_argv(ctx, args)
+  process.command_argv(argv[0], argv, root, {LC_ALL: "C"}, stdin, fp"{root}/sender.out", timeout: 120s)
 }
 
 ## Runs the sender to completion and returns what it reported.

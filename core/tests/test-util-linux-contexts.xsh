@@ -41,7 +41,7 @@ test test_util_linux_context_second_uid_holder_disappears_after_owned_release { 
   s.root.chmod(0o777)
   let target = uu.at(s, "private-owner")
   let keeper = contexts.start_identity_keeper(s,
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_lock.py", [target.display()])?
+    fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_lock.xsh", [target.display()])?
   defer ul.stop_keeper(keeper)
   let owner = json.decode(keeper.ready)?.require(IdentityReady)?
   assert owner.uid == 10002 and owner.status.CapEff == "0000000000000000"
@@ -75,8 +75,8 @@ test test_util_linux_context_second_uid_holder_disappears_after_owned_release { 
 
 test test_util_linux_context_terminal_preserves_both_streams_width_and_exit { |ctx|
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/terminal_bytes.py"
-  let observed = contexts.terminal_observe(s, "capture-control", [], [p"/usr/bin/python3", script], 37)?
+  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/terminal_bytes.xsh"
+  let observed = contexts.terminal_observe(s, "capture-control", [], [ctx.xsh_bin, script], 37)?
   assert observed.termination == ul.Exited(7)
   assert observed.stdout == b"width=37\r\n\x00\xff\x1b[31mout\x1b[0m\r\n"
   assert observed.stderr == b"width=37\r\n\x00\xfeerr\r\n"
@@ -193,7 +193,7 @@ test test_util_linux_context_owned_cancellation_releases_lock_and_ipc { |ctx|
   s.root.chmod(0o777)
   let target = uu.at(s, "cancelled-owner")
   let holder = contexts.start_identity_keeper(s,
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_lock.py", [target.display()])?
+    fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_lock.xsh", [target.display()])?
   defer ul.stop_keeper(holder)
   let lock = json.decode(holder.ready)?.require(IdentityReady)?
   let creator = contexts.start_identity_keeper(s,
