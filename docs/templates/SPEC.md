@@ -5135,7 +5135,7 @@ definitions (`formal/corpus/host/cases/signals/`).
 ### 12.2 Signal hooks
 
 An entry script declares a hook with `on NAME [effects] { ... }`, optionally
-with `--pre-cancel DURATION` (default `150ms`).
+with `--pre-cancel=DURATION` before the effect list (default `150ms`).
 [SignalNames.lean](../formal/Xsh/Host/SignalNames.lean) defines which names a
 hook may use and where it may stand;
 [SignalShutdown.lean](../formal/Xsh/Host/SignalShutdown.lean) defines when a

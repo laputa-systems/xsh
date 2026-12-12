@@ -6048,142 +6048,28 @@ cancelling its handle signals only its pid, and it conflicts with `detach` and
 
 ### 12.1 Cancellation
 
-Every `run` command gets its own process group, and a byte pipeline shares one
-group. When XSH receives `SIGINT` or `SIGTERM` with no matching hook, it
-forwards the same signal to active child groups, waits a short grace period,
-kills the remaining children with `SIGKILL`, cancels live handles and network
-jobs, runs cleanup, and fails with `Canceled`; the script exits `3`. Cleanup
-is every `defer` and every `errdefer` action (8.7) of the scopes that were
-open: cancellation leaves each of them with an error. A scope's outcome is
-decided once, at the checkpoint immediately before its cleanup starts, so a
-signal recorded by then runs both its `errdefer` and its `defer` actions. The
-script's outcome is decided with the last scope whose statements it runs: at
-the checkpoint after its last top-level statement or, when `main` is called
-automatically, at the checkpoint before the cleanup of `main`. A signal
-recorded after the script's outcome was decided as success does not cancel it,
-with or without a hook: a hook still runs (12.2), the remaining `defer` actions
-run under the rules of cancellation cleanup below, and the script keeps its
-exit status unless a deferred action fails (`3`) or the hook ends the run with
-a nonzero status (12.2).
-
-Cleanup that runs after a signal was handled, or after the script's outcome
-was decided, and the body of a running hook are not canceled by that signal:
-their process and pipeline waits, `fs.copy_file` reads, network job waits,
-`unix.poll_fds` waits, and parallel stream work run to completion. A second
-signal escalates them (12.2). XSH does
-not manage descendants that move to another process group or session.
-
-OS signal handlers only record that a signal arrived. XSH code runs only at
-checkpoints: between statements, at loop iterations, around deferred actions,
-while waiting on processes, pipelines, and network jobs, during `time.sleep`
-and `unix.poll_fds`, and while scheduling or collecting parallel stream work.
-While `fs.copy_file` reads a FIFO or device, a recorded signal ends the copy
-with a `canceled` error before its next read. CPU-bound expression evaluation
-and blocking host calls other than those waits observe a signal at the next
-checkpoint. A
-top-level runner clears prior signal state before installing its handlers.
-No hook is armed before the first statement runs (12.2), so a `SIGINT` or
-`SIGTERM` recorded while the `xsh` runner prepares a program ends the run with
-status `3` and no output. Preparation observes it once per parsed top-level
-statement, loaded module, checked top-level statement, type expansion, lowered
-function, and verified function, including the verification of a
-prepared-cache image, so no statement runs and no partial prepared-cache entry
-is published. An embedding host
-that starts another independent run in the same process clears old state before
-preparing that run; nested work shares the active run's signal state.
-At startup, the script runner leaves inherited `SIGINT` and `SIGTERM` actions
-set to `SIG_IGN` unchanged, so an ignored signal remains ignored across an
-`exec` into XSH.
-An inherited ignored `SIGCHLD` is the exception: the runner restores its default
-action, because a kernel that discards child statuses would leave every started
-command unobservable.
+[SignalShutdown.lean](../formal/Xsh/Host/SignalShutdown.lean) defines
+cancellation over the abstract [host trace](../formal/Xsh/Host/Trace.lean):
+how arriving signals are recorded (the first is the primary signal, the second
+escalates), the checkpoints where XSH code observes them, the shutdown machine
+`step` and the trace events it emits, when a script's outcome is decided and
+how a decided success is kept, cleanup after cancellation (in the order of
+`Xsh.Core.CleanupOrder`), and the startup actions for `INT`, `TERM` and
+`CHLD`. Every `run` command gets its own process group, and a byte pipeline
+shares one. The host trace corpus checks the runtime against these
+definitions (`formal/corpus/host/cases/signals/`).
 
 ### 12.2 Signal hooks
 
-An entry script may declare one hook per signal at its top level:
-
-```xsh
-on SIGINT --pre-cancel=150ms [fs, process, error] {
-  p"/tmp/build.interrupted".write("interrupted\n")
-  exit 130
-}
-```
-
-- Names may omit `SIG` and are case-insensitive: `HUP`, `INT`, `QUIT`, `TERM`,
-  `USR1`, `USR2`, `ALRM`, `XCPU`, and `XFSZ` (where the platform has them).
-  Numbers, `KILL`, `STOP`, `PIPE`, and job-control signals are rejected, and
-  `TERM` and `SIGTERM` conflict.
-- The effect list is required (`[]` for none). Hooks are not allowed in
-  imported or loaded modules, cannot be exported, and are unsupported in
-  `xshi`.
-- A hook is armed when its statement executes. It sees procs, pure functions,
-  and top-level values evaluated before it, with binding values captured when
-  it is armed. Helper calls share that snapshot. A signal that arrived before
-  arming is treated as having no hook.
-- The first handled signal starts shutdown and runs its hook at most once,
-  with its own defers. A second handled signal escalates: no hook re-entry,
-  immediate `SIGKILL` of owned process groups, and remaining cleanup may be
-  skipped.
-- `SIGKILL` of the script process itself runs no hook, `defer` or `errdefer`.
-  Owned children run in their own process groups, so they outlive it; a
-  supervisor that must stop them signals those groups or their cgroup.
-- Shutdown during top-level initialization skips the automatic `main` call;
-  bindings whose initializers did not run remain uninitialized.
-- `--pre-cancel` (default `150ms`) is how long the hook may delay forwarding
-  the signal to already running children. The signal is forwarded when the
-  hook finishes or when the hook reaches a checkpoint after the budget. Work
-  the hook itself starts is not sent the primary signal, so a hook can run
-  orderly handoff commands, but it is killed on escalation.
-
-Hook exit status: `exit status` in the hook commits `status`, still
-cancelling owned children (`force: true` also skips defers). A hook that
-finishes normally exits `3` for `INT` and `TERM` and `128 + signal` for other
-signals, unless the script's outcome was already decided as success (12.1),
-which it then keeps. A hook that fails exits `3` with a traceback. A hook runs
-at a checkpoint of the statement the signal interrupted, and a hook that fails
-fails that statement there. After the script's outcome was decided as success,
-a hook that ends the run with a nonzero status, by failing or by `exit` with a
-nonzero status, makes the script a failed one from that point: the statement
-it interrupted stops, and the `errdefer` actions cleanup has not yet passed run
-with the remaining `defer` actions in their usual order (8.7). `exit 0` in the
-hook keeps the decided success.
-
-`unix.signal_setup(signals)` installs evaluator-owned capture before unblocking
-those signals inherited from a daemon launcher. `unix.take_signals()` returns
-`Result[List[Str]]`, draining canonical signal names while preserving distinct
-signal kinds and coalescing repeats. Without installed capture it returns
-`Err` with kind `unix-signal`. The daemon-start, signal-setup, and signal-drain
-APIs cannot be combined with entry-script signal hooks; daemon-start rejects
-hooks before spawning a child or replacing handlers. Capture restores the
-previous dispositions and the thread signal mask when the evaluator ends.
-Uncatchable signals and `CHLD` are rejected.
-
-`unix.daemon_start(command, signals)` starts a fresh worker with inherited stdio,
-the command environment and cwd, and the existing process group and session.
-It forwards captured startup signals until the worker writes a readiness byte
-to the inherited `NOTIFY_FD` writer or exits. Its `Result[Status?]` contains
-`null` only after readiness, transferring daemon ownership to the service policy;
-a non-null `Status` is the actual exit before readiness. It observes and reaps
-only its worker. Before spawning, it rejects a `CHLD` disposition that discards
-child status (`ignore` or `SA_NOCLDWAIT`). It retains child-status authority
-until startup ownership transfers or its worker is waited for. A worker
-duplicates the readiness descriptor with `unix.duplicate_fd`, closes the inherited original before running commands,
-and acknowledges only after its initialization and session changes succeed.
-
-`unix.spawn_process_group` starts the child in a new process group of its own;
-with `new_session: true` it calls `setsid` instead, so the child leads a new
-session and group whose IDs are its PID, and the result's `new_session` is
-`true`. Descendants stay in that session unless they leave it, which lets a
-supervisor find every process a dead child left behind by session ID.
-`unix.spawn_with_tty` always starts a new session.
-
-`unix.spawn_process_group`, `unix.spawn_process_group_log`, and
-`unix.spawn_with_tty` reject ignored `SIGCHLD` or `SA_NOCLDWAIT` before launch
-when the command has a CPU limit. `unix.spawn_logged_process_group` requires
-retained child status for every command. Setup retains exact child identities
-until success transfers PID ownership to the caller. A setup failure attempts
-to terminate and reap owned children. Any cleanup failure accompanies the
-primary error.
+An entry script declares a hook with `on NAME [effects] { ... }`, optionally
+with `--pre-cancel=DURATION` before the effect list (default `150ms`).
+[SignalNames.lean](../formal/Xsh/Host/SignalNames.lean) defines which names a
+hook may use and where it may stand;
+[SignalShutdown.lean](../formal/Xsh/Host/SignalShutdown.lean) defines when a
+hook runs, its `--pre-cancel` budget, escalation and the ending it chooses
+(`hookEnding`); and [SignalCapture.lean](../formal/Xsh/Host/SignalCapture.lean)
+defines `unix.signal_setup`, `unix.take_signals`, `unix.daemon_start` and the
+process-group spawners.
 
 ### 12.3 Exit statuses
 
