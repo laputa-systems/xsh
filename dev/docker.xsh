@@ -1,4 +1,5 @@
 ##! Docker image, mount, platform, and direct internal-XSH invocation policy.
+use codegen
 use context
 use stage as stages
 use stage_contract as contract
@@ -6,6 +7,15 @@ use targets
 
 ## Host-side tool paths mounted read-only into the pinned Linux test container.
 export type HostLinkTools = {mold: Path, kache: Path, kache_engine: Path}
+
+## The Forge release for the container's target, mounted read-only and copied
+## into the container, and the Forge settings CI builds with.
+export type ContainerForge = {root: Path, settings: List[Str]}
+
+# Where the container finds Forge: the mounted install, the root-owned copy
+# Forge trusts, and its private state.
+const forge_mount = "/opt/forge-install"
+const forge_root = "/opt/forge"
 
 ## Docker could not identify the immutable image for gate execution.
 export error ImageError = InvalidIdentity(detail: Str) | Unavailable(raw_status: Int) | Cancelled(raw_status: Int)
@@ -35,6 +45,55 @@ proc host_link_tools(ctx: context.Context) [env, fs, error] -> Result[HostLinkTo
   }
 
   {mold: mold, kache: kache, kache_engine: kache_engine}
+}
+
+# The `KEY=VALUE` lines of `.github/forge.env`.
+proc forge_settings(ctx: context.Context) [fs, error] -> Result[List[Str], Error] {
+  let file = fp"{ctx.root}/.github/forge.env"
+  return [] unless file.exists()
+  let settings: List[Str] = collect {
+    for raw in file.read_lines()? {
+      let line = raw.trim()
+      yield line when line != "" and ! line.starts_with("#")
+    }
+  }
+  settings
+}
+
+## The Forge release that compiles the container's Cargo steps: the one
+## `XSH_DOCKER_FORGE` names, or else the release `.github/tools.lock.json` pins
+## for the container's target, as `buildlib tools install forge --target`
+## installs it. Without one the container builds with LLVM, and with
+## `XSH_CODEGEN=forge` that is an error. `XSH_CODEGEN=llvm` mounts none.
+export proc container_forge(ctx: context.Context) [env, fs, error] -> Result[ContainerForge?, Error] {
+  let choice = env.get_or(codegen.variable, "")?.trim()
+  return null when choice == "llvm"
+  let named = env.get_or("XSH_DOCKER_FORGE", "")?.trim()
+  var root = null
+  if named != "" {
+    root = fp"{named}"
+  } else {
+    let lock = fp"{ctx.root}/.github/tools.lock.json"
+    if lock.exists() {
+      let digest = json.get(json.read(lock)?, ["tools", "forge", "assets", ctx.target.triple, "sha256"], "")
+      let cache_home = env.get_or("XDG_CACHE_HOME", "")?.trim()
+      let cache = if cache_home == "" { fp"{env.get_or("HOME", "")?}/.cache" } else { fp"{cache_home}" }
+      root = fp"{cache}/laputa-tools/forge/{digest.require(Str)?}" when digest != ""
+    }
+  }
+  if let found = root {
+    if fp"{found}/bin/forge".exists() and fp"{found}/lib/librustc_codegen_forge.so".exists() {
+      return ContainerForge(found, forge_settings(ctx)?)
+    }
+  }
+  if choice == "forge" {
+    return Err(
+      codegen.CodegenError.MissingForge(
+        detail: f"no Forge for {ctx.target.triple}; run buildlib tools install forge --target {ctx.target.triple} --lock .github/tools.lock.json or set XSH_DOCKER_FORGE",
+      ),
+    )
+  }
+  null
 }
 
 ## Resolve the pinned image and reject a Dockerfile changed since it was built.
@@ -154,6 +213,25 @@ pure gate_operation(operation: Str) -> Bool {
   operation in ["gate-lane", "gate-full"]
 }
 
+# The container command with Forge, which first copies the mounted Forge to a
+# root-owned directory, because Forge refuses a backend another user owns. The
+# interpreter is built with Forge and run directly: under `forge run` it would
+# inherit Forge's wrapper settings, and so would its Cargo steps that stay on
+# LLVM.
+pure container_command(ctx: context.Context, operation: Str, build_only: Bool, forge: ContainerForge?) -> List[Str] {
+  let command = interpreter_command(ctx, operation, build_only)
+  return command when forge == null
+  let copy = f"cp -R {forge_mount} {forge_root}"
+  let tool = f"{forge_root}/bin/forge"
+  if command[0] == "cargo" and command[1] == "run" {
+    let build = f"{tool} build --quiet --target {ctx.target.triple} -p xsh --bin xsh"
+    let interpreter = f"/work/target/{ctx.target.triple}/debug/xsh"
+    return ["sh", "-c", f"{copy} && {build} && exec \"$@\"", "sh", interpreter, "dev/main.xsh", "--", "internal", operation]
+  }
+  let rewritten = if command[0] == "cargo" { [tool, @command[1..]] } else { command }
+  ["sh", "-c", f"{copy} && exec \"$@\"", "sh", @rewritten]
+}
+
 pure interpreter_command(ctx: context.Context, operation: Str, build_only: Bool) -> List[Str] {
   if build_only {
     ["cargo", "build", "--quiet", "--profile", ctx.profile, "--target", ctx.target.triple, "-p", "xsh", "--bin", "xsh"]
@@ -184,6 +262,7 @@ export pure internal_argv(
   cidfile: Path? = null,
   build_only = false,
   source_identity: List[Str] = [],
+  forge: ContainerForge? = null,
 ) -> Result[List[Str], Error] {
   let git_mount = if git_common_dir == null { [] } else { ["-v", f"{git_common_dir}:{git_common_dir}:ro"] }
   let lease_mount = if shared_lease_dir == null { [] } else { ["-v", f"{shared_lease_dir}:{shared_lease_dir}"] }
@@ -215,15 +294,36 @@ export pure internal_argv(
   }
   let raw_rustflags = target_flags.get(target_flags_variable)?.require(Str)?
   let target_rustflags = if host_link_tools == null { raw_rustflags } else { targets.mold_driver_rustflags(raw_rustflags) }
+  # Forge is its own rustc wrapper, so it replaces kache.
   let linker_environment = if host_link_tools == null {
     []
-  } else {
+  } else if forge == null {
     [
       "-e",
       "RUSTC_WRAPPER=/usr/local/bin/kache",
       "-e",
       "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/xsh-mold-linker",
     ]
+  } else {
+    ["-e", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/xsh-mold-linker"]
+  }
+  var forge_arguments = []
+  if let selected = forge {
+    forge_arguments = [
+      "-v",
+      f"{selected.root}:{forge_mount}:ro",
+      "-e",
+      f"XSH_FORGE={forge_root}/bin/forge",
+      "-e",
+      f"FORGE_BACKEND={forge_root}/lib/librustc_codegen_forge.so",
+      "-e",
+      "FORGE_HOME=/tmp/forge-home",
+      "-e",
+      "FORGE_STORE=/work/target/forge-store",
+    ]
+    for setting in selected.settings {
+      forge_arguments += ["-e", setting]
+    }
   }
   let target_environment = ["-e", f"{target_flags_variable}={target_rustflags}"]
   let target_dir = internal_target_dir(ctx, operation)
@@ -304,11 +404,12 @@ export pure internal_argv(
     @root_native_environment,
     @linker_mounts,
     @linker_environment,
+    @forge_arguments,
     @target_environment,
     @git_mount,
     @lease_mount,
     image,
-    @interpreter_command(ctx, operation, build_only),
+    @container_command(ctx, operation, build_only, forge),
   ]
   if build_only { argv } else { argv.extend(extra) }
 }
@@ -345,6 +446,7 @@ proc internal_command(
   let stress_repeat = if operation == "test-linux" { env.get_or("XSH_OS_STRESS_REPEAT", "")? } else { "" }
   let source_identity = if operation == "dist" { dist_source_identity()? } else { [] }
   let available_link_tools = host_link_tools(ctx)?
+  let forge = if operation == "dist" { null } else { container_forge(ctx)? }
   var common_git = null
   let git_entry = fp"{ctx.root}/.git"
   if gate_operation(operation) or (linux_test_operation(operation) and git_entry.exists() and git_entry.is_file()) {
@@ -376,6 +478,7 @@ proc internal_command(
     cidfile:,
     build_only:,
     source_identity:,
+    forge:,
   )?
   stages.command(
       f"docker-{operation}",

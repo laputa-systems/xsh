@@ -1,11 +1,11 @@
 import hashlib
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import bindings
-from config import CONTEXTS, TOOLCHAIN
+import boundary
+from config import CONTEXTS
 from tasks import Task
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
@@ -71,10 +71,7 @@ def extract(reply: str, arm: str) -> tuple[str, str]:
 def xsh_api_facts(selectors: list[str]) -> str:
     if not selectors:
         return ""
-    completed = subprocess.run(
-        [str(TOOLCHAIN / "xsht"), "api", "--strict", *selectors],
-        capture_output=True, text=True, check=False, timeout=60,
-    )
+    completed = boundary.run_xsht(["api", "--strict", *selectors], 60)
     if completed.returncode != 0:
         raise RuntimeError(f"xsht api --strict {' '.join(selectors)} exited {completed.returncode}: {completed.stderr}")
     return completed.stdout.strip()
