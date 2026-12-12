@@ -929,11 +929,15 @@ test `syntax::grammar::lean::tests::rust_grammar_is_generated_from_the_lean_defi
 renders the Rust grammar data back to Lean and fails when it differs from
 `Productions.lean`, so CI catches a stale Rust file without a Lean toolchain.
 `Lookahead.lean` defines the lookaheads, and the Rust functions in
-`src/syntax/grammar.rs` implement them by hand. `Tokens.lean` is generated from
-the lexer, and other `syntax::grammar::lean::` tests fail when it is stale or
-when the Rust lookahead code has changed. After a lexer change, regenerate the
-token module; after a lookahead change, change `Lookahead.lean` to match,
-record the new digest and rerun the corpus below:
+`src/syntax/grammar.rs` implement them by hand. `Lexer.lean` defines the lexer
+and the token stream the grammar reads, and `src/syntax/lexer.rs`,
+`src/syntax/literal.rs` and `grammar_tokens` implement them by hand.
+`Tokens.lean` is generated from the lexer's token kinds, and other
+`syntax::grammar::lean::` tests fail when it is stale or when the Rust
+lookahead or lexer code has changed. After a change to the token kinds,
+regenerate the token module; after a lookahead or lexer change, change
+`Lookahead.lean` or `Lexer.lean` to match, record the new digest the test
+prints and rerun the matching corpus below:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
@@ -958,17 +962,36 @@ The Lean recognizer is proved sound against the derivation relation in
 `Language.lean`. To check it against the parser, write the corpus (every top-level
 part of the repository's parsed sources, generated sentences and the sources the
 parser rejects, each with the parser's verdict and what the Rust lookaheads
-answer at every position) and run it after `lake build`:
+answer at every position) and check it with the compiled checker:
 
 ```sh
 cargo test -p xsh --test integration grammar::write_lean_grammar_corpus -- --ignored --exact
-LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/GrammarCorpus.lean .work/grammar-corpus.jsonl
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build grammar-corpus
+.work/formal-build/bin/grammar-corpus .work/grammar-corpus.jsonl
 ```
 
 It prints the number of parts, how many verdicts agree, how many positions it
 checked the lookaheads at and how many parts have a lookahead where Lean and
-Rust differ, and exits 1 when either differs. The interpreted run takes about 15 minutes for 34,607 parts and 3.6
-million lookahead positions.
+Rust differ, and exits 1 when either differs. It takes about 2 minutes for
+34,607 parts and 3.6 million lookahead positions.
+
+The lexer corpus checks the Rust lexer against `Lexer.lean`. It holds every
+`.xsh` file of the repository, four mutated windows of each, every pair of
+the lexer's representative token spellings written together, hand-written
+edge cases and interpolations nested around the nesting limit, each with the
+Rust lexer's tokens and spans, line continuations, diagnostic codes and
+spans, whether an interpolation scan was refused, and the grammar's token
+stream:
+
+```sh
+cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_lexer_corpus -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build lexer-corpus
+.work/formal-build/bin/lexer-corpus .work/lexer-corpus.jsonl
+```
+
+It prints the number of sources, how many agree and differ and how many were
+refused at the nesting limit, and exits 1 when any differs. It takes about 20
+seconds for 37,372 sources.
 
 ## Soundness fuzzing
 
