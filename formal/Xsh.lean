@@ -98,6 +98,7 @@ import Xsh.Proofs.Core.EvalTyping
 import Xsh.Proofs.Core.EvalStatements
 import Xsh.Proofs.Core.Equality
 import Xsh.Semantics.CoreControl
+import Xsh.Semantics.Conversion
 import Xsh.Proofs.Core.Control
 import Xsh.Proofs.Core.DeferredSelection
 import Xsh.Proofs.Core.MatchValues
