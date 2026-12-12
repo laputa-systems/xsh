@@ -3262,7 +3262,7 @@ fn call_parts(decoder: &FullDecoder<'_>, instruction: usize) -> Result<(usize, V
 
 fn call_values(decoder: &FullDecoder<'_>, instruction: usize) -> Result<Vec<ProducerArgument>, IrVerifyError> {
     let arguments = match &*decoder.expression_view_ref(instruction)? {
-        schema::ExprView::Call { args, .. } | schema::ExprView::DirectPureCall { args, .. } | schema::ExprView::SelfCall { args, .. } | schema::ExprView::TypedCall { args, .. } | schema::ExprView::DynamicCall { args, .. } => args.clone(),
+        schema::ExprView::Call { args, .. } | schema::ExprView::DirectPureCall { args, .. } | schema::ExprView::SelfCall { args, .. } | schema::ExprView::TypedCall { args, .. } | schema::ExprView::DynamicCall { args, .. } | schema::ExprView::ExternalCall { args, .. } => args.clone(),
         _ => return Err(IrVerifyError::new("ground producer has no callable argument row")),
     };
     let mut result = Vec::new();
@@ -7133,6 +7133,20 @@ impl<'a> ProducerProof<'a> {
                         _ => Err(IrVerifyError::new("generic interpolation has no intrinsic output proof")),
                     }
                 }
+            schema::ExprView::ExternalCall { function, .. } => {
+                let Some((_, sig)) = self.store.link_contract(function)? else { return self.verify_operands(&decoder, instruction) };
+                let arguments = call_values(&decoder, instruction)?;
+                self.call_arguments_with(&decoder, &arguments, sig.params.len(), None,
+                    |position| {
+                        let parameter = &sig.params[position];
+                        Ok(u32::from(parameter.defaulted) | (u32::from(parameter.rest) << 1))
+                    },
+                    |proof, position| {
+                        let ty = &sig.params[position].ty;
+                        proof.budget.charge_clone(ty)?;
+                        Ok(Arc::new(ty.clone()))
+                    })
+            }
             _ if actual.is_some() => self.verify_operands(&decoder, instruction),
             _ => Err(IrVerifyError::new(format!("ground producer form has no executable type proof: {:?} at instruction {instruction}, owner {owner}", self.store.tags[instruction]))),
         }

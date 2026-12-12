@@ -3446,6 +3446,36 @@ impl FullProgram {
         }
     }
 
+    /// Replaces each single argument of every call through a link with a
+    /// copy of the first instruction outside those calls that `replacement`
+    /// selects.
+    #[cfg(test)]
+    pub(in crate::runtime::eval) fn forge_linked_call_arguments(&mut self, replacement: impl Fn(&schema::ExprView<'_>) -> bool) {
+        let mut arguments = Vec::new();
+        let mut source = None;
+        for function in 0..self.store.functions.len() {
+            let decoder = function_view_decoder(&self.store, function);
+            for instruction in decoder.instruction_range.clone() {
+                if self.store.tags[instruction].kind() != schema::InstructionKind::Expr { continue; }
+                let Ok(view) = decoder.expression_view(instruction) else { continue };
+                if let schema::ExprView::ExternalCall { args, .. } = &view {
+                    for argument in args.clone() {
+                        if let Ok(decode::CallArgView::Single(value)) = argument { arguments.push(value.raw() as usize); }
+                    }
+                } else if source.is_none() && replacement(&view) {
+                    source = Some(instruction);
+                }
+            }
+        }
+        let source = source.expect("the program holds the replacement");
+        assert!(!arguments.is_empty() && !arguments.contains(&source), "the program calls through a link");
+        for argument in arguments {
+            self.store.tags[argument] = self.store.tags[source];
+            self.store.data[argument] = self.store.data[source];
+        }
+        self.store.in_place.take();
+    }
+
     #[cfg(test)]
     pub(in crate::runtime::eval) fn strip_ground_schemas(&mut self) {
         self.store.function_return_schemas.iter_mut().for_each(|schema| *schema = None);

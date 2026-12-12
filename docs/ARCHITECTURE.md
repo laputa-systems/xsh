@@ -1553,7 +1553,8 @@ The importer calls a unit function through an external call that names a link
 row holding the callee's verified signature and the schema expectations of its
 parameters and result, interned in the importer's own pools. The verifier
 types the call, its error flow and its result's schema provenance by that
-contract, exactly as it would from the inlined callee's verified header;
+contract, and proves the call's arguments against its parameters, exactly as
+it would from the inlined callee's verified header;
 installing the importer resolves every link to a direct handle on the unit's
 function after comparing kind, signature and schemas with the unit's verified
 ones, and the identity both programs record for each schema those name. Both
