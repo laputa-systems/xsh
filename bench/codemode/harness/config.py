@@ -16,8 +16,8 @@ TS_IMAGE_TAG = "xsh-codemode-ts:local"
 # SHA-256 of `/opt/ts` (see manifest.ts_tree_digest), which a rebuild from the lockfile reproduces.
 TS_TREE_SHA256 = "102ca75a7ecd2f4726209f5557c3dba10b76b312bc1378564d25238150f7ae47"
 TOOLCHAIN_SHA256 = {
-    "xsh": "08d7fe15e786931b9422a66df676de9477b0adfcfeb07611df360ca653985074",
-    "xsht": "a4a5c9be204a301886dcab45c07606d0e589d64e5f28b821ab04bb012cd94e54",
+    "xsh": "065f3d000dca799fe9e8044667e24e80dd9ba2300802c6200b15353877d3a17e",
+    "xsht": "f1ae3a2d031c2a6dc3331e11f9e0214379007b77a31ce758136649e182926400",
 }
 LANE_BASE = "ded677340"
 SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"

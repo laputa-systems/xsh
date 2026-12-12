@@ -17,6 +17,7 @@ historical manifests still carry their original evidence.
 ```sh
 bench/codemode/codemode luna-plan --out .work/codemode-runs/luna-dev
 bench/codemode/codemode luna-report --out .work/codemode-runs/luna-dev
+bench/codemode/codemode luna-smoke --out .work/codemode-runs/luna-smoke
 python3 -B -m unittest discover -s bench/codemode/harness -p test_context.py -v
 ```
 
@@ -47,10 +48,24 @@ Before a live run, qualify an authorized adapter that retains the response and
 proves the route, actual model and actual reasoning from that response. Qualify
 the same 8,192 output-token and 180-second author limits for both arms. A
 requested setting or client echo cannot supply missing provider evidence.
-Use the exact preloaded XSH and TypeScript products and images in
-`harness/config.py`. The available release binary differs from the frozen
-toolchain, and this Cloud checkout lacks the frozen products and images.
-The exact guide check and real program qualification remain blocked.
+Use the XSH and TypeScript products and images pinned in `harness/config.py`.
+
+The real-boundary smoke, `luna-smoke`, replays fixed programs as the author with
+fixture evidence, so its records are synthetic and never scored. Everything after
+the author is real: extraction, the pinned checker and images, fixture services,
+judges and repair feedback. For each of the six tasks and both arms, the reference
+must be correct on its first program, a reply the checker rejects must allow a
+repaired second program, and every wrong program must end its trial as wrong with
+no judge feedback. It makes no model call.
+
+On 2026-12-12 a Claude Cloud session (Ubuntu 24.04 host, Docker 29.10.1) rebuilt the
+toolchain by the [Setup](#setup) recipe; three independent builds, one from a clean
+target, gave the pinned SHA-256. On that toolchain and the pinned images:
+`isolation` showed no network but the fixture service, no Python or Perl and a
+read-only root; `references` passed all 40 references (20 development and held-out
+tasks, both arms) on every variant; `judges` rejected all 86 wrong programs; `verify-guide selected.md` held 50 of 50
+checks; `context` reconstructed the baseline and matched the selected guide's
+digest; and `luna-smoke` held 46 of 46 controls.
 
 For the next measured comparison, run the 12 development cells as the bounded
 smoke once the adapter and pinned boundary qualify. Freeze the aids and
@@ -81,15 +96,28 @@ examples, and `verify-guide selected.md` through its frozen-toolchain preflight.
 ## Setup
 
 ```sh
+image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
+docker pull "$image"
+git worktree add .work/wt/codemode-base c68ac9594
+(cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
+docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
+  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1795239675 -w /src "$image" \
+  cargo build --offline --locked --profile verification -p xsh --bin xsh -p xsht --bin xsht
 mkdir -p .work/codemode-runs/toolchain
-flock .work/locks/rust-slot cargo build --profile verification -p xsh --bin xsh -p xsht --bin xsht
-cp target/verification/xsh target/verification/xsht .work/codemode-runs/toolchain/
-docker pull oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
+cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/verification/xsht \
+  .work/codemode-runs/toolchain/
 docker build -t xsh-codemode-ts:local bench/codemode/ts
 ```
 
-Every command refuses a toolchain or image whose digest differs from
-`harness/config.py`. Records go under `.work/codemode-runs/` (`CODEMODE_RUNS` overrides).
+The toolchain is the lane base built statically for musl inside the pinned image, so it
+does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
+paths and the build clock, which `SOURCE_DATE_EPOCH` (the lane base's commit time)
+fixes; keep all three to reproduce the pinned SHA-256. Behind a TLS-intercepting proxy,
+give `cargo fetch` the proxy's CA (`CARGO_HTTP_CAINFO`) and the TypeScript build
+`--secret id=ca,src=CA_FILE`. Every command refuses a toolchain or image whose digest
+differs from `harness/config.py`. Records go under `.work/codemode-runs/`
+(`CODEMODE_RUNS` overrides). Run the harness as an ordinary user: the boundary runs
+programs with the runner's uid and gid.
 
 ## Commands
 
