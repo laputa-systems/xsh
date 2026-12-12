@@ -62,6 +62,13 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Argv conversion and exit statuses** (were 11.4 and 12.3).
+  `Xsh/Host/Trace.lean` is the abstract host trace that sections 10 to 14 are
+  stated over. `Xsh/Host/Argv.lean` defines how values become argv items and
+  the command vector of a run form; `Xsh/Host/ExitStatus.lean` defines the
+  exit statuses and that a failure takes precedence over a chosen status. The
+  host trace corpus (`formal/corpus/host/`, recorded from the runtime by
+  `record.xsh`) checks both against the runtime.
 - **Commands, arguments and output** (was 10.1 to 10.3).
   `Xsh/Host/Command.lean` classifies statements as commands, expressions or
   rejections (`check.module-command-syntax`, `check.proc-command-syntax`,

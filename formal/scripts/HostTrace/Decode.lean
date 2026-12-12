@@ -4,8 +4,8 @@ import Xsh.Host.Trace
 /-!
 Decodes one line of the host trace corpus (`formal/corpus/host/*.jsonl`) into
 a case: its name, its section, the model the case states, and the
-`Xsh.Host.Observation` recorded from the runtime. `record.xsh` in the same
-directory writes the lines; `docs/TESTING.md` (Host trace corpus) says how.
+`Xsh.Host.Observation` recorded from the runtime. `formal/corpus/host/record.xsh` writes
+the lines; `docs/TESTING.md` (Host trace corpus) says how.
 -/
 
 namespace HostTrace
@@ -58,11 +58,14 @@ def decodeStatus (json : Json) : Except String (Option ChildStatus) := do
     | "exec" => return some .notExecuted
     | other => throw s!"unknown status kind {other}"
 
+/-- A launch event. The trace lists the arguments after `argv[0]`; the child's
+`argv[0]` is the target as written (11.1), so it leads the decoded vector. -/
 def decodeLaunch (json : Json) : Except String Launch := do
-  let argv ← (← json.getObjValAs? (Array String) "argv").toList.mapM hexBytes
+  let target ← hexField json "target"
+  let arguments ← (← json.getObjValAs? (Array String) "argv").toList.mapM hexBytes
   let env ← (← json.getObjValAs? (Array Json) "env").toList.mapM fun entry => do
     return { name := ← hexField entry "name", value := ← hexField entry "value" }
-  return { target := ← hexField json "target", argv, cwd := ← hexField json "cwd", env }
+  return { target, argv := target :: arguments, cwd := ← hexField json "cwd", env }
 
 private def statusField (json : Json) : Except String (Option ChildStatus) :=
   match json.getObjVal? "status" with
