@@ -18,6 +18,7 @@ from config import (
     LUNA_ROUTE,
     MAX_PROGRAMS,
     MODEL,
+    NATIVE_ARCH,
     PI,
     PI_ISOLATION,
     ROOT,
@@ -49,9 +50,10 @@ def sha256(path: Path) -> str:
 
 
 def verify_toolchain() -> dict[str, str]:
-    found = {name: sha256(TOOLCHAIN / name) for name in TOOLCHAIN_SHA256}
-    if found != TOOLCHAIN_SHA256:
-        raise RuntimeError(f"the frozen toolchain changed: {found} != {TOOLCHAIN_SHA256}")
+    expected = TOOLCHAIN_SHA256[NATIVE_ARCH]
+    found = {name: sha256(TOOLCHAIN / name) for name in expected}
+    if found != expected:
+        raise RuntimeError(f"the frozen {NATIVE_ARCH} toolchain changed: {found} != {expected}")
     return found
 
 
@@ -90,8 +92,9 @@ def verify_images() -> dict[str, str]:
     if image_layers(TS_IMAGE_TAG)[:len(base)] != base:
         raise RuntimeError(f"{TS_IMAGE_TAG} is not built on {TS_BASE_IMAGE}; rebuild bench/codemode/ts")
     tree = ts_tree_digest()
-    if tree != TS_TREE_SHA256:
-        raise RuntimeError(f"{TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {TS_TREE_SHA256}; rebuild bench/codemode/ts")
+    expected = TS_TREE_SHA256[NATIVE_ARCH]
+    if tree != expected:
+        raise RuntimeError(f"{TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {NATIVE_ARCH} {expected}; rebuild bench/codemode/ts")
     return {
         "xsh": XSH_IMAGE, "xsh_id": image_id(XSH_IMAGE), "ts_tag": TS_IMAGE_TAG, "ts_id": image_id(TS_IMAGE_TAG),
         "ts_tree": tree, "ts_base": TS_BASE_IMAGE,
@@ -184,8 +187,9 @@ def luna_plan(tasks: list[Task]) -> dict:
             "output_tokens_per_call": LUNA_OUTPUT_TOKEN_LIMIT, "author_seconds_per_call": LUNA_AUTHOR_TIMEOUT_S,
         },
         "extraction_rule": prompts.EXTRACTION_RULE,
-        "toolchain_expected": TOOLCHAIN_SHA256,
-        "images_expected": {"xsh": XSH_IMAGE, "ts_tree": TS_TREE_SHA256, "ts_base": TS_BASE_IMAGE},
+        "arch": NATIVE_ARCH,
+        "toolchain_expected": TOOLCHAIN_SHA256[NATIVE_ARCH],
+        "images_expected": {"xsh": XSH_IMAGE, "ts_tree": TS_TREE_SHA256[NATIVE_ARCH], "ts_base": TS_BASE_IMAGE},
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
         "contexts": {
             name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
