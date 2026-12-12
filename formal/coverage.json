@@ -16317,6 +16317,69 @@
       "status": "fragment",
       "scope": "In the generated binary-operator table, operators of the same non-logical family share one precedence, and or binds looser than and.",
       "boundary": "This is a fact about the generated table rows, which the parser reads from the same Rust table; it does not state how the Rust parser climbs precedence."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Diagnostic.excerpt_source_fits",
+      "module": "Xsh.Syntax.Diagnostic.Render",
+      "declaration": "Xsh.Syntax.Diagnostic.excerpt_source_fits",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every line width, column and label width, the excerpt line of a label, with its two-space indentation and clipping ellipses, takes at most 160 Unicode scalar values.",
+      "boundary": "A fact about the Lean excerpt window; the Rust renderer is compared with it on the diagnostic corpus and tied to it by a digest of its source, not by a proof about Rust code."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Diagnostic.excerpt_marker_fits",
+      "module": "Xsh.Syntax.Diagnostic.Render",
+      "declaration": "Xsh.Syntax.Diagnostic.excerpt_marker_fits",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every line width, column and label width, the marker line of a label, with its indentation and clipping ellipsis, takes at most 160 Unicode scalar values before the label's message.",
+      "boundary": "A fact about the Lean excerpt window; the label's message is not clipped and is not counted. The Rust renderer is compared with the window on the diagnostic corpus, not proved to follow it."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Diagnostic.excerpt_shows_label",
+      "module": "Xsh.Syntax.Diagnostic.Render",
+      "declaration": "Xsh.Syntax.Diagnostic.excerpt_shows_label",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When a label starts on its line, the excerpt window holds the label's first scalar value and the marker is indented to it.",
+      "boundary": "A fact about the Lean excerpt window; a label that starts past the end of the trimmed line text is outside this theorem. The Rust renderer is compared with the window on the diagnostic corpus."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Diagnostic.excerpt_last_le",
+      "module": "Xsh.Syntax.Diagnostic.Render",
+      "declaration": "Xsh.Syntax.Diagnostic.excerpt_last_le",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The excerpt window never ends past the end of its line.",
+      "boundary": "A fact about the Lean excerpt window, not about the Rust renderer."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.docDiagnostics_without_export",
+      "module": "Xsh.Syntax.Grammar.DocBlocks",
+      "declaration": "Xsh.Syntax.Grammar.docDiagnostics_without_export",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A module whose top-level statements include no export has no documentation diagnostics, whatever its documentation blocks.",
+      "boundary": "The statements are inputs recorded from the Rust parser, not built by a Lean parser; the Rust parser and checker are compared with DocBlocks.lean on the lexer corpus and tied to it by a digest of their source."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.readFloat_meaning",
+      "module": "Xsh.Syntax.Grammar.NumberLiteral",
+      "declaration": "Xsh.Syntax.Grammar.readFloat_meaning",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When readNumber's float reading gives a value, that value is the rounding of the literal's exact decimal value that Values/FloatLiterals defines.",
+      "boundary": "A fact about the Lean reading of float tokens; the Rust parser is compared with it on the lexer corpus and tied to it by a digest of its source, not by a proof about Rust code."
+    },
+    {
+      "id": "fragment.Xsh.Syntax.Grammar.readDuration_value",
+      "module": "Xsh.Syntax.Grammar.NumberLiteral",
+      "declaration": "Xsh.Syntax.Grammar.readDuration_value",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When readNumber's duration reading gives a value, that value is the literal's count times its unit in milliseconds.",
+      "boundary": "A fact about the Lean reading of duration tokens; the Rust parser and checker are compared with it on the lexer corpus and tied to it by a digest of their source."
     }
   ],
   "artifact_certificates": [
