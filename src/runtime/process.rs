@@ -1718,6 +1718,8 @@ fn run_capture_stdio(
     let mut captured_stderr = Vec::new();
     let mut cancellation = None;
     let mut capture_limit_hit = false;
+    // The stream whose buffer reached the limit first, for the diagnostic.
+    let mut limit_stream = "stdout";
     let mut buf = [0u8; 8192];
 
     let status = loop {
@@ -1736,6 +1738,7 @@ fn run_capture_stdio(
             );
         }
         if let Some(stderr_fd) = stderr_fd {
+            let hit_before = capture_limit_hit;
             drain_capture_fd(
                 stderr_fd,
                 &mut captured_stderr,
@@ -1743,6 +1746,9 @@ fn run_capture_stdio(
                 group,
                 &mut buf,
             );
+            if !hit_before && capture_limit_hit {
+                limit_stream = "stderr";
+            }
         }
 
         if let Some(status) = child.try_wait().map_err(map_wait_error)? {
@@ -1757,6 +1763,7 @@ fn run_capture_stdio(
                     );
                 }
                 if let Some(stderr_fd) = stderr_fd {
+                    let hit_before = capture_limit_hit;
                     drain_capture_fd(
                         stderr_fd,
                         &mut captured_stderr,
@@ -1764,6 +1771,9 @@ fn run_capture_stdio(
                         group,
                         &mut buf,
                     );
+                    if !hit_before && capture_limit_hit {
+                        limit_stream = "stderr";
+                    }
                 }
             }
             break process_status(status, 0, &invocation.target, pid);
@@ -1809,7 +1819,7 @@ fn run_capture_stdio(
     if capture_limit_hit && cancellation.is_none() {
         return Err(RunError::new(
             "capture-limit",
-            "captured stdout exceeded the capture limit",
+            format!("captured {limit_stream} exceeded the capture limit"),
         ));
     }
     if let Some(cancellation) = cancellation {

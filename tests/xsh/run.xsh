@@ -513,6 +513,21 @@ test test_large_stdout_capture_drains_and_limit_is_error {
   test.error_kind(too_large, "capture-limit")
 }
 
+test test_capture_limit_names_the_stream_that_reached_it {
+  let stdout = try run.capture --bytes head -c 16777217 /dev/zero
+  let stderr = try run.capture --bytes sh -c "head -c 16777217 /dev/zero >&2"
+  match stdout {
+    Err(ProcessError.CaptureLimit {message, ..}) => assert "captured stdout" in message, message
+    Err(error) => test.fail(error.message)
+    Ok(_) => test.fail("stdout over the limit was captured")
+  }
+  match stderr {
+    Err(ProcessError.CaptureLimit {message, ..}) => assert "captured stderr" in message, message
+    Err(error) => test.fail(error.message)
+    Ok(_) => test.fail("stderr over the limit was captured")
+  }
+}
+
 test test_invalid_utf8_text_capture_is_a_run_error {
   let invalid = try run.text sh -c "printf '\\377'"
   test.error_kind(invalid, "invalid-utf8")
