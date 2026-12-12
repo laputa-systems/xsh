@@ -1564,7 +1564,10 @@ declaration ids are one declaration and the comparison covers its fields,
 defaults and validation. An unresolved or differing link makes the importer
 image a miss. A unit offers only ground exports whose contracts hold no
 callables, streams or resources, and only at the contract their declaration
-derives, as a warm module is held to its source. A unit lowered in the
+derives, as a warm module is held to its source. A contract may hold `Any`:
+neither program assumes more of such a value than it checks at run time, and
+the value crosses the link as it crosses any call between programs, with its
+record keys owned and its callables holding their programs. A unit lowered in the
 process takes each contract from its checker and derives it as well only when
 the unit is stored. A unit decoded from an image
 must derive every such export and record the identities its source derives for

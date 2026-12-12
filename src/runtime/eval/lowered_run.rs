@@ -10772,7 +10772,7 @@ export let tuned = tune
         on_large_stack(|| {
             let root = tempfile::tempdir().unwrap();
             let directory = root.path().join("modules");
-            let plugin_source = "##! Plugin.\nuse lhelper\nuse lcopy\n\n## Value.\nexport pure value(x: Int) -> Int {\n  let kept = lcopy.same(x)\n  lhelper.twice(x) + lcopy.twice(x)\n}\n";
+            let plugin_source = "##! Plugin.\nuse lhelper\nuse lcopy\n\n## Value.\nexport pure value(x: Int) -> Int {\n  let same = lcopy.same\n  let kept = same(x)\n  lhelper.twice(x) + lcopy.twice(x)\n}\n";
             let (plugin, _, roots) = link_fixture(&directory, LINK_HELPER);
             std::fs::write(directory.join("lcopy.xsh"), "##! Copy.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n\n## Same.\nexport pure same(x: Any) -> Any { x }\n").unwrap();
             std::fs::write(&plugin, plugin_source).unwrap();
@@ -10820,6 +10820,49 @@ export let tuned = tune
                 let (.., refusal) = with_stored_module_image(&plugin, PLUGIN, &roots, &cache_directory, |decoded, _, _| decoded.err().map(|error| format!("{error:?}")));
                 assert!(refusal.as_deref().is_some_and(|error| error.contains("ground producer value disagrees with its checked contract")), "{label}: the forged argument verified: {refusal:?}");
                 std::fs::write(path, original).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn an_import_whose_exports_take_or_return_any_is_linked_and_runs_as_its_copy() {
+        on_large_stack(|| {
+            const ANY_LIB: &str = "##! Any helper.\n\n## Word error.\nexport error WordError = Bad : InvalidData\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Pass.\nexport pure pass(x: Any) -> Any { x }\n\n## Slow.\nexport pure slow() -> Any { Slow }\n\n## Kind.\nexport pure kind(x: Any) -> Str {\n  match x {\n    s is Speed => \"speed\"\n    t is Str => f\"str {t}\"\n    p is Path => f\"path {p}\"\n    else => \"other\"\n  }\n}\n\n## Count.\nexport pure count(xs: List[Any]) -> Int { xs.len() }\n\n## Words.\nexport pure words(xs: List[Any]) -> Result[List[Str], Error] {\n  [word(x)? for x in xs]\n}\n\npure word(x: Any) -> Result[Str] {\n  match x {\n    w is Str => Ok(w)\n    p is Path => Ok(f\"{p}\")\n    else => Err(WordError.Bad(\"bad word\"))\n  }\n}\n";
+            const ANY_PLUGIN: &str = "##! Plugin.\nuse anylib\n\npure twice(x: Int) -> Int { x * 2 }\n\n## Value.\nexport pure value() -> Result[Str, Error] {\n  let f: pure(x: Int) -> Int = twice\n  let back = anylib.pass(f)\n  let s = anylib.slow()\n  let w = anylib.words([\"a\", p\"/b\"])?\n  let r = anylib.pass({a: 1, b: \"x\"})\n  let y = \"y\"\n  let x = p\"/x\"\n  let n = anylib.count([1, \"z\", p\"/q\"])\n  let same = r == {a: 1, b: \"x\"}\n  let k = [anylib.kind(s), anylib.kind(x), anylib.kind(y), anylib.kind(back)]\n  let ks = k.join(\",\")\n  let local = match s {\n    v is anylib.Speed => \"local speed\"\n    else => \"local other\"\n  }\n  let called = match back {\n    g is Pure => \"pure\"\n    else => \"not pure\"\n  }\n  let ws = w.join(\",\")\n  Ok(f\"{ks} {n} {ws} {same} {local} {called}\")\n}\n";
+            const EXPECTED: &[u8] = b"speed,path /x,str y,other 3 a,/b true local speed pure\n";
+            let host = "type Plugin = module { export pure value() -> Result[Str, Error] }\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (p.value()?)\n";
+            let copied_plugin = ANY_PLUGIN.replace("  let n = anylib.count(", "  let counter = anylib.count\n  let n = counter(");
+            for (label, plugin_source, links) in [("linked", ANY_PLUGIN, true), ("copied", copied_plugin.as_str(), false)] {
+                let root = tempfile::tempdir().unwrap();
+                let directory = root.path().join("modules");
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("anylib.xsh"), ANY_LIB).unwrap();
+                let plugin = directory.join("plugin.xsh");
+                std::fs::write(&plugin, plugin_source).unwrap();
+                let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+                let cache_directory = root.path().join("cache");
+                let cold = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone()));
+                forget_workspace(&roots);
+                let requirements = cold.module_program.link_requirements().unwrap();
+                assert_eq!(!requirements.is_empty(), links, "{label}: the importer links the import whose exports take or return Any, or copies it where it names one as a value");
+                if links {
+                    assert!(requirements.iter().any(|requirement| *requirement.contract.sig.return_ty == crate::sema::types::Type::Any), "{label}: no link returns Any");
+                }
+                for run in ["cold", "warm"] {
+                    let output = run_host(&plugin, &roots, host, &cache_directory);
+                    assert_eq!((output.status, output.stdout.as_slice(), output.diagnostics.len(), output.traceback.is_none()), (0, EXPECTED, 0, true),
+                        "{label} {run}: {:?} {:?} {:?}", String::from_utf8_lossy(&output.stdout), output.diagnostics, output.traceback);
+                }
+                if !links { continue; }
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program, _| program.forge_link_contracts(|_, sig| {
+                    if *sig.return_ty == crate::sema::types::Type::Any { *sig.return_ty = crate::sema::types::Type::Str; }
+                }));
+                let hits = tail_hits();
+                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone())));
+                forget_workspace(&roots);
+                assert_eq!(tail_hits(), hits, "{label}: an importer image whose link narrows an Any result was installed");
+                let output = run_host(&plugin, &roots, host, &cache_directory);
+                assert_eq!((output.status, output.stdout.as_slice()), (0, EXPECTED), "{label} forged: {:?} {:?}", output.diagnostics, output.traceback);
             }
         });
     }

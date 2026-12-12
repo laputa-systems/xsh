@@ -1310,10 +1310,13 @@ pub(in crate::runtime::eval) fn link_plain_types<'t>(mut types: impl Iterator<It
     types.all(link_plain_type)
 }
 
-/// A type a link contract may carry: data whose meaning does not depend on
-/// the program that owns it.
+/// A type a link contract may carry: one whose verified facts do not depend
+/// on the program that owns a value of it. `Any` is one: neither program
+/// assumes more of such a value than it checks at run time, and a value
+/// crosses a link as it crosses any call between programs, with its record
+/// keys owned and its callables holding their programs.
 fn link_plain_type(ty: &Type) -> bool {
-    if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::Any | Type::EnvPathList
+    if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
         | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb) || ty.contains_inference() || ty.contains_recovery() {
         return false;
