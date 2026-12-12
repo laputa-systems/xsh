@@ -1252,8 +1252,12 @@ module entry, or the argument or result of a generalized function that
 passes it through. It is accepted exactly where `.require(Contract)` of the
 same module would succeed: a generalized export is instantiated at the
 entry, and a callable held inside a value export is held to the schemas the
-export's annotation names. A value typed by one module contract meets another
-where the first contract's entries meet the second's by the same rules. A
+export's annotation names, or without an annotation those of the value it was
+checked as. A value typed by one module contract meets another exactly where
+every module the first admits would meet the second: each entry of the first
+stands for an export declared with its written types, so a wider parameter
+meets a narrower one, schemas compare by content, and an `Any` parameter
+meets any parameter, whose schema the call then checks. A
 `module.load` value is checked by the same rules when `.require(Contract)`
 runs. A module-typed parameter or
 return inside a contract entry is compared by them as well. A test
