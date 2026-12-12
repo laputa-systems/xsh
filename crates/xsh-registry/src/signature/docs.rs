@@ -382,9 +382,14 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
         )),
+        ("fs", "lock_identity") => Some((
+            "Reads the device and inode of a live lock's file or directory.",
+            "dev and ino come from the locked descriptor and can be compared with FsRoot.stat. A released lock or a lock from another evaluator fails with fs-lock.",
+            &["filesystem", "locking", "ownership"],
+        )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
