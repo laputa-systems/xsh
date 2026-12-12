@@ -438,11 +438,12 @@ runs them with `--ignored` from the ordinary build, and `profile_parity` compare
 builds that exist only on aarch64 Linux and macOS. The `oxish-client` connect, exec,
 stream and agent harnesses and the native `tests/xsh/ssh-` tests need disposable
 OpenSSH servers: run them through `crates/oxish-client/fixture/ssh-fixture.sh exec
-COMMAND` (Docker, loopback only). The `authentication`, `descriptors`, `hostile`,
-`known_hosts`, `protocol` and `review_probes` harnesses use a scripted peer but need `ssh-keygen`;
-the `private_key_wipe` allocator probe also needs it. The gate image lacks
-`ssh-keygen`; run these harnesses with `cargo test -p oxish-client --test NAME` on
-a host with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
+COMMAND` (Docker, loopback only). The scripted-peer harnesses (`authentication`,
+`descriptors`, `hostile`, `policy`, `protocol`, `review_probes`, `wipe`,
+`private_key_wipe`) need no server and no OpenSSH binary and are Change cases. The
+`known_hosts` harness compares host matching with OpenSSH's `ssh-keygen -F`, which the
+gate image lacks; run it with `cargo test -p oxish-client --test known_hosts` on a host
+with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
 harness needs the GNU tar and bsdtar oracle image built by
 `dev/reference/oracle.sh`.
 `split::` runs in its resource-limited container, and the `runtime::coverage`

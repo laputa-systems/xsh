@@ -37,14 +37,7 @@ const harnesses_run_outside_change_cases = [
   {package: "oxish-client", harness: "exec"},
   {package: "oxish-client", harness: "stream"},
   {package: "oxish-client", harness: "agent"},
-  {package: "oxish-client", harness: "authentication"},
-  {package: "oxish-client", harness: "descriptors"},
-  {package: "oxish-client", harness: "hostile"},
   {package: "oxish-client", harness: "known_hosts"},
-  {package: "oxish-client", harness: "protocol"},
-  {package: "oxish-client", harness: "wipe"},
-  {package: "oxish-client", harness: "private_key_wipe"},
-  {package: "oxish-client", harness: "review_probes"},
   {package: "xsh-archive", harness: "interop"},
 ]
 
