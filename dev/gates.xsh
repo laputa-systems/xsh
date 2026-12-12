@@ -747,6 +747,8 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
     Api => [
       rust_gate(ctx, profile, "test-modules-unit", [@root_lib, "modules::", "--", "--skip", "modules::linux::real::netlink::tests::live_raw_reply_capture_or_replay_uses_the_network_decoder"], debug: true)?,
       rust_gate(ctx, profile, "test-registry-reference", ["-p", "xsh-registry", "--test", "api_reference"], debug: true)?,
+      # `formal/Xsh/Runtime/Codes.lean` is generated from the error vocabulary in `errors.rs`.
+      rust_gate(ctx, profile, "test-registry-runtime-codes", [@root_lib, "trace::lean::"], debug: true)?,
     ]
     Stdlib => [
       rust_gate(ctx, profile, "test-stdlib-unit", [@root_lib, "stdlib::", "--", "--skip", "stdlib::tests::cold_start_phase_profile"], debug: true)?,
@@ -802,6 +804,7 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
       Formal => plan += [
         rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
         rust_gate(ctx, profile, "test-formal-grammar-export", [@root_lib, "syntax::grammar::lean::"], debug: true)?,
+        rust_gate(ctx, profile, "test-formal-runtime-codes", [@root_lib, "trace::lean::"], debug: true)?,
         rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
         stages.command("check-formal-inventory", ctx.target.triple, "python3", ["python3", "formal/scripts/check-inventory.py"], ctx.root, {}),
       ],
