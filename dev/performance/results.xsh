@@ -122,7 +122,7 @@ export const USAGE = """
                      [--cases-json CASES_JSON] [--outside-lane OUTSIDE_LANE]
                      [--child-status CHILD_STATUS] [--discover-cargo]
                      [--cargo-diagnostics]
-  
+
   """
 
 ## The help text of the command line, as `argparse` writes it.

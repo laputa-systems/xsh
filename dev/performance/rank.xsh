@@ -58,7 +58,7 @@ export type Options = {events: List[Str], limit: Int, json: Str?, label: Str}
 export const USAGE = """
   usage: rank.xsh [-h] [--limit LIMIT] [--json JSON] [--label LABEL]
                   events [events ...]
-  
+
   """
 
 ## The help text of the command line, as `argparse` writes it.

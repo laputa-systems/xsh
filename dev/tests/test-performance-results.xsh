@@ -422,7 +422,7 @@ test test_cli_preserves_case_reasons_in_full [fs, process, net, error] { |ctx|
     Coverage: complete
     Unresolved: \"tests/a.xsh::case\": failed {\"detail\": \"expected 7\\nactual 9\", \"kind\": \"test_failure\"}; runner exited 1
     Full: not run
-    
+
     """
   assert outcome.stdout == expected, outcome.stdout
   var failed = cargo_row("test", "failed", name: "one")

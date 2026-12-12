@@ -6,9 +6,9 @@ const CARGO = """
   test one ... ok <0.250s>
   test two ... FAILED <1.500s>
   test three ... ignored, manual
-  
+
   test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.75s
-  
+
   """
 
 # The native event stream of one passed case; Python's `native_rows`

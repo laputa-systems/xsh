@@ -2061,7 +2061,11 @@ if args[0] == "test" {{
 }}
 """, mode: 0o755)
   let results = fp"{root}/dev/performance/cli/results.xsh"
-  results.write(results.read_text()?.replace("net, error]", with: "net, time, error]").replace("let outcome =", with: "time.sleep(1250ms)?\n  let outcome ="))
+  results.write(f"""time.sleep(1250ms)?
+let xsh = applet.current_exe()?.display()
+let child = process.run(process.command_argv(xsh, [xsh, p"{repository}/dev/performance/cli/results.xsh", "--", @args]))?
+exit child.shell_code()?
+""")
   let failed = test.expect(ctx, request_source, status: 1, args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
