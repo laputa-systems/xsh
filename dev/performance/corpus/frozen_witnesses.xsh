@@ -1069,6 +1069,7 @@ pure spans_by_file(sites: List[Site], eligible_ids: Set[Int], retained_ids: Set[
     removed[key] = spans
     total += spans.len()
     for index in range(1, spans.len()) {
+      continue when spans.len() < 2
       if spans[index - 1].end > spans[index].start {
         let names = key.split("\t")
         return Err(invalid(f"accepted removal spans overlap in {names[0]}:{names[1]}"))
@@ -1085,6 +1086,7 @@ pure spans_by_file(sites: List[Site], eligible_ids: Set[Int], retained_ids: Set[
 export pure erase_spans(source: Bytes, spans: List[Span]) -> Result[Bytes, Error] {
   let ordered = sorted_spans(spans) |> sort-by(desc: true) { |span| span.start * 4294967296 + span.end }
   for index in range(1, ordered.len()) {
+    continue when ordered.len() < 2
     return Err(invalid("source edit spans overlap")) when ordered[index - 1].start < ordered[index].end
   }
 
