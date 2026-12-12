@@ -999,6 +999,12 @@ It prints the number of sources, how many agree and differ and how many were
 refused at the nesting limit, and exits 1 when any differs. It takes about 20
 seconds for 37,372 sources.
 
+CI runs both checks on every change: the Rust half of the Linux test job writes
+the two corpora, and the `lean-corpora` job builds the two checkers and runs
+them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
+tests are committed under `formal/corpora` and checked by the formal job (see
+the [formal README](../formal/README.md), Build and check).
+
 ## Soundness fuzzing
 
 `cargo test --profile verification --target "$TARGET" -p xsh-fuzz --test
