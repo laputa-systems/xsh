@@ -52,6 +52,8 @@ pub mod host {
 }
 pub mod ir;
 pub mod frontend;
+#[cfg(test)]
+mod lean_corpus;
 pub(crate) mod loader;
 /// Tooling-only allocation counters used by the `xsht` statistics commands.
 pub mod mem_track;
