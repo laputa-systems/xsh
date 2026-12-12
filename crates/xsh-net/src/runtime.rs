@@ -37,6 +37,7 @@ const DRIVER_STOPPED: u8 = 3;
 pub struct NetRuntimeOwner {
     runtime: NetRuntime,
     driver: Option<JoinHandle<()>>,
+    finalizer: Option<(Sender<FinalizeCommand>, JoinHandle<()>)>,
 }
 
 /// A cheap submission/executor handle. Cloning this never owns or stops the
@@ -106,6 +107,7 @@ pub enum NetProtocol {
 enum NetTransport {
     Request(NetRequest),
     Download(NetDownload),
+    RootedDownload(NetDownload, Arc<super::rooted_download::RootedDownload>, Sender<FinalizeCommand>),
     Upload(NetUpload),
     PreparedDownload(NetDownload, Arc<super::DownloadOutput>),
     PreparedUpload(NetUpload, Vec<u8>),
@@ -129,7 +131,13 @@ enum DriverCommand {
     Shutdown,
 }
 
+enum FinalizeCommand {
+    Finish(Arc<TerminalCompletion>, NetResult<NetResponse>),
+    Stop,
+}
+
 struct TerminalCompletion {
+    rooted: Option<(Arc<super::rooted_download::RootedDownload>, Sender<FinalizeCommand>)>,
     id: u64,
     runtime: Weak<RuntimeInner>,
     sender: Sender<NetResult<NetResponse>>,
@@ -241,6 +249,7 @@ impl NetRuntimeOwner {
                 }),
             },
             driver: None,
+            finalizer: None,
         })
     }
 
@@ -268,6 +277,35 @@ impl NetRuntimeOwner {
         protocol: NetProtocol,
     ) -> NetResult<NetOperation> {
         self.submit(agent, protocol, NetTransport::Download(download))
+    }
+
+    /// Streams an atomic download into an already-authorized directory.
+    /// The destination in the request is a single filename in this directory.
+    pub fn submit_rooted_download(
+        &mut self,
+        agent: NetAgent,
+        download: NetDownload,
+        parent: xsh_root::Root,
+        protocol: NetProtocol,
+    ) -> NetResult<NetOperation> {
+        super::validate_download(&download)?;
+        if !download.atomic {
+            return Err(NetError::new("net-dest", "rooted download requires atomic publication"));
+        }
+        let output = super::rooted_download::RootedDownload::new(parent, &download.dest, download.overwrite)?;
+        if self.finalizer.is_none() {
+            // Admission bounds the number of outstanding finish commands. A separate
+            // worker keeps a slow rooted publication off the transport driver.
+            let (sender, receiver) = bounded(MAX_ACTIVE_TRANSPORT + MAX_PENDING_TRANSPORT + 1);
+            let worker = thread::Builder::new().name("xsh-net-finalize".into()).spawn(move || {
+                while let Ok(FinalizeCommand::Finish(terminal, result)) = receiver.recv() {
+                    terminal.finish_rooted(result);
+                }
+            }).map_err(|e| NetError::from_io("net-runtime", e))?;
+            self.finalizer = Some((sender, worker));
+        }
+        let sender = self.finalizer.as_ref().expect("initialized finalizer").0.clone();
+        self.submit(agent, protocol, NetTransport::RootedDownload(download, Arc::new(output), sender))
     }
 
     pub fn submit_upload(&mut self, agent: NetAgent, upload: NetUpload) -> NetResult<NetOperation> {
@@ -343,6 +381,10 @@ impl NetRuntimeOwner {
         {
             lane.shutdown();
         }
+        if let Some((sender, worker)) = self.finalizer.take() {
+            let _ = sender.send(FinalizeCommand::Stop);
+            let _ = worker.join();
+        }
     }
 }
 
@@ -380,6 +422,10 @@ impl NetRuntime {
         let id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = bounded(1);
         let terminal = Arc::new(TerminalCompletion {
+            rooted: match &transport {
+                NetTransport::RootedDownload(_, output, sender) => Some((output.clone(), sender.clone())),
+                _ => None,
+            },
             id,
             runtime: Arc::downgrade(&self.inner),
             sender,
@@ -571,6 +617,10 @@ impl NetOperation {
         })
     }
 
+    pub fn waits_for_finalization(&self) -> bool {
+        self.terminal.rooted.is_some()
+    }
+
     pub fn cancel(&self) -> NetResult<()> {
         if self.runtime.inner.state.load(Ordering::Acquire) != DRIVER_OPEN {
             return Err(NetError::new(
@@ -603,10 +653,27 @@ impl TerminalCompletion {
         );
     }
 
-    fn complete(&self, result: NetResult<NetResponse>) {
+    fn complete(self: &Arc<Self>, result: NetResult<NetResponse>) {
         if self.completed.swap(true, Ordering::AcqRel) {
             return;
         }
+        if let Some((_, sender)) = &self.rooted {
+            if let Err(error) = sender.send(FinalizeCommand::Finish(self.clone(), result))
+                && let FinalizeCommand::Finish(_, result) = error.0
+            {
+                self.finish_rooted(result);
+            }
+        } else {
+            self.deliver(result);
+        }
+    }
+
+    fn finish_rooted(&self, result: NetResult<NetResponse>) {
+        let (output, _) = self.rooted.as_ref().expect("rooted finalization command");
+        self.deliver(output.finish(result));
+    }
+
+    fn deliver(&self, result: NetResult<NetResponse>) {
         let bytes = result
             .as_ref()
             .ok()
@@ -1086,6 +1153,7 @@ async fn prepare_transport(
             }
             None
         }
+        NetTransport::RootedDownload(_, _, _) => None,
         NetTransport::Download(download) => {
             let prepared_download = download.clone();
             let output = super::async_with_total_timeout(
@@ -1124,7 +1192,7 @@ async fn prepare_transport(
 fn transport_total_timeout(transport: &NetTransport) -> Option<Duration> {
     match transport {
         NetTransport::Request(request) => request.timeout,
-        NetTransport::Download(download) | NetTransport::PreparedDownload(download, _) => {
+        NetTransport::Download(download) | NetTransport::RootedDownload(download, _, _) | NetTransport::PreparedDownload(download, _) => {
             download.timeout
         }
         NetTransport::Upload(upload) | NetTransport::PreparedUpload(upload, _) => upload.timeout,
@@ -1153,12 +1221,16 @@ async fn run_transport(
             "net-runtime",
             "network transport reached the active scheduler without file preparation",
         )),
+        NetTransport::RootedDownload(download, output, _) => {
+            super::run_download(runtime, &operation.agent, download, super::DownloadSink::Rooted(output),
+                operation.protocol, operation.accepted_at).await
+        }
         NetTransport::PreparedDownload(download, output) => {
             super::run_download(
                 runtime,
                 &operation.agent,
                 download,
-                output,
+                super::DownloadSink::Ambient(output),
                 operation.protocol,
                 operation.accepted_at,
             )
