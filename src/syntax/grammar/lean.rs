@@ -88,6 +88,17 @@ pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 7] = [
     ("src/sema/check/expr.rs", "            ArenaExprKind::Int(value) => {", "            ArenaExprKind::Str(value) => {"),
 ];
 
+/// The hand-written Lean definition of documentation blocks.
+pub const DOC_BLOCKS_MODULE: &str = "formal/Xsh/Syntax/Grammar/DocBlocks.lean";
+
+/// The spans of the Rust parser and checker that `DocBlocks.lean` defines,
+/// like `LEXER_SPANS`.
+pub const DOC_BLOCK_SPANS: [(&str, &str, &str); 3] = [
+    ("src/syntax/arena.rs", "    pub fn module_doc_for(", "    pub fn export_doc("),
+    ("src/syntax/arena.rs", "fn doc_comments_for_statements(", "/// The deepest nesting a source file may have"),
+    ("src/sema/check.rs", "    fn check_public_docs(", "    fn callable_effects("),
+];
+
 /// The BLAKE3 digest of `spans` of the repository at `root`, in hex.
 #[cfg(test)]
 fn spans_digest(root: &std::path::Path, spans: &[(&str, &str, &str)]) -> String {
@@ -123,6 +134,13 @@ pub fn literal_digest(root: &std::path::Path) -> String {
 #[cfg(test)]
 pub fn number_literal_digest(root: &std::path::Path) -> String {
     spans_digest(root, &NUMBER_LITERAL_SPANS)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `DocBlocks.lean`, read
+/// from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn doc_blocks_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &DOC_BLOCK_SPANS)
 }
 
 pub const TOKENS_HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/node.rs`.\n\
@@ -457,9 +475,9 @@ pub fn productions_terms(grammar: &Grammar) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE, NUMBER_LITERAL_MODULE, PRODUCTIONS_MODULE,
-        TOKENS_MODULE, lexer_digest, literal_digest, normalized, number_literal_digest, productions_terms,
-        tokens_module, transcribed_digest,
+        DOC_BLOCKS_MODULE, LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE, NUMBER_LITERAL_MODULE,
+        PRODUCTIONS_MODULE, TOKENS_MODULE, doc_blocks_digest, lexer_digest, literal_digest, normalized,
+        number_literal_digest, productions_terms, tokens_module, transcribed_digest,
     };
     use crate::syntax::grammar::grammar;
 
@@ -554,6 +572,16 @@ mod tests {
         assert!(
             lean.contains(&format!("\"{digest}\"")),
             "the Rust reading of number literals or width specs changed (digest {digest}); it implements {NUMBER_LITERAL_MODULE}, so change that definition to match, record the new digest in numberLiteralRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
+    #[test]
+    fn lean_doc_blocks_name_the_current_rust_doc_blocks() {
+        let lean = std::fs::read_to_string(path(DOC_BLOCKS_MODULE)).unwrap();
+        let digest = doc_blocks_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust documentation blocks changed (digest {digest}); they implement {DOC_BLOCKS_MODULE}, so change that definition to match, record the new digest in docBlocksRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
         );
     }
 

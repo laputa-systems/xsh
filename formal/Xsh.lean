@@ -9,6 +9,7 @@ import Xsh.Core.ContractSubstitution
 import Xsh.Foundation
 import Xsh.Syntax.Core
 import Xsh.Syntax.Foundation.ResolvedIdentity
+import Xsh.Syntax.Grammar.DocBlocks
 import Xsh.Syntax.Grammar.Lexer
 import Xsh.Syntax.Grammar.Literal
 import Xsh.Syntax.Grammar.NumberLiteral
