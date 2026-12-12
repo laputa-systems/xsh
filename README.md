@@ -33,8 +33,8 @@ xsht check hello.xsh          # type-check without running
 and `api`; run `xsht --help` for the complete reference and `xsht help COMMAND` for
 command options.
 
-Tool configuration lives in `xsht-config.ini`; see
-[configuration](docs/XSHT.md#configuration).
+Tool configuration lives in `xsht-config.ini`; run `xsht help config` for its
+keys.
 
 ## Develop
 
