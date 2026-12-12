@@ -250,8 +250,8 @@ No row has a cited cause, so every row remains unexplained.
 | 8 | annotated → inferred | 0.3427 [0.3347, 0.3585] | 0.2616 [0.2571, 0.2679] | 0.763 | 1.063 |
 
 In the stage pair, uninstrumented process wall medians were 0.5392 s for the
-builtin and 0.8017 s for the helper. The result supports keeping SPEC 13.6's
-advice for this cheap string operation; it does not establish the cause or
+builtin and 0.8017 s for the helper. The result supports keeping the
+[stream advice](DESIGN.md#using-streams-well) for this cheap string operation; it does not establish the cause or
 cover other stages and operations.
 
 On 2026-11-16 the owner approved the recommendation to count the passing

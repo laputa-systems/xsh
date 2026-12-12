@@ -551,7 +551,7 @@ theorem closure_call_threads {world : World Declaration Identity Source} (machin
 
 /-- Store threading through the statement machine's expressions (SPEC 9.2: "A
 writable capture must refer to mutable storage with exactly that type";
-SPEC 1: "Evaluation order is source order"). On a frame without local
+DESIGN.md, Purpose: "Evaluation order is source order"). On a frame without local
 functions whose names, and those of every expression-bodied function's
 defining environment, are initialized, wherever `CoreEval.evaluate` gives an
 evaluable expression a meaning, the machine's step gives the same result with the frame unchanged,

@@ -62,6 +62,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Design, stream guidance and what XSH leaves out** (was 1 Design, 13.6
+  Guidance and 18 Not in XSH). These were rationale, not rules, so they moved
+  to `docs/DESIGN.md` (Purpose, Using streams well, Leave these out) and point
+  at the Lean modules and code that define each rule. The foreign spellings
+  that 18 named are pinned by `tests/xsh/mistakes.xsh`.
 
 ## Proposed order
 
@@ -110,7 +115,6 @@ Some sections are guidance, rationale or tool documentation, not rules a proof
 can check. They leave `SPEC.md` too, but they go to the documents that already
 hold that kind of text, not to Lean:
 
-- 1 Design, 13.6 Guidance and 18 Not in XSH go to `docs/DESIGN.md`.
 - 15 Standard modules is already the generated API data (`xsht api`).
 - 16 Runtime errors and traces: the codes become Lean data; their wording is
   not a contract.
