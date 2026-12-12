@@ -72,6 +72,12 @@ test test_btop_g1_screen_reports_safe_minimum_dimensions {
   assert screen.lines.len() == 1
   assert "terminal too small (minimum 80x24)" in screen.lines[0]
   assert screen.lines[0].count_chars() <= 79
+  assert render.MIN_COLS == 80 and render.MIN_ROWS == 24
+  assert render.render(frames[1], render.MIN_COLS, render.MIN_ROWS - 1)?.too_small
+  assert render.process_capacity(render.MIN_ROWS - 1) == 0
+  let smallest = render.render(frames[1], render.MIN_COLS, render.MIN_ROWS)?
+  assert ! smallest.too_small
+  assert smallest.lines.len() == render.MIN_ROWS
 }
 
 test test_btop_g4a_default_panels_use_upstream_relative_geometry_and_memory_disks_section {

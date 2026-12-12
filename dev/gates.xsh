@@ -317,7 +317,6 @@ export const formal_inventory_rust_paths = [
   "src/syntax/node.rs",
 ]
 
-const manual_lean_conformance = "production_matches_lean_"
 const manual_raw_full_tests = [
   "formal_bridge::raw_full::image_round_trip::awk_program_image_write",
   "formal_bridge::raw_full::image_round_trip::awk_program_image_checked_start",
@@ -763,7 +762,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-sema-bundle-view", [@root_target, "sema_bundle_view::"])?,
     ]
     Runtime => [
-      rust_gate(ctx, profile, "test-runtime-unit", [@root_lib, "runtime::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
+      rust_gate(ctx, profile, "test-runtime-unit", [@root_lib, "runtime::", "--", @skipping(manual_raw_full_tests)], debug: true)?,
       rust_gate(ctx, profile, "test-runner-unit", [@root_lib, "runner::"], debug: true)?,
       rust_gate(ctx, profile, "test-trace-unit", [@root_lib, "trace::"], debug: true)?,
       rust_gate(ctx, profile, "test-net-unit", ["-p", "xsh-net", "--lib"], debug: true)?,
@@ -810,8 +809,8 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         ctx.root, tests.cargo_environment(ctx)?)],
       Syntax => plan += [rust_gate(ctx, profile, "test-syntax", [@xsht_target, "syntax::", "--", @tests.sibling_syntax_exclusions])?, rust_gate(ctx, profile, "test-grammar-rust", [@root_target, "grammar::"])?, native_gate(ctx, profile, "tests/xsh/formatter.xsh")],
       Grammar => plan += [rust_gate(ctx, profile, "test-grammar", ["-p", "xsh-fuzz", "--test", "soundness", "generated_programs_are_grammar_sentences"])?, native_gate(ctx, profile, "tests/xsh/tooling-commands.xsh")],
-      Checker => plan += [rust_gate(ctx, profile, "test-sema", [@root_target, "sema::"])?, rust_gate(ctx, profile, "test-sema-unit", [@root_lib, "sema::", "--", "--skip", "sema::check::resource::tests::w9_resource_scope_attribution", "--skip", manual_lean_conformance], debug: true)?, native_gate(ctx, profile, "tests/xsh/checker-")],
-      Lowering => plan += [rust_gate(ctx, profile, "test-lowering", [@root_lib, "runtime::eval", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?, rust_gate(ctx, profile, "test-type-agreement", [@root_lib, "corpus_annotations_agree_with_binding_facts"], debug: true)?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
+      Checker => plan += [rust_gate(ctx, profile, "test-sema", [@root_target, "sema::"])?, rust_gate(ctx, profile, "test-sema-unit", [@root_lib, "sema::", "--", "--skip", "sema::check::resource::tests::w9_resource_scope_attribution"], debug: true)?, native_gate(ctx, profile, "tests/xsh/checker-")],
+      Lowering => plan += [rust_gate(ctx, profile, "test-lowering", [@root_lib, "runtime::eval", "--", @skipping(manual_raw_full_tests)], debug: true)?, rust_gate(ctx, profile, "test-type-agreement", [@root_lib, "corpus_annotations_agree_with_binding_facts"], debug: true)?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
       Runtime => plan += [rust_gate(ctx, profile, "test-runtime", [@root_target, "runtime::", "--", "--skip", "runtime::coverage::"])?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
       RouteWitness => {
         plan += [rust_gate(ctx, profile, "test-route-witness-unit", [@root_lib, "runtime::eval::route_witness::tests"], debug: true)?]
@@ -831,7 +830,8 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
       Formal => plan += [
         rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
         rust_gate(ctx, profile, "test-formal-grammar-export", [@root_lib, "syntax::grammar::lean::"], debug: true)?,
-        rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", "--skip", manual_lean_conformance, @skipping(manual_raw_full_tests)], debug: true)?,
+        rust_gate(ctx, profile, "test-formal-corpora", [@root_lib, "production_matches_lean_", "--", "lean_corpus::"], debug: true)?,
+        rust_gate(ctx, profile, "test-formal-connected", [@root_lib, "formal_bridge::raw_full::", "--", @skipping(manual_raw_full_tests)], debug: true)?,
         stages.command("check-formal-inventory", ctx.target.triple, tests.product_path(ctx, profile, tests.Xsh).display(),
           [tests.product_path(ctx, profile, tests.Xsh).display(), "formal/scripts/check-inventory.xsh"], ctx.root, {}),
         native_gate(ctx, profile, "formal/tests/scripts"),
@@ -851,7 +851,7 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
 }
 
 proc docs_gate(ctx: context.Context, profile: tests.TestProfile) [fs, process, env, error, io] {
-  documentation.check(ctx.root, documentation.DocTools(
+  documentation.check_repository(ctx.root, documentation.DocTools(
     xsh: tests.product_path(ctx, profile, tests.Xsh), xsht: tests.product_path(ctx, profile, tests.Xsht)))
 }
 
@@ -1323,7 +1323,7 @@ export pure full_plan(ctx: context.Context, profile: tests.TestProfile) -> Resul
 }
 
 pure all_areas() -> List[Area] {
-  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Interactive]
+  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Formal, Automation, Core, Showcase, Soundness, Interactive]
 }
 
 ## Plans known ownership, discovers owned native-file IDs, and records unknown scope.
