@@ -1561,12 +1561,22 @@ mutual
     | (pattern, guard, body) :: rest => (pattern, guard, expectReturns rewrite body) :: expectReturnArms rewrite rest
 end
 
+/-- Whether a declared result type is `Unit`. -/
+def declaresUnit (spelling : Xsh.Syntax.RawName → String) : Option Xsh.Syntax.TypeExpr → Bool
+  | some (.named name) => spelling name = "Unit"
+  | _ => false
+
 /-- A function body whose tail and `return` operands take the declared result
-type as their expected type (SPEC 5.3). -/
+type as their expected type (SPEC 5.3). The tail of a body declared `Unit` is
+in statement position (SPEC 8.1, 9.3): it runs as a statement, so a
+`Result[Unit]` failure there fails the call, and the body then returns
+`Unit`. -/
 def expectBody (spelling : Xsh.Syntax.RawName → String) (declarations : List Xsh.Syntax.Statement) (result : Option Xsh.Syntax.TypeExpr) :
     List Xsh.Syntax.Statement → List Xsh.Syntax.Statement
   | [] => []
-  | [.expression tail] => [.expression (expectTarget spelling declarations result tail)]
+  | [.expression tail] =>
+    if declaresUnit spelling result then [.expression tail, .returnValue none]
+    else [.expression (expectTarget spelling declarations result tail)]
   | statement :: rest => expectReturn (expectTarget spelling declarations result) statement :: expectBody spelling declarations result rest
 
 /-- Parameters whose defaults take the parameter's annotation as their
@@ -4842,11 +4852,73 @@ def hoist {world : World Declaration Identity Source} (machine : Machine world) 
         { bound with closures }
     | _ => none
 
-/-- A script: its top-level functions hoisted, then its statements in order. -/
+/-- The value a script's final top-level statement leaves when it ends
+normally (SPEC 3.1, 8.1): the final statement is in value position, and an
+expression there keeps its value, which `runStatement` discards; a bare block
+keeps none. -/
+def finalValue {world : World Declaration Identity Source} (machine : Machine world) :
+    Nat → Frame world → Xsh.Syntax.Statement → Exec world → Option (Value Declaration Identity Source)
+  | inner + 1, frame, .expression value, .normal _ =>
+    match value with
+    | .valueBlock _ => none
+    | _ =>
+      match runValue machine inner frame value with
+      | .value result _ => some result
+      | .exec _ => none
+  | _, _, _, _ => none
+
+/-- A script's top-level statements, in order, as `runStatements` runs them,
+with the value of the final statement kept beside the outcome. -/
+def runTopLevel {world : World Declaration Identity Source} (machine : Machine world) :
+    Nat → Frame world → List Xsh.Syntax.Statement → Exec world × Option (Value Declaration Identity Source)
+  | 0, _, _ => (.outOfFuel, none)
+  | _ + 1, frame, [] => (.normal frame, none)
+  | fuel + 1, frame, statement :: rest =>
+    match rest with
+    | [] =>
+      let ran := runStatement machine fuel frame statement
+      (ran, finalValue machine fuel frame statement ran)
+    | _ :: _ =>
+      match runStatement machine fuel frame statement with
+      | .normal next => runTopLevel machine fuel next rest
+      | other => (other, none)
+
+/-- A script and the value of its final statement (SPEC 3.1, 8.7): its
+top-level functions hoisted, then its statements in order in the script's own
+scope, whose deferred actions run as the script ends, newest first, each
+`errdefer` only when the script leaves with an error (a failure, or an `exit`
+with a nonzero status or after a cleanup failure). -/
+def runScriptWith {world : World Declaration Identity Source} (machine : Machine world) (fuel : Nat)
+    (frame : Frame world) (body : List Xsh.Syntax.Statement) :
+    Exec world × Option (Value Declaration Identity Source) :=
+  match hoist machine frame body with
+  | some hoisted =>
+    let ran := runTopLevel machine fuel hoisted body
+    (runDeferred machine fuel ran.1 (pendingOf ran.1), ran.2)
+  | none => (.internal .malformedTarget frame, none)
+
+/-- A script: its top-level functions hoisted, then its statements in order,
+then its own deferred actions. -/
 def runScript {world : World Declaration Identity Source} (machine : Machine world) (fuel : Nat)
     (frame : Frame world) (body : List Xsh.Syntax.Statement) : Exec world :=
-  match hoist machine frame body with
-  | some hoisted => runStatements machine fuel hoisted body
-  | none => .internal .malformedTarget frame
+  (runScriptWith machine fuel frame body).1
+
+/-- The status a script exits with (SPEC 3.1, 8.3, 8.9): an `exit`'s status;
+`3`, with a traceback, for a failure that reaches the top level, including a
+cleanup failure that became primary; after a normal end, the final statement's
+`Int` when it is from 0 to 255, `3` (the runtime `exit-status` traceback)
+for any other `Int`, and `0` for any other value or none. The final `Int` is
+read after the script's deferred actions run, so it never runs an `errdefer`.
+Any other outcome is not an end of the script. -/
+def scriptStatus {world : World Declaration Identity Source} :
+    Exec world × Option (Value Declaration Identity Source) → Option Nat
+  | (.exited status _, _) => some status
+  | (.failed _ _, _) => some 3
+  | (.normal _, some value) =>
+    match value.eraseNominal with
+    | .scalar (.integer code) => if 0 ≤ code.val ∧ code.val ≤ 255 then some code.val.toNat else some 3
+    | _ => some 0
+  | (.normal _, none) => some 0
+  | _ => none
 
 end Xsh.Semantics.CoreControl
