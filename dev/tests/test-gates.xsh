@@ -717,6 +717,27 @@ test test_util_linux_adapter_selects_its_native_test {
   }
 }
 
+test test_ported_python_tools_select_their_native_tests {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let cases = [
+    {path: "tools/copied-product-smoke.xsh", file: "dev/tests/test-release.xsh"},
+    {path: "dev/reference/locale_metadata.xsh", file: "dev/tests/test-locale-metadata.xsh"},
+    {path: "dev/tests/test-locale-metadata.xsh", file: "dev/tests/test-locale-metadata.xsh"},
+    {path: "showcase/jq-score.xsh", file: "showcase/tests/test-jq-score.xsh"},
+    {path: "showcase/jq_score.xsh", file: "showcase/tests/test-jq-score.xsh"},
+    {path: "showcase/tests/test-jq-score.xsh", file: "showcase/tests/test-jq-score.xsh"},
+  ]
+  for case in cases {
+    let selection = gates.select([case.path])?
+    assert selection.areas.is_empty(), case.path
+    assert selection.native_files == [case.file], case.path
+
+    let plan = gates.lane_plan(ctx, tests.Verification, selection)?
+    let native = [spec for spec in plan |> where .stage.starts_with("native-")]
+    assert [spec.argv[2] for spec in native] == [case.file], case.path
+  }
+}
+
 test test_cargo_callers_select_their_exact_native_tests_and_products {
   let ctx = fixtures.linux_context(p"/repo")?
   let cases = [

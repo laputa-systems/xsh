@@ -417,6 +417,69 @@ Linux x86_64.
   `xsht-config.ini`, and every `.xsh` file under that entry must be a test, so
   give tests their own directory beside fixture scripts.
 
+## Check the old tool against today's tree
+
+The remainder slice (P9, XSH 0.0.1 on Linux x86-64) ported three tools whose
+Python had drifted from what the repository produces or reads.
+
+- **Run the old tool on a current artifact first.** The copied-product smoke
+  check rejected the current core archive four ways: an added
+  `core/applets.json` member, a sidecar that names only the archive, the
+  distribution `xshi` stub, and the timing line that `xsht check` writes to
+  stderr (XSH-482). Port what the tree does now, taking the expected values
+  from the module that produces them (`dev/release.xsh`). To compare the
+  remaining checks, shim only the stale inputs and compare digests.
+- **`subprocess.run(env={...})` replaces the whole environment.** An `env`
+  scope cannot clear it (XSH-481), so run `/usr/bin/env -i K=V command
+  @argv` inside a `cd` scope.
+- **`archive.list` reports the raw tar header mode**, with setuid bits and
+  the regular-file type bits (`0100755`), as `tarfile` does. GNU tar masks
+  the type bits and `archive.create` normalizes modes, so a test of rejected
+  members writes the ustar bytes itself.
+- **`Path.write` follows the umask.** Give a file that goes into an archive
+  an explicit mode, or the archive's bytes depend on the host.
+- **Give a script's error a message.** An error variant with only payload
+  fields prints just its name when it reaches the top (XSH-480).
+
+## Reproduce Python's JSON and text helpers
+
+- **`json.decode` is stricter than `json.loads`.** It rejects integers
+  beyond 64 bits, `NaN`, `Infinity`, repeated keys and lone surrogate escapes
+  (XSH-483), and decodes `1.0` as an `Int`. Where the decoded value decides a
+  result, as in the jq scoreboard's value comparison, scan the structure
+  yourself and hand string tokens to `json.decode` and number tokens to
+  `as Float` (`showcase/jq_score.xsh`).
+- **Ordered, ASCII-only JSON needs a small renderer** until XSH-400 lands.
+  Python's `indent=2` puts each list item on its own line and writes empty
+  containers as `[]` and `{}`; `ensure_ascii` escapes `0x7f` and above, with
+  surrogate pairs past U+FFFF. `dev/reference/locale_metadata.xsh` renders
+  `src/modules/locale/data.json` this way, and its native test re-renders the
+  committed file byte for byte.
+- **`str.splitlines()` and `str.strip()` differ from XSH.** `splitlines`
+  also splits on `\v`, `\f`, `\x1c` to `\x1e`, `\x85`, U+2028 and U+2029;
+  `Bytes.lines()` drops a `\r` before `\n` but does not split on a lone
+  `\r`; `Str.trim()` keeps `\x1c` to `\x1f`, which `strip()` removes. Write
+  the splitter where a line count or line number is output.
+- **Python's `repr` and error text can be reproduced** when they are output,
+  but there is no code-point or hex-format API yet (XSH-484), so both ports
+  carry a UTF-8 decoder over `byte_at`.
+- **A script cannot find its own path** (XSH-486). A generator that wrote
+  relative to `__file__` now finds the repository from the working directory.
+- **A tool under a `test_roots` directory is run as a test.** The jq
+  scoreboard lives in `showcase/`, imported as `use jq_score` by its script and
+  `use showcase.jq_score` by its test.
+- **The Python reference may not finish the input.** `json.loads` hit
+  `RecursionError` on jq's 10001-deep outputs; compare the ranges it finishes
+  and say which cases were left out.
+- **A stand-in `docker` on `PATH`** that drops `run --rm`, `-e` and the image
+  runs both implementations against the host when the oracle image is gone.
+  `localedef -i LOCALE -f CHARSET $LOCPATH/NAME` adds real locales, which the
+  stand-in must list itself because `locale -a` ignores `LOCPATH`.
+- **Prefer a tool the script already uses to a new interpreter.** A shell
+  script that called Python for one step now uses `tar`, `stat -c '%t %T'` or
+  `rg --passthru --fixed-strings --replace`; check the result bytes against
+  the Python's on the real inputs.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the

@@ -627,6 +627,16 @@ proc main() [io] {
   print $parsed
 }
 ```
+
+### XSH-480 · P3 · An uncaught error with payload fields prints only its variant name
+
+- **Area:** Runtime, diagnostics
+- **Where:** the top-level report of an uncaught `Err`
+- **Problem:** A script whose error reaches the top prints the family and variant and drops the payload, so the reason is lost. Reproduction: `error Probe = Bad(detail: Str)`, `proc fail_it() [error] -> Result[Unit, Error] { Err(Probe.Bad(detail: "the reason")) }`, `fail_it()` prints `err: Probe.Bad` and exits 3; `the reason` never appears. The P9 port of the copied-product smoke check (`release.CopiedProductError.Rejected` in `dev/release.xsh`) builds its error with a message so the detail is shown.
+- **Recommendation:** Render the payload fields (at least a `detail` or `message` field) in the top-level report, and add the reproduction as a native test.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -1000,7 +1010,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** stdlib, JSON
 - **Where:** `json.encode`, `json.write`, `json.write_lines` and `codec.encode("json", ...)`
 - **Problem:** A port of a Python writer that must keep its bytes (`json.dump(rows, ensure_ascii=False, separators=(",", ":"))` in `core/tests/data/awk/regenerate.py`, `json.dumps(row)` in `core/tests/data/sed/regenerate.py`) cannot use these functions for records: they always sort record keys, and they have no ASCII-only mode. The P3 ports encode each field with `json.encode` and join the fields by hand (`encoded` in `core/tests/data/awk/regenerate.xsh`), and the sed port decodes UTF-8 by hand to write `\uXXXX` escapes (`ascii_json` in `core/tests/data/sed/regenerate.xsh`). Reproduction: with `type Row = {name: Str, args: List[Str], status: Int}`, `let row: Row = {name: "a", args: ["x"], status: 0}`, `let text = json.encode(row) ?? "err"` and `print $text`, the script prints `{"args":["x"],"name":"a","status":0}`; `codec.encode("json", row)` gives the same text.
-- **Recommendation:** Add named options to `json.encode` (and the writers that call it): one that keeps record fields in declaration order, and one that escapes every non-ASCII scalar as `\uXXXX` with surrogate pairs, as Python's `ensure_ascii=True` does. Test both against Python's output for the same values. Then replace the hand-written encoders in the two P3 generators.
+- **Recommendation:** Add named options to `json.encode` (and the writers that call it): one that keeps record fields in declaration order, and one that escapes every non-ASCII scalar as `\uXXXX` with surrogate pairs, as Python's `ensure_ascii=True` does. Test both against Python's output for the same values. Then replace the hand-written encoders in the two P3 generators and the ordered, ASCII-escaping renderer in `dev/reference/locale_metadata.xsh` (P9), which writes `src/modules/locale/data.json` in Python's `indent=2` layout.
 - **Fix with:** none
 - **Effort:** S
 
@@ -1102,3 +1112,57 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Either let a named argument after a spread replace the spread field, as the record literal does, or stop the lint from suggesting the constructor when the literal overrides a spread field. Add a lint test for the override case.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-481 · P4 · Run forms cannot start a child with an empty or replaced environment
+
+- **Area:** stdlib, processes
+- **Where:** `run`, `run.capture`, `process.spawn` and `env` scopes
+- **Problem:** An `env` scope sets or replaces variables but cannot clear the environment, so a port of `subprocess.run(argv, env={...})`, which gives the child exactly the listed variables, has to run `/usr/bin/env -i K=V ... command`. The copied-product smoke check (`release.copied_product_smoke` in `dev/release.xsh`) does this; `dev/gate_source.xsh` builds `env -u` lists for the narrower case.
+- **Recommendation:** Add a run option that starts the child with only the given variables (for example `--clear-env`, with the `env` scope supplying the rest), with a native test that the child sees nothing else.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-482 · P4 · `xsht check` always writes a timing line to stderr
+
+- **Area:** Tooling
+- **Where:** `xsht check`
+- **Problem:** Every run ends with `xsht check: N files in Xs (thread time by stage: ...)` on stderr, with no option to turn it off. A caller that treats any stderr as a failure, as the old Python copied-product smoke check did, fails on a clean check; the XSH port matches the line with a pattern. Reproduction: `xsht check ok.xsh 2>&1 >/dev/null` prints the timing line.
+- **Recommendation:** Add `--quiet`, or write the line only when stderr is a terminal.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-483 · P4 · `json.decode` rejects JSON that Python's `json.loads` accepts
+
+- **Area:** stdlib, JSON
+- **Where:** `json.decode`
+- **Problem:** The jq scoreboard compares jq outputs by value and needs integers beyond 64 bits, `NaN`, `Infinity` and repeated keys, which Python accepts. `json.decode("9223372036854775808")` fails with "integer exceeds i64", `json.decode("NaN")` with "unexpected character", `json.decode("{\"a\":1,\"a\":2}")` with "duplicate key `a`", and a lone surrogate escape `"\ud800"` with "lone surrogate in unicode escape". `showcase/jq_score.xsh` carries its own scanner that hands string tokens to `json.decode` and number tokens to `as Float`.
+- **Recommendation:** Add named options to decode out-of-range integers as `Float`, to accept `NaN`, `Infinity` and `-Infinity`, and to let a repeated key win last; then drop the scanner in `showcase/jq_score.xsh`.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-484 · P4 · `Str` has no code-point access and `Int` has no radix formatting
+
+- **Area:** stdlib, strings
+- **Where:** `Str` and `Int` methods
+- **Problem:** Writing Python's `repr`, `\uXXXX` escapes or hex numbers needs a hand-written UTF-8 decoder over `byte_at` and a hand-written hex function. `print (255.hex())` and `print ("é".code_point())` both fail with `check.unknown-method`. `showcase/jq_score.xsh` (`code_point_at`, `hex`) and `dev/reference/locale_metadata.xsh` (`code_point`, `hex`) each carry copies, and XSH-400's sed port has a third.
+- **Recommendation:** Add `Str.code_points()` (or a scalar-to-`Int` conversion and its inverse) and an `Int` formatter with a radix and a zero-padded width, then remove the copies.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-486 · P4 · A script cannot find its own path
+
+- **Area:** stdlib, scripts
+- **Where:** script context (`args`, `applet`)
+- **Problem:** Python generators locate their output relative to `__file__`. XSH has no equivalent, so `dev/reference/locale_metadata.xsh` walks up from the working directory to the directory that contains it, and works only when run from inside the repository.
+- **Recommendation:** Expose the running script's resolved path (for example `script.path()`), with a test that runs a script from another directory.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-487 · P4 · The kmod build helpers in `Dockerfile.test` are still Python
+
+- **Area:** Test image
+- **Where:** `support/kmod/install-signature-metadata.py` and `tests/kmod/signature-metadata.py` (both run in `Dockerfile.test`'s `capture-tools` stage), and `support/kmod/generate-oid-table.py` (run by hand in the released test image)
+- **Problem:** Campaign slice P9 kept these three files. They run before XSH exists, in a stage whose kmod build already needs Python for Meson. Any change to them changes what `Dockerfile.test` builds, and a changed `Dockerfile.test` needs `cargo dev image build`, a published image and a new `dev/images.lock`; the toolchain base image could not be pulled on the cloud porting host. Two of them call C libraries through `ctypes`: `generate-oid-table.py` reads AWS-LC's object table with `OBJ_nid2obj` and `OBJ_obj2txt`, and `signature-metadata.py` compares `modinfo -F` with `libkmod.so`'s `kmod_module_get_info`. XSH has no foreign function interface.
+- **Recommendation:** At the next image rebuild, copy a pinned XSH release into the stage (as `dev/bootstrap/xsh-runtime.lock` pins one), replace the source edit with an exact-context patch or an XSH script, and port the fixture builder and the `modinfo` checks to XSH. Replace the two `ctypes` reads with a small C helper built in the stage, or keep them with that reason. `generate-oid-table.py` must still reproduce `support/kmod/oid-table.inc` (898 entries) byte for byte.
+- **Fix with:** none
+- **Effort:** M

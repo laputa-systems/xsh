@@ -547,6 +547,10 @@ pure cargo_caller_tests(changed_path: Str) -> List[Str] {
     "dev/util_linux.xsh" => ["dev/tests/test-util-linux-check.xsh"]
     "dev/leases.xsh" => ["dev/tests/test-util-linux-check.xsh"]
     "dev/util-linux/check.xsh" => ["dev/tests/test-util-linux-check.xsh"]
+    "tools/copied-product-smoke.xsh" => ["dev/tests/test-release.xsh"]
+    "dev/reference/locale_metadata.xsh" => ["dev/tests/test-locale-metadata.xsh"]
+    "showcase/jq-score.xsh" => ["showcase/tests/test-jq-score.xsh"]
+    "showcase/jq_score.xsh" => ["showcase/tests/test-jq-score.xsh"]
     else => {
       if changed_path.starts_with(".github/workflows/") {
         ["dev/tests/test-check-workflows.xsh"]

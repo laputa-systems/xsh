@@ -26,6 +26,7 @@ The script installs these packages:
 | python3 | Development and test helpers |
 | ripgrep | Repository checks |
 | sudo | Package administration |
+| xz-utils | Unpacking the pinned `rg` release |
 | zip | Native archive tests |
 
 The pinned toolchain is selected by `rust-toolchain.toml`. Rustup installs its
