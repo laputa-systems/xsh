@@ -100,6 +100,9 @@ impl Replay {
                     else {
                         return Err(format!("replay line {line}: `{key}` is not a replayable result"));
                     };
+                    if let Some(error) = unix_fake_result_error(known, value) {
+                        return Err(format!("replay line {line}: {error}"));
+                    }
                     if results.insert(known, value.to_string()).is_some() {
                         return Err(format!("replay line {line}: duplicate result `{key}`"));
                     }
@@ -163,6 +166,26 @@ impl Replay {
     }
 }
 
+/// Why a fake result value would not be one the real entry can report, so a
+/// fixed setting or replay line cannot quietly turn into a default.
+#[cfg(feature = "native-tests")]
+fn unix_fake_result_error(key: &str, value: &str) -> Option<String> {
+    let expected = match key {
+        "event_kind" if !matches!(value, "signal" | "child" | "children" | "poll" | "timeout") => {
+            "one of signal, child, children, poll or timeout"
+        }
+        "status_kind" if !matches!(value, "exit" | "signal") => "exit or signal",
+        "ready" if !matches!(value, "0" | "1" | "true" | "false" | "yes" | "no") => {
+            "one of 0, 1, true, false, yes or no"
+        }
+        "status_code" if value.parse::<i32>().is_err() => "a whole number",
+        "pid" | "child_pid" if value.parse::<i64>().is_err() => "a whole number",
+        "signal" | "tty" if value.is_empty() => "a non-empty value",
+        _ => return None,
+    };
+    Some(format!("unix fake result `{key}` is `{value}`; expected {expected}"))
+}
+
 #[cfg(feature = "native-tests")]
 fn replay_required_results(op: &str, results: &BTreeMap<&'static str, String>) -> Vec<&'static str> {
     match op {
@@ -215,6 +238,9 @@ impl UnixFake {
             self.replay = Some(std::sync::Arc::new(Replay::parse(&text)?));
         } else if self.replay.is_some() && key != "log" {
             return Err(format!("unix fake setting `{key}` cannot be combined with a replay"));
+        }
+        if let Some(error) = unix_fake_result_error(key, &value) {
+            return Err(error);
         }
         self.values.insert(key, value);
         Ok(())

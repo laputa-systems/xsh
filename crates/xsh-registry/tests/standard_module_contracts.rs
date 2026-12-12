@@ -620,6 +620,8 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "unix-fake-replay",
             "reap_child_events needs `child_pid`",
             "other results fall back to the fixed defaults",
+            "A value no host call reports also fails with test-unix-fake",
+            "the other wait_pid1_event kinds report an empty `signal`",
             "A script run under the fake that ends with lines unconsumed exits non-zero",
             "A test body that consumed some of the replay but not all of it fails with unix-fake-replay",
         ],

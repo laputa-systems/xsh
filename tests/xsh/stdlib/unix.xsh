@@ -566,3 +566,29 @@ test test_unix_fake_replay_checks_what_the_test_body_left_unconsumed [fs, proces
   assert "tests/body.xsh::test_consumes_part ... FAILED" in ran.stdout, ran.stdout
   assert "unix-fake-replay: replay incomplete: line 2 `tty`" in ran.stdout + ran.stderr, ran.stdout
 }
+
+test test_unix_fake_refuses_results_the_host_cannot_report { |ctx|
+  # A poll or timeout event names no signal, as on the host.
+  let root = test.temp_dir(ctx, name: "fake-results")?
+  let file = fp"{root}/replay.txt"
+  file.write("wait_pid1_event event_kind=poll\nwait_pid1_event event_kind=timeout\n")
+  test.unix_fake(ctx, {replay: file})?
+  let poll = unix.wait_pid1_event()?
+  assert poll.kind == "poll" and poll.signal == "", poll.signal
+  let timeout = unix.wait_pid1_event()?
+  assert timeout.kind == "timeout" and timeout.signal == "", timeout.signal
+
+  # A value no host call reports fails instead of becoming a default.
+  for line in [
+    "wait_pid1_event event_kind=wake",
+    "reap_child_events child_pid=7 status_kind=exit status_code=lots",
+    "reap_child_events child_pid=7 status_kind=dumped status_code=1",
+    "reap_child_events child_pid=seven status_kind=exit status_code=1",
+    "notify_ready ready=maybe",
+  ] {
+    file.write(line + "\n")
+    test.error_kind(test.unix_fake(ctx, {replay: file}), "test-unix-fake")
+  }
+  test.error_kind(test.unix_fake(ctx, {status_code: "lots"}), "test-unix-fake")
+  test.error_kind(test.unix_fake(ctx, {event_kind: "wake"}), "test-unix-fake")
+}

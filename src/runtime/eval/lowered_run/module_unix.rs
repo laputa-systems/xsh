@@ -686,7 +686,12 @@ impl Evaluator {
             }
             RuntimeOp::UnixWaitPid1Event => {
                 let kind = self.unix_fake_value("event_kind", "signal");
-                let signal = self.unix_fake_value("signal", "TERM");
+                // Only a signal event names a signal, as on the host.
+                let signal = if kind == "signal" {
+                    self.unix_fake_value("signal", "TERM")
+                } else {
+                    String::new()
+                };
                 let pid = self.unix_fake_wait_pid();
                 let children = self.unix_fake_wait_children(pid);
                 self.unix_fake_log(
