@@ -124,7 +124,7 @@ class InventoryCheckerTests(unittest.TestCase):
             {root["id"] for root in coverage["fragment_roots"]},
             result["fragment_roots"],
         )
-        self.assertEqual(1390, len(result["fragment_roots"]))
+        self.assertEqual(1394, len(result["fragment_roots"]))
         self.assertEqual({"artifact.integer-arithmetic-locals", "artifact.integer-calls-conditional", "artifact.integer-assignments", "artifact.boolean-comparison-control", "artifact.checked-facts", "artifact.scoped-checked-facts", "artifact.result-construction-control", "artifact.result-propagation-control", "artifact.integer-let-calls", "artifact.integer-computed-let-calls", "artifact.integer-several-let-calls", "artifact.integer-record-local-ir", "artifact.integer-record-local-pair", "artifact.raw-ir-structure", "artifact.raw-ir-features"}, result["artifact_certificates"])
         self.assertEqual(77, len(result["obligations"]))
         self.assertEqual(["BASE-NUM", "EFF-BOUNDS", "EFF-LATTICE", "EFF-SOLVE", "PAR-BOUND", "VAL-ERASE", "VAL-PRESERVE", "VAL-REQUIRE", "VAL-STORE", "VAL-UNION", "VAL-WIDEN"], result["closed_obligations"])
@@ -883,6 +883,10 @@ class InventoryCheckerTests(unittest.TestCase):
                 "Xsh.Semantics.Effects.without_net_rejects_socket_connect",
                 "Xsh.Semantics.Effects.file_read_fs_to_process_mutation_changes_permission",
                 "Xsh.Semantics.Effects.socket_connect_dropped_net_mutation_changes_permission",
+                "Xsh.Semantics.Effects.host_reading_modules_require_filesystem",
+                "Xsh.Semantics.Effects.uptime_depends_on_the_platform",
+                "Xsh.Semantics.Effects.file_backed_bytes_require_filesystem",
+                "Xsh.Semantics.Effects.method_effects_follow_the_receiver",
             },
             primitive_classification_roots,
         )

@@ -124,6 +124,15 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
+      # The Rust effect table and the effect solver corpus are generated from Lean;
+      # regenerate both from the modules built above and fail when the committed copies differ.
+      - name: Check the Lean-generated effect table and effect solver corpus
+        run: |
+          export LEAN_PATH="$PWD/.work/formal-build/lib/lean"
+          lean --run formal/scripts/ExportEffects.lean --check
+          lean --run formal/scripts/EffectSolverCases.lean > "$RUNNER_TEMP/effect-solver.txt"
+          cmp formal/cases/effect-solver.txt "$RUNNER_TEMP/effect-solver.txt"
+
       - name: Check the formal coverage inventory
         run: python3 formal/scripts/check-inventory.py
 

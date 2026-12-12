@@ -1041,22 +1041,12 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
     }
 }
 
-/// The effect a method call requires of its caller.
-///
-/// A Path method that is not pure reaches the filesystem; that is the only
-/// way a Path method is impure. Deriving the effect from the registry's
-/// purity flag means a new filesystem method cannot be registered without it.
+/// The effect a method call requires of its caller, from the table defined in
+/// `formal/Xsh/Effects/PrimitiveClassification.lean`. The effect of a `Path`
+/// method follows the registry's purity flag, so a new filesystem method
+/// cannot be registered without it.
 fn method_required_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect] {
-    match receiver {
-        MethodReceiver::Path if !pure => &[Effect::Fs],
-        // The scoped `PATH` view is environment state: every method reads or
-        // assigns it, and a view handed to another proc still does.
-        MethodReceiver::EnvPathList => &[Effect::Env],
-        MethodReceiver::ProcessHandle => &[Effect::Process],
-        MethodReceiver::NetJob => &[Effect::Net],
-        MethodReceiver::FsRoot | MethodReceiver::SqliteDb => &[Effect::Fs],
-        _ => &[],
-    }
+    crate::syntax::effects::method_effects(receiver, pure)
 }
 
 #[cfg(test)]
