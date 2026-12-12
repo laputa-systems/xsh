@@ -13,6 +13,7 @@ import model
 import prompts
 import report
 import session
+import smoke
 import tasks
 import trial
 from config import RUNS, XSH_IMAGE
@@ -350,6 +351,30 @@ def report_luna(args: argparse.Namespace) -> int:
     return 0 if scored == len(plan["schedule"]) else 2
 
 
+def smoke_luna(args: argparse.Namespace) -> int:
+    manifest.verify_toolchain()
+    manifest.verify_images()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        print(f"{out} is not empty; use a fresh smoke directory", file=sys.stderr)
+        return 2
+    selected = tasks.load("dev", args.task or list(manifest.LUNA_DEV_TASKS))
+    plan = manifest.luna_plan(selected)
+    (out / "smoke-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    rows = []
+    for case in smoke.cases(selected):
+        row = smoke.run_case(case, out, plan)
+        rows.append(row)
+        smoke.write(out, rows)
+        mark = "ok  " if row["passed"] else "FAIL"
+        print(f"{mark} {row['task']:20} {row['condition']:12} {row['case']:28} "
+              f"{'/'.join(row['observed']) or '-':18} {'' if row['passed'] else row['detail'][:200]}", flush=True)
+    failed = sum(not row["passed"] for row in rows)
+    print(f"{len(rows) - failed} of {len(rows)} smoke controls hold; records: {out} (synthetic, never scored)")
+    return 0 if failed == 0 else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="XSH code mode authoring experiment")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -410,6 +435,11 @@ def main() -> int:
     p = sub.add_parser("luna-report", help="report only complete, attested Luna comparison pairs")
     p.add_argument("--out", required=True)
     p.set_defaults(func=report_luna)
+
+    p = sub.add_parser("luna-smoke", help="non-billable smoke: replayed programs through the real boundary")
+    p.add_argument("--out", required=True)
+    p.add_argument("--task", action="append", choices=manifest.LUNA_DEV_TASKS)
+    p.set_defaults(func=smoke_luna)
 
     p = sub.add_parser("sessions", help="run or resume tool-enabled agent sessions (XSH conditions)")
     task_options(p)
