@@ -62,6 +62,20 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Structured pipelines, laziness and stages** (was the source, result and
+  value-stage rules of 13.1, the pull order of 13.2, and the stage table and
+  `min`/`max` domain of 13.3). `Xsh/Host/Streams/Pipeline.lean` defines the
+  source view, what a pipeline yields and which value stages are calls.
+  `Pull.lean` models a pipeline as pulls from an abstract producer: `evaluate`
+  gives each pull, stage visit, end of input and close, and proves that `take
+  n` pulls at most `n`, `first` pulls one, the producer closes once, `map`
+  keeps order and length, and the pulled result equals the list semantics.
+  `Stages.lean` is the stage table (result and pull behavior of every stage),
+  and `Extrema.lean` the `MinMaxItem` predicate, ordering and selection. The
+  cases in `corpus/host/cases/streams` print pulls and closes and are checked
+  by `scripts/HostTrace/Streams.lean`. The live-source list, range bounds,
+  stage-block syntax, value-call placement, adapters and `table.print` remain
+  prose in 13.1 to 13.3.
 
 ## Proposed order
 

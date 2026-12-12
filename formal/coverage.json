@@ -16344,6 +16344,69 @@
       "status": "fragment",
       "scope": "In the 11.4 argv conversion model, a spliced list that converts yields exactly one argv item per element.",
       "boundary": "Values are inputs already classified by type; display conversion inside larger words (10.2), path resolution and process creation are not modelled. The runtime's agreement is checked on the host trace corpus, not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.take_pulls_at_most",
+      "module": "Xsh.Host.Streams.Pull",
+      "declaration": "Xsh.Host.Streams.take_pulls_at_most",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.2 pull model, a pipeline whose next lazy stage is take(n) pulls at most n items from its producer.",
+      "boundary": "Items are pulled from an abstract producer; producer effects other than pulls and close, callback effects and failures (13.4) are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.results_agree",
+      "module": "Xsh.Host.Streams.Pull",
+      "declaration": "Xsh.Host.Streams.results_agree",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.2 pull model, the pulled, early-closing evaluation of a pipeline yields the same terminal result as the list semantics of its stages.",
+      "boundary": "Stage callbacks are pure functions; failures, parallel stages and adapters are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.map_keeps_length",
+      "module": "Xsh.Host.Streams.Pull",
+      "declaration": "Xsh.Host.Streams.map_keeps_length",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.2 pull model, map followed by collect yields one result per input item, in input order.",
+      "boundary": "Pure callbacks only; failing callbacks are 13.4. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Extrema.equal_extrema_keep_first",
+      "module": "Xsh.Host.Streams.Extrema",
+      "declaration": "Xsh.Host.Streams.Extrema.equal_extrema_keep_first",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.3 min/max domain, of two items that compare equal the first is selected.",
+      "boundary": "Values are already-evaluated items of MinMaxItem types; reduce-by projections are not modelled separately. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Extrema.nan_singleton_fails",
+      "module": "Xsh.Host.Streams.Extrema",
+      "declaration": "Xsh.Host.Streams.Extrema.nan_singleton_fails",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.3 min/max domain, a NaN item is an unordered-extrema failure even when it is the only item.",
+      "boundary": "Float values are modelled as NaN, signed infinities and signed finite decimals, not IEEE bit patterns. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Stages.all_complete",
+      "module": "Xsh.Host.Streams.Stages",
+      "declaration": "Xsh.Host.Streams.Stages.all_complete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The 13.3 stage table lists every structured-pipeline stage name once, with its result and pull behavior.",
+      "boundary": "The table classifies stage names; argument checking and per-stage evaluation beyond 13.2's pull model are not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
+    },
+    {
+      "id": "fragment.Xsh.Host.Streams.Pipeline.second_result_layer_is_rejected",
+      "module": "Xsh.Host.Streams.Pipeline",
+      "declaration": "Xsh.Host.Streams.Pipeline.second_result_layer_is_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "In the 13.1 source rule, a Result whose value is again a Result is not a stream source and is a check.stream-input rejection.",
+      "boundary": "Source types are classified abstractly; type inference of the source expression is not modelled. The runtime's agreement is checked on the host trace corpus (section 13 cases), not proved."
     }
   ],
   "artifact_certificates": [

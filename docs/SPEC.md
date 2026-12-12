@@ -6208,26 +6208,13 @@ A structured pipeline passes typed items through stages: `source |> stage |>
 ... |> stage`. It is unrelated to byte pipelines (`|`), and nothing in it is
 text-split or globbed.
 
-```xsh
-let sources = fs.files(p"src", exts: ["c"])?
-  |> where .size > 0
-  |> map .path
-  |> sort
-
-let total = fs.files(p"src")? |> map .size |> sum
-```
-
-A collection source is a `List`, `Set`, or `Stream`, optionally inside one
-outer `Result`. The source view removes only that outer layer; an additional
-`Result` layer is a `check.stream-input` error. Use `?` explicitly to remove
-another layer when the enclosing error boundary allows it. `Result` values
-inside the source's item type remain ordinary item data.
-
-The result of a pipeline depends on its last stage:
-
-- a transformation stage yields `List[T]`, collected at the pipeline boundary;
-- `collect()` yields `List[T]` explicitly;
-- a terminal stage yields its own value (see 13.3).
+[Pipeline.lean](../formal/Xsh/Host/Streams/Pipeline.lean) defines which
+sources a pipeline reads (`sourceView`; any other source is
+`check.stream-input`), what a pipeline yields from its last stage (`yields`),
+and which value stages are calls (`valueStage`; any other is
+`check.pipeline-stage`). The
+[stream cases](../formal/corpus/host/cases/streams) check the runtime against
+it.
 
 Stage blocks see the current item as `.` (`where .kind == "file"`,
 `map { .path.name }`) or bind it explicitly with `{ |item| ... }`, but not
@@ -6242,13 +6229,12 @@ loops over the collected list. Any other `{` there still belongs to the stage:
 in `for x in xs |> fold(0) { ... }` the block belongs to `fold` and the loop
 has no body, so group the pipeline or bind it first.
 
-A stage that is not a stream stage is a value call: a bare method name uses
-the previous value as its receiver (`text |> split(",")` is `text.split(",")`),
-and a qualified function receives it as the first argument. One whole argument
-may be `_` to place the value explicitly: `data |> render(template, data: _)`.
-A trailing `?` propagates that call's `Result`. Any other value stage is an
-error (`check.pipeline-stage`); an operator after a value call applies to the
-whole pipeline, which must be grouped (`check.ambiguous-grouping`).
+A value call's bare method name uses the previous value as its receiver
+(`text |> split(",")` is `text.split(",")`), and a qualified function receives
+it as the first argument. One whole argument may be `_` to place the value
+explicitly: `data |> render(template, data: _)`. A trailing `?` propagates
+that call's `Result`. An operator after a value call applies to the whole
+pipeline, which must be grouped (`check.ambiguous-grouping`).
 
 ### 13.2 Laziness
 
@@ -6267,49 +6253,29 @@ Range source bounds must be positional `Int` expressions. The checker validates
 each bound before execution, including bounds inside functions that are never
 called.
 
-`where`, `map`, `flat-map`, `tee`, `enumerate`, `take`, and `drop` process each
-live item before the next is pulled. So do the folding terminals (`count`,
-`sum`, `min`, `max`, `last`, `fold`, `reduce`, `reduce-by`, `each`, keyed
-`count`, `group-by`, `unique-by`), which close the source at the first error.
-`take`, `first`, `any`, and `all` stop pulling as soon as the answer is known
-and close the source, so a producer's defers run. `sort`, `sort-by`,
-`shuffle`, `batch`, `zip`, `par-map`, `table.print`, `collect()`, and binding a
-pipeline with `let` materialize their input. The one exception is a `for` loop
-over a queue piped straight into `par-map`, which runs as a work list (13.5).
-
-`for item in pipeline { ... }` consumes serial stages item by item without
-building a list. `break`, `continue`, errors, and `take` close the source.
+[Pull.lean](../formal/Xsh/Host/Streams/Pull.lean) defines how a pipeline
+pulls from a live source: `evaluate` gives each pull, each stage's visit, the
+end of input and the close, in order, and the terminal's result.
+`Name.pulls` in [Stages.lean](../formal/Xsh/Host/Streams/Stages.lean) says
+which stages work item by item, fold, stop early, or materialize their input.
+A `for` loop over a pipeline is the `forBreak` terminal. Errors close the
+source (13.4). The one exception to materializing is a `for` loop over a queue
+piped straight into `par-map`, which runs as a work list (13.5).
 
 ### 13.3 Stages
 
-| Stage | Result |
-|---|---|
-| `where`, `map`, `flat-map`, `tee`, `enumerate`, `take(n)`, `drop(n)`, `unique-by`, `sort`, `sort-by`, `batch`, `zip(other)`, `repeat(n)`, `range`, `par-map` | stream of items (collected as `List`) |
-| `collect()` | `List[T]` |
-| `count()`, `count { key }` | `Int`; or `Map[Int]` of counts keyed by the key's text |
-| `sum()` | `Int` |
-| `min()`, `max()`, `first()`, `last()` | `Result[T]` (empty input is `Err`) |
-| `any`, `all` | `Bool` |
-| `fold(init) { |acc, item| ... }`, `reduce { |acc, item| ... }` | accumulator |
-| `reduce-by(sum:/min:/max: true) { {key, value} }` | `Map` of reduced values |
-| `group-by { key }` | list of `{key, items}` groups in first-seen order |
-| `shuffle(seed)` | shuffled `List[T]` |
-| `each { ... }`, `table.print(...)` | `Unit` |
+`Name.result` in [Stages.lean](../formal/Xsh/Host/Streams/Stages.lean)
+gives each stage's result; `min()`, `max()`, `first()` and `last()` return
+`Err` on empty input.
 
 Inferred pipeline bodies retain the `sum()` input requirement `Int` and its
 `Int` result. `min()` and `max()` retain their actual item type in `Result[T]`.
-Their inferred `MinMaxItem(T)` predicate admits Bool, Int, UInt, Float,
-Duration, Str, Path, and records whose fields recursively satisfy this predicate.
-Lists, Result values, Any, and other opaque values are rejected. Records compare
-lexicographically by sorted field name and then by field value; a shorter record
-precedes a longer record when all shared fields compare equal. Floats compare
-numerically, including infinities, and signed zeros compare equal. NaN anywhere
-in an item produces an `unordered-extrema` error, even in a singleton input.
-Values of different scalar kinds cannot be compared and produce an
-`unordered-extrema` error, including in corresponding record fields. Equal
-extrema retain the first item. `reduce-by(min: true)` and
-`reduce-by(max: true)` apply the same ordering to projected values. This domain
-is distinct from the sort-key domain. Empty selections return an error. Source
+[Extrema.lean](../formal/Xsh/Host/Streams/Extrema.lean) defines their
+`MinMaxItem(T)` predicate (`Ty.minMaxItem`; a type outside it is
+`check.dynamic-boundary`), their ordering (`compare`), and which item they
+select or the `unordered-extrema` failure they raise (`selectIndex`).
+`reduce-by(min: true)` and `reduce-by(max: true)` apply the same ordering to
+projected values. This domain is distinct from the sort-key domain. Source
 failures and cleanup keep the ordinary pipeline behavior.
 
 The adapters `text.lines()`, `bytes.chunks(size)`, `json.lines()`, and

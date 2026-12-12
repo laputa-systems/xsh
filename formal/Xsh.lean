@@ -266,3 +266,7 @@ import Xsh.Core.Arith
 import Xsh.Host.Trace
 import Xsh.Host.ExitStatus
 import Xsh.Host.Argv
+import Xsh.Host.Streams.Pull
+import Xsh.Host.Streams.Extrema
+import Xsh.Host.Streams.Stages
+import Xsh.Host.Streams.Pipeline
