@@ -341,20 +341,20 @@ const focused_adapter_case_id = "verification/focused-adapter"
 const analysis_cases = [
   {stem: "abstraction", id: "verification/abstraction", seconds: 30, reason: "abstraction measurement contract"},
   {stem: "census", id: "verification/census", seconds: 30, reason: "source census contract"},
-  {stem: "check", id: "verification/native-check", seconds: 90, reason: "check analysis contract"},
+  {stem: "check", id: "verification/performance-check", seconds: 90, reason: "check analysis contract"},
   {stem: "fingerprint", id: "verification/fingerprint", seconds: 90, reason: "fingerprint analysis contract"},
-  {stem: "m1", id: "verification/native-m1", seconds: 90, reason: "m1 analysis contract"},
+  {stem: "m1", id: "verification/m1", seconds: 90, reason: "m1 analysis contract"},
   {stem: "matrix", id: "verification/matrix", seconds: 30, reason: "workload and oracle matrix contract"},
   {stem: "rank", id: "verification/rank", seconds: 90, reason: "rank analysis contract"},
-  {stem: "resources", id: "verification/native-resources", seconds: 90, reason: "resources analysis contract"},
-  {stem: "results", id: "verification/native-results", seconds: 90, reason: "results analysis contract"},
+  {stem: "resources", id: "verification/resource-diagnostics", seconds: 90, reason: "resources analysis contract"},
+  {stem: "results", id: "verification/results", seconds: 90, reason: "results analysis contract"},
   {stem: "stats_shape", id: "verification/stats-shape", seconds: 30, reason: "stats shape measurement contract"},
 ]
 
-const performance_check_case_id = "verification/performance-check"
+const python_performance_check_case_id = "verification/python-performance-check"
 const tokei_corpus_case_id = "verification/tokei-corpus"
 const tokei_adapter_case_id = "verification/tokei-scenario"
-const resource_diagnostics_case_id = "verification/resource-diagnostics"
+const python_resource_diagnostics_case_id = "verification/python-resource-diagnostics"
 const laputa_adapter_case_id = "verification/laputa-adapter"
 const native_leases_case_id = "verification/native-leases"
 const focused_json_case_id = "performance/json-n/correctness"
@@ -1077,10 +1077,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
       products: [tests.Xsh, tests.Xsht], prerequisite_ids: [], reasons: [item.reason],
       execution: RunCommand(native_gate(ctx, profile, file)))]
   }
-  entries += [CatalogCase(id: "verification/results", tier: Change,
+  entries += [CatalogCase(id: "verification/python-results", tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["result reconciliation contract"],
-    execution: RunCommand(stages.command("verification/results", ctx.target.triple, "python3",
+    execution: RunCommand(stages.command("verification/python-results", ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_results"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: "verification/closure-rows", tier: Change,
@@ -1093,10 +1093,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     reasons: ["worker-graph oracle, cache-state evidence and pinned-launch contract"],
     execution: RunCommand(stages.command("verification/worker-dag", ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_worker_dag", "dev.performance.test_pinned_launch"], ctx.root, {})))]
-  entries += [CatalogCase(id: "verification/m1", tier: Change,
+  entries += [CatalogCase(id: "verification/python-m1", tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["M1 profile fidelity contract"],
-    execution: RunCommand(stages.command("verification/m1", ctx.target.triple, "python3",
+    execution: RunCommand(stages.command("verification/python-m1", ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_m1"], ctx.root, {})))]
   entries += [CatalogCase(id: "verification/par-map", tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
@@ -1139,10 +1139,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     execution: RunCommand(stages.command("verification/core-workloads", ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_core_cases"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
-  entries += [CatalogCase(id: performance_check_case_id, tier: Change,
+  entries += [CatalogCase(id: python_performance_check_case_id, tier: Change,
     limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
     reasons: ["performance check and workload catalogue contracts"],
-    execution: RunCommand(stages.command(performance_check_case_id, ctx.target.triple, "python3",
+    execution: RunCommand(stages.command(python_performance_check_case_id, ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_check"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: tokei_corpus_case_id, tier: Change,
@@ -1157,10 +1157,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     execution: RunCommand(stages.command(tokei_adapter_case_id, ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_tokei_scenario"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
-  entries += [CatalogCase(id: resource_diagnostics_case_id, tier: Change,
+  entries += [CatalogCase(id: python_resource_diagnostics_case_id, tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["resource observer and diagnostic contract"],
-    execution: RunCommand(stages.command(resource_diagnostics_case_id, ctx.target.triple, "python3",
+    execution: RunCommand(stages.command(python_resource_diagnostics_case_id, ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_resources"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_adapter_case_id, tier: Change,
@@ -1341,16 +1341,18 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       f"dev/performance/{item.stem}.xsh", f"dev/performance/cli/{item.stem}.xsh",
       f"dev/tests/test-performance-{item.stem.replace("_", with: "-")}.xsh",
     ] or changed_path.starts_with(f"dev/performance/{item.stem}/")
-      or (item.stem == "fingerprint" and changed_path == "dev/performance/fingerprint_oracle.xsh")]
+      or (item.stem == "fingerprint" and changed_path == "dev/performance/fingerprint_oracle.xsh")
+      or (item.stem == "rank" and changed_path == "dev/performance/results.xsh")
+      or (item.stem in ["abstraction", "stats_shape"] and changed_path == "dev/performance/m1.xsh")]
     if ! analysis.is_empty() {
       for id in analysis { selected_ids += [id] when id not in selected_ids }
       continue
     }
     if changed_path in ["dev/performance/results.py", "dev/performance/test_results.py"] {
-      selected_ids += ["verification/results"] when "verification/results" not in selected_ids
+      selected_ids += ["verification/python-results"] when "verification/python-results" not in selected_ids
       if changed_path == "dev/performance/results.py" {
         selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
-        selected_ids += [performance_check_case_id] when performance_check_case_id not in selected_ids
+        selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
         selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
       }
       continue
@@ -1372,7 +1374,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       continue
     }
     if changed_path in ["dev/performance/m1.py", "dev/performance/test_m1.py"] {
-      selected_ids += ["verification/m1"] when "verification/m1" not in selected_ids
+      selected_ids += ["verification/python-m1"] when "verification/python-m1" not in selected_ids
       continue
     }
     if changed_path in ["dev/performance/par_map.py", "dev/performance/test_par_map.py"] or changed_path.starts_with("dev/performance/par_map/") {
@@ -1420,17 +1422,17 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       continue
     }
     if changed_path in ["dev/performance/check.py", "dev/performance/owned_containers.py", "dev/performance/test_check.py"] {
-      selected_ids += [performance_check_case_id] when performance_check_case_id not in selected_ids
+      selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
       continue
     }
     if changed_path == "dev/performance/workloads.py" {
       selected_ids += [focused_adapter_case_id] when focused_adapter_case_id not in selected_ids
-      selected_ids += [performance_check_case_id] when performance_check_case_id not in selected_ids
+      selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
       selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
       continue
     }
     if changed_path in ["dev/performance/resources.py", "dev/performance/test_resources.py"] {
-      selected_ids += [resource_diagnostics_case_id] when resource_diagnostics_case_id not in selected_ids
+      selected_ids += [python_resource_diagnostics_case_id] when python_resource_diagnostics_case_id not in selected_ids
       continue
     }
     if changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py"] {
@@ -1524,7 +1526,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/census", "verification/matrix", "verification/closure-rows", "verification/worker-dag", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/python-results", "verification/closure-rows", "verification/worker-dag", "verification/python-m1", "verification/par-map", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, python_performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, python_resource_diagnostics_case_id, laputa_adapter_case_id,
       native_leases_case_id]
     continue when entry.id in [item.id for item in analysis_cases]
     continue when entry.id in [case.id for case in source_edit_cases]
