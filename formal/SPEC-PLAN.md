@@ -92,6 +92,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   they document and their diagnostics, over `lex` and the parser's top-level
   statements. The Rust parser and checker implement it by hand; the lexer
   corpus compares the two. Digests of the Rust code make CI flag a change.
+- **Durations** (was 4.3, except that Float scaling and `%` are type
+  errors, a checker rule). `formal/tests/spec/durations.xsh` holds a case for
+  every rule: literal units, arithmetic, comparison, compound assignment,
+  each operator's error and `time.millis`/`time.seconds`. The spec-case
+  pipeline (`formal/README.md`, Spec cases) has Lean compute each result
+  (`Values/DurationOps`, `Semantics/CoreEval`, `Semantics/SpecMachine`) and
+  writes `tests/xsh/spec/durations.xsh`, which the native job runs against
+  the runtime; the `formal` job fails when that file is stale.
 
 ## Proposed order
 

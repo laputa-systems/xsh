@@ -124,6 +124,13 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
+      # Lean computes the expected result of every spec case; the native job
+      # runs the generated tests against the runtime (formal/README.md).
+      - name: Check that the spec case tests are generated from the case files
+        run: |
+          TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache" \
+            lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" exe spec-cases --check
+
       - name: Check the formal coverage inventory
         run: python3 formal/scripts/check-inventory.py
 

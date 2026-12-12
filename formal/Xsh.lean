@@ -102,6 +102,7 @@ import Xsh.Proofs.Core.EvalTyping
 import Xsh.Proofs.Core.EvalStatements
 import Xsh.Proofs.Core.Equality
 import Xsh.Semantics.CoreControl
+import Xsh.Semantics.SpecMachine
 import Xsh.Proofs.Core.Control
 import Xsh.Proofs.Core.DeferredSelection
 import Xsh.Proofs.Core.MatchValues
@@ -261,6 +262,7 @@ import Xsh.Conformance.Connected.RawResultCall
 import Xsh.Conformance.Connected.RawResultCallLiteralProofs
 import Xsh.Conformance.Connected.RawResultCallControls
 import Xsh.Conformance.Spec.Case
+import Xsh.Conformance.Spec.Sample
 import Xsh.Conformance.Spec.Trees
 import Xsh.Semantics.Connected.SafetyResultControl
 import Xsh.Semantics.Connected.SafetyResultCall

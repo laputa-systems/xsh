@@ -2552,6 +2552,10 @@ inductive EnvFunction where
   | regexCompile
   /-- `fs.cwd()`. -/
   | cwd
+  /-- `time.millis(count)` (SPEC 4.3). -/
+  | timeMillis
+  /-- `time.seconds(count)` (SPEC 4.3). -/
+  | timeSeconds
 
 /-- `env.name(...)` when `env` is not shadowed by a local or a binding. -/
 def envFunction {world : World Declaration Identity Source} (machine : Machine world) (frame : Frame world)
@@ -2562,6 +2566,12 @@ def envFunction {world : World Declaration Identity Source} (machine : Machine w
         (frame.locals.lookup module).isNone ∧ (frame.environment.cellOf module).isOk = false then some .regexCompile
     else if machine.context.spelling module = "fs" ∧ machine.context.spelling method = "cwd" ∧
         (frame.locals.lookup module).isNone ∧ (frame.environment.cellOf module).isOk = false then some .cwd
+    else if machine.context.spelling module = "time" ∧ (frame.locals.lookup module).isNone ∧
+        (frame.environment.cellOf module).isOk = false then
+      match machine.context.spelling method with
+      | "millis" => some .timeMillis
+      | "seconds" => some .timeSeconds
+      | _ => none
     else if machine.context.spelling module = "env" ∧ (frame.locals.lookup module).isNone ∧
         (frame.environment.cellOf module).isOk = false then
       match machine.context.spelling method with
@@ -2618,6 +2628,13 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
     (directory : NativePath) (function : EnvFunction) (supplied : List (Supplied Declaration Identity Source)) :
     Result Declaration Identity Source (Value Declaration Identity Source) :=
   match function, envArguments supplied with
+  | .timeMillis, _ | .timeSeconds, _ =>
+    -- A computed count becomes a Duration by clamping a negative count to
+    -- zero and saturating (`DurationOps.timeMillis`, `timeSeconds`).
+    match function, supplied with
+    | .timeMillis, [.positional (.scalar (.integer count))] => .value (.scalar (.duration (DurationOps.timeMillis count.val)))
+    | .timeSeconds, [.positional (.scalar (.integer count))] => .value (.scalar (.duration (DurationOps.timeSeconds count.val)))
+    | _, _ => .unsupported
   | .entries, _ =>
     if !supplied.isEmpty then .unsupported else
       .value (.ok (.list ((environmentMap (overlay ++ machine.hostVariables)).toList.map fun (name, value) =>

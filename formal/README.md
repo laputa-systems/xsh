@@ -2464,6 +2464,58 @@ prepared closed invocation is retained for the ordinary failure unwinder.
 The finite checks compare the registered generic helper and the polymorphic
 fallbacks, including their trace and statement coverage.
 
+## Spec cases
+
+The spec cases define the values and expressions of the reference (SPEC 4.2
+to 4.5, 6.2 to 6.11) by example, with Lean computing each expected result.
+A case file, [`tests/spec/<file>.xsh`](tests/spec), is an XSH program; each
+top-level `let case_*` or `const case_*` binding is one case, and the
+statements before it are its setup. Every case file passes `xsht check` and
+`xsht lint`; a program the checker rejects is not a case but an `xsht check`
+test. A case that fails at runtime is a `let`, since a `const` whose
+initializer fails is a `check.const` error, and lint wants module data whose
+initializer is a bare literal to be a `const` that something reads.
+
+1. `src/syntax/spec_trees.rs` parses each case file with the production
+   parser and writes its trees as
+   [`Xsh/Conformance/Spec/Trees/<File>.lean`](Xsh/Conformance/Spec/Trees),
+   one module per file with its own name table, and the index
+   `Xsh/Conformance/Spec/Trees.lean` that lists them. A Cargo test fails when
+   a module is stale. Its own sample,
+   [`tests/spec-trees/sample.xsh`](tests/spec-trees/sample.xsh), has one
+   statement of each form it exports and goes to
+   `Xsh/Conformance/Spec/Sample.lean`; it is not a case file.
+2. [`Xsh/Semantics/SpecMachine.lean`](Xsh/Semantics/SpecMachine.lean) is an
+   executable machine for `CoreControl.runScript`: literals as
+   `Syntax/Grammar/NumberLiteral` reads them, runtime errors with their
+   kinds, and the file's names.
+3. [`scripts/SpecCases.lean`](scripts/SpecCases.lean) runs each case after
+   the statements before it (leaving out earlier cases that fail) and writes
+   `tests/xsh/spec/<file>.xsh`: a case with a value stays in place and a test
+   asserts its value; a case that fails becomes a test that runs it with
+   `test.run_script` and checks the error kind on stderr. A case that Lean
+   cannot judge (a form the machine does not model, a stuck evaluation, a
+   value with no literal) stops generation with the file and the case. With
+   `--check` it writes nothing and fails when a test file is stale; the
+   `formal` CI job runs it, and the native job runs the tests.
+
+To add a case, or a case file, and regenerate, from the repository root:
+
+```sh
+cargo test -p xsh --lib syntax::spec_trees::write_spec_trees -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build spec-cases
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" exe spec-cases
+xsht check formal/tests/spec/<file>.xsh tests/xsh/spec/<file>.xsh
+xsht lint formal/tests/spec/<file>.xsh tests/xsh/spec/<file>.xsh
+xsht test tests/xsh/spec/<file>.xsh
+```
+
+When generation names a case, add the missing rule to `Xsh/Semantics/` (or
+the literal to `SpecMachine`), or correct the case. When the native test
+fails, Lean and the runtime disagree: fix whichever is wrong. A section is
+done when its case file covers every rule of the section and its prose is
+deleted from `docs/templates/SPEC.md` ([`SPEC-PLAN.md`](SPEC-PLAN.md)).
+
 ## Build and check
 
 The [Lake config](lakefile.toml) keeps build and package output under the

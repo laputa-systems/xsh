@@ -900,23 +900,14 @@ values.
 
 ### 4.3 Durations
 
-`Duration` holds unsigned milliseconds.
-
-| Expression | Result |
-|---|---|
-| `Duration + Duration`, `Duration - Duration` | `Duration` |
-| `Duration * Int`, `Int * Duration` | `Duration` |
-| `Duration / Int` | `Duration`, truncating sub-millisecond remainders |
-| `Duration / Duration` | `Int` interval count |
-| `<`, `<=`, `>`, `>=`, `==`, `!=` | `Bool` |
-
-These are pure and fail at the operator with `duration-overflow`,
-`duration-underflow` (a negative result), `duration-negative-factor`,
-`division-by-zero` (a zero or negative divisor), or `integer-overflow` (an
-interval count outside `Int`). Float scaling and `%` are type errors. Compound
-assignment follows the same rules. `time.millis(n)` and `time.seconds(n)`
-convert computed integers by clamping negatives to zero and saturating; write
-`n * 1s` when overflow should fail.
+The cases in [durations.xsh](../formal/tests/spec/durations.xsh) define
+`Duration`: its literal units, its arithmetic, comparison and compound
+assignment, the errors each operator raises, and `time.millis` and
+`time.seconds`. `Values/DurationOps.lean` and `binary` in
+[CoreEval.lean](../formal/Xsh/Semantics/CoreEval.lean) compute each case's
+result, and `tests/xsh/spec/durations.xsh` checks the runtime against it
+([formal/README.md](../formal/README.md), Spec cases). Float scaling and `%`
+are type errors.
 
 ### 4.4 Text, bytes, and paths
 

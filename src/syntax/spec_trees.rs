@@ -8,7 +8,9 @@
 //!
 //! Each case file gets its own module, `Trees/<File>.lean`, with its own name
 //! table, and `Trees.lean` lists them; lanes that add case files only touch
-//! their own module and one line of the list.
+//! their own module and one line of the list. The exporter's own sample,
+//! `formal/tests/spec-trees/sample.xsh`, has one statement of each form and
+//! goes to `Sample.lean`, outside the list, so Lean still checks its trees.
 //!
 //! The arena keeps some forms that Core does not represent (formatted
 //! strings, run forms in value positions, codec schemas and others). The
@@ -42,7 +44,12 @@ const CASE_DIR: &str = "formal/tests/spec";
 const INDEX: &str = "formal/Xsh/Conformance/Spec/Trees.lean";
 /// The directory of the generated per-file modules.
 const MODULE_DIR: &str = "formal/Xsh/Conformance/Spec/Trees";
-/// The command that writes `INDEX` and `MODULE_DIR`.
+/// The exporter's own sample, which uses forms the spec machine does not run
+/// yet; its module is not one of the case files.
+const SAMPLE: &str = "formal/tests/spec-trees/sample.xsh";
+/// The generated module of `SAMPLE`.
+const SAMPLE_MODULE: &str = "formal/Xsh/Conformance/Spec/Sample.lean";
+/// The command that writes `INDEX`, `MODULE_DIR` and `SAMPLE_MODULE`.
 const COMMAND: &str =
     "cargo test -p xsh --lib syntax::spec_trees::write_spec_trees -- --ignored --exact";
 
@@ -79,7 +86,7 @@ fn module_name(stem: &str) -> String {
 
 /// Every generated file, relative to the repository root, with its text, from
 /// the case files as they are now: the index first, then one module per case
-/// file in stem order.
+/// file in stem order, then the sample's module.
 fn spec_trees_modules() -> Vec<(String, String)> {
     let mut cases = std::fs::read_dir(path(CASE_DIR))
         .unwrap_or_else(|error| panic!("cannot read {CASE_DIR}: {error}"))
@@ -97,23 +104,44 @@ fn spec_trees_modules() -> Vec<(String, String)> {
             .to_owned();
         let source = std::fs::read_to_string(case)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", case.display()));
+        let relative = format!("{CASE_DIR}/{stem}.xsh");
         let mut names = Names::default();
-        let entries = export_file(&stem, &source, &mut names);
+        let entries = export_file(&relative, &source, &mut names);
         let module = module_name(&stem);
         modules.push((
             format!("{MODULE_DIR}/{module}.lean"),
-            render_file(&stem, &module, &names, &entries),
+            render_file(
+                &relative,
+                &stem,
+                &format!("Xsh.Conformance.Spec.Trees.{module}"),
+                &names,
+                &entries,
+            ),
         ));
         stems.push((stem, module));
     }
     let mut out = vec![(INDEX.to_owned(), render_index(&stems))];
     out.extend(modules);
+    let source = std::fs::read_to_string(path(SAMPLE))
+        .unwrap_or_else(|error| panic!("cannot read {SAMPLE}: {error}"));
+    let mut names = Names::default();
+    let entries = export_file(SAMPLE, &source, &mut names);
+    out.push((
+        SAMPLE_MODULE.to_owned(),
+        render_file(
+            SAMPLE,
+            "sample",
+            "Xsh.Conformance.Spec.Sample",
+            &names,
+            &entries,
+        ),
+    ));
     out
 }
 
 /// The rendered entries of one case file: each top-level statement's source
 /// text and its tree, with names still marked.
-fn export_file(stem: &str, source: &str, names: &mut Names) -> Vec<(String, String)> {
+fn export_file(file: &str, source: &str, names: &mut Names) -> Vec<(String, String)> {
     // The front end parses a script file into a fresh builder, as
     // `loader.rs` does for the entry source.
     let source_id = SourceId::new(0);
@@ -121,7 +149,7 @@ fn export_file(stem: &str, source: &str, names: &mut Names) -> Vec<(String, Stri
     let parsed = Parser::parse_source_into_arena_builder(source_id, source, &mut builder);
     assert!(
         parsed.diagnostics.is_empty(),
-        "{CASE_DIR}/{stem}.xsh does not parse: {:?}",
+        "{file} does not parse: {:?}",
         parsed.diagnostics
     );
     let symbols = builder.symbol_owner().clone();
@@ -131,7 +159,7 @@ fn export_file(stem: &str, source: &str, names: &mut Names) -> Vec<(String, Stri
         let mut exporter = Exporter {
             arena: &program.arena,
             source,
-            stem,
+            file,
             names,
             rendered: FxHashSet::default(),
             hole: None,
@@ -149,8 +177,15 @@ fn export_file(stem: &str, source: &str, names: &mut Names) -> Vec<(String, Stri
     })
 }
 
-/// The module of one case file: its name table and its statements in order.
-fn render_file(stem: &str, module: &str, names: &Names, entries: &[(String, String)]) -> String {
+/// The module `namespace` of the case file `file`: its name table and its
+/// statements in order.
+fn render_file(
+    file: &str,
+    stem: &str,
+    namespace: &str,
+    names: &Names,
+    entries: &[(String, String)],
+) -> String {
     let mut sorted = names.spellings.clone();
     sorted.sort();
     let index = sorted
@@ -159,11 +194,11 @@ fn render_file(stem: &str, module: &str, names: &Names, entries: &[(String, Stri
         .map(|(index, name)| (name.as_str(), index))
         .collect::<FxHashMap<_, _>>();
     let mut out = String::new();
-    let _ = writeln!(out, "-- Generated from {CASE_DIR}/{stem}.xsh by");
+    let _ = writeln!(out, "-- Generated from {file} by");
     let _ = writeln!(out, "-- `{COMMAND}`; do not edit.");
     let _ = write!(
         out,
-        "import Xsh.Conformance.Spec.Case\n\nnamespace Xsh.Conformance.Spec.Trees.{module}\n\n\
+        "import Xsh.Conformance.Spec.Case\n\nnamespace {namespace}\n\n\
          open Xsh.Syntax\nopen Xsh.Conformance.Spec.Case\n\n"
     );
     out.push_str("/-- The spelling of name `i` is `names[i]!`. -/\ndef names : Array String := #[");
@@ -189,7 +224,7 @@ fn render_file(stem: &str, module: &str, names: &Names, entries: &[(String, Stri
         "def file : CaseFile := ⟨{}, names, entries⟩\n",
         lean_string(stem)
     );
-    let _ = writeln!(out, "end Xsh.Conformance.Spec.Trees.{module}");
+    let _ = writeln!(out, "end {namespace}");
     out
 }
 
@@ -332,7 +367,8 @@ fn string(text: &str) -> Term {
 struct Exporter<'a> {
     arena: &'a AstArena,
     source: &'a str,
-    stem: &'a str,
+    /// The case file, relative to the repository root.
+    file: &'a str,
     names: &'a mut Names,
     /// The expressions already rendered. The arena shares an operand between
     /// two parents in a comparison chain; Core has no shared operand, and
@@ -350,8 +386,8 @@ impl Exporter<'_> {
             .count()
             + 1;
         panic!(
-            "{CASE_DIR}/{}.xsh:{line}: Xsh.Syntax.Core cannot represent {form}",
-            self.stem
+            "{}:{line}: Xsh.Syntax.Core cannot represent {form}",
+            self.file
         );
     }
 
@@ -1638,14 +1674,17 @@ fn redirection_kind(kind: RedirectionKind) -> &'static str {
 }
 
 #[test]
-#[ignore = "writes formal/Xsh/Conformance/Spec/Trees.lean and Trees/ from the spec case files"]
+#[ignore = "writes formal/Xsh/Conformance/Spec/Trees.lean, Trees/ and Sample.lean from the case files"]
 fn write_spec_trees() {
     let directory = path(MODULE_DIR);
     if directory.exists() {
         // Modules of case files that no longer exist go with them.
         for entry in std::fs::read_dir(&directory).expect("read the module directory") {
             let file = entry.expect("module directory entry").path();
-            if file.extension().is_some_and(|extension| extension == "lean") {
+            if file
+                .extension()
+                .is_some_and(|extension| extension == "lean")
+            {
                 std::fs::remove_file(&file).expect("remove a stale module");
             }
         }
@@ -1671,11 +1710,16 @@ fn spec_trees_are_generated_from_the_case_files() {
         .map(|entries| {
             entries
                 .map(|entry| entry.expect("module directory entry").path())
-                .filter(|file| file.extension().is_some_and(|extension| extension == "lean"))
+                .filter(|file| {
+                    file.extension()
+                        .is_some_and(|extension| extension == "lean")
+                })
                 .map(|file| {
                     format!(
                         "{MODULE_DIR}/{}",
-                        file.file_name().and_then(|name| name.to_str()).expect("UTF-8 name")
+                        file.file_name()
+                            .and_then(|name| name.to_str())
+                            .expect("UTF-8 name")
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1685,10 +1729,13 @@ fn spec_trees_are_generated_from_the_case_files() {
     let mut wanted = expected
         .iter()
         .map(|(relative, _)| relative.clone())
-        .filter(|relative| relative != INDEX)
+        .filter(|relative| relative.starts_with(&format!("{MODULE_DIR}/")))
         .collect::<Vec<_>>();
     wanted.sort();
-    assert_eq!(present, wanted, "{MODULE_DIR} has stale modules; run `{COMMAND}`");
+    assert_eq!(
+        present, wanted,
+        "{MODULE_DIR} has stale modules; run `{COMMAND}`"
+    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
-# A sample case file for the spec tree exporter. Each top-level statement is
-# exported with its source text.
+# The exporter's sample: one statement of each form that
+# src/syntax/spec_trees.rs exports, with its source text. It is not a spec
+# case file; formal/tests/spec/ holds those.
 var xs = [1, 2]
 let case_sum = 1s + 2s
 let case_text = "tab\there \u{e9}".byte_len()
