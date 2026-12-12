@@ -99,11 +99,11 @@ plain strings keep {braces}
   known: `archive.create(dest, root, entries, .Tar, collision: .Replace)`.
 
 The negation rule catches shell and Python habits alike; this fails with
-`parse.expected-expression`:
+`parse.not-prefix`:
 
 ```xsh
 let ready = true
-if not ready { # error: parse.expected-expression
+if not ready { # error: parse.not-prefix
   print "waiting"
 }
 ```
