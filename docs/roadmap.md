@@ -47,9 +47,11 @@ and missing evidence never score). Spend is authorized. The credential
 question is settled: no `OPENAI_API_KEY` is needed, the per-run `--agent-dir`
 maps the `openai` provider to the `CODEX_API_KEY` vault entry, and
 `luna-trials` refuses to start without it. Resume: the boundary is frozen and hash-verified on the arm64 Mac
-(`.work/codemode-runs/toolchain`, `xsh-codemode-ts:local`), which cannot run
-trials itself: host-side `xsht` calls need a Linux x86_64 Docker host. On such
-a host, rebuild or copy the frozen artifacts per the
+(`.work/codemode-runs/toolchain`, `xsh-codemode-ts:local`), which cannot score
+trials itself: the emulated vCPU lacks the `adx` feature the runtime's crypto
+and TLS paths require, so service-capability tasks fail there. (Host-side
+`xsht` calls already route through the pinned container.) On a Linux x86_64
+Docker host, rebuild or copy the frozen artifacts per the
 [Setup](../bench/codemode/README.md#setup) recipe, then run one matched
 development pair from a terminal that can unlock vault (`luna-trials --out
 .work/codemode-runs/luna-dev --task <id>`), and confirm it attests in

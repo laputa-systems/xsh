@@ -1,5 +1,6 @@
 import argparse
 from contextlib import redirect_stdout
+import errno
 import io
 import json
 import os
@@ -292,6 +293,25 @@ class LunaSmokeTests(unittest.TestCase):
             self.assertEqual(record.attempts[0].status, "attestation-unavailable")
             self.assertIsNone(record.attempts[0].code_file)
             checker.assert_not_called()
+
+    def test_xsht_api_uses_the_host_binary_when_it_executes(self):
+        completed = subprocess.CompletedProcess([], 0, "api-output\n", "")
+        with patch.object(boundary.subprocess, "run", return_value=completed) as run, \
+                patch.object(boundary, "execute") as execute:
+            result = boundary.run_xsht(["api"], 60)
+        run.assert_called_once()
+        execute.assert_not_called()
+        self.assertEqual(result.stdout, "api-output\n")
+
+    def test_xsht_api_falls_back_to_the_pinned_container_on_exec_format_error(self):
+        with patch.object(boundary.subprocess, "run") as run, patch.object(boundary, "execute") as execute:
+            run.side_effect = OSError(errno.ENOEXEC, "Exec format error")
+            execute.return_value = boundary.Execution([], 0, "api-output\n", "", 0.1, False)
+            result = boundary.run_xsht(["api"], 60)
+        command = execute.call_args.args[0]
+        self.assertEqual(command[0], "docker")
+        self.assertIn("xsht", command)
+        self.assertEqual(result.stdout, "api-output\n")
 
     def test_luna_agent_dir_holds_only_the_vault_key_reference(self):
         with tempfile.TemporaryDirectory(dir=contexts.ROOT / ".work/tmp") as room:
