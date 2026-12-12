@@ -12687,11 +12687,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let (cleanup_error, first_traceback) = group.failures.take().map_or((None, None), |(e, t)| (Some(e), t));
                 if let Some(error) = cleanup_error {
                     if cleanup_disposition(forced(&error), true) == Disposition::Raise { return Err(error); }
-                    self.report_cleanup_error_with_contexts(
-                        &error,
-                        group.call_span,
-                        &group.cleanup_contexts,
-                    );
+                    // A cleanup failure takes precedence over a script-chosen exit (12.3).
+                    let primary = group.primary_error.as_mut().expect("error cleanup retains its primary");
+                    if error.abort.is_none()
+                        && primary.abort.is_some_and(|signal| !signal.force)
+                        && self.evaluator.signal_state.shutdown_status.is_none()
+                    {
+                        *primary = error;
+                        group.primary_traceback = None;
+                    } else {
+                        self.report_cleanup_error_with_contexts(
+                            &error,
+                            group.call_span,
+                            &group.cleanup_contexts,
+                        );
+                    }
                 }
                 self.pending_error = Some(
                     group
