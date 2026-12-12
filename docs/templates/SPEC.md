@@ -88,40 +88,12 @@ The reserved keywords are `Keyword` in
 
 `not` appears only in the binary operator `not in`; unary negation is `!`.
 `with` begins the resource scope (10.4); an `else` handler after its body is
-`parse.with-handler`. `wait until ... within ... every` and `backoff` (8.6,
-8.8), `atomically replace` (8.7), and `within` (10.4) are the forms of the
-words `until`, `every`, `backoff`, `atomically`, and `within`, which no
-binding, parameter, or function may be named. They stay usable as record
-labels and after a `.`: `{within: 5s}` and `cfg.until`.
+`parse.with-handler`.
 
-Contextual words keep their special meaning only in their syntactic position
-and remain ordinary identifiers elsewhere. They are the one documented
-exception to reserving a word everywhere or nowhere: each is a common name
-that reserving would break across the corpus (`at`, `ctx`, `exact`, `fail`,
-`optional`, `as`, `on`, `replace`, `collect`, `without`, `exit`, `tempdir`,
-`nominal`), or a name that a form needs beside the language's own
-vocabulary (`cli`, `error`, `test`), and the stage names after `|>` cannot be
-reserved without new syntax:
-
-- declaration heads: `cli NAME(...)`, `error NAME = ...`, `test NAME {`, and
-  `on SIGNAL` (12.2) at the start of a statement, `nominal` directly before
-  `type` (4.7), `exact` directly before `module` and `optional` before a
-  contract entry (4.9);
-- statement heads: `fail` (8.6) and `exit` (8.9) followed on the same line by
-  their operand, `without EFFECT, ... {` (9.6), `tempdir NAME {` and the `at`
-  of `tempdir NAME at PATH {` (10.4), `ctx MESSAGE {` (8.8), and the
-  `replace` that follows `atomically` and the `as` that ends its destination
-  (8.7);
-- operators and clauses: `as` between a value and a type, where it is the
-  conversion operator (6.11), `is` in a pattern test, and `on (PATTERN)` of a
-  `retry` (8.8);
-- `collect` directly before the `{` of a `collect` expression (6.9);
-- the stage names after `|>`: a stage that begins with a stage name is a
-  stream stage, and any other stage is an expression (13.3);
-- the core commands `print` and `eprint`, and the scope heads `cd (PATH) {` and
-  `env (OVERLAY) {` (10.4), where `env` is also the standard module;
-- `repeat` and `times`, read only to report `parse.repeat-statement` for a
-  removed `repeat N times { }`.
+[Productions.lean](../formal/Xsh/Syntax/Grammar/Productions.lean) defines
+the positions of contextual words, including declaration and statement heads,
+clauses, operators and pipeline stages. The removed `repeat N times { }`
+form reports `parse.repeat-statement`.
 
 Builtin type and constructor names:
 
@@ -133,17 +105,12 @@ Stream UInt Union Unit
 
 ### 2.4 Identifiers and reserved names
 
-A hyphenated final module segment requires an `as` alias
-(`check.hyphenated-module-alias`).
+[NamesAndPaths.lean](../formal/Xsh/Syntax/Grammar/NamesAndPaths.lean) defines
+binding and label tokens, standard-module shadowing (including `args` and
+`error`), and the alias check for a resolved module's final segment.
 
-Standard module names are reserved in binding and alias positions, so a module
-namespace cannot be shadowed. Two names are exceptions:
-
-- `args` is the predeclared script-argument list. Nested scopes may declare
-  their own `args`; the root binding stays the script arguments.
-- `error` is the conventional name for an error payload (`Err(error)`), so it
-  may be bound anywhere. A call written `error.fail(...)` or
-  `error.failure(...)` names the module function even where `error` is bound.
+A call written `error.fail(...)` or `error.failure(...)` names the module
+function even where `error` is bound.
 
 A type or `error` declaration may not take the name of a builtin error
 family such as `NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
@@ -152,11 +119,6 @@ be named.
 
 Record destructuring may bind fields named like modules, because standard
 records commonly have fields such as `path`.
-
-Field labels in record literals, schemas, member access, patterns, and named
-arguments may be keywords (`{type: "file"}`, `entry.type`). Such labels need an
-explicit value or a renamed binding; keywords never become variables through
-shorthand or punning.
 
 ### 2.5 Statement terminators and line continuation
 
@@ -248,15 +210,8 @@ literal:
 {{.spec.path_literals.source}}
 ```
 
-A token that begins with `/`, `./`, or `../` in expression position is
-`parse.bare-path-literal`, reported with the `p"..."` line to write:
-
-```xsh
-{{.spec.bare_path_literal.source}}
-```
-
-A word of a command, such as `ls /var/log` or `run ./configure`, is a word and
-not a literal.
+`barePathDiagnostic?` in [NamesAndPaths.lean](../formal/Xsh/Syntax/Grammar/NamesAndPaths.lean)
+defines the span and replacement note for a bare path at an operand.
 
 **Globs.** `g"..."` expands against the current directory and produces
 `List[Path]`. Globbing requires the `fs` effect and is not allowed in pure

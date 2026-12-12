@@ -45,6 +45,9 @@ for, reusing `Values/IntegerOps`, `Values/DurationOps` and
 `Values/FloatLiterals`, and how an f-string part's width spec is read; the
 lexer corpus compares it with the Rust parser on the same sources, under its
 own digest.
+`NamesAndPaths.lean` defines binding and label positions, standard-module
+shadowing, the resolved-import alias check and the bare-path diagnostic.
+Its focused corpus uses the Rust parser, loader and checker.
 `DocBlocks.lean` defines the `##!` and `##` documentation blocks, what they
 document and their diagnostics; the lexer corpus compares it with the Rust
 parser and checker, under its own digest.

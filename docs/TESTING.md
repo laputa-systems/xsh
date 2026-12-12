@@ -1032,6 +1032,17 @@ large to compute. Writing the corpus takes about a minute and checking it
 about 50 seconds for 37,457 sources, 283,372 literals, 107,619 numbers, 457
 width specs and 97,883 statements; the file is about 240 MB.
 
+The names-and-paths corpus checks keyword and contextual spellings in name
+positions, module shadowing and resolved imports, and operand path spans and
+replacement notes. The Rust test writes Lean assertions from small programs.
+
+```sh
+cargo test -p xsh --lib lean_names_and_paths_name_the_current_rust_rules
+cargo test -p xsh --lib write_names_and_paths_corpus -- --ignored
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Syntax.Grammar.NamesAndPaths Xsh.Syntax.Grammar.Recognizer Xsh.Syntax.Grammar.Productions
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean .work/NamesAndPathsCorpus.lean
+```
+
 The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
 every `.xsh` file of the repository, four mutated windows of each and
 hand-written sources with long, wide, multibyte and tab-indented lines, each
