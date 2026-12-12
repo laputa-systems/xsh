@@ -95,10 +95,10 @@ the entire line as the key.  Use --debug to diagnose incorrect key usage.
 SIZE may be followed by the following multiplicative suffixes:
 % 1% of memory, b 1, K 1024 (default), and so on for M, G, T, P, E, Z, Y, R, Q.
 
-*** WARNING ***
-The locale specified by the environment affects sort order.
-Set LC_ALL=C to get the traditional sort order that uses
-native byte values.
+*** NOTE ***
+Text comparisons use native byte values in every locale; LC_COLLATE does
+not change the order. The locale's decimal point, thousands separator and
+month names still apply to numeric and month keys.
 
 Report bugs to: bug-coreutils@gnu.org
 GNU coreutils home page: <https://www.gnu.org/software/coreutils/>

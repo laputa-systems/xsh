@@ -147,3 +147,17 @@ test test_every_line_stays_under_the_pipe_atomic_write_size_at_its_worst_case {
   let wide = line(bytes.concat([bytes.from_text(f"<13>Oct 28 10:11:12 {repeat("h", 255)} {repeat("t", 48)}[4294967295]: "), bytes.zero(2048)?, b"\xff"]))
   assert wide.byte_len() < 4096
 }
+
+test test_a_payload_that_escapes_past_the_byte_limit_renders_as_base64 {
+  # A quote escapes to two bytes and is not one of the characters that count
+  # toward ESCAPE_LIMIT, so only the escaped length decides.
+  let at_limit = repeat("\"", render.ESCAPED_LIMIT / 2)
+  assert render.escape(bytes.from_text(at_limit))?.byte_len() == render.ESCAPED_LIMIT
+  assert " msg=\"" in line(bytes.from_text(f"<13>tag: {at_limit}"))
+  let over_limit = repeat("\"", render.ESCAPED_LIMIT / 2 + 1)
+  assert render.escape(bytes.from_text(over_limit)) == null
+  let over = line(bytes.from_text(f"<13>tag: {over_limit}"))
+  assert " payload_base64=\"" in over
+  assert " msg=" not in over
+  assert_one_well_formed_line(over, "escaped past the limit")
+}

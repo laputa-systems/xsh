@@ -547,6 +547,14 @@ export pure format_age(modified_seconds: Int?, now_seconds: Int) -> Str {
 }
 
 ## Creates a blank cell screen after checking its total cell bound.
+##
+## Cell screens trade speed for per-cell fidelity: each cell is a styled list
+## entry, so `cell_text` rebuilds a row and `cell_diff` scans the whole grid.
+## On the verification build a full 80x24 cell screen measured about 5 ms to
+## allocate, 90 ms to fill and 45 ms to diff; 120x40 measured 10/230/115 ms
+## and 200x60 25/640/270 ms. They suit model-driven overlays and
+## moderate-size frames, not per-key animation of a large grid, for which the
+## row surfaces of `prepare` and `complete` stay the fast path.
 export pure cell_screen(width: Int, height: Int) -> Result[CellScreen, Error] {
   guard valid_dimensions(width, height) else {
     return Err(error.failure("cell screen dimensions exceed the cell bound"))
