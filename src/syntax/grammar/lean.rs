@@ -674,6 +674,342 @@ mod tests {
         eprintln!("wrote {} corpus sources to {}", lines.len(), out.display());
     }
 
+    /// Writes `.work/diagnostic-corpus.jsonl` for
+    /// `formal/scripts/DiagnosticCorpus.lean`: one line per source with
+    /// diagnostics on it and what the Rust renderer prints for each.
+    #[test]
+    #[ignore = "writes the diagnostic corpus that formal/scripts/DiagnosticCorpus.lean checks"]
+    fn write_lean_diagnostic_corpus() {
+        let root = path("");
+        let mut files = Vec::new();
+        corpus::xsh_files(&root, &mut files);
+        files.sort();
+        let mut lines = Vec::new();
+        let mut sources = Vec::new();
+        for file in &files {
+            let Ok(source) = std::fs::read_to_string(file) else { continue };
+            let name = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+            lines.push(diagnostics::line(&name, &source, diagnostics::Spans::Lines));
+            sources.push((name, source));
+        }
+        let mut random = corpus::Random(0x2545_F491_4F6C_DD1D);
+        for (name, source) in &sources {
+            for mutation in 0..corpus::MUTATIONS {
+                let mutated = corpus::mutate(source, &mut random);
+                lines.push(diagnostics::line(&format!("{name}~{mutation}"), &mutated, diagnostics::Spans::Real));
+            }
+        }
+        for (index, source) in diagnostics::edges().iter().enumerate() {
+            lines.push(diagnostics::line(&format!("edge:{index}"), source, diagnostics::Spans::Every));
+        }
+        let out = path(".work/diagnostic-corpus.jsonl");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, lines.join("\n") + "\n").unwrap();
+        eprintln!("wrote {} corpus sources to {}", lines.len(), out.display());
+    }
+
+    mod diagnostics {
+        use super::corpus::string;
+        use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, FixHint, Label, LabelStyle, Severity};
+        use crate::sema::check::Checker;
+        use crate::source::{SourceId, SourceMap, Span};
+        use crate::syntax::lexer::Lexer;
+        use crate::syntax::parser::Parser;
+        use crate::syntax::token::TokenTag;
+        use std::fmt::Write as _;
+
+        /// Which spans a source's diagnostics carry besides the lexer, parser
+        /// and documentation diagnostics of the source itself.
+        pub enum Spans {
+            Real,
+            /// Labels drawn from the tokens and lines of the source.
+            Lines,
+            /// Labels at every offset of the source.
+            Every,
+        }
+
+        /// Hand-written sources for the window: long lines, wide and
+        /// multibyte characters, tabs, line ends and empty lines.
+        pub fn edges() -> Vec<String> {
+            vec![
+                "let answer =\n".to_owned(),
+                "\u{3b1}\r\n".to_owned(),
+                format!("{}NEEDLE{}", "\u{3b1}".repeat(1000), "\u{3b2}".repeat(1000)),
+                format!("{}\ntail\n", "\u{3b1}".repeat(2000)),
+                format!("\u{3b1}{}", "\r".repeat(2000)),
+                "\tif x {\n\t\treturn 1\n\t}\n".to_owned(),
+                format!("let x = [{}]\n", "1, ".repeat(100)),
+                format!("let s = \"{}\"\n{}", "\u{65e5}\u{672c}\u{8a9e}".repeat(80), "\u{1F600}".repeat(200)),
+                "e\u{301}".repeat(100),
+                "a\r\nb\r\n\r\nc".to_owned(),
+                "x\ry\r\rz\n".to_owned(),
+                String::new(),
+                "no newline at end".to_owned(),
+                "\n\n\n".to_owned(),
+                format!("{}\n{}\n{}\n", "a".repeat(157), "b".repeat(158), "c".repeat(159)),
+                format!("{}\u{1F600}\n{}\u{1F600}", "a".repeat(157), "b".repeat(158)),
+                format!("{}\n{}", "x".repeat(400), "y".repeat(400)),
+                "\u{feff}let x = 1".to_owned(),
+                "a\u{2028}b\n".to_owned(),
+                format!("\"{}\" + 1", "q".repeat(500)),
+                format!("{}let x = 1", " ".repeat(300)),
+                format!("{}\t{}", "\t".repeat(80), "w".repeat(100)),
+            ]
+        }
+
+        /// The source's lines, as the start of each and the end of its text
+        /// without its `\r` and `\n` bytes.
+        fn lines(source: &str) -> Vec<(usize, usize, usize)> {
+            let bytes = source.as_bytes();
+            let mut starts = vec![0];
+            starts.extend(bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n').map(|(index, _)| index + 1));
+            (0..starts.len())
+                .map(|line| {
+                    let start = starts[line];
+                    let end = starts.get(line + 1).copied().unwrap_or(bytes.len());
+                    let mut content = end;
+                    while content > start && matches!(bytes[content - 1], b'\r' | b'\n') {
+                        content -= 1;
+                    }
+                    (start, content, end)
+                })
+                .collect()
+        }
+
+        fn label(primary: bool, start: usize, end: usize, message: Option<&str>) -> Label {
+            Label {
+                style: if primary { LabelStyle::Primary } else { LabelStyle::Secondary },
+                span: Span::new(SourceId::new(0), start, end),
+                message: message.map(str::to_owned),
+            }
+        }
+
+        /// Labels drawn from each line of `source`: one of its tokens, and
+        /// one of its end, its line break, a span from its last token into
+        /// the next line, the whole line, or a span that ends inside a
+        /// character; every token of a line too long for the window.
+        fn line_labels(source: &str) -> Vec<Vec<Label>> {
+            let lexed = Lexer::new(SourceId::new(0), source).lex_compact();
+            let table = &lexed.token_table;
+            let tokens = (0..table.len())
+                .filter(|index| !matches!(table.tag_at(*index), Some(TokenTag::Newline | TokenTag::Eof) | None))
+                .map(|index| (table.start_at(index).expect("token start"), lexed.token_ends[index] as usize))
+                .collect::<Vec<_>>();
+            let mut labels = Vec::new();
+            for (line, (start, content, end)) in lines(source).into_iter().enumerate() {
+                let on_line = tokens.iter().copied().filter(|(first, _)| (start..end.max(start + 1)).contains(first)).collect::<Vec<_>>();
+                let mut line_labels = vec![match on_line.get(line % on_line.len().max(1)) {
+                    Some((first, last)) => label(true, *first, *last, Some("m")),
+                    None => label(true, start, start, None),
+                }];
+                let after = tokens.iter().find(|(first, _)| *first >= end).map_or(source.len(), |(_, last)| *last);
+                line_labels.push(match line % 5 {
+                    0 => label(false, content, content, None),
+                    1 => label(false, content, end, Some("break")),
+                    2 => label(false, on_line.last().map_or(start, |(first, _)| *first), after, None),
+                    3 => label(false, start, content, None),
+                    _ => match source[start..content].char_indices().find(|(_, c)| c.len_utf8() > 1) {
+                        Some((offset, _)) => label(false, start, start + offset + 1, None),
+                        None => label(false, on_line.first().map_or(start, |(first, _)| *first), source.len(), None),
+                    },
+                });
+                if source[start..content].chars().count() > 150 {
+                    line_labels.extend(on_line.iter().map(|(first, last)| label(false, *first, *last, None)));
+                }
+                labels.push(line_labels);
+            }
+            labels
+        }
+
+        /// Diagnostics that carry the labels of eight lines each, with each
+        /// severity, codes, notes and fix hints in turn, and now and then a
+        /// diagnostic with only a span or nothing to point at.
+        fn line_diagnostics(source: &str) -> Vec<Diagnostic> {
+            let mut out = Vec::new();
+            for (group, chunk) in line_labels(source).chunks(8).enumerate() {
+                let mut labels = chunk.concat();
+                let severity = [Severity::Error, Severity::Warning, Severity::Note, Severity::Info][group % 4];
+                if severity == Severity::Note {
+                    for label in &mut labels {
+                        label.style = LabelStyle::Secondary;
+                    }
+                }
+                let first = labels[0].span;
+                let mut diagnostic = Diagnostic::new(severity, "message");
+                if severity == Severity::Error {
+                    diagnostic.code = Some(DiagnosticCode::ParseExpectedExpression);
+                }
+                if group % 3 == 0 {
+                    diagnostic.span = Some(first);
+                }
+                if group % 5 == 0 {
+                    diagnostic.notes.push("a note".to_owned());
+                }
+                if group % 7 == 0 {
+                    diagnostic.fix_hints.push(FixHint::replacement(first, "replace", "x"));
+                    diagnostic.fix_hints.push(FixHint::new("advice"));
+                    diagnostic.fix_hints.push(FixHint::deletion(first, "delete"));
+                }
+                // The renderer sorts labels by span and style with an
+                // unstable sort, so labels that tie may print in any order.
+                let mut seen = Vec::new();
+                labels.retain(|label| {
+                    let key = (label.span.start(), label.span.end(), label.style == LabelStyle::Primary);
+                    let fresh = !seen.contains(&key);
+                    seen.push(key);
+                    fresh
+                });
+                diagnostic.labels = labels;
+                out.push(diagnostic);
+                if group % 50 == 0 {
+                    out.push(Diagnostic::error("only a span").with_span(first));
+                    out.push(Diagnostic::warning("nothing to point at"));
+                }
+            }
+            out
+        }
+
+        /// One diagnostic for each offset of `source` (each 37th of a long
+        /// one), with an empty label there and labels from it over seven
+        /// bytes and to the end.
+        fn every_diagnostics(source: &str) -> Vec<Diagnostic> {
+            let step = if source.len() <= 600 { 1 } else { 37 };
+            (0..=source.len())
+                .step_by(step)
+                .map(|offset| {
+                    let mut diagnostic = Diagnostic::error("at an offset");
+                    diagnostic.labels = vec![
+                        label(true, offset, offset, Some("here")),
+                        label(false, offset, (offset + 7).min(source.len()), None),
+                        label(false, offset, source.len(), Some("to the end")),
+                    ];
+                    diagnostic
+                })
+                .collect()
+        }
+
+        /// `text` without the escape sequences that the renderer's colors
+        /// write. A source may hold an escape byte of its own, so only these
+        /// sequences are removed, from both renderings.
+        fn without_color(text: &str) -> String {
+            const SGR: [&str; 9] = [
+                "\x1b[0m", "\x1b[1;31m", "\x1b[1;33m", "\x1b[1;34m", "\x1b[1;36m", "\x1b[2m", "\x1b[36m",
+                "\x1b[32m", "\x1b[35m",
+            ];
+            SGR.iter().fold(text.to_owned(), |text, sequence| text.replace(sequence, ""))
+        }
+
+        fn machine(out: &mut String, sources: &SourceMap, span: Span) {
+            let start = sources.location(span.source_id, span.start());
+            let end = sources.location(span.source_id, span.end());
+            match (start, end) {
+                (Some(start), Some(end)) => {
+                    let _ = write!(out, "[{},{},{},{}]", start.line, start.column, end.line, end.column);
+                }
+                _ => out.push_str("null"),
+            }
+        }
+
+        fn optional(out: &mut String, text: Option<&str>) {
+            match text {
+                Some(text) => string(out, text),
+                None => out.push_str("null"),
+            }
+        }
+
+        /// One corpus line: the source, its diagnostics, what the Rust
+        /// renderer prints for each without color, the machine span of each
+        /// label, and whether the colored rendering shows the same text.
+        pub fn line(name: &str, source: &str, spans: Spans) -> String {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            let mut diagnostics = parsed.diagnostics;
+            diagnostics.extend(Checker::check_public_module_docs_for(&parsed.arena, parsed.arena.statements));
+            match spans {
+                Spans::Real => {}
+                Spans::Lines => diagnostics.extend(line_diagnostics(source)),
+                Spans::Every => diagnostics.extend(every_diagnostics(source)),
+            }
+            let mut sources = SourceMap::new();
+            let id = sources.add_file("corpus.xsh", source);
+            assert_eq!(id, SourceId::new(0));
+            let mut color = true;
+            let mut line = String::from("{\"name\":");
+            string(&mut line, name);
+            line.push_str(",\"source\":");
+            string(&mut line, source);
+            line.push_str(",\"diagnostics\":[");
+            for (index, diagnostic) in diagnostics.iter().enumerate() {
+                assert!(
+                    diagnostic.span.iter().chain(diagnostic.labels.iter().map(|label| &label.span)).all(|span| span.source_id == id),
+                    "{name}: a diagnostic points into another source"
+                );
+                if index > 0 {
+                    line.push(',');
+                }
+                let plain = DiagnosticRenderer::new().with_color(false).render(std::slice::from_ref(diagnostic), &sources);
+                let colored = DiagnosticRenderer::new().with_color(true).render(std::slice::from_ref(diagnostic), &sources);
+                color &= without_color(&colored) == without_color(&plain);
+                line.push_str("{\"severity\":");
+                string(&mut line, diagnostic.severity.as_str());
+                line.push_str(",\"code\":");
+                optional(&mut line, diagnostic.code.map(DiagnosticCode::name));
+                line.push_str(",\"message\":");
+                string(&mut line, &diagnostic.message);
+                line.push_str(",\"span\":");
+                match diagnostic.span {
+                    Some(span) => {
+                        let _ = write!(line, "[{},{}]", span.start(), span.end());
+                    }
+                    None => line.push_str("null"),
+                }
+                line.push_str(",\"labels\":[");
+                for (index, label) in diagnostic.labels.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    let _ = write!(line, "[{},{},{},", label.style == LabelStyle::Primary, label.span.start(), label.span.end());
+                    optional(&mut line, label.message.as_deref());
+                    line.push(']');
+                }
+                line.push_str("],\"notes\":[");
+                for (index, note) in diagnostic.notes.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    string(&mut line, note);
+                }
+                line.push_str("],\"hints\":[");
+                for (index, hint) in diagnostic.fix_hints.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    line.push('[');
+                    string(&mut line, &hint.message);
+                    line.push(',');
+                    optional(&mut line, hint.replacement.as_deref());
+                    line.push(']');
+                }
+                line.push_str("],\"machine\":[");
+                for (index, label) in diagnostic.labels.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    machine(&mut line, &sources, label.span);
+                }
+                line.push_str("],\"spanMachine\":");
+                match diagnostic.span {
+                    Some(span) => machine(&mut line, &sources, span),
+                    None => line.push_str("null"),
+                }
+                line.push_str(",\"rendered\":");
+                string(&mut line, &plain);
+                line.push('}');
+            }
+            let _ = write!(line, "],\"color\":{color}}}");
+            line
+        }
+    }
+
     mod corpus {
         use crate::diagnostic::DiagnosticCode;
         use crate::source::SourceId;
@@ -908,7 +1244,7 @@ mod tests {
             }
         }
 
-        fn string(out: &mut String, text: &str) {
+        pub fn string(out: &mut String, text: &str) {
             out.push('"');
             for c in text.chars() {
                 match c {
