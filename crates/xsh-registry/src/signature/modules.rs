@@ -2061,6 +2061,18 @@ fn fs_module() -> ModuleSig {
             ),
         ),
         (
+            "lock_identity",
+            sig(
+                vec![param("lock", fs_lock_type())],
+                result(Type::Record(btree_map(vec![
+                    ("dev".to_string(), Type::Int),
+                    ("ino".to_string(), Type::Int),
+                ]))),
+                false,
+                RuntimeOp::FsLockIdentity,
+            ),
+        ),
+        (
             "unlock",
             sig(
                 vec![param("lock", fs_lock_type())],
