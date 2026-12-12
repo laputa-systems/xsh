@@ -76,6 +76,9 @@ pure lsmem_zero_entry_suffix_is_one_line(stderr: Bytes, prefix_length: Int) -> B
   true
 }
 
+# util-linux reports a stale errno after the rooted path when no memoryN entry
+# is numeric, so parity lets only that suffix vary; lsmem itself always says
+# "no numeric memory entries".
 pure lsmem_zero_entry_error_matches(reference: uu.Ran, candidate: uu.Ran, args: List[Str], memory_path: Str) -> Bool {
   let prefix = bytes.from_text(f"lsmem: Failed to read {memory_path}: ")
   reference.util == "lsmem" and candidate.util == "lsmem" and

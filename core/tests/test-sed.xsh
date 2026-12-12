@@ -543,3 +543,27 @@ test sed_version_probe_line_matches_autoconf_check { |ctx|
   assert version.starts_with("GNU sed version ")
 }
 
+
+# Runs core/sed.xsh in a UTF-8 locale and returns its standard output bytes.
+proc sed_utf8(ctx: TestContext, args: List[Str], input: Path) [fs, process, error] -> Result[Bytes] {
+  let root = test.temp_dir(ctx, name: "sed-utf8")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/sed.xsh".display(), "--", @args, input.display()]
+  let status = process.run(process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C.UTF-8"}, b"", out, err))?
+  assert status.exit_code()? == 0, err.read_text()?
+  out.read_bytes()
+}
+
+test sed_classes_are_c_locale_and_bytes_above_0x7f_have_no_case { |ctx|
+  let input = test.temp_file(ctx, name: "classes", contents: b"\xc3\xa9\nA\n\xff\n")?
+  # Bytes above 0x7F belong to no class, so é and a stray 0xFF never match.
+  assert sed_utf8(ctx, ["-n", "/[[:alpha:]]/p"], input)? == b"A\n"
+  assert sed_utf8(ctx, ["s/[[:print:]]/X/g"], input)? == b"\xc3\xa9\nX\n\xff\n"
+  assert sed_utf8(ctx, ["-n", "/[^[:alnum:]]/p"], input)? == b"\xc3\xa9\n\xff\n"
+  # Case folding maps ASCII letters only.
+  let accented = test.temp_file(ctx, name: "accented", contents: b"\xc3\xa9\nA\n")?
+  assert sed_utf8(ctx, ["-n", "/\u{c9}/Ip"], accented)? == b""
+  assert sed_utf8(ctx, ["-n", "/\u{e9}/Ip"], accented)? == b"\xc3\xa9\n"
+  assert sed_utf8(ctx, ["s/a/X/I"], accented)? == b"\xc3\xa9\nX\n"
+}
