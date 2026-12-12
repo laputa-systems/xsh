@@ -1,8 +1,8 @@
 use performance.abstraction as ab
 use performance.m1
 
-# The behaviors that `dev/performance/test_abstraction.py` pinned, plus the
-# command line, the perf parser, the profile checks and the JSON shape. The
+# These tests cover measurements, the command line, perf counters, profile
+# checks and the JSON report. The
 # route test feeds a decoded report to `routes_from` instead of patching the
 # launch, and the stderr test runs a stand-in executable.
 

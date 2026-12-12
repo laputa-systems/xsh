@@ -4,7 +4,7 @@
 ##!
 ##!     xsh dev/performance/cli/rank.xsh -- [--limit N] [--json FILE] [--label TEXT] EVENTS...
 ##!
-##! This is the port of `dev/performance/rank.py`. An input that starts with
+##! An input that starts with
 ##! `{` is a native `--events-jsonl` stream; any other input is the text
 ##! output of a Cargo test binary run with `-Z unstable-options
 ##! --report-time`. `--json` writes the summaries as Python's

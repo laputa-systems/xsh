@@ -8,7 +8,7 @@
 ##! fingerprint is one `sha256sum` over `cat` of the header pieces and file
 ##! bodies in stream order. XSH only parses, orders and formats.
 ##!
-##! The encoding is the one `fingerprint_oracle.py` implements: pre-order,
+##! The canonical encoding uses pre-order traversal,
 ##! children sorted by raw name bytes, `D <label> <mode>\n`,
 ##! `F <label> <mode> <size>\n<bytes>` and `L <label> <mode> <target>\n`, mode
 ##! `& 0o7777` in bare octal, and the header only for a sparse claim. Like the

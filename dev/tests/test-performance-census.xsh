@@ -1,5 +1,4 @@
-# Tests for the source census (`dev/performance/census.xsh`). They port
-# `test_census.py`: discovery, classification, exclusion, import resolution,
+# Source census tests cover discovery, classification, exclusion, import resolution,
 # duplicates and the summary over a fixture repository, the segment-aware
 # exclusion globs and the shebang interpreters. Where the Python test patched
 # the parser, these give the census a stub `xsht` that fails one file.

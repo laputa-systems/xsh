@@ -1,8 +1,7 @@
 use performance.m1
 use performance.stats_shape as shape
 
-# The behaviors that `dev/performance/test_stats_shape.py` pinned, plus the
-# command line and the report. Cycles are `int(cpu * 100)` as in Python.
+# Test the measurement contract, command line and report. Cycles are `int(cpu * 100)` as in Python.
 
 # A stand-in `xsh` that prints its fresh-source setting.
 const FAKE_XSH = r"""#!/bin/sh
