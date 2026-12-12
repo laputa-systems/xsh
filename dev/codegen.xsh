@@ -27,13 +27,16 @@ export const forge_commands = ["build", "run", "test", "bench", "check", "clippy
 # The backend libraries `forge` looks for beside itself, in `../lib`.
 const backend_names = ["librustc_codegen_forge.so", "librustc_codegen_forge.dylib"]
 
+## The environment that keeps a step on LLVM.
+export type TestEnvironment = {XSH_CODEGEN: Str}
+
 ## A step as it runs: the command, and the backend Forge loads, if any.
 export type Selection = {spec: contract.CommandSpec, backend: Str?}
 
 ## The environment of native test runs. Tests drive these dev modules with
 ## stand-in `cargo` tools, so their Cargo steps must stay as written whatever
 ## backend the run around them selected.
-export pure test_environment() -> Record {
+export pure test_environment() -> TestEnvironment {
   {XSH_CODEGEN: "llvm"}
 }
 
