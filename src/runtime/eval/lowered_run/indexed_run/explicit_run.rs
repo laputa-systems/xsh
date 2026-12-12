@@ -12687,6 +12687,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let (cleanup_error, first_traceback) = group.failures.take().map_or((None, None), |(e, t)| (Some(e), t));
                 if let Some(error) = cleanup_error {
                     if cleanup_disposition(forced(&error), true) == Disposition::Raise { return Err(error); }
+                    // A status chosen with `exit` is not a failure, so the
+                    // first cleanup failure replaces it (12.3, 8.7).
+                    let primary = group.primary_error.as_ref().expect("error cleanup retains its primary");
+                    if error.abort.is_none()
+                        && primary.abort.is_some_and(|signal| !signal.force)
+                        && self.evaluator.signal_state.shutdown_status.is_none()
+                    {
+                        self.pending_error = Some(error);
+                        self.evaluator.pending_traceback = first_traceback.or(group.primary_traceback.take());
+                        return self.finish_error_call(index, &group.cleanup_contexts);
+                    }
                     self.report_cleanup_error_with_contexts(
                         &error,
                         group.call_span,

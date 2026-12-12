@@ -6975,6 +6975,16 @@ impl Evaluator {
                 cleanup = self.cleanup_scope_owned_activities(self.current_scope_id(), cleanup);
                 if !self.signal_state.shutdown_force { self.release_owned_capabilities(self.current_scope_id()); }
             }
+            // A status chosen with `exit` is not a failure, so the first
+            // cleanup failure replaces it (12.3, 8.7); a failure or a signal
+            // shutdown stays primary and the cleanup failure is reported.
+            if traceback.is_none()
+                && abort.is_some_and(|signal: AbortSignal| !signal.force)
+                && self.signal_state.shutdown_status.is_none()
+                && cleanup.as_ref().err().is_some_and(|error| error.abort.is_none())
+            {
+                abort = None;
+            }
             if (traceback.is_some() || abort.is_some())
                 && let Err(error) = &cleanup
                 && !error.abort.as_ref().is_some_and(|signal| signal.force)
