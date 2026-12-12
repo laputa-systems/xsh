@@ -1326,9 +1326,6 @@ impl<'a> Parser<'a> {
         self.parse_primary_arena_only(arena)
     }
 
-    /// `not` where an operand starts: Python's prefix negation. XSH writes
-    /// it `!`; `not` is only the infix `not in`. The operand is read as a
-    /// `!` operand would be so the rest of the line is not reported again.
     fn parse_not_prefix_arena_only(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
