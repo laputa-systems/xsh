@@ -60,6 +60,7 @@ pub const TOKEN_STREAM_SPANS: [(&str, &str); 2] = [
 
 /// The BLAKE3 digest of the Rust text that implements `Lexer.lean`, read
 /// from the repository at `root`, in hex.
+#[cfg(test)]
 pub fn lexer_digest(root: &std::path::Path) -> String {
     let mut hasher = blake3::Hasher::new();
     let read = |file: &str| {
