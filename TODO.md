@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 385
+Next: 394
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -125,15 +125,6 @@ match total() {
 - **Problem:** On master, on the default route and with forced frames alike, `within 1ms { xs |> sum() }` over a collected list of three million integers returns the sum instead of `Err(Timeout)`, and so does `within 10ms { [0] |> repeat(4000000) }`: a materialized stage is drained between polls, against SPEC 10.4. A record literal that sends its own process `USR1` and then divides by zero in a later field reports the division before the hook runs; `any` and `all` predicates, an expression-form `flat-map` and a projected-field fault likewise run ahead of a pending signal. Witnesses: `.work/evidence/lane49r/materialized-sum-deadline.xsh`, `materialized-repeat-deadline.xsh`, `signal-before-fault.xsh`. On the default route an integer pipeline also takes about 8 ms from a delivered hook or an unhooked SIGINT to process exit, against 1.7 ms with forced frames (measured at `6cb41a7d6`; cause not established).
 - **Recommendation:** The parked branch `perf/lane49-live-contexts` (`7d5f629de`, `ac8edbe71`) fixes all but the short in-place record with one evaluator work budget charged on every route, proves each charge with a mutation, and adds the native witnesses in `tests/xsh/scalar-routes-live-contexts.xsh`; it costs +0.96% on an integer pipeline with no live context and +0.66% on the Laputa world plan, over the campaign limit, so it was not landed. Carry its tests and its route audit (`.work/evidence/lane49r/round2-route-audit.md`) into the statement-driver rewrite (roadmap item 17, slice (a)), where one checkpoint per statement and per loop turn can pay for the budget, and land the polls there.
 - **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
-### XSH-305 · P2 · A warm module hit holds private copies of imported schemes and contracts per plugin
-
-- **Area:** Prepared cache, modules, memory
-- **Where:** the module image tail in `src/runtime/eval/indexed/full/program_image/module_tail.rs` and where it is installed in `prepare_dynamic_module` (`src/runtime/eval/lowered_run.rs`)
-- **Problem:** A warm `module.load` installs the module's checked interface from its image tail instead of running the checker. Each plugin's tail carries the qualified schemes and checked contracts of every function in its import closure that the image contains, and decoding allocates them again for each plugin. Before the tail, the checker shared one `Arc` per imported function through the workspace's module records. Measured when the lane wrote the tail (2026-12-05, warm Laputa rows, measured alone): peak RSS about 70 MB without the tail and about 82 MB with it (catalog 68.4 to 82.4 MB, plan 75.0 to 82.9 MB); sharing within one tail recovered about 5 MB and the rest is duplication across plugins. Later interleaved samples under load were bimodal (about 70 and 95 MB) and showed no clear difference, so measure again before acting. Lane 89 measured the duplication on lane 87's build (2026-12-06): functions already decoded and verified for an earlier preparation in the same process are 80% of the rows and image bytes of the 64-plugin fixture and 54% and 52% of the warm Laputa catalog (1,466 functions in images, 400 unique; `make.xsh` is copied into 31 images, `util.xsh` into 41), and re-decoding, re-verifying and re-deriving them is 54.4% of the instructions of the 64-plugin hit, 27.5% of the warm catalog and 12.1% of the warm plan. Peak RSS on a loaded host: warm catalog 85.5 to 87.6 MB, warm plan 108.5 to 110.3 MB.
-- **Recommendation:** Intern decoded schemes and contracts across preparations, scoped to the symbol owner (symbol identities can be owner-relative, so a process-wide map keyed only by name is unsafe). The unit images of roadmap item 13 remove the duplication instead, by loading each shared import closure once per process; prefer that if it lands first.
-- **Fix with:** make-it-fast
 - **Effort:** M
 
 ### XSH-346 · P2 · Investigate a live descendant after run.capture cancellation on the pinned usr runtime
@@ -514,6 +505,51 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-387 · P3 · Unit preparation is quadratic in import depth
+
+- **Area:** Modules, performance
+- **Where:** `Units::unit` in `src/runtime/eval/lowered_run/units.rs` (closure, `SourceMap::subset`, `ModuleImageLayout::for_unit`, digests) and the reachability pass in `src/runtime/eval/lower/reachable_imports.rs`
+- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`.
+- **Recommendation:** Share per-module reachability across one preparation, and scope a unit to its root module, the imports it copies, and the declarations its linked imports export, so a unit's cost does not grow with the depth below its linked imports.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-388 · P3 · The non-type declaration content of a decoded unit is not held to its source
+
+- **Area:** Modules, prepared cache, trust boundary
+- **Where:** decoded unit acceptance in `Units::finish` with `Origin::Image` (`src/runtime/eval/lowered_run/units.rs`) and `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
+- **Problem:** A unit decoded from an image is held to its source for each offered export's contract (kind, signature, effects, parameter and result schemas) and for the identities of the schemas it owns. Content that is not part of a type is not compared with the source: wire-enum texts, parameter default values, record defaults and function bodies come from the image as verified. A store that verifies but differs from what the source would lower to therefore runs different defaults, texts or bodies than the source says, within the contract.
+- **Recommendation:** Decide by the ruling that a fact verified once is reused only where what it was verified against is identical: either derive and compare these from the digest-pinned source on decode (measure the warm cost), or key reuse on a digest of the lowered content that a decode recomputes. Add forged-store tests for a changed default, wire text and body.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-390 · P3 · Imports named as a value stay copied into each importer
+
+- **Area:** Modules, performance
+- **Where:** `namespace_escapes` in `src/runtime/eval/lower/reachable_imports.rs`; `Units::calls` (`referenced`) in `src/runtime/eval/lowered_run/units.rs`
+- **Problem:** An importer that names an import as a value keeps its own copy of that module instead of linking: a function value (`let f = lib.f`) makes the import unofferable, and a variant constructor (`lib.Slow`) is a field of the import that is not a function export, which the reachability pass treats as an escape. A variant is lowered against the module's binding and carries the enum's schema identity, which a linked module does not provide to the importer. On Laputa this keeps no call edge copied today (constructor uses such as `types.Bootstrap` sit only on edges that call no function of `types`), so it affects only other programs.
+- **Recommendation:** Link variant constructors by lowering a qualified variant without the module binding, with the enum identity checked against the unit like a schema identity; link a function value by a callable handle owned by the unit. Measure on a workload that has such edges first.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-391 · P3 · An inlined ground call's arguments are proved only in programs whose content demands the producer proof
+
+- **Area:** verifier
+- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs (GroundProducerIndex::new_with_types demand selection) and src/runtime/eval/lower.rs (compact_function_selection)
+- **Problem:** Lane 99 made every call through a unit link demand the ground producer proof, so a forged linked argument is refused in any importer. A program with no condition, capture, generic call, link or other demanded operation still skips the whole proof, so a direct (inlined) ground call's arguments are not proved against the callee's parameters there. A bounded parameter is still checked by the callee at run time; whether every other parameter type is, for a forged demand-free image, is not established.
+- **Recommendation:** Forge a demand-free image whose direct call passes a literal of another type to an unvalidated parameter and see what refuses it; if nothing does before run time, demand the proof for any ground call whose argument carries a bounded or schema-bearing type, on both the lowering and verifier sides, and measure the cost.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-392 · P3 · The union bounded-literal fix costs about 0.7% on the static closure hit through codegen, not work
+
+- **Area:** verifier performance
+- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs (ProducerProof::verify_expression, bounded_literal)
+- **Problem:** A control build of eaf717902's source in the lane 99 worktree matches the base binary exactly (static fx64 warm 278.19M instructions, 64-plugin warm 1682.8M). Adding only `fix(verifier): accept an in-range literal for a union's bounded member` (six lines) raises them to 280.07M (+0.68%) and 1687.3M (+0.27%). The closure static hit row reads +0.71% and the dynamic hit +0.28%. Moving the check into an `#[inline(never)]` helper and gating it on an integer literal view change nothing, so the cost is not the check's own work; it looks like a different inlining or layout of the very large `verify_expression`.
+- **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -790,6 +826,42 @@ match total() {
 - **Where:** src/syntax/parser/expr.rs head stage parsing (~2585); check.for-iterator and check.block-params diagnostics
 - **Problem:** Since XSH-260, `for x in xs |> count() { |c| c > 1 } { n += 1 }` reads the first block as the loop body and reports check.for-iterator plus check.block-params at the block, which does not say that the `()` moved the block out of the stage.
 - **Recommendation:** When a head's body block takes block parameters right after an empty stage call, suggest dropping the `()` (`count { |c| ... }`).
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
+
+- **Area:** Modules, prepared cache
+- **Where:** `Units::finish` with `Origin::Built { stored }` in `src/runtime/eval/lowered_run/units.rs`
+- **Problem:** A unit lowered in the process takes each export's contract from the checker. When it will be stored, it also derives the contract from the verified program and keeps the export only where the two agree, and declines the store otherwise; with the cache off the derivation is skipped and every export is offered at the checker's contract. So, if the two ever differ, linking depends on the cache policy. No honest trigger was found (lane 89 review, round four); the difference is a latent policy dependence, not an observed failure.
+- **Recommendation:** Either derive and compare in both policies (measure the cache-off cost; lane 89 measured about 4M instructions, 0.13%, on the Laputa catalog) or keep the checker's contract in both and prove derivation equals it where the store needs it; add a test that forces a difference.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
+
+- **Area:** Modules, prepared cache
+- **Where:** `Units::calls` and `Units::linked` in `src/runtime/eval/lowered_run/units.rs`
+- **Problem:** The calls an importer makes into an import are taken from all of the importer's checked calls, including calls in functions its reachable code never reaches, so a unit is built (and stored) for an import whose only calls are unreachable, although the importer's program then contains no call that uses it (lane 89 review, round four).
+- **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-389 · P4 · list-argument-growth.xsh fails its wall-clock linearity check under host load
+
+- **Area:** Tests
+- **Where:** `tests/xsh/list-argument-growth.xsh::test_appending_to_a_record_list_binding_is_linear`
+- **Problem:** The test asserts that 4x the iterations take less than 8x the time. In lane 89's warm sweep at load average about 35 it failed once (101 ms against a 57 ms bound); rerun five times on the same warm cache it passed every time.
+- **Recommendation:** Compare a counted quantity (allocations, instructions or operations) instead of wall time, or take the minimum of several timed runs per size.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-393 · P4 · The checker holds a literal for a union of two bounded types to the first member's range
+
+- **Area:** checker
+- **Where:** src/sema (bounded-literal check for a parameter whose type is a Union of validated Int types)
+- **Problem:** With `type Small = Int range 1..=9`, `type Big = Int range 100..=200` and `describe(item: Union[Small, Big])`, `describe(150)` is rejected with 'outside the range of `Int range 1..=9`'; `describe(5)` prints `small 5`. The checker apparently compares the literal with only the first bounded member. Reproduction: the reviewer's `l99review/p6/two.xsh`.
+- **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
 - **Fix with:** none
 - **Effort:** S
 
