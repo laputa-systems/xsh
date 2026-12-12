@@ -869,20 +869,30 @@ impl Checker {
         };
         for (argument, slot) in expanded.iter().zip(binding.argument_slots) {
             let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.value else { continue };
-            let Some(target) = self.resolve_callable_alias_target(arena, expression) else { continue };
             let Some(parameter) = params.get(slot) else { continue };
-            let found = {
-                let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
-                super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)
-            };
-            let Some((quantifiers, rendered)) = found else { continue };
-            let name = target.signature.definition_target().map_or(target.name, |definition| definition.name);
+            let Some((name, quantifiers, rendered)) = self.uninstantiated_generic_callable(arena, expression) else { continue };
             let message = format!(
                 "`{api}` takes `{}` as {}, which gives no instance for type parameter {} of generic `{name}` ({rendered}); pass a function with concrete parameter types",
                 parameter.name, parameter.ty, quantifiers.join(", "),
             );
             self.error(argument.span, &message, DiagnosticCode::CheckCallableMismatch);
         }
+    }
+
+    fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
+        let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
+        if let Some(target) = self.resolve_callable_alias_target(arena, expression)
+            && let Some((quantifiers, rendered)) = super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)
+        {
+            let name = target.signature.definition_target().map_or(target.name, |definition| definition.name);
+            return Some((name.to_string(), quantifiers, rendered));
+        }
+        let checked = self.expr_types.get(&arena.arena.expr_span(expression))?;
+        let Type::SchemeCallable(id) = self.type_constraints.resolve(checked).ok()?.into_unvalidated() else { return None };
+        let relationship = callables.relationship(id).ok()?;
+        let (quantifiers, rendered) = super::callable_contract::generic_scheme_parameters(relationship.canonical().scheme(), &callables)?;
+        let names = relationship.targets().iter().map(|target| target.target().name.to_string()).collect::<Vec<_>>();
+        Some((names.join("` or `"), quantifiers, rendered))
     }
 
     pub(super) fn check_host_stream_arguments(
