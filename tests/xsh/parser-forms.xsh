@@ -307,3 +307,14 @@ test test_a_brace_after_an_empty_stage_call_in_a_head_is_the_body { |ctx|
   assert shape == "some", shape
   expect_checks(ctx, "let xs = [1]\nfor x in xs |> sort-by { |c| 0 - c } |> collect() { print $x }\n")
 }
+
+# Since a `{` after an empty `()` in a head is the body, a stage block written
+# there becomes the loop body and the loop iterates the stage's terminal value.
+# Writing the block after the stage name keeps it on the stage.
+test test_a_stage_block_after_an_empty_call_in_a_head_is_refused { |ctx|
+  let stderr = check_output(ctx, "let xs = [1, 2, 3]\nvar n = 0\nfor x in xs |> count() { |c| c > 1 } {\n  n += 1\n}\n")?
+  for expected in ["[check.for-iterator]", "[check.block-params]: this block does not receive parameters", ":3:27"] {
+    assert expected in stderr, f"{expected}: {stderr}"
+  }
+  expect_checks(ctx, "let xs = [1, 2, 3]\nvar n = 0\nfor x in xs |> count { |c| c > 1 } {\n  n += 1\n}\nprint $n\n")
+}
