@@ -571,9 +571,11 @@ theorem hoisted_scopes {world : World Declaration Identity Source} (machine : Ma
   obtain ⟨inner, shape⟩ : ∃ inner, scriptScopes machine.declarations script (top :: outer) = inner :: outer :=
     ⟨_, rfl⟩
   refine ⟨start, fun fuel last ran => ?_, ⟨declared, assembled, each⟩, ?_⟩
-  · simp only [runScript, hoisting] at ran
+  · simp only [runScript, runScriptWith, hoisting, Xsh.Proofs.Core.Hoisting.runTopLevel_fst] at ran
+    obtain ⟨ended, ranStatements, same⟩ := Xsh.Proofs.Core.Hoisting.runDeferred_normal machine fuel _ _ last ran
     rw [shape] at start ⊢
-    exact statements_resolve machine base types resolved fuel hoisted script last inner outer start ran
+    rw [same]
+    exact statements_resolve machine base types resolved fuel hoisted script ended inner outer start ranStatements
   · intro fuel fuel' before statement after reached next kind name parameters effects result body metadata test _ core
       ranBefore ranStatement
     exact declared_resolves machine base types resolved hoisted _ inner outer shape start fuel fuel' before statement
@@ -583,7 +585,7 @@ theorem hoisted_scopes {world : World Declaration Identity Source} (machine : Ma
 3.1, 9.2), with no premise on the scopes at a declaration. Under the
 canonical resolution, for a script started in the empty lexical environment
 whose top-level declarations are `proc`s and `pure`s, `runScript` runs its
-statements in the hoisted frame. Every closure hoisting binds, and the
+statements in the hoisted frame, then the script's own deferred actions. Every closure hoisting binds, and the
 closure each declaration binds when it runs, belongs to one of the script's
 declarations, and a call of it resolves its body as the pass does
 (`CallsResolve`) from the scopes after that declaration: the hoisted
@@ -592,7 +594,9 @@ theorem script_body_resolution {world : World Declaration Identity Source} (mach
     ∀ base types, machine.resolution = canonicalResolution base types →
       ∀ (frame hoisted : Frame world) script, frame.environment.names = emptyLexicalEnvironment →
         (∀ statement ∈ script, modelled statement = true) → hoist machine frame script = some hoisted →
-          (∀ fuel, runScript machine fuel frame script = runStatements machine fuel hoisted script) ∧
+          (∀ fuel, runScript machine fuel frame script =
+            runDeferred machine fuel (runStatements machine fuel hoisted script)
+              (pendingOf (runStatements machine fuel hoisted script))) ∧
           (∃ declared, hoisted.closures = declared ++ frame.closures ∧
             ∀ entry ∈ declared, ∃ before statement after kind name parameters effects result body metadata test
                 callable cell defining captured writable,
@@ -622,7 +626,8 @@ theorem script_body_resolution {world : World Declaration Identity Source} (mach
     exact represents_empty
   obtain ⟨_, _, ⟨declared, assembled, each⟩, declaring⟩ :=
     (hoisted_scopes machine).2 base types resolved frame hoisted script [] [] carried fits hoisting
-  refine ⟨fun fuel => by simp only [runScript, hoisting], ⟨declared, assembled, fun entry inside => ?_⟩, ?_⟩
+  refine ⟨fun fuel => by simp only [runScript, runScriptWith, hoisting, Xsh.Proofs.Core.Hoisting.runTopLevel_fst],
+    ⟨declared, assembled, fun entry inside => ?_⟩, ?_⟩
   · obtain ⟨before, statement, after, kind, name, parameters, effects, result, body, metadata, test, callable, cell,
       defining, captured, writable, split, core, kinded, shaped, represents⟩ := each entry inside
     exact ⟨before, statement, after, kind, name, parameters, effects, result, body, metadata, test, callable, cell,

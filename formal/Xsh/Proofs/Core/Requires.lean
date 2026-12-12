@@ -48,12 +48,13 @@ theorem require_expression [DecidableEq Declaration] {world : World Declaration 
     (∀ value schema, expectTarget machine.context.spelling machine.declarations (some (.result schema)) (.require value none) = .require value (some schema)) ∧
     (∀ value schema, expectTarget machine.context.spelling machine.declarations (some schema) (.tryExpr (.require value none)) =
       .tryExpr (.require value (some schema))) ∧
-    (∀ result tail, expectBody machine.context.spelling machine.declarations result [.expression tail] = [.expression (expectTarget machine.context.spelling machine.declarations result tail)]) ∧
+    (∀ result tail, declaresUnit machine.context.spelling result = false →
+      expectBody machine.context.spelling machine.declarations result [.expression tail] = [.expression (expectTarget machine.context.spelling machine.declarations result tail)]) ∧
     (∀ result value rest, expectBody machine.context.spelling machine.declarations result (.returnValue (some value) :: rest) =
       .returnValue (some (expectTarget machine.context.spelling machine.declarations result value)) :: expectBody machine.context.spelling machine.declarations result rest) := by
   refine ⟨fun value schema type typed => ?_, fun type candidate result wires wellFormed passed => ?_,
     fun type candidate error wires wellFormed => ?_, fun _ _ _ _ => rfl, fun _ _ => rfl,
-    fun _ schema => by cases schema <;> rfl, fun _ _ => rfl, fun _ _ _ => rfl⟩
+    fun _ schema => by cases schema <;> rfl, fun _ _ notUnit => by simp [expectBody, notUnit], fun _ _ _ => rfl⟩
   · simp only [evalExpr, typed]
   · have laws := Xsh.Validation.Core.Require.recursive_require
       ⟨world.membership, machine.decisions.contracts, machine.enums⟩ wires machine.schemaFamily .keep type wellFormed
