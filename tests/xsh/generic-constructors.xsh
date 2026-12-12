@@ -121,6 +121,30 @@ result
 """
 }
 
+test test_generic_constructor_annotated_parameter_defaults_anchor_unused_parameters { |ctx|
+  let executed = test.expect(
+    ctx,
+    r"""type Marker[T] = {name: Str}
+proc show(m: Marker[Int] = Marker(name: "proc")) { print ${m.name} }
+pure label(m: Marker[Str] = Marker(name: "pure")) -> Str { m.name }
+proc first(ms: List[Marker[Int]] = [Marker(name: "list")]) { print ${ms[0].name} }
+proc maybe(m: Marker[Int]? = Marker(name: "optional")) { print ${m?.name ?? "none"} }
+show()
+show(Marker(name: "given"))
+print (label())
+first()
+maybe()
+""",
+    status: 0,
+  )?
+  assert executed.stdout == """proc
+given
+pure
+list
+optional
+"""
+}
+
 test test_generic_constructor_preserves_named_spreads_puns_and_field_order { |ctx|
   let executed = test.expect(
     ctx,
