@@ -37,6 +37,51 @@ pub fn transcribed_digest(source: &str) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
+/// The hand-written Lean definition of the lexer.
+pub const LEXER_MODULE: &str = "formal/Xsh/Syntax/Grammar/Lexer.lean";
+
+/// The spans of the Rust lexer that `Lexer.lean` defines, each in a file
+/// from the line that starts with the first text up to the second text.
+pub const LEXER_SPANS: [(&str, &str, &str); 6] = [
+    ("src/syntax/lexer.rs", "pub(crate) fn invalid_escape_diagnostic", "/// The tokens of `source`, without"),
+    ("src/syntax/lexer.rs", "fn is_ident_start(byte: u8)", "#[cfg(test)]"),
+    ("src/syntax/literal.rs", "pub(crate) fn scan_quoted_literal(", "pub(crate) fn interpolation_chunks("),
+    ("src/syntax/literal.rs", "/// The offset just past the escape", "/// Byte ranges of each unescaped"),
+    ("src/syntax/literal.rs", "fn quote_prefix_at(", "fn push_utf8("),
+    ("src/syntax/grammar.rs", "/// A quoted literal form, selected by", "/// A `|>` stage that the parser reads"),
+];
+
+/// The spans of `src/syntax/grammar.rs` that `Lexer.lean` defines as the
+/// grammar's token stream.
+pub const TOKEN_STREAM_SPANS: [(&str, &str); 2] = [
+    ("/// Whether a line beginning with `first`", "/// The spellings that continue an expression"),
+    ("pub fn grammar_tokens<'s>", "/// Effect names, from the effect vocabulary."),
+];
+
+/// The BLAKE3 digest of the Rust text that implements `Lexer.lean`, read
+/// from the repository at `root`, in hex.
+pub fn lexer_digest(root: &std::path::Path) -> String {
+    let mut hasher = blake3::Hasher::new();
+    let read = |file: &str| {
+        std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| panic!("read {file}: {error}"))
+    };
+    let mut span = |file: &str, text: &str, start: &str, end: &str| {
+        let from = text.find(start).unwrap_or_else(|| panic!("{file} has no text {start:?}"));
+        let to = from + text[from..].find(end).unwrap_or_else(|| panic!("{file} has no text {end:?}"));
+        hasher.update(&text.as_bytes()[from..to]);
+    };
+    for (file, start, end) in LEXER_SPANS {
+        span(file, &read(file), start, end);
+    }
+    let grammar = read("src/syntax/grammar.rs");
+    for (start, end) in TOKEN_STREAM_SPANS {
+        span("src/syntax/grammar.rs", &grammar, start, end);
+    }
+    let arena = read("src/syntax/arena.rs");
+    span("src/syntax/arena.rs", &arena, "pub const MAX_NESTING_DEPTH", ";");
+    hasher.finalize().to_hex().to_string()
+}
+
 pub const TOKENS_HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/node.rs`.\n\
 Do not edit: change the Rust definition and run the ignored test\n\
 `syntax::grammar::lean::tests::write_lean_token_module`. -/\n";
@@ -369,8 +414,8 @@ pub fn productions_terms(grammar: &Grammar) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, normalized, productions_terms, tokens_module,
-        transcribed_digest,
+        LEXER_MODULE, LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, lexer_digest, normalized,
+        productions_terms, tokens_module, transcribed_digest,
     };
     use crate::syntax::grammar::grammar;
 
@@ -433,5 +478,271 @@ mod tests {
     #[ignore = "writes the generated Lean token module"]
     fn write_lean_token_module() {
         std::fs::write(path(TOKENS_MODULE), tokens_module()).unwrap();
+    }
+
+    /// `Lexer.lean` defines the lexer and records the digest of the Rust
+    /// text that implements it, so a change to that text fails here until
+    /// the definition is revisited and the lexer corpus rerun.
+    #[test]
+    fn lean_lexer_names_the_current_rust_lexer() {
+        let lean = std::fs::read_to_string(path(LEXER_MODULE)).unwrap();
+        let digest = lexer_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust lexer changed (digest {digest}); it implements {LEXER_MODULE}, so change that definition to match, record the new digest in lexerRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
+    /// Writes `.work/lexer-corpus.jsonl` for `formal/scripts/LexerCorpus.lean`:
+    /// one line per source with what the Rust lexer gives for it.
+    #[test]
+    #[ignore = "writes the lexer corpus that formal/scripts/LexerCorpus.lean checks"]
+    fn write_lean_lexer_corpus() {
+        let root = path("");
+        let mut files = Vec::new();
+        corpus::xsh_files(&root, &mut files);
+        files.sort();
+        let mut lines = Vec::new();
+        let mut sources = Vec::new();
+        for file in &files {
+            let Ok(source) = std::fs::read_to_string(file) else { continue };
+            let name = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+            lines.push(corpus::line(&name, &source));
+            sources.push((name, source));
+        }
+        let mut random = corpus::Random(0x9E37_79B9_7F4A_7C15);
+        for (name, source) in &sources {
+            for mutation in 0..corpus::MUTATIONS {
+                let mutated = corpus::mutate(source, &mut random);
+                lines.push(corpus::line(&format!("{name}~{mutation}"), &mutated));
+            }
+        }
+        let texts = crate::syntax::lexer::representative_token_texts();
+        for (left_tag, left) in &texts {
+            for (right_tag, right) in &texts {
+                let name = format!("pair:{left_tag:?}:{right_tag:?}");
+                lines.push(corpus::line(&name, &format!("{left}{right}")));
+            }
+        }
+        for (index, source) in corpus::EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("edge:{index}"), source));
+        }
+        for depth in 124..=132 {
+            let fmt = format!("{}x{}", "f\"{".repeat(depth), "}\"".repeat(depth));
+            lines.push(corpus::line(&format!("nested-fmt:{depth}"), &fmt));
+            let command = format!("{}x{}", "\"${".repeat(depth), "}\"".repeat(depth));
+            lines.push(corpus::line(&format!("nested-command:{depth}"), &command));
+        }
+        let out = path(".work/lexer-corpus.jsonl");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, lines.join("\n") + "\n").unwrap();
+        eprintln!("wrote {} corpus sources to {}", lines.len(), out.display());
+    }
+
+    mod corpus {
+        use crate::diagnostic::DiagnosticCode;
+        use crate::source::SourceId;
+        use crate::syntax::grammar::grammar_tokens;
+        use crate::syntax::lexer::Lexer;
+        use crate::syntax::token::{Keyword, TokenTag};
+        use std::fmt::Write as _;
+        use std::path::{Path, PathBuf};
+
+        /// How many mutated windows of each repository file the corpus holds.
+        pub const MUTATIONS: usize = 4;
+
+        /// Text that the mutations insert: the bytes that start or end a
+        /// lexer decision.
+        const SNIPPETS: [&str; 55] = [
+            "\"", "\"\"\"", "\\", "\\\n", " \\\n", " \\\r\n", "{", "}", "${", "$", "f\"", "fp\"",
+            "rx\"", "r\"", "b\"", "p\"", "e\"", "g\"", "'", "$(", "(", ")", "[", "0o", "0o9", "1e", "1e+",
+            "1.", ".5", "ms", "KiB", "\\x", "\\xZ", "\\xff", "\\u{", "\\u{110000}", "\\u{D800}",
+            "\\u{1F600}", "#", "\n", "\r\n", "\r", "\t", "\u{e9}", "E>", "E>>", "|>", ".", "-", "and",
+            "not in", "\\\"", "{{", "}}", "$?",
+        ];
+
+        /// Hand-written sources for the lexer decisions that the
+        /// repository rarely or never makes.
+        pub const EDGES: [&str; 40] = [
+            "",
+            "\"unterminated",
+            "\"a\\",
+            "\"\"\"a\nb",
+            "b\"\\u{41}\"",
+            "b\"\\xff\"",
+            "\"\\xff\"",
+            "\"\\xc3\\xa9\"",
+            "\"\\u{}\"",
+            "\"\\u{41\"",
+            "\"\\u{0000000041}\"",
+            "\"\\u{FFFFFFFFF}\"",
+            "\"\\$\" b\"\\$\"",
+            "\"a\\\r\nb\"",
+            "\"${ \"}\" }\"",
+            "\"${ # }\n }\"",
+            "\"${\"",
+            "\"${ \\x }\"",
+            "f\"{ {a: 1}.a }\"",
+            "f\"{x # c\n}\"",
+            "f\"{\"",
+            "f\"\\u{7b}\"",
+            "fp\"{p\"a\"}\"",
+            "fp\"",
+            "e\"HOME\" r\"\\\" rx\"\\d\"",
+            "'single' 'a\"b' '\n'",
+            "$(a (b) c) $(a\n) $",
+            "0o 0o8 0oz 0o7_ 1e 1E- 1.e3 1.5e3ms 1KBps 1KB 1KiBx 1min 2h3",
+            "a\\\nb",
+            "run a \\",
+            "run a \\ b",
+            "run a\t\\\r\nb",
+            "\\",
+            "x\ry",
+            "\u{e9}t\u{e9} \u{1F600}",
+            "E> E>> E>>> Ex",
+            "$name $1 ${ $? $",
+            "a-b-c a- -a",
+            "x\n# c\n\n  |> f\n.y\n. 1\nand z\nnot in w\n- v",
+            "\"\"\"\"\"\"\" \"\"\"a\"\"\"\"",
+        ];
+
+        /// A xorshift generator, so the corpus is the same on every run.
+        pub struct Random(pub u64);
+
+        impl Random {
+            fn below(&mut self, bound: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % bound.max(1) as u64) as usize
+            }
+        }
+
+        fn boundary(text: &str, random: &mut Random) -> usize {
+            let mut at = random.below(text.len() + 1);
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        }
+
+        /// A window of up to 512 bytes of `source` with one to three edits:
+        /// a snippet inserted, a few characters deleted, or a few repeated.
+        pub fn mutate(source: &str, random: &mut Random) -> String {
+            let start = boundary(source, random);
+            let mut end = (start + 512).min(source.len());
+            while !source.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut text = source[start..end].to_owned();
+            for _ in 0..=random.below(3) {
+                let at = boundary(&text, random);
+                let width = text[at..].chars().take(random.below(8) + 1).map(char::len_utf8).sum::<usize>();
+                match random.below(3) {
+                    0 => text.insert_str(at, SNIPPETS[random.below(SNIPPETS.len())]),
+                    1 => text.replace_range(at..at + width, ""),
+                    _ => {
+                        let repeated = text[at..at + width].to_owned();
+                        text.insert_str(at, &repeated);
+                    }
+                }
+            }
+            text
+        }
+
+        pub fn xsh_files(directory: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(directory).expect("read corpus directory") {
+                let entry = entry.expect("read corpus entry");
+                let path = entry.path();
+                if entry.file_type().expect("corpus entry type").is_dir() {
+                    if !matches!(entry.file_name().to_str(), Some("target" | ".git" | ".claude" | ".work")) {
+                        xsh_files(&path, out);
+                    }
+                } else if path.extension().is_some_and(|extension| extension == "xsh") {
+                    out.push(path);
+                }
+            }
+        }
+
+        fn string(out: &mut String, text: &str) {
+            out.push('"');
+            for c in text.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    c if (c as u32) < 0x20 => {
+                        let _ = write!(out, "\\u{:04x}", c as u32);
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+
+        fn tag_index(tag: TokenTag) -> usize {
+            TokenTag::ALL.iter().position(|candidate| *candidate == tag).expect("listed tag")
+        }
+
+        fn keyword_index(keyword: Option<Keyword>) -> i64 {
+            keyword.map_or(-1, |keyword| {
+                Keyword::ALL.iter().position(|candidate| *candidate == keyword).expect("listed keyword") as i64
+            })
+        }
+
+        /// One corpus line: the source and what the Rust lexer gives for it.
+        pub fn line(name: &str, source: &str) -> String {
+            let lexed = Lexer::new(SourceId::new(0), source).lex_compact();
+            let table = &lexed.token_table;
+            let refused = lexed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == Some(DiagnosticCode::ParseNestingDepth));
+            let mut line = String::from("{\"name\":");
+            string(&mut line, name);
+            line.push_str(",\"source\":");
+            string(&mut line, source);
+            let _ = write!(line, ",\"refused\":{refused},\"tokens\":[");
+            for (index, end) in lexed.token_ends.iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let _ = write!(
+                    line,
+                    "[{},{},{},{end}]",
+                    tag_index(table.tag_at(index).expect("token tag")),
+                    keyword_index(table.keyword_at(index)),
+                    table.start_at(index).expect("token start"),
+                );
+            }
+            line.push_str("],\"continuations\":[");
+            let continuations = table.line_continuations().iter().map(u32::to_string).collect::<Vec<_>>();
+            line.push_str(&continuations.join(","));
+            line.push_str("],\"diagnostics\":[");
+            for (index, diagnostic) in lexed.diagnostics.iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let code = diagnostic.code.map_or("", DiagnosticCode::name);
+                let span = diagnostic.labels.first().map_or(0..0, |label| label.span.range());
+                let _ = write!(line, "[\"{code}\",{},{}]", span.start, span.end);
+            }
+            line.push_str("],\"grammar\":");
+            if lexed.diagnostics.is_empty() {
+                line.push('[');
+                for (index, token) in grammar_tokens(source, table).iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    let _ = write!(line, "[{},{},", tag_index(token.tag), keyword_index(token.keyword));
+                    string(&mut line, token.text);
+                    let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
+                }
+                line.push(']');
+            } else {
+                line.push_str("null");
+            }
+            line.push('}');
+            line
+        }
     }
 }
