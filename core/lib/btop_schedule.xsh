@@ -12,6 +12,13 @@ export enum Class: Str {
   Blocking = "blocking",
 }
 
+## Names the capture inputs that one plan refreshes. `counters` covers the
+## per-second sources (CPU, memory, network, disk I/O, and processes);
+## `gauges` covers temperature, CPU frequency, and battery; `storage` covers
+## the mount table and mounted capacity (the inventory and blocking classes).
+## An input that is not due reuses its previous capture.
+export type Refresh = {counters: Bool, gauges: Bool, storage: Bool}
+
 ## Holds one absolute deadline for a source class.
 export type Entry = {class: Class, interval_ns: Int, next_due_ns: Int, invalidated: Bool}
 ## Holds the next deadline for each bounded source class.
@@ -21,7 +28,9 @@ export type Due = {class: Class, deadline_ns: Int, coalesced: Int}
 ## Carries due work and the advanced schedule together.
 export type Plan = {state: State, due: List[Due]}
 
-pure interval(class: Class) -> Int {
+## Returns the refresh period of a source class in nanoseconds: counters every
+## second, gauges every 5 s, inventory and blocking capacity calls every 30 s.
+export pure interval(class: Class) -> Int {
   match class {
     Inventory => 30000000000,
     Counters => 1000000000,
@@ -98,4 +107,21 @@ export pure take_due(state: State, now_ns: Int) -> Result[Plan, Error] {
     }
   }
   Ok({state: {entries: entries}, due: due})
+}
+
+## Maps the due classes of one plan to the capture inputs to refresh.
+export pure refresh(plan: Plan) -> Refresh {
+  var counters = false
+  var gauges = false
+  var storage = false
+  for item in plan.due {
+    if item.class == Counters {
+      counters = true
+    } else if item.class == Gauges {
+      gauges = true
+    } else if item.class == Inventory or item.class == Blocking {
+      storage = true
+    }
+  }
+  {counters: counters, gauges: gauges, storage: storage}
 }
