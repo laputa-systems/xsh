@@ -64,6 +64,15 @@ impl LinuxFake {
         }
     }
 
+    /// Like `finish_replay`, but only when the caller consumed at least one
+    /// observation itself.
+    pub fn finish_body_replay(&self) -> Result<(), String> {
+        if self.replayed.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return Ok(());
+        }
+        self.finish_replay()
+    }
+
     pub fn settings(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.values
             .iter()

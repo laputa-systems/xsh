@@ -600,6 +600,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "an error number of 1 or 13 is a permission denial",
             "without the live retry",
             "exits non-zero with a linux-netlink-replay message",
+            "A test body that consumed some of the replay but not all of it fails with linux-netlink-replay",
         ],
     ),
     (
@@ -620,6 +621,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "reap_child_events needs `child_pid`",
             "other results fall back to the fixed defaults",
             "A script run under the fake that ends with lines unconsumed exits non-zero",
+            "A test body that consumed some of the replay but not all of it fails with unix-fake-replay",
         ],
     ),
     // Templates

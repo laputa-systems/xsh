@@ -528,3 +528,41 @@ wait "$child"
   process.kill(wrapper.pid, signal: "0")
   wrapper.cancel(signal: "TERM", kill_after: 1s)
 }
+
+# A test body that consumes part of a replay fails like a script that does,
+# and one that installs a replay only for its scripts is not checked.
+const body_replay_tests = """test test_consumes_all { |ctx|
+  let root = test.temp_dir(ctx, name: "all")?
+  let file = fp"{root}/replay.txt"
+  file.write("tty tty=one\\n")
+  test.unix_fake(ctx, {replay: file})?
+  assert unix.tty()? == "one"
+}
+
+test test_consumes_part { |ctx|
+  let root = test.temp_dir(ctx, name: "part")?
+  let file = fp"{root}/replay.txt"
+  file.write("tty tty=one\\ntty tty=two\\n")
+  test.unix_fake(ctx, {replay: file})?
+  assert unix.tty()? == "one"
+}
+
+test test_consumes_none { |ctx|
+  let root = test.temp_dir(ctx, name: "none")?
+  let file = fp"{root}/replay.txt"
+  file.write("tty tty=one\\n")
+  test.unix_fake(ctx, {replay: file})?
+}
+"""
+
+test test_unix_fake_replay_checks_what_the_test_body_left_unconsumed [fs, process, env, error] { |ctx|
+  let root = test.temp_dir(ctx, name: "body-replay")?
+  fp"{root}/tests".mkdir()
+  fp"{root}/tests/body.xsh".write(body_replay_tests)
+  let ran = cd (root) { run.capture --text "xsht" test }?
+  assert ! ran.status.exited_with(0), ran.stdout
+  assert "tests/body.xsh::test_consumes_all ... ok" in ran.stdout, ran.stdout
+  assert "tests/body.xsh::test_consumes_none ... ok" in ran.stdout, ran.stdout
+  assert "tests/body.xsh::test_consumes_part ... FAILED" in ran.stdout, ran.stdout
+  assert "unix-fake-replay: replay incomplete: line 2 `tty`" in ran.stdout + ran.stderr, ran.stdout
+}

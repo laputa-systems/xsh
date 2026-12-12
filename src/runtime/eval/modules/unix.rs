@@ -229,6 +229,15 @@ impl UnixFake {
         }
     }
 
+    /// Like `finish_replay`, but only when the caller consumed at least one
+    /// observation itself.
+    pub fn finish_body_replay(&self) -> Result<(), String> {
+        match &self.replay {
+            Some(replay) if replay.consumed() > 0 => replay.finish(),
+            _ => Ok(()),
+        }
+    }
+
     pub fn settings(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.values
             .iter()
