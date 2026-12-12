@@ -104,9 +104,59 @@ PATH="$dirs:$PATH"
 The release has archives for musl Linux and Apple silicon hosts. Its backend
 loads only into the pinned toolchain's rustc for the same host, so a glibc
 Linux host keeps LLVM: leave that `forge` off `PATH`, or set
-`XSH_CODEGEN=llvm`. Run the dev tool as `cargo dev`, not under `forge run`:
+`XSH_CODEGEN=llvm`.
+
+The Docker test container is musl Linux, so it builds with Forge on any host
+once the release for the container's target is installed. The dev tool looks
+for it where buildlib installs the pinned release, mounts it read-only, and
+uses it in place of kache; `XSH_DOCKER_FORGE` names another install
+directory, the one that holds `bin/forge` and `lib/`. Install it with the
+container's target, which on an Apple silicon Mac or an arm64 Linux host is:
+
+```sh
+python -m buildlib tools install forge --target aarch64-unknown-linux-musl --lock .github/tools.lock.json
+```
+
+Without it the container builds with LLVM, and `XSH_CODEGEN=forge` makes
+that an error. Docker `dist` runs never use Forge. The container keeps its
+Forge store in `target/forge-store`. Run the dev tool as `cargo dev`, not under `forge run`:
 a program `forge run` starts inherits its wrapper settings, and the Cargo steps
 that stay on LLVM would pick them up.
+
+### Forge status and open work
+
+Measured on 2026-12-12 with the fork's release `release-aaf861b4` (Forge
+0.2.0.nightly20261109) against plain Cargo, same toolchain, profile
+`verification`, target `x86_64-unknown-linux-musl`, on a shared 4-core cloud VM:
+
+| | LLVM | Forge, no fallback |
+| --- | --- | --- |
+| Cold build wall time | 6:32 | 3:11 |
+| Cold build CPU time | 1,187 s | 501 s |
+| Cold build peak memory | 5.18 GB | 6.69 GB |
+| `xsh` size | 56.67 MB | 42.79 MB |
+| `xsht` size | 67.39 MB | 49.75 MB |
+
+- Rebuilds with Forge give byte-identical binaries.
+- `dev/performance/core_bench` (15 workloads, 7 interleaved runs): geometric
+  mean of Forge over LLVM run time is 0.98, inside this VM's noise. awk is 3 to
+  6% slower with Forge at every size. Memory in use is 2 to 3 MB lower.
+- The native suite fails the same tests under both backends on that VM (152
+  need root, namespaces, network or missing tools), with one exception:
+  `test_gnu_dd_bytes_log` runs `dd` under `ulimit -s 256`. It needed 368 KB of
+  stack with Forge at first, 288 KB after the fork's stack slot sharing fix,
+  and 240 KB after the rebase onto upstream Forge; LLVM needs 256 KB.
+- Platforms: CI builds strictly with Forge on Linux arm64 musl. A strict
+  `x86_64-unknown-linux-musl` build of `xsh` ran in an Alpine chroot. macOS
+  arm64 is in the release but has not built XSH yet. There is no x86_64 macOS
+  release and no glibc host release; a backend built against a glibc rustc
+  works, so glibc support needs only more release archives in the fork.
+
+Before `dist` and the Release workflow move to Forge: measure run time and the
+dd stack on quiet native hardware (arm64 and x86_64), build and test XSH with
+Forge on macOS arm64, and check that a Forge release build is reproducible
+across hosts. Each toolchain move needs a fork release built for the new
+nightly.
 
 ## Cold capsule costs
 
@@ -160,6 +210,7 @@ rust-lld. For optional x86-64 container acceleration, install a musl-compatible
 [mold release](https://github.com/rui314/mold/releases) at `/usr/local/bin/mold`
 and follow the [kache installation instructions](https://github.com/joshuarli/kache#install)
 to install its binaries in `~/.cargo/bin`. Both must be present for the
-container adapter to use them. Benchmarks, release packaging, cross builds, and macOS
+container adapter to use them. When the container has Forge, it links with
+mold and does not use kache. Benchmarks, release packaging, cross builds, and macOS
 verification have additional requirements in [Testing](TESTING.md) and
 [Release engineering](RELENG.md).

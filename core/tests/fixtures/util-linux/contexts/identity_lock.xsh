@@ -4,7 +4,7 @@
 const status_names = ["Uid", "Gid", "CapEff", "CapPrm", "CapInh", "CapAmb", "CapBnd"]
 const capability_names = ["CapEff", "CapPrm", "CapInh", "CapAmb", "CapBnd"]
 
-cli main(target: Path) {
+proc main(target: Path) [fs, io, process, error] {
   var status: Map[Str] = {}
   for line in p"/proc/self/status".read_lines()? {
     let colon = line.find(":") ?? -1
