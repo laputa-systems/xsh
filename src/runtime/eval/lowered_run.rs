@@ -6304,7 +6304,7 @@ impl Evaluator {
             }
             // As for a root: the scope's release accepts a lock the body
             // already released, and still rejects a foreign evaluator's lock.
-            callable; RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_unlock_values(op, values, span),
+            callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::GroupCurrent if values.is_empty() => {
                 lowered_runtime_result(group_module::current(span), span)?
             }
