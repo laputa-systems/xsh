@@ -47,9 +47,12 @@ solve. Missing, unscored, and unmatched cells are listed separately.
 Provider availability is **unverified**. The plan does not launch a provider.
 `luna-trials` runs the development cells against the live route through
 `model.ask_luna`, which calls `pi` with the registered provider, model and
-reasoning, the same isolation flags and system prompt as every other author.
-Each call keeps its raw JSON events beside the reply, and attestation uses only
-that provider-reported identity: a requested setting or client echo cannot
+reasoning, the same isolation flags and system prompt as every other author,
+plus a per-run `--agent-dir` whose `auth.json` maps the `openai` provider to
+the `CODEX_API_KEY` vault entry, so no `OPENAI_API_KEY` is needed; the command
+refuses to start when the vault holds no such entry. Each call keeps its raw
+JSON events beside the reply, and attestation uses only that
+provider-reported identity: a requested setting or client echo cannot
 supply missing provider evidence. The plan budget lives in
 `harness/config.py` and the adapter enforces it the same way on both arms: a
 call past 180 seconds is killed and scored `author-budget-error`, output past
@@ -124,12 +127,17 @@ docker build -t xsh-codemode-ts:local bench/codemode/ts
 The toolchain is the lane base built statically for musl inside the pinned image, so it
 does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
 paths and the build clock, which `SOURCE_DATE_EPOCH` (the lane base's commit time)
-fixes; keep all three to reproduce the pinned SHA-256. Behind a TLS-intercepting proxy,
-give `cargo fetch` the proxy's CA (`CARGO_HTTP_CAINFO`) and the TypeScript build
-`--secret id=ca,src=CA_FILE`. Every command refuses a toolchain or image whose digest
-differs from `harness/config.py`. Records go under `.work/codemode-runs/`
-(`CODEMODE_RUNS` overrides). Run the harness as an ordinary user: the boundary runs
-programs with the runner's uid and gid.
+fixes; keep all three to reproduce the pinned SHA-256. On an arm64 host, add
+`--platform linux/amd64` to the `docker run` and `docker build` commands: the
+pinned artifacts are x86_64, and only an amd64-container build reproduces them.
+Behind a TLS-intercepting proxy, give `cargo fetch` the proxy's CA
+(`CARGO_HTTP_CAINFO`) and the TypeScript build `--secret id=ca,src=CA_FILE`.
+Every command refuses a toolchain or image whose digest differs from
+`harness/config.py`. The base node image must be pulled by its pinned digest
+before `verify-images`, or the pinned base layers are not registered locally.
+Records go under `.work/codemode-runs/` (`CODEMODE_RUNS` overrides). Run the
+harness as an ordinary user: the boundary runs programs with the runner's uid
+and gid.
 
 ## Commands
 

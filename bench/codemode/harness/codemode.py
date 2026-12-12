@@ -1,5 +1,6 @@
 import argparse
 import json
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -396,8 +397,14 @@ def run_luna(args: argparse.Namespace) -> int:
         plan = manifest.luna_plan(selected)
         out.mkdir(parents=True, exist_ok=True)
         (out / "luna-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    keyed = subprocess.run(["vault", "ls"], capture_output=True, text=True, check=False)
+    if keyed.returncode != 0 or "CODEX_API_KEY" not in keyed.stdout.split():
+        print("Luna trials blocked: the vault holds no CODEX_API_KEY entry; run vault set CODEX_API_KEY first",
+              file=sys.stderr)
+        return 2
     manifest.verify_toolchain()
     manifest.verify_images()
+    agent_dir = model.luna_agent_dir(out / "luna-agent")
     by_id = {t.id: t for t in tasks.load("dev", sorted(plan["tasks"]))}
     for task_id, digest in plan["tasks"].items():
         if by_id[task_id].digest() != digest:
@@ -427,7 +434,7 @@ def run_luna(args: argparse.Namespace) -> int:
     backoff = model.Backoff()
 
     def author(prompt: str, room: Path, events_path: Path) -> tuple[model.Reply, str]:
-        return model.ask_luna_with_backoff(prompt, room, events_path, backoff)
+        return model.ask_luna_with_backoff(prompt, room, events_path, backoff, agent_dir)
 
     manifest.log_event(out, {"event": "luna-start", "tasks": sorted(plan["tasks"]), "pending": len(pending)})
     for item in pending:

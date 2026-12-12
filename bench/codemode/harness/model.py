@@ -207,10 +207,23 @@ def reply_from(stdout: str, stderr: str, code: int | None, wall: float) -> Reply
     )
 
 
-def ask_luna(prompt: str, workdir: Path, events_path: Path) -> tuple[Reply, str]:
+def luna_agent_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    profile = path / "auth.json"
+    content = '{"openai":{"type":"api_key","key":"!vault get CODEX_API_KEY"}}\n'
+    if profile.exists() and profile.read_text() != content:
+        raise RuntimeError(f"{profile} holds an unexpected API profile")
+    if not profile.exists():
+        profile.write_text(content)
+        profile.chmod(0o600)
+    return path
+
+
+def ask_luna(prompt: str, workdir: Path, events_path: Path, agent_dir: Path) -> tuple[Reply, str]:
     provider, model_id, effort = LUNA_ROUTE
     command = [
-        str(PI), "-p", "--mode", "json", *PI_ISOLATION, "--provider", provider, "--model", model_id,
+        str(PI), "-p", "--mode", "json", *PI_ISOLATION, "--agent-dir", str(agent_dir),
+        "--provider", provider, "--model", model_id,
         "--thinking", effort, "--system-prompt", SYSTEM_PROMPT,
     ]
     stdout, stderr, code, wall, timed_out = run_pi(command, prompt, workdir, events_path, LUNA_AUTHOR_TIMEOUT_S)
@@ -275,10 +288,10 @@ def ask_with_backoff(prompt: str, workdir: Path, events_path: Path, backoff: Bac
 
 
 def ask_luna_with_backoff(prompt: str, workdir: Path, events_path: Path, backoff: Backoff,
-                           ) -> tuple[Reply, str]:
+                           agent_dir: Path) -> tuple[Reply, str]:
     while True:
         backoff.wait_turn()
-        reply, source = ask_luna(prompt, workdir, events_path)
+        reply, source = ask_luna(prompt, workdir, events_path, agent_dir)
         if luna_attestation(reply, source, synthetic=False)["status"] != "provider-unavailable":
             backoff.succeeded()
             return reply, source

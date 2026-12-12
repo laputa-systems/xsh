@@ -293,6 +293,18 @@ class LunaSmokeTests(unittest.TestCase):
             self.assertIsNone(record.attempts[0].code_file)
             checker.assert_not_called()
 
+    def test_luna_agent_dir_holds_only_the_vault_key_reference(self):
+        with tempfile.TemporaryDirectory(dir=contexts.ROOT / ".work/tmp") as room:
+            profile = model.luna_agent_dir(Path(room) / "agent") / "auth.json"
+            self.assertEqual(
+                json.loads(profile.read_text()),
+                {"openai": {"type": "api_key", "key": "!vault get CODEX_API_KEY"}})
+            self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+            model.luna_agent_dir(Path(room) / "agent")
+            profile.write_text("{}")
+            with self.assertRaises(RuntimeError):
+                model.luna_agent_dir(Path(room) / "agent")
+
     @staticmethod
     def live_event(text="```xsh\nreply\n```"):
         return {"type": "message_end", "message": {
@@ -307,10 +319,12 @@ class LunaSmokeTests(unittest.TestCase):
         line = json.dumps(self.live_event())
         with tempfile.TemporaryDirectory(dir=contexts.ROOT / ".work/tmp") as room:
             events_path = Path(room) / "events-0.jsonl"
+            agent_dir = Path(room) / "agent"
             with patch.object(model.subprocess, "run") as run:
                 run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=line + "\n", stderr="")
-                reply, source = model.ask_luna("write it", Path(room), events_path)
+                reply, source = model.ask_luna("write it", Path(room), events_path, agent_dir)
             command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--agent-dir") + 1], str(agent_dir))
             self.assertIn("--provider", command)
             self.assertEqual(command[command.index("--provider") + 1], "openai")
             self.assertEqual(command[command.index("--model") + 1], "gpt-6-luna")
@@ -329,7 +343,7 @@ class LunaSmokeTests(unittest.TestCase):
             events_path = Path(room) / "events-0.jsonl"
             with patch.object(model.subprocess, "run") as run:
                 run.side_effect = subprocess.TimeoutExpired(cmd=["pi"], timeout=180, output=b"partial")
-                reply, source = model.ask_luna("write it", Path(room), events_path)
+                reply, source = model.ask_luna("write it", Path(room), events_path, Path(room) / "agent")
             self.assertEqual(source, "provider-response")
             self.assertEqual(reply.stop_reason, "timeout")
             self.assertIn(str(model.LUNA_AUTHOR_TIMEOUT_S), reply.error)
