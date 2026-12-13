@@ -421,7 +421,7 @@ fn grammar_recognizes_every_parsed_repository_source() {
 }
 
 /// Sources the parser rejects.
-const PARSER_REJECTED: [&str; 22] = [
+const PARSER_REJECTED: [&str; 21] = [
     "let = 1\n",
     "if ready { } else\n",
     "proc build { }\n",
@@ -429,7 +429,6 @@ const PARSER_REJECTED: [&str; 22] = [
     "run\n",
     "match x { 1 => f() 2 => g() }\n",
     "cd /tmp\n",
-    "if ready { }\nelse { }\n",
     "test inner { test nested { } }\n",
     "export var x = 1\n",
     "run ls | echo\n",
@@ -488,6 +487,18 @@ fn quoted_record_labels_are_only_for_keys_that_are_not_identifiers() {
         "let row = {\"\"\"size\"\"\": 2}\n",
     ] {
         assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+#[test]
+fn else_may_follow_line_breaks_after_the_if_block() {
+    for source in [
+        "if ready { }\nelse { }\n",
+        "if ready { }\n\nelse if done { }\n# note\nelse { }\n",
+        "let x = if ready { 1 }\nelse { 2 }\n",
+        "match x {\n1 => if ready { }\nelse => f()\n}\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
     }
 }
 

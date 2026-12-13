@@ -192,7 +192,6 @@ diagnostic_codes! {
         ParseCliEntryScope = "parse.cli-entry-scope", error, "Reject `cli main` declared anywhere but the entry module's top level";
         ParseCommandCallExpr = "parse.command-call-expr", error, "Reject a call expression used as a command argument";
         ParseCompatibilityVocabulary = "parse.compatibility-vocabulary", error, "Reject a removed compatibility spelling such as `run.builtin`";
-        ParseDetachedElse = "parse.detached-else", error, "Reject `else` or `else if` on a new line after the closing `}` of an `if` block";
         ParseEmptyEnum = "parse.empty-enum", error, "Reject an `enum` declaration with no variants";
         ParseEnumBacking = "parse.enum-backing", error, "Reject a wire enum backed by any type other than `Str`";
         ParseEnumMigration = "parse.enum-migration", error, "Reject a tagged-union `type` declaration in favor of `enum Name { A, B }`";

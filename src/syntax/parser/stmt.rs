@@ -1803,11 +1803,11 @@ impl<'a> Parser<'a> {
 
     /// Consume the `else` that continues an `if`, returning whether it also
     /// stands for `if` (a misspelled `elif`). A statement never starts with
-    /// `else`, so an `else` on the line after the closing `}` can only belong
-    /// to this `if`: it is reported with a fix that joins the lines, and the
-    /// parse continues as if it were written there. `else =>` is the one
-    /// exception: it heads the catch-all arm of the match this `if` is an arm
-    /// body of, and never continues the `if`.
+    /// `else`, so an `else` after line breaks and comments that follow the
+    /// closing `}` can only belong to this `if`, and continues it as if it
+    /// were written on the same line. `else =>` is the one exception: it
+    /// heads the catch-all arm of the match this `if` is an arm body of, and
+    /// never continues the `if`.
     pub(super) fn consume_else(&mut self) -> Option<bool> {
         let mut offset = 0;
         while matches!(
@@ -1830,28 +1830,8 @@ impl<'a> Parser<'a> {
         if !is_else && !is_elif {
             return None;
         }
-        if offset > 0 {
-            let gap = self.span(self.previous_end(), self.peek_start(offset)?);
-            let keyword = self.span(self.peek_start(offset)?, self.peek_end(offset)?);
-            let mut diagnostic = Diagnostic::error(
-                "`else` must be on the same line as the `}` that closes the `if` block",
-            )
-            .with_code(DiagnosticCode::ParseDetachedElse)
-            .with_label(Label::primary(
-                keyword,
-                "a newline before `else` ends the `if` statement",
-            ));
-            if self.source[gap.range()].trim().is_empty() {
-                diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
-                    gap,
-                    "join `else` to the closing `}`",
-                    " ",
-                ));
-            }
-            self.diagnostics.push(diagnostic);
-            for _ in 0..offset {
-                self.bump();
-            }
+        for _ in 0..offset {
+            self.bump();
         }
         if is_elif {
             let span = self.current_span();

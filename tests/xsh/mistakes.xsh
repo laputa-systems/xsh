@@ -22,35 +22,6 @@ proc assert_one_diagnostic(ctx: TestContext, mistake: Mistake) [fs, process, err
 test test_known_diagnostic_gaps_report_one_precise_cause { |ctx|
   for mistake in [
     {
-      name: "detached_else",
-      source: r"""let x = 1
-if x > 0 {
-  print yes
-}
-else {
-  print no
-}
-""",
-      code: "parse.detached-else",
-      cause: "on the same line as the `}`",
-      fix: "join `else`",
-    },
-    {
-      name: "detached_value_else",
-      source: r"""let x = 1
-let label = if x > 0 {
-  "yes"
-}
-else {
-  "no"
-}
-print $label
-""",
-      code: "parse.detached-else",
-      cause: "on the same line as the `}`",
-      fix: "join `else`",
-    },
-    {
       name: "unit_displayed",
       source: r"""proc greet() [io] { print hi }
 let greeted = greet()?

@@ -14,6 +14,33 @@ proc lint_output(ctx: TestContext, name: Str, source: Str) [fs, process, error] 
   linted.stderr
 }
 
+test test_else_may_start_the_line_after_the_closing_brace { |ctx|
+  let source = r"""let a = 2
+if a == 1 {
+  print one
+}
+else if a == 2 {
+  print two
+}
+# a comment between the branches
+else {
+  print other
+}
+let size = if a > 5 { "big" }
+
+else { "small" }
+print $size
+let label = match a {
+  2 => if a > 0 { "positive" } else { "other" }
+  else => "no"
+}
+print $label
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "two\nsmall\npositive\n", ran.stdout
+  check_clean(ctx, "detached_else", source)
+}
+
 test test_and_binds_tighter_than_or_and_mixing_them_is_a_lint_warning { |ctx|
   let source = r"""let t = true
 let f = false

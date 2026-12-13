@@ -95,8 +95,8 @@ defines which line breaks reach the grammar: a line that begins with a token
 that `continuesLine` accepts joins the line before it, and any other run of
 line breaks and comments is one `NEWLINE`. The
 [Lean grammar](../formal/Xsh/Syntax/Grammar/Productions.lean) defines where a
-`NEWLINE` or `;` may stand. An `else` that starts a line is
-`parse.detached-else`.
+`NEWLINE` or `;` may stand. An `else` that starts a line continues the `if`
+whose block closed on an earlier line, unless it heads an `else =>` arm.
 
 ```xsh
 {{.spec.line_continuation.source}}

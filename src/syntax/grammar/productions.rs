@@ -989,12 +989,14 @@ fn r48_if_statement() -> Item {
         Item::Rule("condition"),
         Item::Rule("block"),
         Item::Star(Box::new(Item::Seq(vec![
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
             Item::Term(term(Class::Keyword(Keyword::Else), false)),
             Item::Term(term(Class::Keyword(Keyword::If), false)),
             Item::Rule("condition"),
             Item::Rule("block"),
         ]))),
         Item::Opt(Box::new(Item::Seq(vec![
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
             Item::Term(term(Class::Keyword(Keyword::Else), false)),
             Item::Rule("block"),
         ]))),
@@ -2039,11 +2041,13 @@ fn r96_if_expression() -> Item {
         Item::Rule("condition"),
         Item::Rule("block"),
         Item::Star(Box::new(Item::Seq(vec![
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
             Item::Term(term(Class::Keyword(Keyword::Else), false)),
             Item::Term(term(Class::Keyword(Keyword::If), false)),
             Item::Rule("condition"),
             Item::Rule("block"),
         ]))),
+        Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
         Item::Term(term(Class::Keyword(Keyword::Else), false)),
         Item::Rule("block"),
     ])

@@ -1096,6 +1096,8 @@ def «if_statement» : Rule where
       .rule "block",
       .star (
         .seq [
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .term ⟨.keyword .«else», false⟩,
           .term ⟨.keyword .«if», false⟩,
           .rule "condition",
@@ -1103,6 +1105,8 @@ def «if_statement» : Rule where
         ]),
       .opt (
         .seq [
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .term ⟨.keyword .«else», false⟩,
           .rule "block"
         ])
@@ -2342,11 +2346,15 @@ def «if_expression» : Rule where
       .rule "block",
       .star (
         .seq [
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .term ⟨.keyword .«else», false⟩,
           .term ⟨.keyword .«if», false⟩,
           .rule "condition",
           .rule "block"
         ]),
+      .star (
+        .term ⟨.tag .newline, false⟩),
       .term ⟨.keyword .«else», false⟩,
       .rule "block"
     ]
