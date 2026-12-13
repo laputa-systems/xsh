@@ -245,6 +245,16 @@ test test_analysis_ports_select_their_native_suites {
   }
 }
 
+test test_shared_measurement_changes_select_consumer_suites {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.plan_paths(ctx, tests.Verification, ["dev/performance/measure.xsh"], [], gates.Change)?
+  assert plan.unresolved.is_empty()
+  assert [entry.id for entry in plan.cases] == [
+    "verification/measurement", "verification/profile-bench", "verification/closure-rows",
+    "verification/pinned-launch", "verification/worker-dag", "verification/par-map",
+  ]
+}
+
 test test_the_source_observer_selects_its_native_test {
   let ctx = fixtures.linux_context(p"/repo")?
   for changed_path in ["dev/gate_source.xsh", "dev/tests/test-gate-source.xsh"] {
