@@ -167,7 +167,7 @@ class PreregisteredRunTests(unittest.TestCase):
 
     def trials(self, **options):
         args = argparse.Namespace(**{"out": str(self.out), "split": "pre", "task": None, "limit": None,
-                                     "resume": False, "retry_infra": False, **options})
+                                     "resume": False, "retry_infra": False, "samples": 1, "jobs": 1, **options})
         with redirect_stdout(io.StringIO()):
             return codemode.run_luna(args)
 
@@ -185,6 +185,18 @@ class PreregisteredRunTests(unittest.TestCase):
         self.calls.clear()
         self.assertEqual(self.trials(resume=True, limit=1), 0)
         self.assertNotIn(first, self.calls)
+
+    def test_explore_runs_every_cell_concurrently_and_reruns_unscored_once(self):
+        chosen = ["dev-config-set", "held-migrate"]
+        plan = manifest.luna_plan(codemode.luna_tasks("explore", chosen), "explore", samples=2, jobs=4)
+        first = plan["schedule"][0]["cell"]
+        self.script = {first: ["unscored", "done"]}
+        self.assertEqual(self.trials(split="explore", task=chosen, samples=2, jobs=4), 0)
+        self.assertEqual(sorted(set(self.calls)), sorted(item["cell"] for item in plan["schedule"]))
+        self.assertEqual(len(self.calls), len(plan["schedule"]) + 1)
+        stored, expected = codemode.stored_plan(self.out)
+        self.assertEqual(stored, expected)
+        self.assertEqual(stored["jobs"], 4)
 
     def test_three_exclusions_in_a_row_stop_the_run(self):
         self.script = {cell: ["unscored", "unscored"] for cell in self.cells(3)}
