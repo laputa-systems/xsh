@@ -91,7 +91,8 @@ field or method of a `Result` unwraps it as `?` would: `let out = cd (dir) { run
 `v ?? d` is `v`, and `match v { Ok(x) => ..., Err(e) => ... }` takes the `Ok` arm. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
 
 Declare failures as a family, `error FetchError = Busy | Gone(url: Str)`; construct
-`FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. An
+`FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. A
+value-producing `match` covers every case; `Err(other) => Err(other)?` re-raises the rest. An
 imported family is qualified, as in `Err(stock.StockError.Timeout {..})`. `return` works
 only inside a function; a script ends with `exit N`, also `exit 4 unless ok`. `if` after
 `exit N`, `fail MSG`, `return VALUE`, `break VALUE` or `continue` guards it like `when`

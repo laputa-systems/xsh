@@ -1307,7 +1307,17 @@ impl Checker {
                 None => "value-producing match must be exhaustive".to_string(),
             }
         };
+        let reported = self.diagnostics.len();
         self.error(span, &message, DiagnosticCode::CheckMatchValueExhaustive);
+        let handles_ok = arm_patterns.iter().any(|(pattern, _)| {
+            matches!(arena.arena.pattern(*pattern).kind, ArenaPatternKind::Constructor { name, .. } if name.as_str().as_str() == "Ok")
+        });
+        if self.diagnostics.len() > reported && handles_ok && matches!(value_ty.unvalidated(), Type::Result(..)) {
+            let diagnostic = self.diagnostics.pop().expect("the error was just reported");
+            self.diagnostics.push(diagnostic.with_note(
+                "to re-raise the errors no arm handles, add `Err(other) => Err(other)?`; to give them a value, add `else => ...`",
+            ));
+        }
     }
 }
 

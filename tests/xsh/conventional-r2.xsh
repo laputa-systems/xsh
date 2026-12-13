@@ -223,3 +223,47 @@ print "unreached"
   assert rows.status == 2, rows.stderr
   assert "check.display-conversion" in rows.stderr, rows.stderr
 }
+
+test test_a_value_match_names_how_to_re_raise_unhandled_errors { |ctx|
+  let header = r"""error FetchError = Busy | Gone(url: Str)
+proc fetch(n: Int) -> Result[Str, FetchError] {
+  if n == 1 { return Err(FetchError.Busy("busy")) }
+  if n == 2 { return Err(FetchError.Gone(url: "u")) }
+  Ok("body")
+}
+"""
+  let partial = header + r"""let text = match fetch(1) {
+  Ok(body) => body
+  Err(FetchError.Busy {..}) => "busy"
+}
+print $text
+"""
+  let rejected = test.run_script(ctx, partial)?
+  assert rejected.status == 2, rejected.stderr
+  assert "check.match-value-exhaustive" in rejected.stderr, rejected.stderr
+  assert "add `Err(other) => Err(other)?`" in rejected.stderr, rejected.stderr
+  # The arm the note names re-raises the rest: a proc returns it, and the
+  # script stops with it.
+  let source = header + r"""proc label(n: Int) -> Result[Str, FetchError] {
+  let text = match fetch(n) {
+    Ok(body) => body
+    Err(FetchError.Busy {..}) => "busy"
+    Err(other) => Err(other)?
+  }
+  Ok(text)
+}
+print (label(0) ?? "x") (label(1) ?? "x") (label(2) ?? "re-raised")
+for n in [1, 2] {
+  let text = match fetch(n) {
+    Ok(body) => body
+    Err(FetchError.Busy {..}) => "busy"
+    Err(other) => Err(other)?
+  }
+  print $text
+}
+"""
+  let ran = test.run_script(ctx, source)?
+  assert ran.stdout == "body busy re-raised\nbusy\n", ran.stdout
+  assert ran.status == 3, ran.stderr
+  assert "FetchError.Gone" in ran.stderr, ran.stderr
+}
