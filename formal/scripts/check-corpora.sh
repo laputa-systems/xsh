@@ -88,10 +88,14 @@ for name in "${corpora[@]}"; do
   fi
 done
 
-# A script that prints a corpus must be listed above, so none is left out of CI.
+# SpecCases writes native tests from the repository root. The other generators
+# print corpora that the loop above compares with their committed copies.
 for script in scripts/*Cases.lean; do
   name=$(basename "$script" .lean)
-  if grep -q '^def main' "$script" && [[ " ${corpora[*]} " != *" $name "* ]]; then
+  if [[ "$name" == SpecCases ]]; then
+    (cd "$repo_root" && TMPDIR="$repo_root/.work/tmp" LAKE_CACHE_DIR="$repo_root/.work/lake-cache" \
+      lake --dir="$repo_root/.work" --file="$repo_root/formal/lakefile.toml" exe spec-cases --check) || status=1
+  elif grep -q '^def main' "$script" && [[ " ${corpora[*]} " != *" $name "* ]]; then
     printf 'corpus script %s is not checked: add it to formal/scripts/check-corpora.sh\n' "$script" >&2
     status=1
   fi

@@ -144,10 +144,7 @@ jobs:
             lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
           .work/formal-build/bin/typing-corpus formal/corpus/typing.json
 
-      # Each scripts/*Cases.lean prints a corpus that a production_matches_lean_
-      # Rust test reads from formal/corpora; this fails when the Lean model and
-      # the committed corpus disagree.
-      - name: Regenerate and compare the committed Lean corpora
+      - name: Check the committed Lean corpora and generated spec tests
         run: formal/scripts/check-corpora.sh
 
       # The host trace corpus is recorded from the runtime by formal/corpus/host/record.xsh
