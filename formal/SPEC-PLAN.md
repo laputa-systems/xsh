@@ -61,8 +61,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   `Xsh/Results/OrdinaryJoins.lean` joins nominal domains, models plain and
   application completions, and distinguishes a captured failure from a Result
   preserved as success data. The generated corpus checks inferred types,
-  nominal error values and authored callable boundaries. General inferred
-  mixed Result applications and effect joins remain separate.
+  nominal error values and authored callable boundaries. The quantified mixed
+  fragment checks plain scalar callbacks and base-`Error` Result callbacks,
+  including the unselected branch, returned success, and preserved nominal
+  failure. Inferred mixed callbacks with a narrower error domain and general
+  effect joins remain separate.
 - Parts of 8.5 and 9.3, contextual Result construction and normalization:
   `Xsh/Results/ContextualConstruction.lean` selects the present Result
   context, projects constructor types from resolved evidence, and models
