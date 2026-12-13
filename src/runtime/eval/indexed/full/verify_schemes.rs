@@ -2553,13 +2553,14 @@ fn completion_boundary_matches(boundary: &PropagationBoundary, group: Option<u32
 }
 
 /// The checker records one completion failure for each `--accept`, and for
-/// each `--timeout` of a status form, which then fails instead of yielding
-/// its `RunError`.
+/// each `--timeout` and each redirection of a status form, which then fails
+/// instead of yielding its `RunError`.
 fn process_completion_policy_count(decoder: &FullDecoder<'_>, instruction: usize, budget: &mut SchemeInstantiationBudget) -> Result<usize, IrVerifyError> {
     let mut count = 0;
     let status_head = |kind| matches!(kind, crate::syntax::node::RunKind::Plain | crate::syntax::node::RunKind::Status);
     match decoder.expression_view(instruction)? {
         schema::ExprView::RunCapture(run) => {
+            let tail = run.operands.tail;
             for option in run.operands.options {
                 budget.charge(1)?;
                 match option? {
@@ -2568,6 +2569,7 @@ fn process_completion_policy_count(decoder: &FullDecoder<'_>, instruction: usize
                     _ => {}
                 }
             }
+            if status_head(run.kind) { count += redirection_count(tail, budget)?; }
         }
         schema::ExprView::RunPipeline { mut segments, .. } => {
             let mut head = None;
@@ -2575,6 +2577,7 @@ fn process_completion_policy_count(decoder: &FullDecoder<'_>, instruction: usize
                 budget.charge(1)?;
                 let segment = segment?;
                 let head = *head.get_or_insert(segment.kind);
+                let tail = segment.operands.tail;
                 for option in segment.operands.options {
                     budget.charge(1)?;
                     match option? {
@@ -2583,9 +2586,19 @@ fn process_completion_policy_count(decoder: &FullDecoder<'_>, instruction: usize
                         _ => {}
                     }
                 }
+                if status_head(head) { count += redirection_count(tail, budget)?; }
             }
         }
         _ => {}
+    }
+    Ok(count)
+}
+
+fn redirection_count<'view>(tail: impl IntoIterator<Item = Result<super::decode::RunTailOperandView<'view>, IrVerifyError>>, budget: &mut SchemeInstantiationBudget) -> Result<usize, IrVerifyError> {
+    let mut count = 0;
+    for operand in tail {
+        budget.charge(1)?;
+        if matches!(operand?, super::decode::RunTailOperandView::Redirection(_)) { count += 1; }
     }
     Ok(count)
 }

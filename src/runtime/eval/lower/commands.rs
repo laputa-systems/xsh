@@ -219,8 +219,11 @@ fn captured_status_form_can_fail(arena: &AstArena, id: crate::syntax::arena::Run
     let segments = arena.run_segments(run.segments);
     run.captured
         && segments.first().is_some_and(|head| matches!(head.kind, RunKind::Plain | RunKind::Status))
-        && segments.iter().flat_map(|segment| arena.run_options(segment.options)).any(|option| matches!(option.kind,
-            crate::syntax::grammar::RunOption::Accept | crate::syntax::grammar::RunOption::Timeout))
+        && segments.iter().any(|segment| {
+            arena.run_options(segment.options).iter().any(|option| matches!(option.kind,
+                crate::syntax::grammar::RunOption::Accept | crate::syntax::grammar::RunOption::Timeout))
+                || arena.run_tail_operands(segment.tail).iter().any(|operand| matches!(operand, crate::syntax::arena::ArenaRunTailOperand::Redirection(_)))
+        })
 }
 
 fn compact_run_command_asserts_success(
@@ -596,8 +599,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return Some(value);
         }
         // `try` captures a status form that fails on its `--accept` or
-        // `--timeout` policy: the form propagates, and the capture makes its
-        // failure the `Err` of `Result[Status, ProcessError]`.
+        // `--timeout` policy or a redirection: the form propagates, and the
+        // capture makes its failure the `Err` of `Result[Status, ProcessError]`.
         let span = self.program.arena.span(self.program.arena.run_form(id).span);
         let ty = Type::run_statement_result();
         let body = vec![push_build_row!(self, stmt, BuildStmtRow::Value { value })];

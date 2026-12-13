@@ -7436,11 +7436,12 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn run_capture_error_policy<'view>(&mut self, operands: super::super::decode::RunOperandsView<'view>) -> Result<(bool, bool), IrVerifyError> {
-        self.budget.charge(1 + operands.options.len())?;
+        self.budget.charge(1 + operands.options.len() + operands.tail.len())?;
         let spliced = matches!(operands.target.kind, super::super::decode::RunArgKindView::Splice(_) | super::super::decode::RunArgKindView::SingleOrSplice(_));
-        let mut accepts = false;
-        for option in operands.options { accepts |= matches!(option?, super::super::decode::RunOptionView::Accept(_) | super::super::decode::RunOptionView::Timeout(_)); }
-        Ok((spliced, accepts))
+        let mut fallible = false;
+        for option in operands.options { fallible |= matches!(option?, super::super::decode::RunOptionView::Accept(_) | super::super::decode::RunOptionView::Timeout(_)); }
+        for operand in operands.tail { fallible |= matches!(operand?, super::super::decode::RunTailOperandView::Redirection(_)); }
+        Ok((spliced, fallible))
     }
 
     fn captured_pipeline_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, errors: &mut Vec<Type>, skipped: &mut BTreeSet<usize>) -> Result<(), IrVerifyError> {

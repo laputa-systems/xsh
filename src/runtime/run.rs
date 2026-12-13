@@ -16,19 +16,21 @@ pub(crate) enum RunErrorBoundary {
 }
 
 impl RunErrorBoundary {
-    /// `completion_policy`: a segment of the form has `--accept` or
-    /// `--timeout`, so a status form fails with its `RunError` instead of
+    /// `fallible`: a segment of the form has `--accept`, `--timeout` or a
+    /// redirection, so a status form fails with its `RunError` instead of
     /// yielding it as a value.
-    pub(crate) fn propagates(&self, completion_policy: bool) -> bool {
+    pub(crate) fn propagates(&self, fallible: bool) -> bool {
         match *self {
-            Self::Capture { kind, propagate } => propagate || (matches!(kind, RunKind::Plain | RunKind::Status) && completion_policy),
-            Self::Pipeline { head } => matches!(head, RunKind::Plain | RunKind::Status) && completion_policy,
+            Self::Capture { kind, propagate } => propagate || (matches!(kind, RunKind::Plain | RunKind::Status) && fallible),
+            Self::Pipeline { head } => matches!(head, RunKind::Plain | RunKind::Status) && fallible,
         }
     }
 }
 
-pub(crate) fn has_completion_policy(invocation: &ProcessInvocation) -> bool {
-    invocation.accepted_exit_codes.is_some() || invocation.timeout.is_some()
+/// Whether the segment makes a status form fallible: `--accept`,
+/// `--timeout`, or a redirection, whose file or descriptor can fail to open.
+pub(crate) fn status_form_fallible(invocation: &ProcessInvocation) -> bool {
+    invocation.accepted_exit_codes.is_some() || invocation.timeout.is_some() || !invocation.redirections.is_empty()
 }
 
 #[derive(Clone, Debug)]
