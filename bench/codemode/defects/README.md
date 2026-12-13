@@ -135,6 +135,12 @@ an internal code pointing at line 1, column 1. Without the later read, or with t
 narrowing on a plain `let` binding, it passes. The program is rejected with exit 2, so a
 model sees a diagnostic it cannot act on.
 
+Status: the reproducer above builds at `439ecf3d8`. The same internal code stayed reachable
+through two other narrowing shapes, a loop-local optional narrowed by `if x != null` whose
+body writes another variable, and a top-level `if x == null { exit N }` guard followed by a
+later step that reads `x`. Both are fixed in `333b8339e` and pinned in
+`tests/xsh/lowering-coverage.xsh`.
+
 ## Documentation gaps the development runs exposed
 
 Each is a fact a correct program needs that `xsht api` states wrongly or not at all.
