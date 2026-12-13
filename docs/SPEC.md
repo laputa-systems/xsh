@@ -5653,6 +5653,10 @@ cancelling its handle signals only its pid, and it conflicts with `detach` and
 
 ### 12.1 Cancellation
 
+[SignalShutdown.lean](../formal/Xsh/Host/SignalShutdown.lean) models
+cancellation as transitions over an abstract host trace, including checkpoints,
+decided outcomes, and cleanup disposition.
+
 Every `run` command gets its own process group, and a byte pipeline shares one
 group. When XSH receives `SIGINT` or `SIGTERM` with no matching hook, it
 forwards the same signal to active child groups, waits a short grace period,
@@ -5704,6 +5708,12 @@ action, because a kernel that discards child statuses would leave every started
 command unobservable.
 
 ### 12.2 Signal hooks
+
+[SignalNames.lean](../formal/Xsh/Host/SignalNames.lean) defines hook names
+and placement. [SignalShutdown.lean](../formal/Xsh/Host/SignalShutdown.lean)
+models hook execution, exit status, and cleanup disposition.
+[SignalCapture.lean](../formal/Xsh/Host/SignalCapture.lean) models signal
+capture, daemon startup results, and process-group placement.
 
 An entry script may declare one hook per signal at its top level:
 
