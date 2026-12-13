@@ -212,19 +212,15 @@ proc stop_service(name: Str, handle: ProcessHandle) [process, error] {
 export proc run_with_service(arm: Str, program: Path, work: Path, launch: Launch, toolchain: Toolchain, service: ServiceRun) [fs, process, time, error] -> Result[Ran, Error] {
   let directory = service.directory
   directory.mkdir()
-  fp"{directory}/spec.json".write(service.spec)
-  let log = fp"{directory}/log"
-  log.mkdir()
-  let calls = fp"{log}/calls.jsonl"
-  if calls.exists() {
-    calls.remove()
-  }
+  let spec = fp"{directory}/spec.json"
+  spec.write(service.spec)
+  let calls = fp"{directory}/calls.jsonl"
   let stderr = fp"{directory}/service.stderr"
   let name = container_name("svc")?
   let run_name = container_name("run")?
   let run_command = program_command(arm, program, work, launch, toolchain, f"container:{name}", run_name)?
-  let command = [@base_flags(name, "none")?, "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", "-v", f"{directory}:/svc/in:ro", "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/in/spec.json", "/svc/log/calls.jsonl", "8080"]
-  let handle = spawn process.command_argv(command[0], command, stdin: b"", stderr:)?
+  let command = [@base_flags(name, "none")?, "-i", "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", TS_IMAGE_TAG, "node", "/svc/service.mjs", "8080"]
+  let handle = spawn process.command_argv(command[0], command, stdin: spec, stdout: calls, stderr:)?
   let deadline = time.monotonic()? + SERVICE_READY_NS
   var ready = false
   while !ready and time.monotonic()? < deadline {

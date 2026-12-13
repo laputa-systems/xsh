@@ -5,7 +5,9 @@ use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
 use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
+use std::io::{Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
@@ -814,11 +816,12 @@ mod tests {
     #[test]
     fn manifest_locator_and_loader_share_the_entry_operand() {
         use crate::loader::{EntryProbes, EntryScope, entry_source_from_bytes, load_entry_for_run};
-        let root = tempfile::tempdir().unwrap();
-        let operand = root.path().join("entry.xsh");
+        let tempdir = tempfile::tempdir().unwrap();
+        let root = tempdir.path().canonicalize().unwrap();
+        let operand = root.join("entry.xsh");
         let entry = "use helper\nprint (helper.value())\n";
-        let a = root.path().join("a");
-        let b = root.path().join("b");
+        let a = root.join("a");
+        let b = root.join("b");
         for (dir, value) in [(&a, 1), (&b, 2)] {
             std::fs::create_dir(dir).unwrap();
             std::fs::write(dir.join("main.xsh"), entry).unwrap();
@@ -831,7 +834,7 @@ mod tests {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut opened, &mut bytes).unwrap();
         let source = entry_source_from_bytes(file, bytes);
-        let cache = super::PreparedCache::in_directory(root.path().join("cache"));
+        let cache = super::PreparedCache::in_directory(root.join("cache"));
         let locator = cache.manifest(&observed, &[], EntryScope::Complete, &source.sources).unwrap();
         std::fs::remove_file(&operand).unwrap();
         std::os::unix::fs::symlink(b.join("main.xsh"), &operand).unwrap();

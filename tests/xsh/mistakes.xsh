@@ -1029,12 +1029,9 @@ type ShownFix = {message: Str, start_offset: Int, end_offset: Int, replacement: 
 type Shown = {code: Str, message: Str, labels: List[ShownLabel], notes: List[Str], helps: List[Str], fixes: List[ShownFix]}
 
 proc check_json(ctx: TestContext, name: Str, source: Bytes) [fs, process, error] -> Result[List[Shown]] {
-  let file = test.temp_file(ctx, name: name, contents: source)?
+  let file = test.temp_file(ctx, name:, contents: source)?
   let checked = run.capture --text "xsht" check --format json $file
-  var found: List[Shown] = []
-  for line in checked.stdout.lines() {
-    found = found.push(json.decode(line)?.require(Shown)?)
-  }
+  var found: List[Shown] = [json.decode(line)?.require(Shown)? for line in checked.stdout.lines()]
   found
 }
 
@@ -1260,7 +1257,7 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
     {name: "field_of_ok_value", source: "let rec = Ok({name: \"a\"})\nprint \${rec.name}\n"},
   ] {
-    programs = programs.push({name: extra.name, source: bytes.from_text(extra.source)})
+    programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
   }
   for program in programs {
     let found = check_json(ctx, program.name + ".xsh", program.source)?

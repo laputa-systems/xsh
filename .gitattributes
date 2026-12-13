@@ -1,0 +1,5 @@
+# Generated from formal/Xsh/Syntax/Grammar/Productions.lean by `cargo dev grammar`.
+# A merge that changes them on both sides keeps this side's file without
+# conflict markers and reports the conflict; regenerate and stage the result.
+src/syntax/grammar/productions.rs merge=binary linguist-generated
+src/syntax/grammar/operators.rs merge=binary linguist-generated

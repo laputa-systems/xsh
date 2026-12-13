@@ -160,6 +160,30 @@ fn test_exact_filter_with_no_matching_tests_fails() {
 }
 
 #[test]
+fn test_filters_select_the_union_of_their_matches() {
+    let root = cli_tempdir();
+    let tests = root.path().join("tests");
+    fs::create_dir(&tests).unwrap();
+    fs::write(tests.join("a.xsh"), "test alpha { |_| }\n").unwrap();
+    fs::write(tests.join("b.xsh"), "test beta { |_| }\n").unwrap();
+    fs::write(tests.join("c.xsh"), "test gamma { |_| }\ntest delta { |_| }\n").unwrap();
+    let list = |args: &[&str]| Command::new(test_bin!("xsht")).args(["test", "--list"]).args(args).current_dir(root.path()).output().unwrap();
+
+    let listed = list(&["tests/c.xsh", "alpha", "tests/c.xsh::gamma"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", String::from_utf8_lossy(&listed.stderr));
+    assert_eq!(listed.stdout, b"tests/a.xsh::alpha\ntests/c.xsh::delta\ntests/c.xsh::gamma\n");
+
+    let exact = list(&["--exact", "tests/c.xsh::gamma", "tests/a.xsh::alpha"]);
+    assert_eq!(exact.status.code(), Some(0), "{}", String::from_utf8_lossy(&exact.stderr));
+    assert_eq!(exact.stdout, b"tests/a.xsh::alpha\ntests/c.xsh::gamma\n");
+
+    let missing = list(&["--exact", "tests/a.xsh::alpha", "tests/b.xsh::missing"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    assert_eq!(String::from_utf8(missing.stderr).unwrap(), "xsht: no native tests matched exact filter: tests/b.xsh::missing\n");
+}
+
+#[test]
 fn test_exact_sets_validate_the_same_inventory_for_listing_and_execution() {
     let root = cli_tempdir();
     let tests = root.path().join("tests");
