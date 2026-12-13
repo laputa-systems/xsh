@@ -38,6 +38,9 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
+  defines consumption in each position. The Lean-emitted statement-position
+  corpus compares the judgment with checker diagnostics and the script runner.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The

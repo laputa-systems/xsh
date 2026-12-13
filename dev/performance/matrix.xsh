@@ -97,7 +97,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "compression-gzip-zstd",
-    location: "dev/performance/compression/shootout.py:1",
+    location: "dev/performance/compression/shootout.xsh:1",
     activity: "file publication and stream compression of package data",
     regime: "tiny recipe, mixed logs, Mesa tar and held-out source package and packed Mesa archive",
     oracle: "independent decode, exact plaintext and frame checks, cross-product decode of identical streams, file mode and timestamp checks",
