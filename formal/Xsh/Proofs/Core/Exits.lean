@@ -207,6 +207,7 @@ def statusLexeme : String → Option IntValue
   | "4" => validateInt? 4
   | "5" => validateInt? 5
   | "10" => validateInt? 10
+  | "100" => validateInt? 100
   | "300" => validateInt? 300
   | lexeme => scriptMachine.context.literals.integer lexeme
 

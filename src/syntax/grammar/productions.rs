@@ -2676,6 +2676,7 @@ fn r126_pattern() -> Item {
         Item::Rule("alias_pattern"),
         Item::Star(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
             Item::Rule("alias_pattern"),
         ]))),
     ])

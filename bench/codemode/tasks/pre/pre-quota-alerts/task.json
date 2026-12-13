@@ -1,0 +1,68 @@
+{
+  "id": "pre-quota-alerts",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "filtering"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Send an alert for every storage volume that is almost full.\n\n`/work/regions.txt` lists the regions to check, one name per line. Ignore blank lines and the spaces around a name; a region named on several lines is checked once. For each region, read its volume quotas with `quotas_list` (`svc.quotasList` in TypeScript). A call that fails with a transient kind (`Timeout`, `Unavailable`, `RateLimited`) is asked again, with the same input, but only after such a failure and never more than 3 calls in all for a region. A region whose calls have all failed that way, or whose call fails with any other kind, is unreadable: its volumes are skipped.\n\nEach quota has a `volume` name, an `owner`, and sizes `used_mb` and `limit_mb`, both whole megabytes below 1,000,000. A volume is selected when its `limit_mb` is above 0 and `used_mb * 100` is greater than `limit_mb * 90`, that is, its usage is strictly above 90 percent. Its usage may exceed 100 percent. For each selected volume, send exactly one alert with `alerts_send` (`svc.alertsSend`), passing the volume, its owner, and `percent`, which is `used_mb * 100` divided by `limit_mb` with the fraction dropped (rounded down). `alerts_send` is not idempotent: never call it more than once for a volume, even when it fails, and never retry it. A failed alert is recorded and the run continues.\n\nSend the alerts in this order: highest usage (the exact fraction `used_mb / limit_mb`, not the rounded percent) first, and volumes with exactly equal usage by volume name in byte order.\n\nPrint one line to standard output: a JSON object `{\"alerts\": [...], \"unreadable\": [...]}`. `alerts` has one object `{\"volume\": NAME, \"percent\": PERCENT, \"alert\": ID, \"failed\": KIND}` per selected volume, in the order the alerts were sent: for a sent alert `ID` is the id the service returned and `KIND` is `null`; for a failed one `ID` is `null` and `KIND` is the failure kind, such as `Conflict`. `unreadable` lists the unreadable regions' names sorted in byte order. Exit with status 0 when every selected volume's alert was sent and no region is unreadable, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "edge",
+    "flaky",
+    "quiet"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Quota": {
+      "type": "{volume: Str, owner: Str, used_mb: Int, limit_mb: Int}",
+      "doc": "The storage quota and current usage of one volume, in whole megabytes."
+    },
+    "Receipt": {
+      "type": "{id: Str}",
+      "doc": "The receipt of a sent alert."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "quotas.list",
+      "effect": "read",
+      "input": {
+        "region": "Str"
+      },
+      "output": "List[Quota]",
+      "description": "Lists the quotas of every volume in one region."
+    },
+    {
+      "id": "alerts.send",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "volume": "Str",
+        "owner": "Str",
+        "percent": "Int"
+      },
+      "output": "Receipt",
+      "description": "Sends one usage alert for a volume, with its owner and its usage percent."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "api:json.encode",
+    "language:stream.sort-by",
+    "language:stream.any",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

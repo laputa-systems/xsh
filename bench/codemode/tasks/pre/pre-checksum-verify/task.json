@@ -1,0 +1,38 @@
+{
+  "id": "pre-checksum-verify",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "input-failures",
+    "file-inventory",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Verify the files listed in `/work/SHA256SUMS`, a checksum list in the format of the `sha256sum` tool. Lines end with `\\n` (the last line may lack one). A line that is empty, or holds only spaces and tabs, is blank and ignored. Every other line must be well formed: exactly 64 hexadecimal digits (upper or lower case), one space, then either a second space or an asterisk `*`, then a non-empty file name that runs to the end of the line. The file name may contain spaces and `/`; it is relative to `/work` and is used exactly as written. There are no comment lines: a line that is not blank and not well formed is malformed.\n\nRead and check the whole list before looking at any listed file. If `/work/SHA256SUMS` cannot be read, or any line of it is malformed, print a message to standard error that says what is wrong, print nothing to standard output, do not verify anything, and exit with status 2.\n\nOtherwise verify the entries in list order, once per line (a file listed twice is checked twice). An entry is `MISSING` when its file name does not name a regular file (nothing exists there, or it is a directory). Otherwise it is `OK` when the SHA-256 digest of the file's bytes equals the listed digest, ignoring the case of the hexadecimal digits, and `FAILED` when it does not.\n\nPrint one line per entry, `STATE NAME`, where `STATE` is `OK`, `FAILED` or `MISSING` and `NAME` is the file name as listed, then a final line `ok=N failed=N missing=N` with the three counts. Exit with status 0 when every entry is `OK` (including a list with no entries), and with status 4 when any entry is `FAILED` or `MISSING`. Never modify any file.",
+  "variants": [
+    "public",
+    "clean",
+    "malformed",
+    "nolist"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.exit",
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Path.read_bytes",
+    "method:Bytes.sha256",
+    "method:Str.lower",
+    "method:Path.is_file"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:crypto"
+  ]
+}
