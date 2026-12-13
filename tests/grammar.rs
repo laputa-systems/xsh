@@ -566,6 +566,12 @@ fn if_after_a_control_statement_guards_it() {
     }
 }
 
+#[test]
+fn empty_parentheses_are_unit() {
+    for source in ["let u = ()\n", "match r {\n  Ok(_) => ()\n  else => f()\n}\n"] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
 
 
 #[test]

@@ -44,6 +44,7 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   (`https://x` glued to a word stays a word); `xsht fmt` writes them as `#`.
 - Parentheses that change nothing are a lint warning (`check.redundant-parens`): prefer
   `x += a + "\n"` and `if ok and id not in seen` to `(a + "\n")` or `(id not in seen)`.
+  `()` is the Unit value: `Ok(_) => ()`.
   `and` binds tighter than `or`; `xsht lint` suggests `(a and b) or c` for `a and b or c`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
   indices with `for i in range(n)`; `0..n` is only a slice bound, as in `xs[1..3]`.

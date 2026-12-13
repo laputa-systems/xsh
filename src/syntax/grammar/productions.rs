@@ -1901,6 +1901,10 @@ fn r93_primary() -> Item {
         Item::Rule("block"),
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
+            Item::Term(term(Class::Tag(TokenTag::RParen), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::LParen), false)),
             Item::Group(Box::new(Item::Seq(vec![
                 Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
                 Item::Rule("expression_item"),

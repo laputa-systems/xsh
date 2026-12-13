@@ -685,7 +685,17 @@ fn brace_reads_as_record(arena: &AstArena, kind: &ArenaExprKind) -> bool {
 
 /// Whether `expr`, written in `context` with only the parentheses its own
 /// children need, must be parenthesized for the parser to rebuild it.
+/// Whether `expr` is the Unit value written `()`: an empty value block
+/// whose text is the two parentheses. It is a primary that is never grouped.
+pub fn is_unit_literal(arena: &AstArena, source: &str, expr: ExprId) -> bool {
+    matches!(arena.expr(expr).kind, ArenaExprKind::ValueBlock(block)
+        if source.get(arena.span(arena.block(block).span).range()) == Some("()"))
+}
+
 pub fn needs_parens(arena: &AstArena, source: &str, expr: ExprId, context: Context) -> bool {
+    if is_unit_literal(arena, source, expr) {
+        return false;
+    }
     let kind = arena.expr(expr).kind;
     // A pipeline whose last stage is complete continues like a primary at
     // the level where `|>` applies; elsewhere it binds below every operator.

@@ -2145,6 +2145,10 @@ def «primary» : Rule where
       .rule "block",
       .seq [
         .term ⟨.tag .lParen, false⟩,
+        .term ⟨.tag .rParen, false⟩
+      ],
+      .seq [
+        .term ⟨.tag .lParen, false⟩,
         .group (
           .seq [
             .star (
