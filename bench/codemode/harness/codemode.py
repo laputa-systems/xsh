@@ -150,7 +150,7 @@ def context(args: argparse.Namespace) -> int:
         print(f"{path} differs from the baseline the selection rule builds; rebuild with --write")
         return 1
     print(f"baseline {path.name}: sha256 {contexts.digest(built)}, {len(built.encode())} bytes")
-    for name in ("candidate.md", "revised.md", "selected.md", "luna.md"):
+    for name in ("candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md"):
         other = path.parent / name
         if other.exists():
             text = other.read_text()
@@ -340,15 +340,19 @@ def luna_tasks(split: str, only: list[str] | None) -> list[tasks.Task]:
 
 def stored_plan(out: Path) -> tuple[dict, dict]:
     plan = json.loads((out / "luna-plan.json").read_text())
+    xsh = next(name for name in plan["contexts"] if name != "ts")
     expected = manifest.luna_plan(
         luna_tasks(plan["split"], list(plan["tasks"])), plan["split"], samples=plan["samples"], jobs=plan["jobs"],
+        xsh=xsh,
     )
     return plan, expected
 
 
 def plan_luna(args: argparse.Namespace) -> int:
     out = Path(args.out)
-    plan = manifest.luna_plan(luna_tasks(args.split, args.task), args.split, samples=args.samples, jobs=args.jobs)
+    plan = manifest.luna_plan(
+        luna_tasks(args.split, args.task), args.split, samples=args.samples, jobs=args.jobs, xsh=args.xsh,
+    )
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         print(f"{out} is not empty; use a fresh Luna output directory", file=sys.stderr)
@@ -419,7 +423,7 @@ def run_luna(args: argparse.Namespace) -> int:
             return 2
         plan = manifest.luna_plan(
             luna_tasks(args.split, None if args.split == "pre" else args.task), args.split,
-            samples=args.samples, jobs=args.jobs,
+            samples=args.samples, jobs=args.jobs, xsh=args.xsh,
         )
         out.mkdir(parents=True, exist_ok=True)
         (out / "luna-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
@@ -476,7 +480,7 @@ def run_luna(args: argparse.Namespace) -> int:
 
     def run_cell(item: dict) -> trial.TrialRecord:
         return trial.run_trial(
-            by_id[item["task"]], prompts.LUNA_CONDITIONS[item["condition"]], item["sample"], out, backoff,
+            by_id[item["task"]], prompts.luna_condition(item["condition"]), item["sample"], out, backoff,
             plan["contexts"][item["condition"]]["sha256"], luna_author=author, synthetic=False,
         )
 
@@ -583,7 +587,7 @@ def main() -> int:
     p.set_defaults(func=isolation)
 
     p = sub.add_parser("verify-guide", help="check every statement and example of a guide against the frozen toolchain")
-    p.add_argument("context", choices=["candidate.md", "revised.md", "selected.md", "luna.md"])
+    p.add_argument("context", choices=["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md"])
     p.set_defaults(func=verify_guide)
 
     def luna_options(p: argparse.ArgumentParser, *, subset: bool) -> None:
@@ -591,6 +595,7 @@ def main() -> int:
         p.add_argument("--split", choices=manifest.LUNA_SPLITS, default="dev")
         p.add_argument("--samples", type=int, default=1, help="samples per arm; explore split only")
         p.add_argument("--jobs", type=int, default=1, help="concurrent cells; explore split only")
+        p.add_argument("--xsh", choices=prompts.EXPLORE_XSH, default="xsh-luna", help="XSH guide; explore split only")
         if subset:
             p.add_argument("--task", action="append")
 
@@ -639,8 +644,8 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command.startswith("luna-") and args.command != "luna-report":
-        if args.split != "explore" and (args.samples, args.jobs) != (1, 1):
-            parser.error("--samples and --jobs apply only to --split explore; dev and pre fix theirs in the plan")
+        if args.split != "explore" and (args.samples, args.jobs, args.xsh) != (1, 1, "xsh-luna"):
+            parser.error("--samples, --jobs and --xsh apply only to --split explore; dev and pre fix theirs in the plan")
         if not 1 <= args.jobs <= LUNA_MAX_JOBS or args.samples < 1:
             parser.error(f"--jobs must be 1 to {LUNA_MAX_JOBS} and --samples at least 1")
     if args.command in ("trials", "sessions") and not args.resume and not args.condition:

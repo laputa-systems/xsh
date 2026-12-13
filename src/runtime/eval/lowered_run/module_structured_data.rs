@@ -162,13 +162,18 @@ impl Evaluator {
         Ok(ControlFlow::Continue(match result { Ok(value) => lowered_result_ok(value), Err(error) => lowered_result_err_value(error) }))
     }
 
-    pub(super) fn eval_lowered_toml_declared_keys_values(&mut self, values: NativeArgumentValues, span: Span) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
-        let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "toml.declared_keys expected Str").with_span(span))?;
+    pub(super) fn eval_lowered_declared_keys_values(&mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let (format, name) = match op {
+            RuntimeOp::JsonDeclaredKeys => (Format::Json, "json.declared_keys"),
+            RuntimeOp::TomlDeclaredKeys => (Format::Toml, "toml.declared_keys"),
+            _ => unreachable!("expected a declared_keys operation"),
+        };
+        let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", format!("{name} expected Str")).with_span(span))?;
         let path = match values.get(1) {
-            Some(path) => lowered_str_list_arg(Some(path.clone()), "toml.declared_keys", span)?,
+            Some(path) => lowered_str_list_arg(Some(path.clone()), name, span)?,
             None => Vec::new(),
         };
-        Ok(ControlFlow::Continue(decoded_result(codec::toml_declared_keys(text, &path, span)
+        Ok(ControlFlow::Continue(decoded_result(codec::declared_keys(format, text, &path, span)
             .map(|keys| LoweredValue::List(keys.into_iter().map(LoweredValue::Str).collect())))))
     }
 

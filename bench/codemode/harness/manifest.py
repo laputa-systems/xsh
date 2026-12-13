@@ -219,8 +219,12 @@ def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
     }
 
 
-def luna_plan(tasks: list[Task], split: str = "dev", *, samples: int = 1, jobs: int = 1) -> dict:
-    conditions = prompts.LUNA_CONDITIONS
+def luna_plan(
+    tasks: list[Task], split: str = "dev", *, samples: int = 1, jobs: int = 1, xsh: str = "xsh-luna",
+) -> dict:
+    if xsh != "xsh-luna" and split != "explore":
+        raise ValueError("only an exploratory plan may use another XSH guide")
+    conditions = prompts.luna_conditions(xsh)
     contexts = {
         name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
         for name, condition in conditions.items()

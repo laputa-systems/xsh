@@ -547,17 +547,8 @@ impl ProducerPrefixContext<'_> {
         if !self.immutable_driver_definition(decoder, condition_binding)? || !self.immutable_driver_definition(decoder, target_binding)? { return Ok(false); }
         let (Some(condition_storage), Some(target_storage)) = (self.evidence.storage_bindings.get(&condition_binding), self.evidence.storage_bindings.get(&target_binding)) else { return Ok(false) };
         let Some((_, step, _)) = self.index.binding_writers.get(condition_storage.identity as usize).copied().flatten() else { return Ok(false) };
-        let writer_owner = driver_owner(step).map_err(|_| IrVerifyError::new("driver condition step owner overflows"))?;
-        let writer_evidence = self.index.owners.get(&writer_owner).ok_or_else(|| IrVerifyError::new("driver condition step was not structurally verified"))?;
-        let mut writer = decoder_for_driver_step(decoder.store, step)?;
-        if writer.owner != writer_owner || writer.instruction_range != writer_evidence.range {
-            return Err(IrVerifyError::new("driver condition step disagrees with its structural proof"));
-        }
-        writer.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner: writer_owner, range: writer_evidence.range.clone(), parents: &writer_evidence.parents, statements: &writer_evidence.statements, children: &writer_evidence.children, siblings: &writer_evidence.siblings });
-        writer.producer_prefix = self.index.prefix_context(writer_owner, &writer.instruction_range)?;
-        writer.producer_demand = self.index.demand;
-        writer.function_signature_index.clone_from(&self.index.function_signatures);
-        *writer.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&writer_evidence.return_analysis)));
+        let (writer, writer_evidence) = self.driver_step_decoder(decoder.store, step)?;
+        let writer_owner = writer.owner;
         let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
         let _: Name = super::super::FullCodec::decode(&writer, &mut payload)?;
         let _: Option<super::super::LoweredType> = super::super::FullCodec::decode(&writer, &mut payload)?;
@@ -578,6 +569,117 @@ impl ProducerPrefixContext<'_> {
         let writer_target = (writer_slot, target.1.clone());
         writer.checked_condition_proves_nonnull_with_prefix(initializer, when_true, false, initializer, &writer_target, expected_payload,
             super::super::GuardPathStability::ImmutableSnapshot, writer.producer_prefix.as_ref(), None, charge)
+    }
+
+    fn driver_step_decoder<'s>(&'s self, store: &'s FullStore, step: usize) -> Result<(FullDecoder<'s>, &'s ProducerOwner), IrVerifyError> {
+        let owner = driver_owner(step).map_err(|_| IrVerifyError::new("driver condition step owner overflows"))?;
+        let evidence = self.index.owners.get(&owner).ok_or_else(|| IrVerifyError::new("driver condition step was not structurally verified"))?;
+        let mut decoder = decoder_for_driver_step(store, step)?;
+        if decoder.owner != owner || decoder.instruction_range != evidence.range {
+            return Err(IrVerifyError::new("driver condition step disagrees with its structural proof"));
+        }
+        decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
+        decoder.producer_prefix = self.index.prefix_context(owner, &decoder.instruction_range)?;
+        decoder.producer_demand = self.index.demand;
+        decoder.function_signature_index.clone_from(&self.index.function_signatures);
+        *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
+        Ok((decoder, evidence))
+    }
+
+    // Soundness: the read is narrowed only by a root `if`/`assert` step of the same driver program that runs before it, whose
+    // fallthrough condition proves the binding non-null. Between that step and the read a mutable binding must have no writer
+    // in the writer census (a closure, a signal hook or another step), the reading step must not write it before the read, and
+    // an immutable binding needs nothing more because it cannot change.
+    fn earlier_driver_guard_narrows_read(&self, decoder: &FullDecoder<'_>, instruction: usize,
+        target: &(usize, Vec<Name>), payload: super::super::GuardedReadContract<'_>, source: Option<&GuardedRecordSource<'_>>,
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
+        if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range
+            || !self.evidence.range.contains(&instruction) || target.1.len() > 128
+        { return Err(IrVerifyError::new("driver guard context disagrees with its owner")); }
+        let Some(current) = super::super::driver_owner_index(decoder.owner) else { return Ok(false) };
+        charge(1)?;
+        if !matches!(decoder.store.driver_steps[current].tag,
+            super::super::FullDriverTag::Let | super::super::FullDriverTag::LetRecord | super::super::FullDriverTag::Assign
+            | super::super::FullDriverTag::Discard | super::super::FullDriverTag::Expr | super::super::FullDriverTag::Stmt)
+        { return Ok(false); }
+        let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
+        let ProducerBinding::DriverBinding(_) = binding else { return Ok(false) };
+        let Some(storage) = self.evidence.storage_bindings.get(&binding).copied() else { return Ok(false) };
+        if storage.identity == IR_NONE { return Ok(false); }
+        let origin = decoder.store.binding_identities.get(storage.identity as usize).ok_or_else(|| IrVerifyError::new("driver guard binding identity is invalid"))?;
+        if origin.flags != 0 { return Ok(false); }
+        let Some((_, definition, program_owner)) = self.index.binding_writers.get(storage.identity as usize).copied().flatten() else { return Ok(false) };
+        if program_owner != origin.owner || definition >= current { return Ok(false); }
+        let mut lower = None;
+        for program in &decoder.store.driver_programs {
+            charge(1)?;
+            let steps = program.steps.bounds(decoder.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("driver guard program range is invalid"))?;
+            if steps.contains(&current) {
+                if program.owner == origin.owner && steps.contains(&definition) { lower = Some(definition + 1); }
+                break;
+            }
+        }
+        let Some(mut lower) = lower else { return Ok(false) };
+        if storage.mutable {
+            for writer in self.index.storage_writers.get(&storage.identity).map(Vec::as_slice).unwrap_or(&[]) {
+                charge(1)?;
+                let step = match writer {
+                    StorageWriter::DriverAssign { step } => *step,
+                    StorageWriter::Statement { owner, .. } => match super::super::driver_owner_index(*owner) {
+                        Some(step) => step,
+                        None => return Ok(false),
+                    },
+                };
+                if decoder.store.driver_steps[step].tag == super::super::FullDriverTag::SignalHook { return Ok(false); }
+                if step < current { lower = lower.max(step); }
+            }
+            let mut root = instruction;
+            while let Some(parent) = decoder.instruction_parent_of(root)? { charge(1)?; root = parent; }
+            if root != instruction {
+                let mut prefix_roots = Vec::new();
+                for roots in decoder.checked_statement_blocks(root, charge)? {
+                    charge(1)?;
+                    if !roots.is_empty()
+                        && let Some(prefix) = decoder.checked_block_prefix_roots(&roots, instruction, charge)?
+                    {
+                        charge(prefix.len())?;
+                        prefix_roots.extend(prefix);
+                    }
+                }
+                if decoder.checked_path_crosses_overwriting_loop_through(instruction, root, target, charge)?
+                    || !decoder.checked_anchored_prefix_preserves_binding_path(root, prefix_roots, instruction, target, charge)?
+                { return Ok(false); }
+            }
+        }
+        for step_index in (lower..current).rev() {
+            charge(1)?;
+            let step = decoder.store.driver_steps[step_index];
+            if step.tag != super::super::FullDriverTag::Stmt { continue; }
+            let mut guard_slot = None;
+            for candidate in bounded(step.slots, &decoder.store.driver_slots, "driver guard slot range is invalid")? {
+                charge(1)?;
+                if candidate.binding_identity == storage.identity { guard_slot = Some(candidate.slot as usize); break; }
+            }
+            let Some(guard_slot) = guard_slot else { continue };
+            let (guard, guard_evidence) = self.driver_step_decoder(decoder.store, step_index)?;
+            let statement = super::super::FullCursor::new(decoder.store.payload(step.data.range())?).raw()? as usize;
+            if !guard_evidence.range.contains(&statement) { return Err(IrVerifyError::new("driver guard statement belongs to another owner")); }
+            let guard_target = (guard_slot, target.1.clone());
+            let guard_source = source.filter(|source| source.owner == decoder.owner && source.path == *target)
+                .map(|source| GuardedRecordSource { owner: guard.owner, path: guard_target.clone(), actual: source.actual });
+            let stability = if storage.mutable { super::super::GuardPathStability::MayChange } else { super::super::GuardPathStability::ImmutableSnapshot };
+            for (condition, when_true, is_boolean, branch_index) in guard_evidence.guard_fallthrough_conditions(&guard, statement, charge)? {
+                charge(1)?;
+                if guard_evidence.visible_binding(guard.store, guard.owner, condition, guard_slot)? != Some(ProducerBinding::DriverBinding(guard_slot))
+                    || !guard.checked_condition_proves_nonnull_with_prefix(condition, when_true, is_boolean, condition, &guard_target, payload, stability,
+                        guard.producer_prefix.as_ref(), guard_source.as_ref(), charge)?
+                    || (storage.mutable && !guard_evidence.guard_fallthrough_preserves_binding_path(&guard, statement, branch_index, &guard_target, charge)?)
+                { continue; }
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn immutable_driver_definition(&self, decoder: &FullDecoder<'_>, binding: ProducerBinding) -> Result<bool, IrVerifyError> {
@@ -1529,7 +1631,7 @@ impl ProducerOwner {
             decoder.checked_binding_path_is_narrowed_at_parent_with_preservation(instruction, parent, child, target, payload, stability, prefix, source,
                 &mut |parent, roots, charge| if snapshot { Ok(true) } else { decoder.checked_branch_preserves_binding_path(parent, roots, instruction, target, charge) }, charge)
         };
-        self.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
+        let narrowed = self.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
             |guard, charge| {
                 let BindingReadGuard::Condition { condition, when_true, is_boolean, preceding } = guard else {
                     let BindingReadGuard::OptionalPresence { source: value, anchor, roots } = guard else { unreachable!() };
@@ -1569,7 +1671,12 @@ impl ProducerOwner {
                 { return Ok(false); }
                 charge(roots.len())?;
                 decoder.checked_anchored_prefix_preserves_binding_path(anchor, roots.to_vec(), instruction, target, charge)
-            }, Some(&mut active), charge)
+            }, Some(&mut active), charge)?;
+        if narrowed { return Ok(true); }
+        match prefix {
+            Some(prefix) => prefix.earlier_driver_guard_narrows_read(decoder, instruction, target, payload, source, charge),
+            None => Ok(false),
+        }
     }
 
     fn completing_block_preserves_binding_path(&self, decoder: &FullDecoder<'_>, block: usize, target: &(usize, Vec<Name>),
@@ -1653,6 +1760,65 @@ impl ProducerOwner {
         Ok(common.map(|(_, condition, _)| condition))
     }
 
+    fn guard_fallthrough_conditions(&self, decoder: &FullDecoder<'_>, preceding: usize,
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<Vec<(usize, bool, bool, usize)>, IrVerifyError> {
+        let mut conditions = Vec::new();
+        match decoder.statement_view(preceding)? {
+            schema::StmtView::If { mut branches, else_body } => {
+                let single = branches.len() == 1;
+                for (branch_index, branch) in (&mut branches).enumerate() {
+                    charge(1)?;
+                    let (condition, body) = branch?;
+                    if self.block_can_complete[&body.block_identity().index()] {
+                        if single && else_body.as_ref().is_some_and(|body| !self.block_can_complete[&body.block_identity().index()]) {
+                            conditions.push((condition.raw() as usize, true, false, branch_index));
+                        }
+                        break;
+                    }
+                    conditions.push((condition.raw() as usize, false, false, branch_index));
+                }
+            }
+            schema::StmtView::IfBool { mut branches, else_body } => {
+                let single = branches.len() == 1;
+                for (branch_index, branch) in (&mut branches).enumerate() {
+                    charge(1)?;
+                    let (condition, body) = branch?;
+                    if self.block_can_complete[&body.block_identity().index()] {
+                        if single && else_body.as_ref().is_some_and(|body| !self.block_can_complete[&body.block_identity().index()]) {
+                            conditions.push((condition.raw() as usize, true, true, branch_index));
+                        }
+                        break;
+                    }
+                    conditions.push((condition.raw() as usize, false, true, branch_index));
+                }
+            }
+            schema::StmtView::PatternIf { mut branches, else_body, .. } => {
+                let single = branches.len() == 1;
+                for (branch_index, branch) in (&mut branches).enumerate() {
+                    charge(1)?;
+                    let (condition, body, _) = branch?;
+                    if self.block_can_complete[&body.block_identity().index()] {
+                        if single && else_body.as_ref().is_some_and(|body| !self.block_can_complete[&body.block_identity().index()]) {
+                            conditions.push((condition.raw() as usize, true, false, branch_index));
+                        }
+                        break;
+                    }
+                    conditions.push((condition.raw() as usize, false, false, branch_index));
+                }
+            }
+            schema::StmtView::Assert { value, .. } => {
+                charge(1)?;
+                conditions.push((value.raw() as usize, true, false, 0));
+            }
+            _ => {}
+        }
+        if let Some(condition) = self.joined_assertion_condition(decoder, preceding, charge)? {
+            conditions.push((condition, true, false, 0));
+        }
+        Ok(conditions)
+    }
+
     fn guarded_binding_read_is_narrowed(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize, binding: ProducerBinding,
         mut proves: impl FnMut(BindingReadGuard<'_>, &mut dyn FnMut(usize) -> Result<(), IrVerifyError>) -> Result<bool, IrVerifyError>,
         mut active: Option<&mut dyn FnMut(usize, usize, &mut dyn FnMut(usize) -> Result<(), IrVerifyError>) -> Result<bool, IrVerifyError>>,
@@ -1672,62 +1838,11 @@ impl ProducerOwner {
                 }
                 for &(index, preceding) in guards[..end].iter().rev() {
                     charge(1)?;
-                    let mut conditions = Vec::new();
-                    match decoder.statement_view(preceding)? {
-                        schema::StmtView::If { mut branches, else_body } => {
-                            let single = branches.len() == 1;
-                            for (branch_index, branch) in (&mut branches).enumerate() {
-                                charge(1)?;
-                                let (condition, body) = branch?;
-                                if self.block_can_complete[&body.block_identity().index()] {
-                                    if single && else_body.as_ref().is_some_and(|body| !self.block_can_complete[&body.block_identity().index()]) {
-                                        conditions.push((condition.raw() as usize, true, false, branch_index));
-                                    }
-                                    break;
-                                }
-                                conditions.push((condition.raw() as usize, false, false, branch_index));
-                            }
-                        }
-                        schema::StmtView::IfBool { mut branches, else_body } => {
-                            let single = branches.len() == 1;
-                            for (branch_index, branch) in (&mut branches).enumerate() {
-                                charge(1)?;
-                                let (condition, body) = branch?;
-                                if self.block_can_complete[&body.block_identity().index()] {
-                                    if single && else_body.as_ref().is_some_and(|body| !self.block_can_complete[&body.block_identity().index()]) {
-                                        conditions.push((condition.raw() as usize, true, true, branch_index));
-                                    }
-                                    break;
-                                }
-                                conditions.push((condition.raw() as usize, false, true, branch_index));
-                            }
-                        }
-                        schema::StmtView::PatternIf { mut branches, else_body, .. } => {
-                            let single = branches.len() == 1;
-                            for (branch_index, branch) in (&mut branches).enumerate() {
-                                charge(1)?;
-                                let (condition, body, _) = branch?;
-                                if self.block_can_complete[&body.block_identity().index()] {
-                                    if single && else_body.as_ref().is_some_and(|body| !self.block_can_complete[&body.block_identity().index()]) {
-                                        conditions.push((condition.raw() as usize, true, false, branch_index));
-                                    }
-                                    break;
-                                }
-                                conditions.push((condition.raw() as usize, false, false, branch_index));
-                            }
-                        }
-                        schema::StmtView::Assert { value, .. } => {
-                            charge(1)?;
-                            conditions.push((value.raw() as usize, true, false, 0));
-                        }
-                        schema::StmtView::Guard { value, else_body, optional: true, .. }
-                            if !self.block_can_complete[&else_body.block_identity().index()]
-                            && proves(BindingReadGuard::OptionalPresence { source: value.raw() as usize, anchor: at, roots: &self.block_statements[&block][index + 1..position] }, charge)? => return Ok(true),
-                        _ => {}
-                    }
-                    if let Some(condition) = self.joined_assertion_condition(decoder, preceding, charge)? {
-                        conditions.push((condition, true, false, 0));
-                    }
+                    if let schema::StmtView::Guard { value, else_body, optional: true, .. } = decoder.statement_view(preceding)?
+                        && !self.block_can_complete[&else_body.block_identity().index()]
+                        && proves(BindingReadGuard::OptionalPresence { source: value.raw() as usize, anchor: at, roots: &self.block_statements[&block][index + 1..position] }, charge)?
+                    { return Ok(true); }
+                    let conditions = self.guard_fallthrough_conditions(decoder, preceding, charge)?;
                     for (condition, when_true, is_boolean, branch_index) in conditions {
                         charge(1)?;
                         if proves(BindingReadGuard::Condition { condition, when_true, is_boolean, preceding: Some((preceding, branch_index, at, &self.block_statements[&block][index + 1..position])) }, charge)?
@@ -3814,11 +3929,18 @@ impl<'a> ProducerProof<'a> {
                 (Type::Int | Type::Bool, _) => return Ok(None),
                 _ => {}
             }
-            let schema::StmtView::Assign { slot: written, value, op: super::super::AssignOp::Set, check: None, .. } = statement else { return Ok(None) };
+            let schema::StmtView::Assign { slot: written, value, op, check: None, .. } = statement else { return Ok(None) };
             if written != slot { return Ok(None); }
-            let schema::ExprView::Slice { base, .. } = decoder.expression_view(value.raw() as usize)? else {
-                // Any other unchecked write must derive the initializer's type. A write that
-                // reads the slot derives its type from the hypothesis seeded above.
+            let slice_base = match (op, decoder.expression_view(value.raw() as usize)?) {
+                (super::super::AssignOp::Set, schema::ExprView::Slice { base, .. }) => Some(base),
+                (super::super::AssignOp::Set, _) => None,
+                // `+=` keeps the slot's type only where `T + T` yields `T`.
+                (super::super::AssignOp::Add, _) if matches!(initial.as_ref(), Type::Str | Type::Bytes) => None,
+                _ => return Ok(None),
+            };
+            let Some(base) = slice_base else {
+                // Any other unchecked write, plain or `+=`, must derive the initializer's type.
+                // A write that reads the slot derives its type from the hypothesis seeded above.
                 let Some(written_type) = self.declared_type(decoder, value.raw() as usize)? else { return Ok(None) };
                 if *written_type != *initial { return Ok(None); }
                 continue;

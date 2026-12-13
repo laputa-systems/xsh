@@ -167,7 +167,7 @@ class PreregisteredRunTests(unittest.TestCase):
 
     def trials(self, **options):
         args = argparse.Namespace(**{"out": str(self.out), "split": "pre", "task": None, "limit": None,
-                                     "resume": False, "retry_infra": False, "samples": 1, "jobs": 1, **options})
+                                     "resume": False, "retry_infra": False, "samples": 1, "jobs": 1, "xsh": "xsh-luna", **options})
         with redirect_stdout(io.StringIO()):
             return codemode.run_luna(args)
 
