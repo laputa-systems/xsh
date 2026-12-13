@@ -1,0 +1,34 @@
+{
+  "id": "pre3-path-dedupe",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "path-handling",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Clean up a PATH-style list. The program takes exactly one argument: entries separated by `:`. Any other number of arguments is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2.\n\nSplit the argument at every `:`. The empty argument is one empty entry. Handle the entries in order; each entry is handled by the first rule below that applies to it.\n\n1. An entry with no characters is dropped, with the reason `empty`.\n2. An entry that does not start with `/` is dropped, with the reason `relative`, even when a directory of that name exists relative to the current directory.\n3. Otherwise normalize the entry as text only: split it at `/`, ignore empty and `.` components, let each `..` component cancel the component before it (at the root it does nothing), and join what remains with `/` after a leading `/` (nothing remains: `/`). Do not resolve symbolic links and do not look at the file system to normalize. Then, if the normalized path does not name an existing directory (a symbolic link to a directory counts as one; a file, a dangling link or nothing does not), the entry is dropped, with the reason `missing`.\n4. An entry whose normalized path equals the normalized path of an entry already kept is dropped, with the reason `duplicate`.\n5. Any other entry is kept, in its normalized form.\n\nPrint the kept entries joined with `:` on one line to standard output (an empty line when none is kept). For every dropped entry print one line to standard error, in entry order: `dropped [ENTRY] REASON`, where `ENTRY` is the entry exactly as written. Print nothing else to standard error. Change nothing on disk. Exit with status 0.",
+  "variants": [
+    "public",
+    "dots",
+    "colons",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Str.split",
+    "method:Str.starts_with",
+    "method:Path.resolve",
+    "method:Path.is_dir",
+    "language:core.membership",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "id": "pre3-room-booking",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "persistent-effects",
+    "json"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Assign meeting requests to rooms. `/work/rooms.txt` lists the room names in order of preference, one per line; ignore blank lines and the spaces and tabs around a name, and treat a name listed again as listed once, at its first line. `/work/bookings.json` is a JSON array of requests `{\"id\": STRING, \"start\": INTEGER, \"end\": INTEGER}`; ids are unique, `start` and `end` are minutes since midnight with `start` less than `end`, and the request occupies the half-open interval from `start` up to, but not including, `end`. Two intervals overlap when each starts before the other ends, so a booking that starts exactly when another ends does not overlap it.\n\nHandle the requests one at a time, in file order, and finish one before starting the next. For a request, go through the rooms in their listed order and take the first room that accepts it:\n\n- Skip, without asking the service, a room that already holds a booking you assigned earlier in this run that overlaps the request.\n- Otherwise ask for the room with `rooms_reserve` (`svc.roomsReserve` in TypeScript), passing the room, the request's id, `start` and `end`, one call at a time. If it succeeds, the request is assigned to that room with the reservation id the service returned, and no other room is asked.\n- If it fails with `Conflict`, the service already holds a different booking in that room; go on to the next room.\n- If it fails with any other kind, the request is failed with that kind: ask no other room for it.\n\nA request that no room accepted, with no failure, is unassigned. `rooms_reserve` changes the service and is not idempotent: never call it twice for the same room and request, and never retry. A failed request does not stop the later ones.\n\nPrint one line to standard output: a JSON object `{\"assigned\": [{\"id\": ID, \"room\": ROOM, \"reservation\": RESERVATION}, ...], \"unassigned\": [ID, ...], \"failed\": [{\"id\": ID, \"kind\": KIND}, ...]}`, each list in file order, with `KIND` the failure kind's name. Exit with status 0 when every request was assigned (also when there are none), and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "order",
+    "failures",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Reservation": {
+      "type": "{id: Str, room: Str, booking: Str}",
+      "doc": "A room reservation held by the service."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "rooms.reserve",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "room": "Str",
+        "booking": "Str",
+        "start": "Int",
+        "end": "Int"
+      },
+      "output": "Reservation",
+      "description": "Reserves a room for the interval from `start` up to `end`. Fails with Conflict when the service already holds an overlapping reservation in that room."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "language:core.membership",
+    "api:json.read",
+    "language:core.results",
+    "language:stream.any",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

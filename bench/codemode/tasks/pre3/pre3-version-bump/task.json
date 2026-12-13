@@ -1,0 +1,40 @@
+{
+  "id": "pre3-version-bump",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "configuration-update",
+    "text-processing",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Release helper: bump the version and open a changelog entry. The program takes exactly two arguments, `LEVEL` and `DATE`. `LEVEL` is `major`, `minor` or `patch`, in lower case. `DATE` is written `YYYY-MM-DD`: four digits, then a month from `01` to `12`, then a day from `01` to `31`, joined by `-` (the calendar is not checked further). The files are `/work/VERSION` and `/work/CHANGELOG.md`.\n\nThe text of `VERSION`, with spaces, tabs and newlines around it ignored, must be `MAJOR.MINOR.PATCH`, optionally followed by `-` and a suffix. Each number is a decimal integer written without leading zeros (`0` alone is fine). The suffix is one or more non-empty groups of ASCII letters, digits and `-`, separated by `.` (such as `rc.1` or `beta-2`).\n\nThe new version is:\n\n- `major`: `MAJOR+1.0.0`, with no suffix.\n- `minor`: `MAJOR.MINOR+1.0`, with no suffix.\n- `patch`: when the version has a suffix, the same version without the suffix and with no number changed; otherwise `MAJOR.MINOR.PATCH+1`.\n\nIf the number of arguments, `LEVEL` or `DATE` is wrong, if `VERSION` cannot be read, or if its text is not a version as described, print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nOtherwise write the new version and a newline to `/work/VERSION`. Then put an entry heading into `/work/CHANGELOG.md`: the two lines `## NEW - DATE` and an empty line (`NEW` is the new version). When the file has a line that starts with `## ` (two number signs and a space; a line starting with `###` is not one), insert the heading right before the first such line. When the file has no such line, append the heading at the end, after one empty line. A missing or empty file becomes just the heading. Everything else in the file stays exactly as it was; when the file exists it is empty or ends with a newline.\n\nPrint `OLD -> NEW` to standard output, where `OLD` is the version text from `VERSION` with the surrounding whitespace removed. Exit with status 0.",
+  "variants": [
+    "public",
+    "suffix",
+    "fresh",
+    "minor-suffix",
+    "invalid"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.regex-literals",
+    "method:Regex.matches",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Path.read_text",
+    "method:Path.exists",
+    "method:Str.byte_slice",
+    "method:Str.starts_with",
+    "method:Str.parse_int",
+    "method:Path.write",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
