@@ -1,0 +1,122 @@
+# case, checker errors, observed expression, observed type
+
+bare-ok-defaults-to-error	-	Ok(7)	Result[Int, Error]
+let observed = Ok(7)
+assert observed == Ok(7)
+
+empty-ok-defaults-to-error	-	Ok()	Result[Unit, Error]
+let observed = Ok()
+assert observed == Ok()
+
+typed-local-ok	-	Ok(7)	Result[Int, Local]
+error Local = Lost
+let observed: Result[Int, Local] = Ok(7)
+assert observed == Ok(7)
+
+optional-local-ok	-	Ok(7)	Result[Int, Local]
+error Local = Lost
+let observed: Result[Int, Local]? = Ok(7)
+assert if let held = observed { if let Ok(payload) = held { payload == 7 } else { false } } else { false }
+
+optional-local-selects-variant	-	Err(.Lost("stored"))	Result[Int, Local.Lost]
+error Local = Lost
+let observed: Result[Int, Local]? = Err(.Lost("stored"))
+let expected_error = Local.Lost("stored")
+assert if let held = observed { if let Err(problem) = held { problem == expected_error } else { false } } else { false }
+
+optional-argument-selects-variant	-	Err(.Lost("stored"))	Result[Int, Local.Lost]
+error Local = Lost
+pure read(value: Result[Int, Local]?) -> Result[Int, Local]? { value }
+let observed = read(Err(.Lost("stored")))
+let expected_error = Local.Lost("stored")
+assert if let held = observed { if let Err(problem) = held { problem == expected_error } else { false } } else { false }
+
+typed-err-keeps-success	-	Err(12)	Result[Str, Int]
+let observed: Result[Str, Int] = Err(12)
+assert observed == Err(12)
+
+later-named-argument-supplies-family	-	Ok(7)	Result[Int, Local]
+error Local = Lost
+pure failure() -> Result[Int, Local] { Err(.Lost("stored")) }
+pure select(first, second, flag: Bool) { if flag { first } else { second } }
+let observed = select(first: Ok(7), second: failure(), flag: true)
+assert observed == Ok(7)
+
+earlier-named-argument-supplies-family	-	Ok(7)	Result[Int, Local]
+error Local = Lost
+pure failure() -> Result[Int, Local] { Err(.Lost("stored")) }
+pure select(first, second, flag: Bool) { if flag { first } else { second } }
+let observed = select(second: failure(), first: Ok(7), flag: true)
+assert observed == Ok(7)
+
+unconstrained-generic-ok-default	-	Ok(7)	Result[Int, Error]
+pure select(first, second, flag: Bool) { if flag { first } else { second } }
+let observed = select(first: Ok(7), second: Ok(8), flag: true)
+assert observed == Ok(7)
+
+contextual-ok-rejects-wrong-payload	check.type-mismatch	-	-
+error Local = Lost
+let observed: Result[Int, Local]? = Ok("wrong")
+let _ = observed
+
+text-becomes-propagated-error	-	normalize(raw, broad)	Result[Int, Error]
+proc normalize(value: Result[Int, Str], common = Ok()) { common?; value? }
+let raw: Result[Int, Str] = Err("stored")
+let broad = Ok()
+let observed = normalize(raw, broad)
+assert if let Err(problem) = observed { problem.message == "stored" } else { false }
+
+integer-becomes-propagated-error	-	normalize(raw, broad)	Result[Int, Error]
+proc normalize(value: Result[Int, Int], common = Ok()) { common?; value? }
+let raw: Result[Int, Int] = Err(42)
+let broad = Ok()
+let observed = normalize(raw, broad)
+assert if let Err(problem) = observed { problem.message == "42" } else { false }
+
+boolean-becomes-propagated-error	-	normalize(raw, broad)	Result[Int, Error]
+proc normalize(value: Result[Int, Bool], common = Ok()) { common?; value? }
+let raw: Result[Int, Bool] = Err(false)
+let broad = Ok()
+let observed = normalize(raw, broad)
+assert if let Err(problem) = observed { problem.message == "false" } else { false }
+
+record-becomes-type-description	-	normalize(raw, broad)	Result[Int, Error]
+type Problem = {detail: Str}
+proc normalize(value: Result[Int, Problem], common = Ok()) { common?; value? }
+let raw: Result[Int, Problem] = Err({detail: "stored"})
+let broad = Ok()
+let observed = normalize(raw, broad)
+assert if let Err(problem) = observed { problem.message == "non-Error Record error payload" } else { false }
+
+broad-result-keeps-success	-	normalize(raw, broad)	Result[Int, Error]
+proc normalize(value: Result[Int, Str], common = Ok()) { common?; value? }
+let raw: Result[Int, Str] = Ok(7)
+let broad = Ok()
+let observed = normalize(raw, broad)
+assert observed == Ok(7)
+
+structured-nominal-retains-identity	-	normalize(raw, outer)	Result[Int, Error]
+error Local = Lost
+proc normalize(value: Result[Int, Str], common: Result[Unit, Error]) { common?; value? }
+let raw: Result[Int, Str] = Err("input")
+let outer: Result[Unit, Error] = Err(Local.Lost("stored"))
+let observed = normalize(raw, outer)
+assert if let Err(Local.Lost {message}) = observed { message == "stored" } else { false }
+
+authored-error-stays-raw	-	keep(input)	Result[Int, Str]
+proc keep(value: Result[Int, Str]) -> Result[Int, Str] { value }
+let input: Result[Int, Str] = Err("stored")
+let observed = keep(input)
+assert observed == Err("stored")
+
+inferred-narrow-error-stays-raw	-	keep(input)	Result[Int, Str]
+proc keep(value: Result[Int, Str]) { value }
+let input: Result[Int, Str] = Err("stored")
+let observed = keep(input)
+assert observed == Err("stored")
+
+inner-error-is-success-data	-	store(input)	Result[Result[Int, Str], Error]
+proc store(value) { value }
+let input: Result[Int, Str] = Err("inner")
+let observed = store(input)
+assert observed == Ok(Err("inner"))

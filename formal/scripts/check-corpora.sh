@@ -12,6 +12,7 @@ corpora=(
   ArithCases
   CleanupOrderCases
   CleanupPolicyCases
+  ContextualResultCases
   DeadlinePolicyCases
   EffectCases
   EffectSolverCases

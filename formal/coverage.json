@@ -16008,6 +16008,69 @@
       "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
     },
     {
+      "id": "fragment.Xsh.Results.ContextualConstruction.optional_constructor_uses_present_context",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.optional_constructor_uses_present_context",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Ok and Err take the present Result context from an expected optional Result.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.err_retains_contextual_success",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.err_retains_contextual_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible Err retains the expected success type and its actual error payload type.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.resolved_error_precedes_default",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.resolved_error_precedes_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Resolved constructor error evidence takes precedence over the general Error default.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.leading_dot_uses_expected_family",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.leading_dot_uses_expected_family",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A declared leading-dot variant is selected from an expected error family through an optional Result.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.inferred_outer_error_normalizes",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.inferred_outer_error_normalizes",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An inferred proc's outer general Error result normalizes a text payload to the propagated diagnostic.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.outer_boundary_preserves_typed_and_nested_errors",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.outer_boundary_preserves_typed_and_nested_errors",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Authored and inferred narrow error domains keep their text payloads and an inner Result stored as data remains unchanged.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.structured_error_is_preserved",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.structured_error_is_preserved",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Normalization preserves the values of nominal and already structured diagnostics.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
       "id": "fragment.Xsh.Results.OrdinaryJoins.join_keeps_variant",
       "module": "Xsh.Results.OrdinaryJoins",
       "declaration": "Xsh.Results.OrdinaryJoins.join_keeps_variant",

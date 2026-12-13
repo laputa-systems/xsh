@@ -2698,13 +2698,11 @@ plain `T`, and a `Result` there is propagated with `?`:
 {{.spec.scope_result_tail.source}}
 ```
 
-A constructor takes its payload and error types from the expected type. Where
-a `Result[T, E]?` is expected, `Ok(...)` and `Err(...)` are checked against
-the `Result[T, E]` under the `?`, since neither is `null`: `Ok(7)` has the
-error type `E`, and `Err(.Variant(...))` selects the variant from `E`
-(6.8). An `Err` keeps the expected success type even though it carries only
-an error payload. This also applies when the result is stored in a typed local
-or passed to an inferred generic parameter.
+[Contextual Result construction](../formal/Xsh/Results/ContextualConstruction.lean)
+defines how the expected Result, including one under `?`, supplies context
+to `Ok` and `Err`. This applies to typed locals and call arguments. An
+`Err(.Variant(...))` can select its variant from the expected error family
+(6.8).
 
 When a generic call leaves only an `Ok` constructor's error type unknown,
 inference waits for all actual arguments before defaulting it to `Error`.
@@ -3703,14 +3701,12 @@ discard any callback value explicitly with `let _ = callback(value)`.
 An empty `pure` body returns `Unit` whether or not the callable is quantified:
 `pure noop(value) { }` accepts any argument and is a valid `Unit` callback.
 
-When an inferred proc completion has outer type `Result[T, Error]`, a
-propagated non-Error payload becomes a structured `Error` with kind
-`propagated`. Text and scalar payloads supply its message; other payloads
-produce `non-Error TYPE error payload`, where `TYPE` names the payload type.
-Existing `Error` and process errors retain their identity and causes.
-This conversion affects only the outer error: a `Result` carried as success
-data keeps its payload. An authored `Result[T, E]` contract retains its
-declared error type.
+See [ordinary error normalization](../formal/Xsh/Results/ContextualConstruction.lean)
+for the outer `Result[T, Error]` boundary of an inferred proc, including
+text, integer, boolean and record payloads. Float, Duration, and Path values
+also supply their display text. Existing structured and process errors retain
+their identity and causes. An authored Result contract retains its declared
+error type, and a Result carried as success data retains its payload.
 
 At most 100000 function calls are open at once. The call that would be one
 more fails with the runtime error `stack-overflow`, whose message names the

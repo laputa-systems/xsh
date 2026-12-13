@@ -28,6 +28,14 @@ fn production_matches_lean_ordinary_joins() {
     );
 }
 
+#[test]
+fn production_matches_lean_contextual_results() {
+    production_matches_replay_corpus(
+        include_str!("../../../formal/corpora/ContextualResultCases.txt"),
+        "# case, checker errors, observed expression, observed type",
+    );
+}
+
 fn production_matches_replay_corpus(corpus: &str, expected_header: &str) {
     let (header, cases) = corpus.trim_end().split_once("\n\n").unwrap();
     assert_eq!(header, expected_header);
@@ -59,8 +67,14 @@ fn production_matches_replay_corpus(corpus: &str, expected_header: &str) {
         }
 
         assert!(errors.is_empty(), "{label}: {:?}", checked.diagnostics);
-        let start = source.find(&format!("let observed = {call}"))
-            .expect("missing observed call") + "let observed = ".len();
+        let binding = source.match_indices("let observed")
+            .find(|(start, _)| *start == 0 || source.as_bytes()[start - 1] == b'\n')
+            .map(|(start, _)| start)
+            .expect("missing observed binding");
+        let line = source[binding..].lines().next().unwrap();
+        let (declaration, initializer) = line.split_once(" = ").expect("missing initializer");
+        let offset = initializer.find(call).expect("missing observed expression");
+        let start = binding + declaration.len() + " = ".len() + offset;
         let span = Span::new(source_id, start, start + call.len());
         let actual = parsed.arena.symbol_owner().with_current(|| {
             checked.expr_types.get(&span).map(ToString::to_string)
