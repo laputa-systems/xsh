@@ -1,0 +1,64 @@
+{
+  "id": "pre2-order-refund",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "retry",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Refund the orders of one store whose payment failed. The program's only argument is the store name.\n\nRead the store's orders once with `orders_list` (`svc.ordersList` in TypeScript), passing the store name; do not repeat that call. When it fails, print the failure kind's name to standard error, print nothing to standard output, issue no refund, and exit with status 5.\n\nAn order needs a refund when its `payment` is exactly `failed` and its `refunded` is `false`. The list can show an order more than once, with identical rows: an order is handled once, at its first row. Go through the orders in list order, one at a time, finishing each before starting the next. Issue the refund of an order with `refunds_issue` (`svc.refundsIssue`), passing the order's `id` as `order` and its `cents`.\n\nA `refunds_issue` call that fails with `Timeout` is repeated immediately, up to 2 more times (3 calls in all for the order), stopping at the first success or the first failure that is not `Timeout`. No other failure kind is repeated. An order whose last call failed has failed, with that call's failure kind; it does not stop the run. A refund that succeeded is never issued again, and no call is made for an order that does not need a refund.\n\nPrint one line to standard output for each order that needed a refund, in list order: `refunded ORDER REFUND` with the refund's `id`, or `failed ORDER KIND` with the failure kind's name, such as `Unavailable`. Exit with status 0 when no order failed, and with status 4 when at least one did.",
+  "variants": [
+    "public",
+    "exhausted",
+    "clean",
+    "none",
+    "outage"
+  ],
+  "exit_codes": [
+    0,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Order": {
+      "type": "{id: Str, payment: Str, refunded: Bool, cents: Int}",
+      "doc": "One order of a store. `payment` is `paid`, `pending` or `failed`; `cents` is the amount held for the order."
+    },
+    "Refund": {
+      "type": "{id: Str, order: Str, cents: Int}",
+      "doc": "A refund that has been issued."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "orders.list",
+      "effect": "read",
+      "input": {
+        "store": "Str"
+      },
+      "output": "List[Order]",
+      "description": "Lists every order of a store."
+    },
+    {
+      "id": "refunds.issue",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "order": "Str",
+        "cents": "Int"
+      },
+      "output": "Refund",
+      "description": "Refunds one order for the given amount."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "language:core.results",
+    "language:core.membership",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
