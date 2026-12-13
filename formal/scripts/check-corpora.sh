@@ -25,6 +25,7 @@ corpora=(
   ResultControlCases
   StatementCases
   StatementPositionCases
+  VariadicLayoutCases
 )
 gzipped=(EffectPredicateCases)
 

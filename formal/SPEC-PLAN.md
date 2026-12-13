@@ -51,6 +51,12 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   scheme relationships and independent client types, followed by native replay.
   Recursive inference, mixed-source joins, effectful error normalization,
   and general callable inference remain separate.
+- Parts of 6.3 and 9.2, variadic layouts: `Xsh/Calls/VariadicLayout.lean`
+  binds checked positional lists and finite named records to fixed and rest
+  slots, using the existing argument-order model to select default events.
+  `corpora/VariadicLayoutCases.txt` compares direct call diagnostics and types
+  and replays values and evaluation traces. Inferred splice relationships
+  across callable schemes and mixed-source result and effect joins are separate.
 
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position

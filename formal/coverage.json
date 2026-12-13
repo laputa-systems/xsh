@@ -16008,6 +16008,51 @@
       "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
     },
     {
+      "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The written source entries form the trace prefix ahead of selected default events.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.rest_splice_preserves_existing_then_supplied",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.rest_splice_preserves_existing_then_supplied",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible splice appends its items to an already reached rest slot in list order.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.splice_cannot_fill_a_remaining_fixed_slot",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.splice_cannot_fill_a_remaining_fixed_slot",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bound splice cannot fill an unoccupied fixed slot, including on the named-spread route.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.supplied_field_skips_default",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.supplied_field_skips_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A visible record field filling the fixed slot suppresses its default event.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.flat_literal_fills_fixed_then_rest",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.flat_literal_fills_fixed_then_rest",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A two-item positional Int literal fills the remaining fixed Int slot before the final rest slot, with one source event.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
       "id": "fragment.Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
       "module": "Xsh.Calls.OrdinaryInvocation",
       "declaration": "Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",

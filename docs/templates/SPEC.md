@@ -1954,16 +1954,14 @@ unknown take ordinary positional arguments.
 {{.spec.call_arguments.source}}
 ```
 
-A record spread supplies exactly the fields visible in its checked record
-type; `Any`, open `Record`, `Map`, `Optional`, and `Result` operands must be
-narrowed or unwrapped first. A `null` field is supplied (it does not select the
-parameter's default). Unknown names and parameters supplied twice are errors.
-A record spread may target a named function or alias, a record constructor, or a
-local that holds a callable value, including one of an authored callable type
-(9.4); it binds by parameter label, and a final rest parameter still takes
-positional `@` splices beside it.
-The receiver evaluates first, then each argument once in written order. Return
-types never select an overload.
+See [variadic layout](../formal/Xsh/Calls/VariadicLayout.lean) for visible
+field binding, list splice slots, and default selection in direct calls.
+`Any`, open `Record`, `Map`, `Optional`, and `Result` spread operands must be
+narrowed or unwrapped first. A record spread may also target an alias, a record
+constructor, or a local that holds a callable value (9.4).
+[Argument order](../formal/Xsh/Calls/ArgumentOrder.lean) defines receiver,
+source entry and default evaluation events. Return types never select an
+overload.
 
 An omitted parameter's type can be constrained by relationships inside its
 body. Requiring `Str` from `value.trim()` distinguishes the registered `Str`
