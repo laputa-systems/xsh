@@ -19,6 +19,23 @@ selected command would reach.
 "#,
     },
     HelpSection {
+        title: "Machine-readable output (--format json)",
+        text: r#"
+`--format json` writes each diagnostic to stdout as one JSON object on its
+own line (JSON Lines); `--format text`, the default, renders them on stderr.
+The exit status and the stderr timing line are the same in both formats.
+
+Each object has `code`, `severity` and `message`; the primary location as
+`file`, `start_line`, `start_column`, `end_line` and `end_column` (1-based);
+`labels`, each with `style` (`primary` or `secondary`), the same location
+fields and `text`; `notes`; `helps`, every help message; and `fixes`, each
+help that is an explicit edit, with its `message`, the location it replaces,
+`start_offset` and `end_offset` in bytes, and the `replacement` text. An
+absent value is `null`. A file that cannot be read or decoded is still
+reported as text on stderr.
+"#,
+    },
+    HelpSection {
         title: "Annotation (--annotate)",
         text: r#"
 `--annotate` writes safe inferred annotations in place, and only when checking

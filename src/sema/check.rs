@@ -1905,6 +1905,8 @@ struct BoundaryContext {
     current_yield: Option<Type>,
     in_pure: bool,
     in_test: bool,
+    /// The named function whose body this is, for diagnostics that cite it.
+    enclosing_function: Option<types::EnclosingFunction>,
     current_effects: Option<Vec<Effect>>,
     effect_owner: Option<EffectDeclarationId>,
     return_schema: Option<super::constants::SchemaExpectation>,
@@ -2099,6 +2101,11 @@ pub struct Checker {
     resource_transfers: ResourceTransferFacts,
     same_scope_resource_assignments: rustc_hash::FxHashSet<crate::syntax::arena::StmtId>,
     nested_result_tails: rustc_hash::FxHashMap<BindingId, types::NestedResultTail>,
+    result_initializers: rustc_hash::FxHashMap<BindingId, types::ResultInitializer>,
+    /// The pattern span of the last arm of the match whose arm pattern is
+    /// being checked; `Ok(v)` there can become `v` without hiding a later arm.
+    last_match_arm_pattern: Option<Span>,
+    result_return_edits: Vec<types::ResultReturnEdit>,
     text_patterns: BTreeMap<Span, TextPattern>,
     inferred_variant_patterns: BTreeMap<Span, InferredVariantPattern>,
     options: CheckOptions,
@@ -2538,6 +2545,9 @@ impl Checker {
             resource_transfers: ResourceTransferFacts::default(),
             same_scope_resource_assignments: rustc_hash::FxHashSet::default(),
             nested_result_tails: rustc_hash::FxHashMap::default(),
+            result_initializers: rustc_hash::FxHashMap::default(),
+            last_match_arm_pattern: None,
+            result_return_edits: Vec::new(),
             text_patterns: BTreeMap::new(),
             inferred_variant_patterns: BTreeMap::new(),
             options,
@@ -2739,6 +2749,7 @@ impl Checker {
             self.check_stmt_arena(program, source, stmt);
         }
         self.check_public_result_types(program, statements);
+        self.finish_result_return_edits(program);
         self.exit_status_statement = None;
         self.resolve_checked_types();
         let instances: Vec<_> = self.record_constructor_instances.iter().map(|(&span, fact)| (span, fact.clone())).collect();

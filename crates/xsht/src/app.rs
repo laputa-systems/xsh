@@ -1,6 +1,6 @@
 use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
-    AnnotationPolicy, AnnotationSelection, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
+    AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, ast_script, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
     highlight_script, lint_files_timed, refactor_scripts, trace_script,
 };
@@ -67,8 +67,9 @@ pub fn main() -> ExitCode {
             paths,
             annotation_selection,
             summary,
+            format,
         }) => finish_timed("check", |timings| {
-            check_paths_timed(&paths, annotation_selection, summary, timings)
+            check_paths_timed(&paths, annotation_selection, summary, format, timings)
         }),
         Ok(Command::Fmt { files, check }) => finish_command(|| format_files(&files, check)),
         Ok(Command::Lint {
@@ -126,6 +127,7 @@ enum Command {
         paths: Vec<String>,
         annotation_selection: Option<AnnotationSelection>,
         summary: bool,
+        format: CheckFormat,
     },
     Fmt {
         files: Vec<String>,
@@ -310,8 +312,8 @@ fn parse_check(args: &[String]) -> Result<Command, String> {
     parse_command("check", args, |parsed| {
         match (parsed.value("--compare-with"), parsed.value("--candidate-root")) {
             (Some(original_root), Some(candidate_root)) => {
-                if parsed.flag("--summary") || !parsed.occurrences("--annotate").is_empty() {
-                    return Err("`--compare-with` cannot be combined with `--annotate` or `--summary`".into());
+                if parsed.flag("--summary") || !parsed.occurrences("--annotate").is_empty() || parsed.value("--format").is_some() {
+                    return Err("`--compare-with` cannot be combined with `--annotate`, `--format` or `--summary`".into());
                 }
                 if parsed.positionals.is_empty() {
                     return Err("`--compare-with` requires candidate entry paths".into());
@@ -333,9 +335,18 @@ fn parse_check(args: &[String]) -> Result<Command, String> {
                     .map_err(|message| format!("invalid `xsht check --annotate`: {message}"))?,
             )),
         };
+        if parsed.occurrences("--format").len() > 1 {
+            return Err("`xsht check --format` may be given once".into());
+        }
+        let format = match parsed.value("--format") {
+            None | Some("text") => CheckFormat::Text,
+            Some("json") => CheckFormat::Json,
+            Some(other) => return Err(format!("`xsht check --format` must be text or json, not `{other}`")),
+        };
         Ok(Command::Check {
             summary: parsed.flag("--summary"),
             annotation_selection,
+            format,
             paths: parsed.positionals,
         })
     })

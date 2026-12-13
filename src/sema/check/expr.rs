@@ -1381,7 +1381,9 @@ impl Checker {
                 {
                     self.discardable_values.insert(expr.span);
                 }
+                let reported = self.diagnostics.len();
                 let propagated = self.check_propagation(&ty, expr.span);
+                self.explain_written_try(arena, source, reported, expr.span, *inner, &ty);
                 if matches!(propagated, Type::Function(_))
                     && let Some(projection) = self
                         .projections
@@ -3091,6 +3093,7 @@ impl Checker {
         let expected = expectation.map(super::types::TypeExpectation::context);
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_expr_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -3110,7 +3113,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             self.warn_flattened_error_handler_arena(arena, arm.value, arm.pattern, &value_ty);
             if let Some(guard) = arm.guard {
                 let guard_ty = self.check_expr_with_schema_arena(
@@ -3468,11 +3473,7 @@ impl Checker {
                     self.proven_nonnull_fallback_receivers.insert(left_span);
                     left_ty.clone()
                 } else {
-                    self.error(
-                        left_span,
-                        "`??` requires a Result or Optional value",
-                        DiagnosticCode::CheckResultFallback,
-                    );
+                    self.reject_fallback_on_plain_value(source, &left_ty, left_span, right_span);
                     self.check_expr_arena(arena, source, right, None);
                     return Type::Unknown;
                 };
@@ -4068,7 +4069,8 @@ impl Checker {
             receiver @ Type::Result(_, _) => {
                 let subject = Self::operand_subject(source, arena.arena.expr_span(base));
                 let nested = self.nested_result_tail_read(arena, base);
-                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), span);
+                let initializer = self.result_initializer_read(arena, base);
+                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), initializer.map(|initializer| (source, initializer)), span);
                 Type::Unknown
             }
             _ => {
@@ -4288,12 +4290,8 @@ impl Checker {
                 return Type::Unknown;
             }
             Type::Unknown => return Type::Unknown,
-            _ => {
-                self.error(
-                    span,
-                    "`?.` requires an Optional or Result value",
-                    DiagnosticCode::CheckNullSafeField,
-                );
+            plain => {
+                self.reject_null_safe_field_on_plain_value(source, &plain, arena.arena.expr_span(base), span);
                 return Type::Unknown;
             }
         };
