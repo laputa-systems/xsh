@@ -75,6 +75,7 @@ import Xsh.Values.CaseText
 import Xsh.Values.LossyUtf8
 import Xsh.Values.Regex
 import Xsh.Values.Digests
+import Xsh.Calls.ApplicationProvenance
 import Xsh.Calls.ArgumentOrder
 import Xsh.Calls.OrdinaryInvocation
 import Xsh.Collect.Block

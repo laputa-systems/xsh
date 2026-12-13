@@ -8,6 +8,7 @@ corpora_dir="$repo_root/formal/corpora"
 # Each scripts/<name>.lean prints a corpus that a `production_matches_lean_*`
 # Rust test reads from corpora/<name>.txt. Large corpora are committed gzipped.
 corpora=(
+  ApplicationProvenanceCases
   ArithCases
   CleanupOrderCases
   CleanupPolicyCases

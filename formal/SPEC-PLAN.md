@@ -43,9 +43,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   values of selected completion modes. The Lean-generated
   `corpora/OrdinaryInvocationCases.txt` is checked by the Rust parser/checker
   and runtime. This covers direct calls with concrete signatures and the
-  checked formal-data versus Result completion distinction. Callable scheme
-  inference, application-result provenance, and effectful return normalization
-  remain separate.
+  checked formal-data versus Result completion distinction.
+- Part of 9.3, application provenance: `Xsh/Calls/ApplicationProvenance.lean`
+  infers the unary callback requirements and return source of a restricted
+  body with a value formal, immutable aliases, and agreeing branches. The
+  Lean-generated `corpora/ApplicationProvenanceCases.txt` compares the checked
+  scheme relationships and independent client types, followed by native replay.
+  Recursive inference, mixed-source joins, effectful error normalization,
+  and general callable inference remain separate.
 
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position

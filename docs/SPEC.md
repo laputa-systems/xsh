@@ -4382,11 +4382,10 @@ assert text == "demo"
 assert nested == Ok(7)
 ```
 
-Returning an actual callable application follows that application's checked
-result envelope, including through immutable aliases and agreeing conditional
-branches. Each invocation retains this distinction; merely unifying a formal
-value's type with an application's result does not make the formal value an
-application result.
+See [application provenance](../formal/Xsh/Calls/ApplicationProvenance.lean)
+for scheme inference with a value formal and a unary callback, including
+immutable aliases, agreeing conditional branches, and the inferred
+proc completion of a formal value or a returned application.
 
 A proc with no return type and a statement body has Unit success type. Its
 error type follows the propagation and failure-only rules above; without known
