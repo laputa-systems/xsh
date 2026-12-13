@@ -91,6 +91,7 @@ class VariantRetryTests(unittest.TestCase):
             with patch.object(evaluate, "run_variant", side_effect=[failure, "second"]) as run:
                 self.assertEqual(evaluate.run_variant_once_more("xsh", None, Path("."), "public", directory, True), "second")
             self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[1].args[4], Path(scratch) / "variant-public.retry")
             self.assertIn("EACCES", (Path(scratch) / "variant-public.infra-retry.txt").read_text())
             with patch.object(evaluate, "run_variant", side_effect=[failure, failure]):
                 with self.assertRaises(boundary.BoundaryError):
