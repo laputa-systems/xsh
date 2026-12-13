@@ -1,0 +1,75 @@
+{
+  "id": "pre3-rate-card-sync",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "conflict-handling"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Sync a local rate card to the rate service. The program's arguments are `CARD`, the name of the card in the service, and `SIZE`, a positive whole number: the most changes one update may carry. `/work/rates.json` is a JSON array of `{\"sku\": STRING, \"cents\": INTEGER}` with unique skus.\n\nRead the service's table once with `rates_list` (`svc.ratesList` in TypeScript), passing `card`. It returns the table's `version` and its `rates`, a list of `{\"sku\", \"cents\"}`. This first read does not fail. Skus that only the service has are left alone.\n\nA local entry is a change when the service has no price for its sku or a different one; the other entries are skipped and never sent. Cut the changes, in file order, into consecutive batches of `SIZE` (the last may be shorter). Send the batches in order, one at a time, with `rates_update` (`svc.ratesUpdate`), passing `card`, `version` (the latest table version you know) and `changes` (the batch, each as `{\"sku\", \"cents\"}`). A successful update returns `{\"version\": V}`; `V` is the latest version from then on.\n\nAn update that fails with `Conflict` means the table changed meanwhile. Read it again with `rates_list`, take its `version` as the latest, and drop from the batch every change whose sku already has its target price in the new table (these count as skipped too); the others stay in order. If none is left, the batch is done and nothing more is sent for it. Otherwise send the rest once more, with the new version.\n\nStop at once, with no further call, when an update fails with any other kind, when the second update of a batch fails with any kind (`Conflict` included), or when a re-read fails. Nothing else is retried, and later batches are not sent.\n\nPrint one line to standard output: a JSON object `{\"updated\": U, \"skipped\": S, \"batches\": B, \"version\": V, \"failed\": F}`. `U` is the number of changes carried by updates that succeeded; `S` the number of local entries not sent because the service already had their price (found by the first read or a re-read); `B` the number of successful updates; `V` the latest table version you know, whether from the first read, a re-read or a successful update; `F` the failure kind's name that stopped the run, or `null`. Exit with status 0 when `F` is `null`, and with status 5 otherwise.",
+  "variants": [
+    "public",
+    "current",
+    "emptied",
+    "conflict-twice",
+    "denied"
+  ],
+  "exit_codes": [
+    0,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Rate": {
+      "type": "{sku: Str, cents: Int}",
+      "doc": "The price of one sku, in cents."
+    },
+    "RateTable": {
+      "type": "{version: Int, rates: List[Rate]}",
+      "doc": "A rate card: its current version and the prices it holds."
+    },
+    "Version": {
+      "type": "{version: Int}",
+      "doc": "The version a rate card has after an update."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "rates.list",
+      "effect": "read",
+      "input": {
+        "card": "Str"
+      },
+      "output": "RateTable",
+      "description": "Reads a rate card: its version and its prices."
+    },
+    {
+      "id": "rates.update",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "card": "Str",
+        "version": "Int",
+        "changes": "List[Rate]"
+      },
+      "output": "Version",
+      "description": "Sets the prices in `changes` on a rate card. Fails with `Conflict` when `version` is not the card's current version."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:json.read",
+    "api:json.encode",
+    "language:core.schema-validation",
+    "language:core.results",
+    "language:core.slicing",
+    "method:Map.get",
+    "method:Map.set",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
