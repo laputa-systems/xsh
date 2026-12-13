@@ -237,7 +237,7 @@ impl Evaluator {
         {
             value = *inner;
         }
-        if (crate::runtime::run::RunErrorBoundary::Capture { kind, propagate }).propagates(invocation.accepted_exit_codes.is_some())
+        if (crate::runtime::run::RunErrorBoundary::Capture { kind, propagate }).propagates(crate::runtime::run::has_completion_policy(&invocation))
             && matches!(value, LoweredValue::ResultErr(_))
         {
             let value = self.lowered_question_propagation_value(value, span)?;
@@ -271,7 +271,12 @@ impl Evaluator {
                         error: Some(error.clone()),
                     },
                 );
-                return Ok(ControlFlow::Continue(lowered_process_run_error(error)));
+                let value = lowered_process_run_error(error);
+                if (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(invocations.iter().any(crate::runtime::run::has_completion_policy)) {
+                    let value = self.lowered_question_propagation_value(value, span)?;
+                    return Ok(self.preserve_lexical_expression_flow(super::StmtFlow::Propagate(value)));
+                }
+                return Ok(ControlFlow::Continue(value));
             }
         };
         if let Some(status) = &end.status {
@@ -289,7 +294,7 @@ impl Evaluator {
             .unwrap_or_else(|| ProcessStatus::exited(1));
         if let Some(error) = validation_error {
             let value = lowered_process_run_error(error.with_span(span));
-            if (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(invocations.iter().any(|invocation| invocation.accepted_exit_codes.is_some())) {
+            if (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(invocations.iter().any(crate::runtime::run::has_completion_policy)) {
                 let value = self.lowered_question_propagation_value(value, span)?;
                 return Ok(self.preserve_lexical_expression_flow(
                     super::StmtFlow::Propagate(value),

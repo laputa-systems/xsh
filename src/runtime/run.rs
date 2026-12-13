@@ -16,12 +16,19 @@ pub(crate) enum RunErrorBoundary {
 }
 
 impl RunErrorBoundary {
-    pub(crate) fn propagates(&self, accepted_exit_codes: bool) -> bool {
+    /// `completion_policy`: a segment of the form has `--accept` or
+    /// `--timeout`, so a status form fails with its `RunError` instead of
+    /// yielding it as a value.
+    pub(crate) fn propagates(&self, completion_policy: bool) -> bool {
         match *self {
-            Self::Capture { kind, propagate } => propagate || (matches!(kind, RunKind::Plain | RunKind::Status) && accepted_exit_codes),
-            Self::Pipeline { head } => matches!(head, RunKind::Plain | RunKind::Status) && accepted_exit_codes,
+            Self::Capture { kind, propagate } => propagate || (matches!(kind, RunKind::Plain | RunKind::Status) && completion_policy),
+            Self::Pipeline { head } => matches!(head, RunKind::Plain | RunKind::Status) && completion_policy,
         }
     }
+}
+
+pub(crate) fn has_completion_policy(invocation: &ProcessInvocation) -> bool {
+    invocation.accepted_exit_codes.is_some() || invocation.timeout.is_some()
 }
 
 #[derive(Clone, Debug)]

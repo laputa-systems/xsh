@@ -5310,8 +5310,9 @@ let label = if let Ok(text) = described { text.trim() } else { "unknown" }
 
 `try run...` is a `Result` of what the form yields and a `ProcessError`. It
 reads its words to the same end as the form, and writing a `?` after it is a
-parse error. It applies to the capturing forms; plain `run` and `run.status`
-yield a `Status`, so `try` before them is `check.try-result`.
+parse error. It applies to the capturing forms and to a `run` or `run.status`
+with `--accept` or `--timeout`, a `Result[Status, ProcessError]`. Without those
+options they yield a `Status`, so `try` before them is `check.try-result`.
 
 A trailing `?` applies to the whole run form and is still accepted after a
 capturing form, where it says nothing more: `run.text git rev-parse HEAD ?`

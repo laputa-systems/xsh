@@ -299,7 +299,7 @@ pub(super) fn verify_owner(decoder: &FullDecoder<'_>, index: usize, scopes: &Ver
                 require(instruction, Some(&[Effect::Process]), false, &mut captured)?;
                 let schema::ExprView::RunCapture(run) = decoder.expression_view(instruction)? else { unreachable!() };
                 if run.propagate || (matches!(run.kind, crate::syntax::node::RunKind::Plain | crate::syntax::node::RunKind::Status)
-                    && has_exit_policy(run.operands)?) {
+                    && completion_policy(run.operands).map(|(accept, timeout)| accept || timeout)?) {
                     require(instruction, Some(&[Effect::Error]), false, &mut captured)?;
                 }
             }
@@ -307,8 +307,18 @@ pub(super) fn verify_owner(decoder: &FullDecoder<'_>, index: usize, scopes: &Ver
                 require(instruction, Some(&[Effect::Process]), false, &mut captured)?;
                 let schema::ExprView::RunPipeline { segments, propagate, .. } = decoder.expression_view(instruction)? else { unreachable!() };
                 let mut accepts = false;
-                for segment in segments { accepts |= has_exit_policy(segment?.operands)?; }
-                if propagate || accepts { require(instruction, Some(&[Effect::Error]), false, &mut captured)?; }
+                let mut timeouts = false;
+                let mut head = None;
+                for segment in segments {
+                    let segment = segment?;
+                    head.get_or_insert(segment.kind);
+                    let (accept, timeout) = completion_policy(segment.operands)?;
+                    accepts |= accept;
+                    timeouts |= timeout;
+                }
+                if propagate || accepts || head.is_some_and(|head| (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(timeouts)) {
+                    require(instruction, Some(&[Effect::Error]), false, &mut captured)?;
+                }
             }
             FullTag::StmtRun => {
                 require(instruction, Some(&[Effect::Process]), false, &mut captured)?;
@@ -478,10 +488,17 @@ pub(super) fn needs_operand_proof(store: &FullStore, instruction: usize) -> Resu
     Ok(rule == Some(NativeEffectRule::OperandDependent))
 }
 
-fn has_exit_policy(operands: super::decode::RunOperandsView<'_>) -> Result<bool, IrVerifyError> {
-    let mut accepts = false;
-    for option in operands.options { accepts |= matches!(option?, super::decode::RunOptionView::Accept(_)); }
-    Ok(accepts)
+/// Whether the segment has `--accept` and whether it has `--timeout`.
+fn completion_policy(operands: super::decode::RunOperandsView<'_>) -> Result<(bool, bool), IrVerifyError> {
+    let (mut accepts, mut timeouts) = (false, false);
+    for option in operands.options {
+        match option? {
+            super::decode::RunOptionView::Accept(_) => accepts = true,
+            super::decode::RunOptionView::Timeout(_) => timeouts = true,
+            super::decode::RunOptionView::CpuMax(_) => {}
+        }
+    }
+    Ok((accepts, timeouts))
 }
 
 #[cfg(test)]

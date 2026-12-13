@@ -2552,21 +2552,36 @@ fn completion_boundary_matches(boundary: &PropagationBoundary, group: Option<u32
     matches!(boundary, PropagationBoundary::InferredProcError { completion_group: Some(actual), .. } if Some(*actual) == group)
 }
 
-fn process_accept_count(decoder: &FullDecoder<'_>, instruction: usize, budget: &mut SchemeInstantiationBudget) -> Result<usize, IrVerifyError> {
+/// The checker records one completion failure for each `--accept`, and for
+/// each `--timeout` of a status form, which then fails instead of yielding
+/// its `RunError`.
+fn process_completion_policy_count(decoder: &FullDecoder<'_>, instruction: usize, budget: &mut SchemeInstantiationBudget) -> Result<usize, IrVerifyError> {
     let mut count = 0;
+    let status_head = |kind| matches!(kind, crate::syntax::node::RunKind::Plain | crate::syntax::node::RunKind::Status);
     match decoder.expression_view(instruction)? {
         schema::ExprView::RunCapture(run) => {
             for option in run.operands.options {
                 budget.charge(1)?;
-                if matches!(option?, super::decode::RunOptionView::Accept(_)) { count += 1; }
+                match option? {
+                    super::decode::RunOptionView::Accept(_) => count += 1,
+                    super::decode::RunOptionView::Timeout(_) if status_head(run.kind) => count += 1,
+                    _ => {}
+                }
             }
         }
         schema::ExprView::RunPipeline { mut segments, .. } => {
+            let mut head = None;
             for segment in &mut segments {
                 budget.charge(1)?;
-                for option in segment?.operands.options {
+                let segment = segment?;
+                let head = *head.get_or_insert(segment.kind);
+                for option in segment.operands.options {
                     budget.charge(1)?;
-                    if matches!(option?, super::decode::RunOptionView::Accept(_)) { count += 1; }
+                    match option? {
+                        super::decode::RunOptionView::Accept(_) => count += 1,
+                        super::decode::RunOptionView::Timeout(_) if status_head(head) => count += 1,
+                        _ => {}
+                    }
                 }
             }
         }
@@ -3515,7 +3530,7 @@ fn verify_body_expression(
                     budget.charge_scheme_clone(&error)?;
                     completion_contributions.push(crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError(error));
                 }
-                if run.assert_success || process_accept_count(decoder, instruction, budget)? != 0 {
+                if run.assert_success || process_completion_policy_count(decoder, instruction, budget)? != 0 {
                     let error = SchemeType::Ground(Type::ProcessError);
                     budget.charge_scheme_clone(&error)?;
                     completion_contributions.push(crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError(error));
@@ -3539,7 +3554,7 @@ fn verify_body_expression(
                     budget.charge_scheme_clone(&error)?;
                     completion_contributions.push(crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError(error));
                 }
-                for _ in 0..process_accept_count(decoder, instruction, budget)? {
+                for _ in 0..process_completion_policy_count(decoder, instruction, budget)? {
                     let error = SchemeType::Ground(Type::ProcessError);
                     budget.charge_scheme_clone(&error)?;
                     completion_contributions.push(crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError(error));

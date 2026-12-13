@@ -1087,6 +1087,84 @@ test test_run_timeout_error { |ctx|
   )?
 }
 
+test test_value_position_run_timeout_propagates { |ctx|
+  let binding = test.expect(
+    ctx,
+    """let r = run --timeout=100ms sleep 5
+let q = r
+print "after"
+""",
+    status: 3,
+    stderr: ["timeout: process timed out", "1:9"],
+  )?
+  assert "after" not in binding.stdout
+  assert "no longer matches" not in binding.stderr, binding.stderr
+
+  let looped = test.expect(
+    ctx,
+    """for attempt in [1, 2] {
+  let r = run.status --timeout=100ms sleep 5
+  print f"attempt {attempt} {r.success}"
+}
+""",
+    status: 3,
+    stderr: ["timeout: process timed out"],
+  )?
+  assert "attempt" not in looped.stdout
+
+  test.expect(
+    ctx,
+    """let s = run --timeout=100ms sleep 5 | run cat
+print "after"
+""",
+    status: 3,
+    stderr: ["timeout: process pipeline timed out"],
+  )?
+
+  test.expect(
+    ctx,
+    """proc settle() [process] -> Bool {
+  let s = run --timeout=1s true
+  s.success
+}
+""",
+    status: 2,
+    stderr: ["err[check.effect-violation]", "process timeout requires the `error` effect"],
+  )?
+}
+
+proc timed_out(limit: Duration) [process] -> Bool {
+  let captured = try run --timeout=limit sleep 5
+  captured is Err(_)
+}
+
+test test_value_position_run_timeout_yields_status_or_captured_error {
+  let status = run --timeout=5s sh -c "exit 3"
+  assert status.exited_with(3)
+  for code in [0, 4] {
+    let looped = run.status --timeout=5s sh -c "exit $code"
+    assert looped.exited_with(code)
+  }
+
+  let captured = try run --timeout=100ms sleep 5
+  if let Err(error) = captured {
+    assert error is ProcessError.Timeout, error.message
+  } else {
+    test.fail("expected a timeout")
+  }
+  let finished = try run.status --timeout=5s sh -c "exit 3"
+  if let Ok(completed) = finished {
+    assert completed.exited_with(3)
+  } else {
+    test.fail("a command that finishes in time is Ok")
+  }
+  let piped = try run --timeout=100ms sleep 5 | run cat
+  assert piped is Err(_)
+  let rejected = try run --accept=[0] sh -c "exit 3"
+  test.error_kind(rejected, "unexpected-exit")
+  assert timed_out(100ms)
+}
+
 proc run_capture_match_assignments(ok_cmd: Str) [process] -> Str {
   var text = ""
   var size = 0

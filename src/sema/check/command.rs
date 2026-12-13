@@ -754,6 +754,18 @@ impl Checker {
                 DiagnosticCode::CheckPipelineCpumax,
             );
         }
+        let options = || segments.iter().flat_map(|segment| arena.arena.run_options(segment.options));
+        let status_head = matches!(segments[0].kind, RunKind::Plain | RunKind::Status);
+        if status_head && !run.captured {
+            for option in options().filter(|option| option.kind == crate::syntax::grammar::RunOption::Timeout) {
+                let span = arena.arena.expr_span(option.value);
+                self.require_effect(Effect::Error, span, "a status form's process timeout");
+                self.record_statement_error(
+                    &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
+                    span,
+                );
+            }
+        }
         match segments[0].kind {
             RunKind::Plain | RunKind::Status => {
                 if run.propagate {
@@ -761,6 +773,10 @@ impl Checker {
                         &Type::run_statement_result(),
                         run_span,
                     )
+                } else if run.captured && options().any(|option| matches!(option.kind,
+                    crate::syntax::grammar::RunOption::Accept | crate::syntax::grammar::RunOption::Timeout))
+                {
+                    Type::run_statement_result()
                 } else {
                     Type::Status
                 }

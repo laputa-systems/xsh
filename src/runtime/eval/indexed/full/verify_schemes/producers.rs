@@ -7439,7 +7439,7 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(1 + operands.options.len())?;
         let spliced = matches!(operands.target.kind, super::super::decode::RunArgKindView::Splice(_) | super::super::decode::RunArgKindView::SingleOrSplice(_));
         let mut accepts = false;
-        for option in operands.options { accepts |= matches!(option?, super::super::decode::RunOptionView::Accept(_)); }
+        for option in operands.options { accepts |= matches!(option?, super::super::decode::RunOptionView::Accept(_) | super::super::decode::RunOptionView::Timeout(_)); }
         Ok((spliced, accepts))
     }
 

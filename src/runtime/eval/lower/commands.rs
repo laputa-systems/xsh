@@ -214,6 +214,15 @@ fn lowered_arena_run_status_type(
     lowered_run_status_type(segment.kind)
 }
 
+fn captured_status_form_can_fail(arena: &AstArena, id: crate::syntax::arena::RunFormId) -> bool {
+    let run = arena.run_form(id);
+    let segments = arena.run_segments(run.segments);
+    run.captured
+        && segments.first().is_some_and(|head| matches!(head.kind, RunKind::Plain | RunKind::Status))
+        && segments.iter().flat_map(|segment| arena.run_options(segment.options)).any(|option| matches!(option.kind,
+            crate::syntax::grammar::RunOption::Accept | crate::syntax::grammar::RunOption::Timeout))
+}
+
 fn compact_run_command_asserts_success(
     arena: &AstArena,
     id: crate::syntax::arena::RunFormId,
@@ -572,6 +581,36 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn lower_run_value_with_propagate_and_assert_in_domain(
+        &mut self,
+        id: crate::syntax::arena::RunFormId,
+        slots: &mut SlotScope,
+        current_function: Option<Name>,
+        item_slot: Option<usize>,
+        allow_propagate: bool,
+        assert_success: bool,
+        allowed_type: fn(RunKind) -> Option<LoweredType>,
+        domain: &mut CommandLoweringDomain<'_>,
+    ) -> Option<BuildExprId> {
+        let value = self.lower_run_form_in_domain(id, slots, current_function, item_slot, allow_propagate, assert_success, allowed_type, domain)?;
+        if !captured_status_form_can_fail(&self.program.arena, id) {
+            return Some(value);
+        }
+        // `try` captures a status form that fails on its `--accept` or
+        // `--timeout` policy: the form propagates, and the capture makes its
+        // failure the `Err` of `Result[Status, ProcessError]`.
+        let span = self.program.arena.span(self.program.arena.run_form(id).span);
+        let ty = Type::run_statement_result();
+        let body = vec![push_build_row!(self, stmt, BuildStmtRow::Value { value })];
+        let capture = self.build_command_expression(BuildExprRow::Capture { body, span }, ty.clone(), domain);
+        if matches!(domain, CommandLoweringDomain::Ordinary)
+            && !self.scratch.borrow_mut().record_checked_expr_type(capture, ty)
+        {
+            return None;
+        }
+        Some(capture)
+    }
+
+    fn lower_run_form_in_domain(
         &mut self,
         id: crate::syntax::arena::RunFormId,
         slots: &mut SlotScope,
