@@ -409,7 +409,9 @@ Every file under `formal/` has the Formal owner. The gate image has no Lean
 toolchain, so its cases are the raw-export test, the grammar-export test
 (`test-formal-grammar-export`: the Rust grammar data matches the Lean grammar,
 the token module matches the lexer, and the lookahead digest matches the Rust
-lookahead code), the connected conformance tests that read
+lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
+`formal/Xsh/Runtime/Codes.lean` matches the Rust error and trace code
+tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
@@ -974,6 +976,19 @@ prints and rerun the matching corpus below:
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
 ```
 
+The runtime's error and trace codes are generated the same way:
+`formal/Xsh/Runtime/Codes.lean` comes from the code enums in `src/trace.rs`
+and the error vocabulary in `crates/xsh-registry/src/errors.rs`, and
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. After a change to those tables, regenerate it and
+build `Xsh.Runtime.CodeFacts`, whose facts (complete code lists, distinct
+spellings, a built-in source for every facet) must still hold:
+
+```sh
+cargo test -p xsh --lib trace::lean::tests::write_lean_runtime_codes -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Runtime.CodeFacts
+```
+
 The parser stays hand-written Rust and reads its operator, keyword, stage and
 run-form tables from `src/syntax/grammar.rs`. `tests/grammar.rs` checks that the
 parser accepts the language the grammar generates, that repository programs
@@ -1031,6 +1046,17 @@ exponent has more than six digits is skipped, because its exact value is too
 large to compute. Writing the corpus takes about a minute and checking it
 about 50 seconds for 37,457 sources, 283,372 literals, 107,619 numbers, 457
 width specs and 97,883 statements; the file is about 240 MB.
+
+The names-and-paths corpus checks keyword and contextual spellings in name
+positions, module shadowing and resolved imports, and operand path spans and
+replacement notes. The Rust test writes Lean assertions from small programs.
+
+```sh
+cargo test -p xsh --lib lean_names_and_paths_name_the_current_rust_rules
+cargo test -p xsh --lib write_names_and_paths_corpus -- --ignored
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Syntax.Grammar.NamesAndPaths Xsh.Syntax.Grammar.Recognizer Xsh.Syntax.Grammar.Productions
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean .work/NamesAndPathsCorpus.lean
+```
 
 The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
 every `.xsh` file of the repository, four mutated windows of each and

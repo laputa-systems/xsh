@@ -5,6 +5,11 @@ use crate::types::Type;
 /// operations implement only these facets. User `error` declarations may name
 /// these or declare their own, and facets always compare by name, so a user
 /// variant declared `: NotFound` matches `is NotFound` like a missing file does.
+///
+/// `formal/Xsh/Runtime/Codes.lean` is generated from this vocabulary and the
+/// built-in families below; the `libxsh` test
+/// `trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+/// fails until it is written again.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub enum ErrorFacet {
     NotFound,

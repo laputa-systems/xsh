@@ -88,7 +88,7 @@ print $x
 
 Both print `false` and exit 0. Both traces contain `script.enter`, `core.call`, `core.result`, and `script.exit` in that order, with matching event relationships and payloads. File names, timestamps, durations, and later source byte offsets differ because these are separate source files of different lengths. This observation does not prove span preservation by an IR rewrite. The [typed evaluator](../../src/runtime/eval/lowered_run/indexed_run/explicit_run.rs) schedules the admitted Boolean operations without node-level trace emission; its [scalar evaluator](../../src/runtime/eval/lowered_run/indexed_run/values.rs) handles literals and slot reads. A future implementation must also check every execution route it admits.
 
-The trace and traceback contracts include source spans and call events even for pure functions. See [runtime errors and traces](../SPEC.md#16-runtime-errors-and-traces). Purity is therefore insufficient to justify eliminating a call. The probe also shows why failure order and location are observable.
+Traces and tracebacks include source spans and call events even for pure functions. See the trace event kinds in [`Codes.lean`](../../formal/Xsh/Runtime/Codes.lean) and the description of tracebacks on `Traceback` in [`src/trace.rs`](../../src/trace.rs). Purity is therefore insufficient to justify eliminating a call. The probe also shows why failure order and location are observable.
 
 ## Alternatives and obligations
 
