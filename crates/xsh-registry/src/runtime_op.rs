@@ -674,6 +674,7 @@ pub enum RuntimeOp {
     TimeFormat,
     TimeFormatMs,
     TimeToCalendar,
+    TimeToCalendarMs,
     TimeFromCalendar,
     TimeSleep,
     TimeMillis,

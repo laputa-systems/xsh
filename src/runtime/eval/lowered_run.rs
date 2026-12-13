@@ -6496,10 +6496,17 @@ impl Evaluator {
             callable; RuntimeOp::MapEmpty if values.is_empty() => {
                 LoweredValue::Map(Arc::new(BTreeMap::new()))
             }
-            callable; RuntimeOp::TimeToCalendar => {
-                let epoch = lowered_int_arg(values.first().cloned(), "time.to_calendar", span)?;
-                let utc = lowered_bool_arg_or(values.get(1).cloned(), false, "time.to_calendar", span)?;
-                match crate::modules::time::to_calendar(epoch, utc) {
+            callable; RuntimeOp::TimeToCalendar | RuntimeOp::TimeToCalendarMs => {
+                let milliseconds = matches!(op, RuntimeOp::TimeToCalendarMs);
+                let operation = if milliseconds { "time.to_calendar_ms" } else { "time.to_calendar" };
+                let epoch = lowered_int_arg(values.first().cloned(), operation, span)?;
+                let utc = lowered_bool_arg_or(values.get(1).cloned(), false, operation, span)?;
+                let fields = if milliseconds {
+                    crate::modules::time::to_calendar_ms(epoch, utc)
+                } else {
+                    crate::modules::time::to_calendar(epoch, utc)
+                };
+                match fields {
                     Ok(calendar) => lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("year"), LoweredValue::Int(calendar.year)),
                         (Arc::from("month"), LoweredValue::Int(calendar.month)),
