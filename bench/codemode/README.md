@@ -149,6 +149,36 @@ primary measure, with a 0.10 margin on task-clustered matched bootstrap
 intervals. Within-three uses a 0.05 margin and tokens per solve a 1.25 ratio.
 Interactive sessions and discovery remain a separate study.
 
+### Second preregistered result (2026-12-13)
+
+The `pre2` matrix ran 144 cells on toolchain `0d432a80` with `luna-5.md` and
+`typescript-sx.md` frozen by [preregistration-2.json](preregistration-2.json).
+All 72 pairs were attested and none was excluded. It ran six cells at a time
+from harness `3cda987a` and was scored by `luna-report`; the XSH port of the
+report (`harness_xsh/luna_report.xsh`) gives byte-identical output:
+
+| Measure | XSH − TS [95% CI] | Margin | Reading |
+|---|---|---|---|
+| First-program correct (primary) | −25.0% [−37.5, −12.5] | −10% | worse |
+| Correct within three | −2.8% [−8.3, +2.8] | −5% | inconclusive |
+| Tokens per solved task, ratio | 2.74 [2.40, 3.17] | 1.25 | not established |
+| Primary without the nine guide-twin tasks | −20.0% [−33.3, −6.7] | −10% | inconclusive |
+
+XSH was correct first shot on 56.9% and within three on 91.7%; TypeScript scored
+81.9% and 94.4%. Static rejection ended 29 of XSH's 100 programs and 10 of
+TypeScript's 82, with no runtime failures in either arm. The shared track was
+75.0% against 94.4% first shot, the native track 38.9% against 69.4%. Both arms
+failed `pre2-ini-merge` on every sample. Against the first matrix, the first-shot
+gap narrowed from −63.9 to −25.0 points and the token ratio from 4.67 to 2.74,
+but XSH is still below the margin on first-shot correctness.
+
+Two earlier starts are kept unscored. The first made no model call: the vault
+identity was locked, so pi found no key (`luna-pre2-aborted-nokey`). The second
+completed 29 serial cells and could not be resumed, because the harness rejected
+the registered guide when it rebuilt the plan; the fix also lets preregistered
+plans run cells concurrently (`luna-pre2-aborted-resume`). The scored run started
+fresh on the fixed harness, with no change to tasks, aids or analysis.
+
 ## Setup
 
 ```sh
