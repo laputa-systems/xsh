@@ -155,6 +155,8 @@ structure State where
   hooksStarted : Nat := 0
   /-- The ending signal handling chose, once it has. -/
   verdict : Option Ending := none
+  /-- A nonzero hook exit interrupted cleanup after a decided success. -/
+  hookExitRequiresErrorCleanup : Bool := false
   deriving Repr
 
 /-- The ending of a handled signal with no hook (or after an escalation):
@@ -230,8 +232,12 @@ def step (state : State) : Input → State × List Event
     match state.phase with
     | .hookRunning signal =>
       let forwards := if state.decided.isNone then forwardEvents signal state.forwarded else []
+      let hookExitRequiresErrorCleanup := match result with
+        | .exit status _ => state.decided.isSome && status.val != 0
+        | _ => false
       ({ state with
           phase := .shuttingDown
+          hookExitRequiresErrorCleanup,
           forwarded := state.forwarded || state.decided.isNone
           verdict := some (hookEnding signal state.decided result) },
         .signalHookExit signal.text :: forwards)
@@ -250,10 +256,10 @@ then any cleanup failure on top (`Xsh.Host.ExitStatus.settle`). -/
 def finalEnding (state : State) (scriptEnding : Ending) (cleanupFailed : Bool) : Ending :=
   settle (state.verdict.getD scriptEnding) (if cleanupFailed then .runtimeFailure else .success)
 
-/-- Whether the remaining cleanup runs as after an error: true once signal
-handling chose a failing ending. `errdefer` actions then run. -/
+/-- Whether remaining cleanup follows the error path and runs `errdefer` actions.
+A hook can require error cleanup while still explicitly choosing the exit status. -/
 def cleanupWithError (state : State) : Bool :=
-  (state.verdict.map Ending.isFailure).getD false
+  state.hookExitRequiresErrorCleanup || (state.verdict.map Ending.isFailure).getD false
 
 /-- The signal events of a trace, in order: what `step` emits. -/
 def signalEvents : List Event → List Event
@@ -452,7 +458,22 @@ theorem canceled_cleanup_runs_with_error (state : State) (signal : HookName)
     (verdict : state.verdict = some (defaultEnding signal)) : cleanupWithError state = true := by
   unfold cleanupWithError defaultEnding at *
   rw [verdict]
-  split <;> rfl
+  split <;> simp [Ending.isFailure]
+
+private def finishTermHook (decided : Option Ending) (result : HookResult) : State :=
+  (step { phase := .hookRunning .term, decided } (.hookEnd result)).1
+
+example :
+    let state := finishTermHook (some (.scriptChosen 5)) (.exit 4 false)
+    cleanupWithError state = true ∧ finalEnding state .success false = .scriptChosen 4 := by decide
+
+example :
+    let state := finishTermHook (some (.scriptChosen 5)) (.exit 0 false)
+    cleanupWithError state = false ∧ finalEnding state .success false = .scriptChosen 5 := by decide
+
+example : cleanupWithError (finishTermHook none (.exit 4 false)) = false := by decide
+
+example : cleanupWithError (finishTermHook (some .success) .failed) = true := by decide
 
 /-! ## Startup dispositions -/
 
