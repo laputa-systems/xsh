@@ -160,3 +160,25 @@ print $a $b $c $same
   assert number.status == 2, number.stderr
   assert "`/` joins a Path with a Str or Path, found Int" in number.stderr, number.stderr
 }
+
+test test_a_top_level_const_may_hold_a_runtime_value { |ctx|
+  let source = r"""const limit = 40
+let base = ["a", "b"].len()
+const total = limit + base
+const shout = "go".upper()
+proc show() -> Str { f"{total} {shout}" }
+print (show())
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "42 GO\n", ran.stdout
+  check_clean(ctx, "runtime_const", source)
+  # Inside a function a `const` still needs a value known before running.
+  let local = test.run_script(ctx, "proc f() { const shout = \"go\".upper() }\n")?
+  assert local.status == 2, local.stderr
+  assert "check.const" in local.stderr, local.stderr
+  assert "bind this one with `let`" in local.stderr, local.stderr
+  # It is immutable like `let`.
+  let assigned = test.run_script(ctx, "const shout = \"go\".upper()\nshout = \"x\"\n")?
+  assert assigned.status == 2, assigned.stderr
+  assert "check.assign-let" in assigned.stderr, assigned.stderr
+}

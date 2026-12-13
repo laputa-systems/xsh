@@ -2430,6 +2430,8 @@ impl LiteralConstant {
 /// What constant preparation reports for a value that does not fit the type
 /// its constant declares. The statement check names the two types, and drops
 /// this report where it does.
+const OUTSIDE_CONSTANT_SUBSET: &str = "expression is outside the bounded constant data subset";
+const RUNTIME_BINDING_REFERENCE: &str = "const cannot reference a runtime binding";
 pub(crate) const CONSTANT_TYPE_FIT_FAILURE: &str =
     "constant value does not match its expected type";
 
@@ -3132,14 +3134,25 @@ impl PreparedConstants {
             type_constraints: crate::sema::constraints::TypeConstraints::default(),
             expected_schema: None, constructor_group_depth: 0, pending_constructors: Vec::new(),
         };
+        let root_statements = arena.stmt_ids(view.root_statements).collect::<FxHashSet<_>>();
+        let mut runtime_bindings = FxHashSet::default();
         for statement in statements {
             preparation.steps = 0;
             if let Err((span, message)) = preparation.declaration(statement, 0) {
-                preparation.prepared.diagnostics.push(
-                    crate::diagnostic::Diagnostic::error(message)
-                        .with_code(DiagnosticCode::CheckConst)
-                        .with_label(crate::diagnostic::Label::primary(span, "constant preparation failed")),
-                );
+                // A top-level `const` whose value needs the running program
+                // is an immutable runtime binding, as `let` is.
+                let runtime_value = message == OUTSIDE_CONSTANT_SUBSET || message == RUNTIME_BINDING_REFERENCE;
+                if runtime_value && root_statements.contains(&statement) {
+                    runtime_bindings.insert(statement);
+                    continue;
+                }
+                let mut diagnostic = crate::diagnostic::Diagnostic::error(message)
+                    .with_code(DiagnosticCode::CheckConst)
+                    .with_label(crate::diagnostic::Label::primary(span, "constant preparation failed"));
+                if runtime_value {
+                    diagnostic = diagnostic.with_note("only a `const` at a script's top level may hold a value computed while the program runs; bind this one with `let`");
+                }
+                preparation.prepared.diagnostics.push(diagnostic);
             }
         }
         let has_visible_constants = !preparation.prepared.values.is_empty()
@@ -3161,6 +3174,7 @@ impl PreparedConstants {
             }
             for &id in owner_bindings.declarations.keys() {
                 if let Some(statement) = bindings.constant(id)
+                    && !runtime_bindings.contains(&statement)
                     && view.contains_source(arena.stmt_span(statement).source_id)
                     && let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(expr), .. } = arena.stmt_kind(statement)
                 {
@@ -3468,7 +3482,7 @@ impl ConstantPreparation<'_> {
             return Err((span, "const reference must resolve to a const declaration".into()));
         };
         let Some(statement) = self.bindings.constant(binding) else {
-            return Err((span, "const cannot reference a runtime binding".into()));
+            return Err((span, RUNTIME_BINDING_REFERENCE.into()));
         };
         self.declaration(statement, depth + 1)
     }
@@ -3560,7 +3574,7 @@ impl ConstantPreparation<'_> {
         let failure = || {
             (
                 expr.span,
-                "expression is outside the bounded constant data subset".to_string(),
+                OUTSIDE_CONSTANT_SUBSET.to_string(),
             )
         };
         self.steps += 1;

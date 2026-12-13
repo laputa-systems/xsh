@@ -18,8 +18,9 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
 
 ## Values
 
-- `let` is immutable, `var` reassignable, `const` fixed at check time. Types are
-  inferred; annotate parameters, empty collections and optionals:
+- `let` is immutable, `var` reassignable, `const` fixed at check time; a top-level
+  `const` whose value needs the running program, such as `const home = env.get("HOME")`,
+  is an immutable runtime binding like `let`. Types are inferred; annotate parameters, empty collections and optionals:
   `var seen: List[Str] = []`, `var counts: Map[Int] = {}` (keys are `Str`),
   `var cursor: Str? = null`, or `var cursor: Str?`, which starts as `null`; any other
   binding needs its value.

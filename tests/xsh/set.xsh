@@ -135,13 +135,16 @@ test test_set_from_over_constants_is_a_constant {
 test test_constant_sets_reject_what_is_not_constant_data { |ctx|
   let output = test.expect(
     ctx,
-    """const ratios = set.from([1.5, 2.5])
-const wrong: Set[Int] = set.from(["a", "b"])
-const none: Set[Str] = set.empty()
-const built = set.from(["a".upper(), "b"])
-const base = set.from(["a", "b"])
-const joined = base | set.from(["c"])
-print \${ratios.len()} \${wrong.len()} \${none.len()} \${built.len()} \${joined.len()}
+    """proc show() {
+  const ratios = set.from([1.5, 2.5])
+  const wrong: Set[Int] = set.from(["a", "b"])
+  const none: Set[Str] = set.empty()
+  const built = set.from(["a".upper(), "b"])
+  const base = set.from(["a", "b"])
+  const joined = base | set.from(["c"])
+  print \${ratios.len()} \${wrong.len()} \${none.len()} \${built.len()} \${joined.len()}
+}
+show()
 """,
     status: 2,
   )?
