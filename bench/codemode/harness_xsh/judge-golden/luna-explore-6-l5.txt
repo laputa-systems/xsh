@@ -1,0 +1,8 @@
+luna-explore-6-l5: 200 cells, 231 recorded programs re-judged
+statuses: correct 188, failed 1, rejected 30, wrong 12
+verdicts: 231 of 231 match
+feedback: 231 of 231 match
+repair prompts: 31 match
+prompt sections: 231 match
+tokens: 1226247 recorded, 1226247 re-judged
+differences: 0
