@@ -1,0 +1,429 @@
+#!/usr/bin/env -S xsh --
+##! The Luna commands of harness/codemode.py in XSH.
+##! Usage: xsh codemode.xsh -- luna-plan --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
+##!        xsh codemode.xsh -- luna-smoke --out DIR [--split SPLIT] [--task ID]...
+##!        xsh codemode.xsh -- luna-trials --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
+##!                            [--limit N] [--resume] [--retry-infra]
+##! luna-report is luna_report.xsh.
+
+use boundary
+use config
+use evaluate
+use luna
+use model
+use plan
+use prompts
+use pyjson
+use smoke
+use tasks
+use trial
+
+const MAX_JOBS = 8
+const MAX_EXCLUDED_IN_A_ROW = 3
+const BACKOFF_BUDGET_S = 7200
+const VAULT_TIMEOUT = 120s
+const KEY_NAME = "CODEX_API_KEY"
+
+type TrialOptions = {
+  out: Str?,
+  split: Str,
+  task: List[Str],
+  samples: Int,
+  jobs: Int,
+  xsh: Str,
+  limit: Int?,
+  resume: Bool,
+  retry_infra: Bool,
+}
+
+type Pin = {file: Str, sha256: Str}
+
+type StoredPlan = {split: plan.Split, tasks: Map[Str], samples: Int, jobs: Int, contexts: Map[Pin], schedule: List[plan.Cell], budget: Budget}
+
+type Budget = {programs: Int, output_tokens_per_call: Int, author_seconds_per_call: Int}
+
+## A task ready to run: what the prompt reads, what the judge reads, and the digest the plan pinned.
+type Ready = {task: tasks.Task, judged: evaluate.Task, digest: Str}
+
+## What every cell of a live run shares.
+type Run = {out: Path, paths: config.Paths, plan: StoredPlan, ready: Map[Ready], judge: evaluate.Judge, author: trial.LiveAuthor, rerun_unscored: Bool, state: Path}
+
+## The outcome shared by the cells of a live run: the exit status and how many cells in a row stayed unscored.
+type RunState = {code: Int, excluded_in_a_row: Int}
+
+type Job = {live: Run, item: plan.Cell}
+
+type PlanOptions = {out: Str?, split: Str, task: List[Str], samples: Int, jobs: Int, xsh: Str}
+
+## A Luna command's parsed options.
+type Request = {out: Path, split: plan.Split, task: List[Str], samples: Int, jobs: Int, xsh: prompts.ConditionName}
+
+proc usage_error(command: Str, message: Str) [io] {
+  eprint f"codemode.xsh {command}: error: {message}"
+  exit 2
+}
+
+proc request(command: Str, options: PlanOptions) [io, error] -> Result[Request, Error] {
+  guard let out = options.out else {
+    usage_error(command, "the following arguments are required: --out")
+    exit 2
+  }
+  let split = options.split.require(plan.Split) ?? { |_|
+    usage_error(command, f"argument --split: invalid choice: '{options.split}' (choose from dev, pre, pre2, explore)")
+    exit 2
+  }
+  let xsh = options.xsh.require(prompts.ConditionName) ?? { |_|
+    usage_error(command, f"argument --xsh: invalid choice: '{options.xsh}'")
+    exit 2
+  }
+  if !prompts.explore_xsh(xsh) {
+    usage_error(command, f"argument --xsh: invalid choice: '{options.xsh}'")
+  }
+  if split != .Explore and (options.samples != 1 or xsh != .XshLuna) {
+    usage_error(command, "--samples and --xsh apply only to --split explore; the other splits fix theirs in the plan")
+  }
+  if options.jobs < 1 or options.jobs > MAX_JOBS or options.samples < 1 {
+    usage_error(command, f"--jobs must be 1 to {MAX_JOBS} and --samples at least 1")
+  }
+  Ok(Request(out: fp"{out}", split:, task: options.task, samples: options.samples, jobs: options.jobs, xsh:))
+}
+
+proc fresh_out(out: Path) [fs, io, error] {
+  out.mkdir()
+  let entries = fs.children(out)? |> count()
+  if entries > 0 {
+    eprint f"{out} is not empty; use a fresh Luna output directory"
+    exit 2
+  }
+}
+
+proc plan_luna(paths: config.Paths, wanted: Request) [env, fs, io, error] {
+  let inputs = plan.read_inputs(paths, wanted.split, wanted.task, wanted.samples, wanted.jobs, wanted.xsh)?
+  let text = plan.luna_plan(inputs, plan.xsh_of(inputs, wanted.xsh)?)?
+  fresh_out(wanted.out)
+  let file = fp"{wanted.out}/luna-plan.json"
+  file.write(text)
+  let cells = json.get(json.decode(text)?, ["schedule"])?.require(List[Any])?.len()
+  print f"{cells} planned cells at {file}; provider availability unverified"
+}
+
+proc judge_for(paths: config.Paths) -> evaluate.Judge {
+  evaluate.Judge(
+    toolchain: boundary.Toolchain(xsh: fp"{paths.toolchain}/xsh", xsht: fp"{paths.toolchain}/xsht"),
+    harness: paths.harness, host: fp"{paths.port}/fixture_host.py",
+  )
+}
+
+proc ready_task(task: tasks.Task) [fs, error] -> Result[Ready, Error] {
+  Ok(Ready(task:, judged: evaluate.load_task(task.directory)?, digest: tasks.digest(task)?))
+}
+
+pure status_list(record: luna.TrialRecord) -> Str {
+  "[" + [f"'{attempt.status}'" for attempt in record.attempts].join(", ") + "]"
+}
+
+proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, time, error] {
+  let arch = config.native_arch()?
+  plan.verify_toolchain(paths.toolchain, arch)
+  plan.verify_images(arch)
+  fresh_out(wanted.out)
+  let inputs = plan.read_inputs(paths, wanted.split, [], 1, 1, .XshLuna)?
+  let text = plan.luna_plan(inputs, plan.xsh_of(inputs, .XshLuna)?)?
+  let stored = json.decode(text)?.require(StoredPlan)?
+  let selected = plan.luna_tasks(fp"{paths.bench}/tasks", wanted.split, wanted.task)?
+  fp"{wanted.out}/smoke-plan.json".write(text)
+  let judge = judge_for(paths)
+  var rows: List[smoke.Row] = []
+  for found in smoke.cases(selected)? {
+    let condition = prompts.luna_condition(found.condition)
+    let ready = ready_task(found.task)?
+    let cell = trial.Cell(
+      task: found.task, judged: ready.judged, digest: ready.digest, condition:, sample: found.sample, out: wanted.out,
+      contexts: fp"{paths.bench}/contexts", expected_context: stored.contexts.get(f"{found.condition}")?.sha256, judge:,
+    )
+    let record = trial.run_trial(cell, .Replay(found.replies), true)?
+    let row = smoke.row(found, record)
+    rows += [row]
+    fp"{wanted.out}/smoke.json".write(smoke.rows_json(rows)?)
+    let mark = if row.passed { "ok  " } else { "FAIL" }
+    let observed = if row.observed.is_empty() { "-" } else { row.observed.join("/") }
+    let detail = if row.passed { "" } else if row.detail.count_chars() > 200 { row.detail[..200] } else { row.detail }
+    print f"{mark} {row.task:<20} {row.condition:<12} {row.case:<28} {observed:<18} {detail}"
+    io.flush_stdout()
+  }
+  let failed = [row for row in rows if !row.passed].len()
+  print f"{rows.len() - failed} of {rows.len()} smoke controls hold; records: {wanted.out} (synthetic, never scored)"
+  exit 1 unless failed == 0
+}
+
+proc log_event(out: Path, members: List[pyjson.Member]) [fs, time, error] {
+  let lock = fs.lock(fp"{out}/events.jsonl.lock")?
+  let at = time.format(time.now() * 1000000, "%Y-%m-%dT%H:%M:%SZ", utc: true)?
+  let line = pyjson.object([pyjson.Member(key: "at", value: json.encode(at)?), @members])?
+  let events = fp"{out}/events.jsonl"
+  let before = if events.exists() { events.read_text()? } else { "" }
+  events.write_atomic(before + line + "\n")
+  fs.unlock(lock)
+}
+
+pure event_name(name: Str) -> Result[pyjson.Member, Error] {
+  Ok(pyjson.Member(key: "event", value: json.encode(name)?))
+}
+
+proc read_state(live: Run) [fs, error] -> Result[RunState, Error] {
+  json.read(live.state)?.require()
+}
+
+proc set_aside(out: Path, item: plan.Cell, directory: Path, reason: Str) [fs, time, error] {
+  let kept = fp"{out}/discarded/{item.task}/{directory.name()}-{reason}-{time.now() / 1000}"
+  kept.parent().mkdir()
+  directory.rename(to: kept)
+}
+
+proc rerun_spent(out: Path, item: plan.Cell, directory: Path) [fs, error] -> Result[Bool, Error] {
+  let discarded = fp"{out}/discarded/{item.task}"
+  guard discarded.exists() else {
+    return Ok(false)
+  }
+  let prefix = f"{directory.name()}-unscored-"
+  Ok(fs.children(discarded)? |> any { |entry| entry.name.starts_with(prefix) })
+}
+
+proc run_cell(live: Run, item: plan.Cell) [fs, process, time, error] -> Result[luna.TrialRecord, Error] {
+  let ready = live.ready.get(item.task)?
+  let cell = trial.Cell(
+    ...ready, condition: prompts.luna_condition(item.condition),
+    sample: item.sample, out: live.out, contexts: fp"{live.paths.bench}/contexts",
+    expected_context: live.plan.contexts.get(f"{item.condition}")?.sha256, judge: live.judge,
+  )
+  trial.run_trial(cell, .Live(live.author), false)
+}
+
+pure last_status(record: luna.TrialRecord) -> Str? {
+  if record.attempts.is_empty() { null } else { record.attempts[-1].status }
+}
+
+proc stop(live: Run, code: Int, event: List[pyjson.Member], message: Str) [fs, io, time, error] {
+  let state = read_state(live)?
+  live.state.write_atomic(json.encode(RunState(code:, excluded_in_a_row: state.excluded_in_a_row))?)
+  log_event(live.out, event)
+  print $message
+  io.flush_stdout()
+}
+
+proc work(job: Job) [fs, io, process, time, error] {
+  let {live, item, ..} = job
+  return when read_state(live)?.code != 0
+  let directory = trial.trial_directory(live.out, item.task, item.condition, item.sample)
+  let first = match run_cell(live, item) {
+    Ok(record) => record
+    Err(failure is model.AuthorError) => {
+      let lock = fs.lock(fp"{live.state}.lock")?
+      stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
+      fs.unlock(lock)
+      return
+    }
+    Err(failure) => {
+      return Err(failure)
+    }
+  }
+  var record = first
+  if live.rerun_unscored and record.state == .Unscored and !rerun_spent(live.out, item, directory) {
+    let lock = fs.lock(fp"{live.state}.lock")?
+    print f"{item.order:>3} {item.cell:<44} unscored    rerun once: {last_status(record) ?? "-"}"
+    io.flush_stdout()
+    fs.unlock(lock)
+    set_aside(live.out, item, directory, "unscored")
+    record = match run_cell(live, item) {
+      Ok(again) => again
+      Err(failure is model.AuthorError) => {
+        let held = fs.lock(fp"{live.state}.lock")?
+        stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
+        fs.unlock(held)
+        return
+      }
+      Err(failure) => {
+        return Err(failure)
+      }
+    }
+  }
+  let lock = fs.lock(fp"{live.state}.lock")?
+  print f"{item.order:>3} {item.cell:<44} {f"{record.state}":<11} {status_list(record)}"
+  io.flush_stdout()
+  let state = read_state(live)?
+  if live.rerun_unscored and record.state == .Unscored {
+    let excluded = state.excluded_in_a_row + 1
+    live.state.write_atomic(json.encode(RunState(code: state.code, excluded_in_a_row: excluded))?)
+    let status = if let found = last_status(record) { json.encode(found)? } else { "null" }
+    log_event(live.out, [event_name("luna-exclude")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "status", value: status)])
+    if excluded >= MAX_EXCLUDED_IN_A_ROW {
+      stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode("excluded-in-a-row")?)], f"stopping: {excluded} cells in a row stayed unscored after their rerun; fix the cause before resuming")
+    }
+    fs.unlock(lock)
+    return
+  }
+  live.state.write_atomic(json.encode(RunState(code: state.code, excluded_in_a_row: 0))?)
+  if record.state != .Done {
+    stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode(f"{record.state}")?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"stopping: {item.cell} ended {record.state}; fix the cause, remove its trial directory to retry the cell, then resume")
+  }
+  fs.unlock(lock)
+}
+
+proc vault_has_key() [process, time, error] -> Result[Bool, Error] {
+  let listed = run.capture --text --timeout=VAULT_TIMEOUT vault ls
+  Ok(listed.status.ok and KEY_NAME in listed.stdout.fields())
+}
+
+proc rebuilt_plan(paths: config.Paths, stored: StoredPlan) [env, fs, error] -> Result[Str, Error] {
+  let names = stored.contexts.keys()
+  let xsh_names = [name for name in names if name != "ts"]
+  guard xsh_names.len() == 1 else {
+    fail "a Luna plan compares one XSH condition with ts"
+  }
+  let xsh = xsh_names[0].require(prompts.ConditionName)?
+  let inputs = plan.read_inputs(paths, stored.split, stored.tasks.keys(), stored.samples, stored.jobs, xsh)?
+  plan.luna_plan(inputs, plan.xsh_of(inputs, xsh)?)
+}
+
+proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, retry_infra: Bool) [env, fs, io, process, time, error] {
+  let out = wanted.out
+  let plan_file = fp"{out}/luna-plan.json"
+  let text = if resume {
+    let found = plan_file.read_text() ?? { |failure|
+      eprint f"Luna trials blocked: {failure.message}"
+      exit 2
+    }
+    let stored = json.decode(found)?.require(StoredPlan) ?? { |failure|
+      eprint f"Luna trials blocked: {failure.message}"
+      exit 2
+    }
+    let expected = rebuilt_plan(paths, stored) ?? { |failure|
+      eprint f"Luna trials blocked: {failure.message}"
+      exit 2
+    }
+    if expected != found {
+      eprint "Luna trials blocked: the plan differs from the registered route, task, context, or budget"
+      exit 2
+    }
+    found
+  } else {
+    if out.exists() {
+      let entries = fs.children(out)? |> count()
+      if entries > 0 {
+        eprint f"{out} is not empty; use a fresh Luna output directory"
+        exit 2
+      }
+    }
+    let only = if plan.preregistered(wanted.split) { [] } else { wanted.task }
+    let inputs = plan.read_inputs(paths, wanted.split, only, wanted.samples, wanted.jobs, wanted.xsh)?
+    let built = plan.luna_plan(inputs, plan.xsh_of(inputs, wanted.xsh)?)?
+    out.mkdir()
+    plan_file.write(built)
+    built
+  }
+  let stored = json.decode(text)?.require(StoredPlan)?
+  if !vault_has_key() {
+    eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
+    exit 2
+  }
+  let arch = config.native_arch()?
+  plan.verify_toolchain(paths.toolchain, arch)
+  plan.verify_images(arch)
+  let agent_dir = model.luna_agent_dir(fp"{out}/luna-agent")?
+  let selected = plan.luna_tasks(fp"{paths.bench}/tasks", stored.split, stored.tasks.keys())?
+  var ready: Map[Ready] = {}
+  for task in selected {
+    let found = ready_task(task)?
+    guard found.digest == stored.tasks.get(task.id)? else {
+      fail f"{task.id} changed since the plan was written"
+    }
+    ready[task.id] = found
+  }
+  let rerun_unscored = stored.split != .Dev
+  var pending: List[plan.Cell] = []
+  for item in stored.schedule {
+    continue when ! wanted.task.is_empty() and item.task not in wanted.task
+    let directory = trial.trial_directory(out, item.task, item.condition, item.sample)
+    var record = trial.load(fp"{directory}/trial.json")?
+    if let found = record {
+      if retry_infra and found.state == .InfraError {
+        set_aside(out, item, directory, "infra")
+        record = null
+      }
+    }
+    if let found = record {
+      continue when found.state == .Done
+      if rerun_unscored and found.state == .Unscored {
+        continue when rerun_spent(out, item, directory)
+        set_aside(out, item, directory, "unscored")
+      }
+    }
+    pending += [item]
+    if let most = limit {
+      break when pending.len() >= most
+    }
+  }
+  let budget = stored.budget
+  print f"Luna Medium live run in {out}: requested {config.LUNA_PROVIDER}/{config.LUNA_MODEL} at {config.LUNA_REASONING}; at most {budget.programs} programs, {budget.output_tokens_per_call} output tokens and {budget.author_seconds_per_call} s per author call. Every author call is billable; only complete attested pairs score in luna-report."
+  io.flush_stdout()
+  let home = env.get("HOME")?
+  tempdir scratch {
+    let shared = model.new_backoff(fp"{scratch}/backoff.json", BACKOFF_BUDGET_S)?
+    let state = fp"{scratch}/run.json"
+    state.write(json.encode(RunState(code: 0, excluded_in_a_row: 0))?)
+    let author = trial.LiveAuthor(pi: fp"{home}/.local/bin/pi", agent_dir:, backoff: shared)
+    let live = Run(out:, paths:, plan: stored, ready:, judge: judge_for(paths), author:, rerun_unscored:, state:)
+    let task_names = stored.tasks.keys() |> sort()
+    log_event(out, [event_name("luna-start")?, pyjson.Member(key: "tasks", value: pyjson.array([json.encode(name)? for name in task_names])), pyjson.Member(key: "pending", value: f"{pending.len()}")])
+    let jobs = [Job(live:, item:) for item in pending]
+    let _ = jobs |> par-map(jobs: stored.jobs) { |job|
+      work(job)
+      job.item.order
+    }
+    let code = read_state(live)?.code
+    exit code unless code == 0
+  }?
+  print f"all {pending.len()} Luna cells done; score them with luna-report --out {out}"
+}
+
+proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
+  guard let command = argv.get(0) else {
+    eprint "usage: codemode.xsh -- {luna-plan,luna-smoke,luna-trials} --out DIR ..."
+    exit 2
+  }
+  let paths = config.paths(process.script_path()?.resolve()?.parent())?
+  match command {
+    "luna-plan" => {
+      let options: PlanOptions = cli.parse(argv[1..], {
+        out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
+        xsh: {form: "--xsh NAME", default: "xsh-luna"},
+      })?
+      plan_luna(paths, request(command, options)?)
+    }
+    "luna-smoke" => {
+      let options: PlanOptions = cli.parse(argv[1..], {
+        out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
+        xsh: {form: "--xsh NAME", default: "xsh-luna"},
+      })?
+      smoke_luna(paths, request(command, options)?)
+    }
+    "luna-trials" => {
+      let options: TrialOptions = cli.parse(argv[1..], {
+        out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
+        xsh: {form: "--xsh NAME", default: "xsh-luna"}, limit: {form: "--limit N", kind: "Int"},
+        resume: {form: "--resume", default: false}, retry_infra: {form: "--retry-infra", default: false},
+      })?
+      let wanted = request(command, PlanOptions(
+        out: options.out, split: options.split, task: options.task, samples: options.samples, jobs: options.jobs, xsh: options.xsh,
+      ))?
+      run_luna(paths, wanted, options.limit, options.resume, options.retry_infra)
+    }
+    else => {
+      eprint f"codemode.xsh: unknown command {command}"
+      exit 2
+    }
+  }
+}

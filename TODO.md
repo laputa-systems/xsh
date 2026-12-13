@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 438
+Next: 440
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -76,6 +76,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
 - **Effort:** S
 
+### XSH-438 · P3 · `.require(T)` on a `Map[Any]` value checks, then fails at run time
+
+- **Area:** Stdlib, JSON, checker
+- **Where:** `.require(T)` on a value statically typed `Map[Any]`
+- **Problem:** `xsht check` accepts `.require(Row)` on a `Map[Any]`, but at run time the schema check fails with "schema check failed at $: expected Record, found Map" and exit 3. The same call on the decoded `Any` succeeds. Repro:
+  ```
+  type Row = {id: Str}
+  let decoded = json.decode("{\"id\": \"a\"}")?
+  let fields: Map[Any] = decoded.require()?
+  print f"{decoded.require(Row)?.id}"   # a
+  print f"{fields.require(Row)?.id}"    # schema check failed, exit 3
+  ```
+  The code mode port (`bench/codemode/harness_xsh/tasks.xsh`) calls `require` on the decoded value instead. Related: XSH-397.
+- **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
+- **Effort:** S
+
 ### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
 
 - **Area:** Stdlib, JSON
@@ -90,6 +106,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `consumer_defect_tests::named_populated_map_source_must_stay_a_map_literal`
 - **Problem:** The test fails on master: its forged IR is still rejected, but with "full IR instruction belongs to another function" instead of the message the test asserts. A rejection now fires earlier, so the test no longer shows that the map-literal rule itself rejects the forgery. Seen by several lanes on 2026-12-13.
 - **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
+- **Effort:** S
+
+### XSH-439 · P4 · Two module-shadow edges after the binding relaxation
+
+- **Area:** Checker
+- **Where:** `reads_standard_module` in `src/sema/check/scopecheck.rs`; `check.module-command-syntax` in `src/sema/check/command.rs`
+- **Problem:** After bindings may take a standard module's name, two edges remain. `let csv = o; print f"{csv?.decode ?? 0}"` is accepted, because a null-safe field read is not counted as a module read. It runs correctly from the binding but goes unreported. `run json.encode foo` with `json` bound may still report `check.module-command-syntax`, which matches on spelling (read from the code, not run). Found by the soundness review of `feat/module-shadow` (2026-12-13).
+- **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap

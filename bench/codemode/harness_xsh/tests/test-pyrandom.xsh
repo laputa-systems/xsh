@@ -28,3 +28,22 @@ test choices_match_the_bootstrap_stream_of_twenty_four_tasks {
 test seeds_beyond_one_word_fail {
   assert pyrandom.random_floats(4294967296, 1) is Err(_)
 }
+
+pure weighted(order: List[Int]) -> Int {
+  var total = 0
+  for index in range(order.len()) {
+    total += index * order[index]
+  }
+  total
+}
+
+test shuffle_matches_cpython {
+  assert pyrandom.shuffled_indices(20261211, 12)? == [11, 0, 10, 9, 6, 3, 5, 8, 4, 1, 2, 7]
+  let explore = pyrandom.shuffled_indices(20261213, 200)?
+  assert explore[..12] == [71, 136, 51, 125, 82, 37, 44, 182, 155, 190, 143, 169]
+  assert weighted(explore) == 1889828
+  assert weighted(pyrandom.shuffled_indices(0, 33)?) == 8595
+  assert pyrandom.shuffled_indices(7, 1)? == [0]
+  assert pyrandom.shuffled_indices(7, 2)? == [0, 1]
+  assert pyrandom.shuffled_indices(7, 0)? == []
+}

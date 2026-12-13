@@ -56,16 +56,53 @@ proc expect_free_of(checked: Checked, codes: List[Str]) [error] {
   }
 }
 
-test test_checker_reports_shadowing_as_the_cause_of_module_like_method_calls { |ctx|
+test test_checker_reads_methods_through_a_binding_named_like_a_module { |ctx|
   let checked = check(
     ctx,
     r"""
 let path = Path.parse_bytes(b"/tmp/input")?
 let text = path.read_text()?
+print $text
 """,
   )?
-  expect_codes(checked, ["check.standard-module-shadow"])
-  expect_free_of(checked, ["check.unknown-module-api"])
+  assert checked.status.exited_with(0), checked.stderr
+}
+
+test test_checker_rejects_a_module_read_through_a_binding_of_its_name { |ctx|
+  for case in [
+    {
+      source: "let path = p\"/tmp\"\nprint path.absolute()\n",
+      read: "path.absolute",
+      at: ":2:7\n",
+      bound: "  let path = p\"/tmp\"\n  ------------------ `path` is bound here\n",
+    },
+    {
+      source: "type Person = {name: Str, groups: Int}\npure count(user: Person) -> Int { user.groups }\n",
+      read: "user.groups",
+      at: ":2:35\n",
+      bound: "             ------------ `user` is bound here\n",
+    },
+    {
+      source: "type Vars = {HOME: Str}\nproc show(env: Vars) {\n  print $env.HOME\n}\n",
+      read: "env.HOME",
+      at: ":3:9\n",
+      bound: "            --------- `env` is bound here\n",
+    },
+    {
+      source: "proc shadowed() -> Unit { let set = 1; var seen = set.empty() }\n",
+      read: "set.empty",
+      at: ":1:51\n",
+      bound: "                            ------------ `set` is bound here\n",
+    },
+  ] {
+    let checked = check(ctx, case.source)?
+    expect_codes(checked, ["check.standard-module-shadow"])
+    let name = case.read.split(".")[0]
+    assert f"name `{name}` shadows the standard module `{name}` that `{case.read}` reads" in checked.stderr, checked.stderr
+    assert case.at in checked.stderr, f"{case.source}: {checked.stderr}"
+    assert case.bound in checked.stderr, f"{case.source}: {checked.stderr}"
+    assert f"reads the module `{name}` through the binding" in checked.stderr, checked.stderr
+  }
 }
 
 test test_imported_process_body_facts_reach_compact_lowering { |ctx|
@@ -97,27 +134,58 @@ proc validate() [error] -> Result[Unit] {
   expect_free_of(call, ["check.standard-module-shadow", "check.effect-violation", "check.type-mismatch"])
 }
 
-test test_checker_rejects_standard_module_shadowing { |ctx|
+test test_checker_accepts_bindings_named_like_modules_they_do_not_read { |ctx|
   for source in [
-    "let json = 1\n",
-    "let archive = 1\n",
-    "let args = [\"one\"]\n",
-    "var process = 1\n",
-    "let time = 1\n",
-    "let system = 1\n",
-    "let user = 1\n",
-    "let group = 1\n",
-    "let linux = 1\n",
-    "let map = 1\n",
-    "let module = 1\n",
-    "type fs = Str\n",
-    "proc bytes() -> Result[Unit] { return Ok() }\n",
-    "pure hash() -> Int { return 1 }\n",
-    "proc bad(env: Str) -> Result[Unit] { return Ok() }\n",
+    "let json = 1\nprint $json\n",
+    "let archive = 1\nprint $archive\n",
+    "var process = 1\nprocess += 1\nprint $process\n",
+    "let user = 1\nprint $user\n",
+    "let map = 1\nprint $map\n",
+    "let module = 1\nprint $module\n",
+    "proc fine(env: Str) -> Result[Unit] { print $env; return Ok() }\n",
     r"""for cpu in [1] { print ${cpu} }
 """,
     r"""match Ok(1) { Ok(path) => print ${path} }
 """,
+    r"""var paths: Map[Int] = {}
+for target in ["/a?b", "/a"] {
+  let path = target.split("?")[0]
+  if path not in paths {
+    paths[path] = 0
+  }
+  paths[path] = paths.get(path)? + 1
+}
+print paths.len()
+""",
+    r"""type Person = {name: Str, groups: Int}
+let people: Map[Person] = {u1: Person(name: "ann", groups: 2)}
+match people.get("u1") {
+  Ok(user) => print ${user.name}
+  Err(_) => print "none"
+}
+let user = people.get("u1")?
+print ${user.name}
+""",
+    r"""for user in [["1", "a"]] {
+  print user[1]
+}
+""",
+    r"""var csv = "host\n"
+csv += "a\n"
+print $csv
+""",
+  ] {
+    let checked = check(ctx, source)?
+    assert checked.status.exited_with(0), f"{source}: {checked.stderr}"
+  }
+}
+
+test test_checker_rejects_standard_module_shadowing { |ctx|
+  for source in [
+    "let args = [\"one\"]\n",
+    "type fs = Str\n",
+    "proc bytes() -> Result[Unit] { return Ok() }\n",
+    "pure hash() -> Int { return 1 }\n",
   ] {
     let checked = check(ctx, source)?
     assert checked.status.exited_with(2), f"{source}: {checked.stderr}"

@@ -2988,7 +2988,7 @@ impl Checker {
     fn define(&mut self, name: Name, mut binding: Binding, span: Span) {
         binding.id = self.resolved_bindings.declaration_sites.get(&(span, name)).copied();
         binding.parallel_callback_depth = self.boundary.parallel_callback_depth;
-        self.check_standard_module_shadow(&name.as_str(), span);
+        self.check_standard_module_binding(&name.as_str(), binding.id, span);
         self.current_scope_mut().insert(name, binding);
     }
 
@@ -3011,6 +3011,36 @@ impl Checker {
         if name != "error" && api_spec().is_standard_module(name) {
             let message = format!("name `{name}` shadows the standard module `{name}`");
             self.error(span, &message, DiagnosticCode::CheckStandardModuleShadow);
+        }
+    }
+
+    /// A binding or parameter may take a standard module's name. Each read of
+    /// the module through it is rejected at the read and at the binding.
+    fn check_standard_module_binding(&mut self, name: &str, id: Option<BindingId>, span: Span) {
+        if name == "args" {
+            self.check_standard_module_shadow(name, span);
+            return;
+        }
+        let Some(id) = id else { return };
+        let mut reads = self.resolved_bindings.standard_module_reads.values()
+            .filter(|(binding, ..)| *binding == id)
+            .map(|&(_, read, member)| (read, member))
+            .collect::<Vec<_>>();
+        reads.sort_by_key(|(read, _)| (read.source_id, read.start(), read.end()));
+        for (read, member) in reads {
+            if self.diagnostics.iter().any(|reported| {
+                reported.code == Some(DiagnosticCode::CheckStandardModuleShadow)
+                    && reported.labels.first().is_some_and(|label| label.span == read)
+            }) {
+                continue;
+            }
+            self.diagnostics.push(
+                Diagnostic::error(format!("name `{name}` shadows the standard module `{name}` that `{name}.{member}` reads"))
+                    .with_code(DiagnosticCode::CheckStandardModuleShadow)
+                    .with_label(Label::primary(read, format!("reads the module `{name}` through the binding")))
+                    .with_label(Label::secondary(span, format!("`{name}` is bound here")))
+                    .with_note("rename the binding to keep the module in reach"),
+            );
         }
     }
 

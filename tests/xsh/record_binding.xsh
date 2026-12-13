@@ -304,7 +304,7 @@ test test_nested_record_binding_rejects_contract_violations { |ctx|
       code: "check.destructure-type",
     },
     {
-      source: "let {a: fs} = {a: 1}\n",
+      source: "let {a: fs} = {a: 1}\nprint $fs.fsync\n",
       code: "check.standard-module-shadow",
     },
     {
