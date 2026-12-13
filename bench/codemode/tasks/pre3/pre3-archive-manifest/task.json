@@ -1,0 +1,42 @@
+{
+  "id": "pre3-archive-manifest",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "file-inventory",
+    "atomic-write",
+    "text-processing"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Keep a checksum manifest of a directory tree up to date. The program takes no arguments. The tree is `/work/tree`, the exclusion list is `/work/exclude.txt` and the manifest is `/work/manifest.json`.\n\n`exclude.txt` may be missing, which means nothing is excluded. Otherwise each line, after removing spaces and tabs around it, is skipped when it is empty or starts with `#`, and is an exclusion pattern otherwise. A pattern is compared with the name of one entry, the last component of its path, and has to match the whole name. In a pattern `*` stands for any run of characters (possibly none), `?` for exactly one character, and every other character, brackets and braces included, only for itself. Matching is case-sensitive, and `*` and `?` match a leading `.` like any other character. An entry whose name matches a pattern is excluded, and when it is a directory, nothing below it is looked at.\n\nThe manifest lists the regular files at any depth below `/work/tree`, hidden files and files in hidden directories included, except the excluded ones. Symbolic links are not regular files: never list them and never enter a link to a directory. The manifest is a JSON array with one object `{\"path\": PATH, \"size\": BYTES, \"sha256\": DIGEST}` per file: `PATH` is relative to `/work/tree` with `/` between components, `BYTES` is the size, and `DIGEST` is the SHA-256 digest of the content as 64 lower-case hexadecimal digits. The objects are ordered by the whole path text in byte order, not component by component (so `a-b.txt` comes before `a/b.txt`, and `B.txt` before `a.txt`). An empty tree gives `[]`.\n\nIf `/work/manifest.json` already exists and holds valid JSON that is equal to this array as a JSON value (whitespace and the order of an object's keys do not matter), leave the file completely untouched and print `unchanged N`. Otherwise (it is missing, is not valid JSON, or differs) replace it with the new array: another process may read it at any moment, so it must never be seen half written. Write the new text to a temporary file inside `/work`, rename that file over `/work/manifest.json`, leave no temporary file behind, and print `updated N`. `N` is the number of files listed. Change nothing else, and exit with status 0.",
+  "variants": [
+    "public",
+    "same",
+    "tricky",
+    "fresh"
+  ],
+  "exit_codes": [
+    0
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.walk",
+    "method:Path.relative_to",
+    "method:Path.read_bytes",
+    "method:Bytes.sha256",
+    "method:Digest.hex",
+    "api:regex.compile",
+    "method:Regex.matches",
+    "method:Str.split",
+    "method:Path.exists",
+    "api:json.read",
+    "method:Path.write_atomic",
+    "language:stream.sort-by"
+  ],
+  "ts_modules": [
+    "node:crypto",
+    "node:fs",
+    "node:path",
+    "node:util"
+  ]
+}
