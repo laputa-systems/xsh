@@ -944,6 +944,38 @@ struct EvaluatorSignalState {
     outcome_decided: bool,
 }
 
+impl EvaluatorSignalState {
+    fn finish_hook_exit(&mut self, status: u8, force: bool) {
+        // Leave the script-selected status in place after a decided success.
+        if !self.outcome_decided || status != 0 {
+            self.shutdown_status = Some(status);
+        }
+        self.shutdown_force = force;
+        self.shutdown_complete = true;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn signal_hook_exit_status_precedence() {
+    for (outcome_decided, status, force, expected) in [
+        (true, 0, false, None),
+        (true, 0, true, None),
+        (true, 9, false, Some(9)),
+        (false, 0, false, Some(0)),
+        (false, 9, true, Some(9)),
+    ] {
+        let mut state = EvaluatorSignalState {
+            outcome_decided,
+            ..Default::default()
+        };
+        state.finish_hook_exit(status, force);
+        assert_eq!(state.shutdown_status, expected);
+        assert_eq!(state.shutdown_force, force);
+        assert!(state.shutdown_complete);
+    }
+}
+
 /// What the evaluator still owes a harness test cancellation.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum TestCancelRequest {
@@ -5393,9 +5425,7 @@ impl Evaluator {
             }
             Err(error) => {
                 if let Some(abort) = error.abort {
-                    self.signal_state.shutdown_status = Some(abort.status);
-                    self.signal_state.shutdown_force = abort.force;
-                    self.signal_state.shutdown_complete = true;
+                    self.signal_state.finish_hook_exit(abort.status, abort.force);
                     if self.signal_state.outcome_decided && abort.status != 0 {
                         return Err(error);
                     }
