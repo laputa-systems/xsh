@@ -15588,7 +15588,7 @@
       "declaration": "Xsh.Proofs.Core.StatementCases.statement_cases",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "Twelve concrete statement scripts compute their expected exit status and final cleanup counter in the Lean model.",
+      "scope": "Concrete statement scripts compute their exit status and final counter in the Lean model, including calls with an omitted default or reordered named arguments.",
       "boundary": "The Rust cross-check runs the paired sources. These finite examples do not prove parser correspondence or general runtime refinement."
     },
     {

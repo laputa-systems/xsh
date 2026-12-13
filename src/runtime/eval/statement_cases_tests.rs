@@ -45,5 +45,5 @@ fn production_matches_lean_statement_cases() {
         assert_eq!(output.stdout, format!("{log}\n").as_bytes(), "{label}");
         count += 1;
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 14);
 }
