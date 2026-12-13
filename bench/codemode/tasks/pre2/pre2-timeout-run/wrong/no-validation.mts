@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-type Job = { name: string; argv: string[]; timeout_ms: number; after: string[] };
+type Job = { name: string; command: string[]; timeout_ms: number; after: string[] };
 type Row = { name: string; status: "ok" | "failed" | "timeout" | "skipped"; exit: number | null };
 
 function load(): Job[] {
@@ -16,7 +16,7 @@ function load(): Job[] {
 }
 
 function execute(job: Job): Row {
-  const [program, ...args] = job.argv;
+  const [program, ...args] = job.command;
   const run = spawnSync(program, args, { stdio: "ignore", timeout: job.timeout_ms, killSignal: "SIGKILL" });
   if (run.error !== undefined) {
     const stopped = (run.error as NodeJS.ErrnoException).code === "ETIMEDOUT";

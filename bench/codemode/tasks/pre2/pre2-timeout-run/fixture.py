@@ -13,6 +13,14 @@ echo "end $1" >> /work/trace.log
 exit "$2"
 """
 
+HANG = """#!/bin/sh
+# hang NAME [EXTRA...]: records its run, writes to both streams, then becomes a long sleep
+echo "begin $1 args=$#" >> /work/trace.log
+echo "output of $1"
+echo "error output of $1" >&2
+exec sleep 100
+"""
+
 DIE = """#!/bin/sh
 # die NAME: records its start, then kills itself
 echo "begin $1 args=$#" >> /work/trace.log
@@ -21,6 +29,7 @@ kill -KILL $$
 
 PROBE_PATH = "/work/bin/probe"
 DIE_PATH = "/work/bin/die"
+HANG_PATH = "/work/bin/hang"
 EXTRAS = ["", "two words", "$HOME", "*.txt", "a;b"]
 
 
@@ -28,7 +37,7 @@ def job(name: str, kind: str, after: list[str] | None = None, code: int = 0, nap
     return {"name": name, "kind": kind, "after": after or [], "code": code, "nap": nap, "extras": extras or []}
 
 
-# kind: ok, fail (exits with code), hang (naps far past a 500 ms timeout), die (kills itself), absent
+# kind: ok, fail (exits with code), hang (sleeps far past a 500 ms timeout), die (kills itself), absent
 PLANS = {
     "public": [
         job("build", "ok"),
@@ -65,20 +74,21 @@ TIMEOUT_MS = {"hang": 500}
 DEFAULT_TIMEOUT_MS = 4000
 
 
-def argv(item: dict) -> list[str]:
+def command(item: dict) -> list[str]:
     kind, name = item["kind"], item["name"]
     if kind == "die":
         return [DIE_PATH, name]
     if kind == "absent":
         return ["/work/bin/not-installed", name]
-    nap = "100" if kind == "hang" else item["nap"]
+    if kind == "hang":
+        return [HANG_PATH, name, *item["extras"]]
     code = item["code"] if kind == "fail" else 0
-    return [PROBE_PATH, name, str(code), nap, *item["extras"]]
+    return [PROBE_PATH, name, str(code), item["nap"], *item["extras"]]
 
 
 def listed(plan: list[dict]) -> list[dict]:
     return [
-        {"name": j["name"], "argv": argv(j), "timeout_ms": TIMEOUT_MS.get(j["kind"], DEFAULT_TIMEOUT_MS), "after": j["after"]}
+        {"name": j["name"], "command": command(j), "timeout_ms": TIMEOUT_MS.get(j["kind"], DEFAULT_TIMEOUT_MS), "after": j["after"]}
         for j in plan
     ]
 
@@ -96,7 +106,7 @@ def expected(variant: str) -> tuple[list[dict], list[str]]:
         if kind == "absent":
             status[name], row = "failed", (None,)
         else:
-            trace.append(f"begin {name} args={len(argv(item)) - 1}")
+            trace.append(f"begin {name} args={len(command(item)) - 1}")
             if kind == "hang":
                 status[name], row = "timeout", (None,)
             elif kind == "die":
@@ -112,6 +122,7 @@ def expected(variant: str) -> tuple[list[dict], list[str]]:
 def setup(variant: str, work: Path) -> Setup:
     write(work, "bin/probe", PROBE, mode=0o755)
     write(work, "bin/die", DIE, mode=0o755)
+    write(work, "bin/hang", HANG, mode=0o755)
     write(work, "trace.log", "")
     write(work, "jobs.json", json.dumps(listed(PLANS[variant]), indent=2) + "\n")
     return Setup()
