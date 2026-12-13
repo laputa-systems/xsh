@@ -556,3 +556,34 @@ fn dynamic_container_narrowing_needs_a_bare_binding_read_as_any() {
         );
     }
 }
+
+const BLOCK_LOCAL_RESULT_RETRY: &str = "pure transient(e: Error) -> Bool { e.message == \"busy\" }\n\
+pure fetch(n: Int) -> Result[Int] { Ok(n) }\n\
+if true {\n\
+  var result = fetch(1)\n\
+  match result {\n\
+    Err(e) => { if transient(e) { result = fetch(2) } }\n\
+    else => {}\n\
+  }\n\
+}\n";
+
+#[test]
+fn a_block_local_checked_type_is_only_a_hypothesis_its_writers_prove() {
+    let program = checked_program("block-local-result-retry.xsh", BLOCK_LOCAL_RESULT_RETRY);
+    FullVerifier::verify(&program).unwrap();
+    let stored = Type::Result(Box::new(Type::Int), Box::new(Type::Error));
+    let forged_type = Type::Result(Box::new(Type::Str), Box::new(Type::Error));
+    let mut forged = program.clone();
+    let mut pool = SemanticPoolBuilder::default();
+    let forged_id = pool.intern_type(&mut forged.store.semantic, &forged_type).unwrap();
+    let mut rewritten = 0;
+    for slot in 0..forged.store.driver_slots.len() {
+        let binding = forged.store.driver_slots[slot];
+        if binding.flags & DRIVER_SLOT_TEMPORARY != 0 && program.store.semantic.to_type(binding.type_id).unwrap() == stored {
+            forged.store.driver_slots[slot].type_id = forged_id;
+            rewritten += 1;
+        }
+    }
+    assert_eq!(rewritten, 1);
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "ground producer value disagrees with its checked contract");
+}

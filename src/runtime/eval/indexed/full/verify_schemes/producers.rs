@@ -3995,11 +3995,18 @@ impl<'a> ProducerProof<'a> {
                         self.slot(decoder.owner, instruction, slot, Arc::clone(ty))?;
                         return Ok(Some(Arc::clone(ty)));
                     }
-                    let Some(id) = decoder.checked_slot_type(slot)? else {
-                        return match initial {
-                            Some(initial) => self.inductive_storage_type(decoder, instruction, declaration, slot, initial),
-                            None => Ok(None),
-                        };
+                    let id = match decoder.checked_slot_type(slot)? {
+                        Some(id) => id,
+                        None => {
+                            if let Some(initial) = initial
+                                && let Some(ty) = self.inductive_storage_type(decoder, instruction, declaration, slot, initial)?
+                            { return Ok(Some(ty)); }
+                            // A top-level block local's retained checked type has no producer authority of
+                            // its own; it is only the hypothesis that the Slot obligation below proves
+                            // against every writer of the binding.
+                            let Some(id) = decoder.driver_temporary_slot_type(slot)? else { return Ok(None) };
+                            id
+                        }
                     };
                     let ty = self.contract_type(id)?;
                     if ty.contains_any() { return Ok(None); }

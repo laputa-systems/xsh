@@ -638,6 +638,48 @@ print $low.min
   assert output.stdout == "4\n"
 }
 
+test test_block_local_result_reassigned_in_a_pattern_arm_lowers { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""error Fetch = Busy | Gone
+pure fetch(n: Int) -> Result[Int, Error] {
+  if n < 2 { Err(Fetch.Busy(f"busy {n}")) } else { Ok(n * 10) }
+}
+pure transient(e: Error) -> Bool {
+  match e {
+    Fetch.Busy {..} => true
+    else => false
+  }
+}
+var done = false
+while !done {
+  var attempt = 0
+  var result = fetch(attempt)
+  while result is Err(_) and attempt < 3 {
+    match result {
+      Err(e) => {
+        if transient(e) {
+          attempt += 1
+          result = fetch(attempt)
+        } else {
+          attempt = 3
+        }
+      }
+      else => attempt = 3
+    }
+  }
+  match result {
+    Ok(value) => print f"ok {value} after {attempt}"
+    Err(e) => print f"failed: {e.message}"
+  }
+  done = true
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "ok 20 after 2\n", output.stdout
+}
+
 test test_record_field_rejects_an_optional_read_whose_guard_a_defer_clears { |ctx|
   for source in [
     r"""type Low = {min: Int}

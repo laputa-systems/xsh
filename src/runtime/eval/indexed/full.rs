@@ -10210,6 +10210,13 @@ impl<'a> FullDecoder<'a> {
         Ok(fact)
     }
 
+    fn driver_temporary_slot_type(&self, slot: usize) -> Result<Option<TypeId>, IrVerifyError> {
+        if driver_owner_index(self.owner).is_none() || !self.is_temporary_slot(slot, &mut |_| Ok(()))? {
+            return Ok(None);
+        }
+        self.slot_type_fact(slot)
+    }
+
     fn slot_type_fact(&self, slot: usize) -> Result<Option<TypeId>, IrVerifyError> {
         if driver_owner_index(self.owner).is_none()
             && let Some(function) = IrFunctionId::from_raw(self.owner)
