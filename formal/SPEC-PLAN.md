@@ -123,6 +123,13 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   diagnostics, and values. The checker also compares peer substitutions,
   open inner and outer row tails, and independent closed clients.
   General recursive constraint solving and opaque dispatch remain separate.
+- **Ordinary Result diagnostics (parts of 8.5, 8.8, and 9.3).**
+  `Xsh/Results/Diagnostics.lean` describes Result method framing, nested
+  region ranges on escaping nominal errors, and the written public Result
+  diagnostic. The generated corpus compares the checker's exact highlight
+  and fix insertion ranges and the runtime's ordered context frames,
+  nominal payload, and cause. The span fragment takes ranges from source
+  syntax; the older Core evaluator keeps its span-free abstraction.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The

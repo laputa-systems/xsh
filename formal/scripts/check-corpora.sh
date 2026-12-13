@@ -29,6 +29,7 @@ corpora=(
   ProfileCases
   QuantifiedRowCases
   ResultControlCases
+  ResultDiagnosticsCases
   StatementCases
   StatementPositionCases
   StatusConditionCases
