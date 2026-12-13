@@ -70,3 +70,6 @@ pub use capi::*;
 pub use global::Global;
 #[doc(hidden)]
 pub use options::Opt;
+
+#[cfg(feature = "qualification-probe")]
+pub mod qualification;

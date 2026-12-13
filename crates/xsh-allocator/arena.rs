@@ -380,7 +380,12 @@ impl Arena {
             0 => ((2 << 40) + os::random() as usize % (4 << 40)) & !(GROUP / 2 - 1),
             next => next,
         };
-        let start = large.or_else(|| os::reserve(hint, size, is_committed))?;
+        let mapping = large.or_else(|| os::reserve(hint, size, is_committed));
+        #[cfg(feature = "qualification-probe")]
+        if large.is_none() {
+            crate::qualification::record(crate::qualification::ARENA, size, mapping.is_some());
+        }
+        let start = mapping?;
         let traits = Traits {
             is_committed,
             is_pinned: large.is_some(),
@@ -903,7 +908,12 @@ fn map(slices: usize, align: usize) -> Option<Claim> {
     if Opt::DisallowOsAlloc.is_on() {
         return None;
     }
-    let start = os::reserve_aligned(slices * SLICE, align)?;
+    let mapping = os::reserve_aligned(slices * SLICE, align);
+    #[cfg(feature = "qualification-probe")]
+    if align > SLICE {
+        crate::qualification::record(crate::qualification::ALIGNED, slices * SLICE, mapping.is_some());
+    }
+    let start = mapping?;
     stats::did_map(slices * SLICE);
     stats::COMMITTED.add(slices * SLICE);
     Some(Claim::untouched(Span { start, slices }))

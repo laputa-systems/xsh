@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(all(target_os = "linux", target_env = "musl", feature = "allocator-mimalloc"))]
+#[path = "helpers/allocator_qualification.rs"]
+mod allocator_qualification;
+
 #[macro_use]
 mod test_binary;
 

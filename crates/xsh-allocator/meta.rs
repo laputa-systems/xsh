@@ -62,7 +62,10 @@ fn carve<T>(count: usize, align: usize) -> Option<*mut T> {
     let _guard = LOCK.lock();
     if NEXT.get().next_multiple_of(align) + size > END.get() {
         let length = (size + align).next_multiple_of(CHUNK);
-        let start = map_between_guards(length).or_else(|| take_spare(length))?;
+        let chunk = map_between_guards(length).or_else(|| take_spare(length));
+        #[cfg(feature = "qualification-probe")]
+        crate::qualification::record(crate::qualification::METADATA, length, chunk.is_some());
+        let start = chunk?;
         stats::COMMITTED.add(length);
         NEXT.set(start);
         END.set(start + length);
