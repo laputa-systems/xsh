@@ -1,0 +1,35 @@
+{
+  "id": "pre2-csv-join",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-transformation",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Join two CSV files and write the result as a third.\n\n`/work/users.csv` and `/work/orders.csv` are CSV text in UTF-8 with `\\n` line endings. The first record of each is its header, whose column names are unique; the other columns of a file may be in any order and may include columns that are not named below, which are ignored. A field is either plain text up to the next `,` or line end (spaces are part of it), or starts with `\"` and runs to the closing `\"`, where `\"\"` inside stands for one `\"` and commas and newlines are ordinary text. Every record has as many fields as its header and ends with `\\n`. A field may be empty.\n\n`users.csv` needs the columns `user_id`, `name` and `country`; its `user_id` values are unique. `orders.csv` needs the columns `order_id`, `user_id` and `amount`. Two `user_id` values match only when they are the same text, character for character (so `7`, `007`, `U1` and `u1` are all different). If either file lacks a column it needs, print a message to standard error, print nothing to standard output, change nothing under `/work`, and exit with status 2.\n\nOtherwise write `/work/joined.csv`: the header record `order_id,user_id,name,country,amount`, then one record for each order whose `user_id` matches a user, in the order of `orders.csv`, holding the order's `order_id`, `user_id` and `amount` and the matching user's `name` and `country`, all copied exactly. Write each record as CSV text with `\\n` after it, putting a field in quotes only when it contains `,`, `\"` or a newline (the file is compared after being parsed as CSV). An order whose `user_id` matches no user is left out. Replace `/work/joined.csv` atomically, so a reader sees either the previous complete file or the new complete one, never a partial file: build the new content in a separate file inside `/work` and rename it over `/work/joined.csv`, leaving no other file behind; `/work/joined.csv` may already exist.\n\nPrint the number of joined records, not counting the header, as a decimal number on one line to standard output. When N orders were left out and N is more than 0, write the one line `skipped N` to standard error; when none were left out, write nothing to standard error. Exit with status 0.",
+  "variants": [
+    "public",
+    "shuffled",
+    "empty",
+    "nocolumn"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:csv.read",
+    "language:core.schema-validation",
+    "method:Map.set",
+    "method:Map.get",
+    "api:csv.encode",
+    "method:Path.write_atomic",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

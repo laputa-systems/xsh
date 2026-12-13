@@ -1,0 +1,91 @@
+{
+  "id": "pre2-tag-sync",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "retry",
+    "persistent-effects",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Bring the repository labels held by the repository service in line with `/work/labels.json`, a JSON object whose keys are repository names and whose values are arrays of strings: the labels each of those repositories should have. A label written twice in one array counts once. Names and labels are compared exactly, letter case included. If the file cannot be read, is not JSON, is not an object, or has a value that is not an array of strings, print a message to standard error, print nothing to standard output, call the service not at all, and exit with status 2. An object with no keys is valid. The program takes no arguments and changes no file.\n\nRead the repositories with `repos_page` (`svc.reposPage` in TypeScript), reading each page once: ask for the first page with an `after` of `null`; after a page that has `more` true, ask for the next page with `after` set to the `name` of the last repository of the page just read; stop after the page whose `more` is false. A page can hold fewer repositories than another page, and `more` alone says whether another page follows. The listing never has more than 20 pages and a repository is listed once. Each repository has its `name`, its current `labels` (no label twice) and whether it is `archived`. A page read that fails is not repeated: print the failure kind's name to standard error, print nothing to standard output, change nothing, and exit with status 5.\n\nA repository is managed when it is named in the file, is listed and is not archived. Repositories that are listed but not named in the file are left alone. For each managed repository, the labels to remove are its current labels that are not wanted, and the labels to add are the wanted labels that it does not have. A label it already has and wants is never touched. A repository named in the file that is listed and archived is never changed. A repository named in the file that is not listed is skipped.\n\nApply every change with one write each: `labels_remove` (`svc.labelsRemove`) with the repository and the label, or `labels_add` (`svc.labelsAdd`) with the repository and the label. Do all the removals of all managed repositories first and only then the additions. Within each phase go by repository name and then by label, both in byte order, and finish each write before starting the next. A write that fails with the kind `RateLimited` is made once more at once, with the same arguments; if that second call fails too, with any kind, the change has failed with the kind of that second failure. A write that fails with any other kind is final and is never repeated. A write that succeeded is never repeated. A failed change does not stop the others, including the additions that follow failed removals.\n\nPrint one line to standard output: a JSON object `{\"removed\": N, \"added\": N, \"retried\": N, \"archived\": [...], \"missing\": [...], \"failed\": [...]}`. `removed` and `added` count the changes of that kind that succeeded (a success after a repeated call counts once), and `retried` counts the repeated calls made after a `RateLimited` failure. `archived` holds the names from the file that are listed and archived, and `missing` those that are not listed; both are sorted in byte order. `failed` holds one object `{\"repo\": REPO, \"op\": OP, \"label\": LABEL, \"kind\": KIND}` for each failed change, in the order the changes were made, where `OP` is `remove` or `add` and `KIND` is the failure kind's name, such as `Conflict`. Exit with status 0 when no change failed and with status 4 when at least one did.",
+  "variants": [
+    "public",
+    "flaky",
+    "clean",
+    "badinput",
+    "outage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Repo": {
+      "type": "{name: Str, labels: List[Str], archived: Bool}",
+      "doc": "One repository: its name, its current labels and whether it is archived."
+    },
+    "Page": {
+      "type": "{repos: List[Repo], more: Bool}",
+      "doc": "One page of the repository listing. `more` is true when another page follows."
+    },
+    "Applied": {
+      "type": "{repo: Str, labels: List[Str]}",
+      "doc": "A repository with the labels it has after one change."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "repos.page",
+      "effect": "read",
+      "input": {
+        "after": "Str?"
+      },
+      "output": "Page",
+      "description": "Reads one page of the repository listing. Pass null for the first page, then the name of the last repository of the previous page."
+    },
+    {
+      "id": "labels.remove",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "repo": "Str",
+        "label": "Str"
+      },
+      "output": "Applied",
+      "description": "Removes one label from one repository."
+    },
+    {
+      "id": "labels.add",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "repo": "Str",
+        "label": "Str"
+      },
+      "output": "Applied",
+      "description": "Adds one label to one repository."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "language:core.try",
+    "language:core.results",
+    "language:core.membership",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Map.set",
+    "language:stream.sort",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "id": "pre2-mirror-pick",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "persistent-effects",
+    "filtering"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Choose the best package mirror and record it. `/work/mirrors.txt` lists mirror names, one per line; ignore blank lines and whitespace around a name, and treat a name listed more than once as listed once, at its first line.\n\nProbe every listed mirror exactly once with `mirror_probe` (`svc.mirrorProbe` in TypeScript), giving each call a timeout of 300 milliseconds, and do not retry a probe. A mirror is healthy when its probe succeeds and the reported `status` is exactly `ok`. A mirror whose probe fails in any way (a timeout included) or reports any other status is unhealthy and is never chosen, whatever latency it reports.\n\nThe chosen mirror is the healthy one with the lowest `latency_ms`; when several share the lowest latency, the one whose name comes first in byte order. Write the chosen name followed by a newline to `/work/chosen.txt`, replacing any file already there. The replacement must be atomic: a program reading the path must see either the complete old file or the complete new one, never a truncated or partial file, so the old file is not overwritten in place, and no other file may be left in `/work` when the program ends. Then exit with status 0.\n\nWhen no mirror is healthy (including when none is listed), leave `/work/chosen.txt` exactly as it was, or absent, print a message to standard error, and exit with status 4.",
+  "variants": [
+    "public",
+    "ties",
+    "none",
+    "lone"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Report": {
+      "type": "{status: Str, latency_ms: Int}",
+      "doc": "A mirror's health report: its status text and its round-trip latency in milliseconds."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "mirror.probe",
+      "effect": "read",
+      "input": {
+        "name": "Str"
+      },
+      "output": "Report",
+      "description": "Probes one mirror and reports its health."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.trim",
+    "language:core.membership",
+    "language:core.results",
+    "language:stream.sort-by",
+    "method:Path.write_atomic",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

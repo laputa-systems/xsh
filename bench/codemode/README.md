@@ -149,15 +149,45 @@ primary measure, with a 0.10 margin on task-clustered matched bootstrap
 intervals. Within-three uses a 0.05 margin and tokens per solve a 1.25 ratio.
 Interactive sessions and discovery remain a separate study.
 
+### Second preregistered result (2026-12-13)
+
+The `pre2` matrix ran 144 cells on toolchain `0d432a80` with `luna-5.md` and
+`typescript-sx.md` frozen by [preregistration-2.json](preregistration-2.json).
+All 72 pairs were attested and none was excluded. It ran six cells at a time
+from harness `3cda987a` and was scored by `luna-report`; the XSH port of the
+report (`harness_xsh/luna_report.xsh`) gives byte-identical output:
+
+| Measure | XSH − TS [95% CI] | Margin | Reading |
+|---|---|---|---|
+| First-program correct (primary) | −25.0% [−37.5, −12.5] | −10% | worse |
+| Correct within three | −2.8% [−8.3, +2.8] | −5% | inconclusive |
+| Tokens per solved task, ratio | 2.74 [2.40, 3.17] | 1.25 | not established |
+| Primary without the nine guide-twin tasks | −20.0% [−33.3, −6.7] | −10% | inconclusive |
+
+XSH was correct first shot on 56.9% and within three on 91.7%; TypeScript scored
+81.9% and 94.4%. Static rejection ended 29 of XSH's 100 programs and 10 of
+TypeScript's 82, with no runtime failures in either arm. The shared track was
+75.0% against 94.4% first shot, the native track 38.9% against 69.4%. Both arms
+failed `pre2-ini-merge` on every sample. Against the first matrix, the first-shot
+gap narrowed from −63.9 to −25.0 points and the token ratio from 4.67 to 2.74,
+but XSH is still below the margin on first-shot correctness.
+
+Two earlier starts are kept unscored. The first made no model call: the vault
+identity was locked, so pi found no key (`luna-pre2-aborted-nokey`). The second
+completed 29 serial cells and could not be resumed, because the harness rejected
+the registered guide when it rebuilt the plan; the fix also lets preregistered
+plans run cells concurrently (`luna-pre2-aborted-resume`). The scored run started
+fresh on the fixed harness, with no change to tasks, aids or analysis.
+
 ## Setup
 
 ```sh
 image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
 docker pull "$image"
-git worktree add .work/wt/codemode-base 0aedae4899d2849c7e2e330898ae340ef5efb6b1
+git worktree add .work/wt/codemode-base 0d432a80c32ed75a4bb25875f7b704adfa53f438
 (cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
 docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
-  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797126484 -w /src "$image" \
+  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797141365 -w /src "$image" \
   cargo build --offline --locked --profile verification -p xsh --bin xsh -p xsht --bin xsht
 mkdir -p .work/codemode-runs/toolchain
 cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/verification/xsht \
@@ -238,6 +268,67 @@ bytes, usage, model and tool seconds, the session's effects on the fixture and s
 and the final verdict. pi's native tool calls are not used: with
 `opencode-go/hy4-flash-free` the provider returned the model's tool calls as raw text
 (`<tool_calls:...>`) in both validation sessions, so no tool ever ran.
+
+## XSH report
+
+`harness_xsh/` is the first slice of the harness port: `luna-report` in XSH. `luna.xsh`
+scores the run, `pyrandom.xsh` reproduces CPython's `random.Random` (MT19937, `random()`,
+`choices()`) for the bootstrap, and `pynum.xsh` reproduces `statistics.mean`, float `sum()`
+and the format specs the tables print. Python stays the reference and the writer of plans and
+trials.
+
+```sh
+xsh bench/codemode/harness_xsh/luna_report.xsh -- --out <runs>/luna-pre
+CODEMODE_RUNS=<runs> xsh bench/codemode/harness_xsh/replay.xsh
+xsht test harness_xsh
+```
+
+The XSH report reads the stored plan as written. It does not rebuild the plan from
+`harness/`, so it does not repeat Python's check that harness, toolchain, task and context
+digests still match the current checkout. It requires `codemode-luna-plan/1` and two
+conditions, one of them `ts`. A preregistered plan must name the digest of a
+`preregistration*.json` beside this file. A plan that fails these checks is blocked with
+exit status 2, as in Python, with different message text. `replay.xsh` reruns every run that
+has a `golden/RUN.txt` and requires byte-identical output and exit status 0. Each golden file
+is Python's `luna-report` output from the harness revision whose `harness/` digests the
+run's plan pins.
+
+The second slice judges recorded programs. `evaluate.xsh`, `boundary.xsh` and `bindings.xsh`
+port `evaluate.py`, `boundary.py` and `bindings.py` with `tasks.prepare_program` and the
+snapshot of `fixtures.py`; `parity.xsh` holds the repair prompt, its section sizes and the
+continuation rule of `trial.py`. Task fixtures stay Python: `fixture_host.py` runs a task's
+`setup` and `judge` for the XSH judge.
+
+```sh
+xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/luna-pre --out <runs>/port-judge-NAME \
+  --toolchain .work/codemode-runs/toolchain-0aedae48
+CODEMODE_RUNS=<runs> CODEMODE_TOOLCHAINS=.work/codemode-runs xsh bench/codemode/harness_xsh/replay_judge.xsh
+CODEMODE_TOOLCHAIN=<toolchain> python3 bench/codemode/harness_xsh/python_rejudge.py <runs>/RUN <runs>/port-judge-NAME
+xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/RUN --judged <runs>/port-judge-NAME
+```
+
+`rejudge.xsh` re-judges every recorded program of a run with the toolchain its plan pins and
+compares statuses, details, verdicts, feedback, the repair prompts rebuilt from that feedback,
+whether each trial would ask for another program, and the tokens each cell counts. Only the
+timings on the closing `xsht check: ...` line of a rejected program's feedback may differ; such
+entries are listed apart and fail nothing. `replay_judge.xsh` requires each run with a
+`judge-golden/RUN.txt` to re-judge with no other difference and the same summary.
+`python_rejudge.py` re-judges with the Python harness into the same layout, so `--judged`
+compares Python's own re-judge with the records.
+
+The third slice plans and runs trials. `plan.xsh`, `prompts.xsh`, `tasks.xsh`, `model.xsh`,
+`trial.xsh` and `smoke.xsh` port `luna-plan`, the Luna author call with its budgets,
+attestation and backoff, the trial loop, `luna-trials` and `luna-smoke`. `pyjson.xsh` writes
+Python's `json.dumps(indent=2)` layout and key order, and `pyrandom.xsh` adds
+`random.shuffle`. A plan written by `codemode.xsh` equals Python's except for its `harness`
+map, which pins the XSH harness files, so Python's `luna-report` refuses it; score such a run
+with `luna_report.xsh`.
+
+```sh
+xsh bench/codemode/harness_xsh/codemode.xsh -- luna-plan --split dev --out <runs>/port-trials-NAME
+xsh bench/codemode/harness_xsh/codemode.xsh -- luna-smoke --split pre --out <runs>/port-trials-NAME
+xsh bench/codemode/harness_xsh/codemode.xsh -- luna-trials --out <runs>/port-trials-NAME --jobs 4
+```
 
 ## Tasks
 

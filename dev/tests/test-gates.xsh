@@ -205,7 +205,7 @@ test test_source_observation_ignores_user_git_excludes { |ctx|
 test test_result_reconciler_changes_select_its_tests {
   let ctx = fixtures.linux_context(p"/repo")?
   let result_owner = gates.plan_paths(ctx, tests.Verification, ["dev/performance/results.py"], [], gates.Change)?
-  assert [entry.id for entry in result_owner.cases] == ["verification/python-results", "verification/core-workloads", "verification/python-performance-check", "verification/laputa-adapter"]
+  assert [entry.id for entry in result_owner.cases] == ["verification/python-results", "verification/core-workloads", "verification/python-performance-check"]
   assert result_owner.products.is_empty()
   let result_tests = gates.plan_paths(ctx, tests.Verification, ["dev/performance/test_results.py"], [], gates.Change)?
   assert [entry.id for entry in result_tests.cases] == ["verification/python-results"]
@@ -3214,7 +3214,7 @@ test test_laputa_mixed_case_preserves_regular_child_status { |ctx|
   fp"{checkout}/dev/performance/laputa_plan.xsh".write(f"""
 if "--xsh" in args {{
   p"{adapter_called}".write(args.join("\\n"))?
-  exit (p"{adapter_status}".read_text()?.trim() as Int)
+  exit p"{adapter_status}".read_text()?.trim() as Int
 }}
 let result = run.capture --text p"{ctx.xsh_bin}" p"{repository}/dev/performance/laputa_plan.xsh" -- @args
 print result.stdout.trim()

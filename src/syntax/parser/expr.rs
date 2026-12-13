@@ -2996,6 +2996,11 @@ impl<'a> Parser<'a> {
         try_span: Span,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<ArenaOnlyExpr> {
+        let is_scope = self.current_tag() == TokenTag::Ident
+                && self.context_scope_suffix_lookahead().is_some()
+            || self.lookahead_is_tempdir_scope()
+            || self.at_keyword(Keyword::Within)
+            || self.current_keyword() == Some(Keyword::With);
         let operand = self.parse_precedence_arena_only(0, arena)?;
         let written = self.source[operand.span.range()].trim();
         let first_line = written.lines().next().unwrap_or(written);
@@ -3009,15 +3014,31 @@ impl<'a> Parser<'a> {
             "`try` takes a block or a run form, not the expression `{shown}`"
         ))
         .with_code(DiagnosticCode::ParseExpectedToken)
-        .with_label(Label::primary(operand.span, "expected `{` to start block"));
-        diagnostic = if first_line.len() == written.len() {
+        .with_label(Label::primary(
+            operand.span,
+            if is_scope {
+                "this scope block already yields a `Result`"
+            } else {
+                "expected `{` to start block"
+            },
+        ));
+        let single_line = first_line.len() == written.len();
+        let call_help = format!(
+            "a call that can fail already returns its `Result`: drop `try` (`let r = {shown}`) to keep the `Result`, or write `try {{ {shown}? }}` to capture failures inside a larger block"
+        );
+        diagnostic = if is_scope {
+            diagnostic.with_fix_hint(FixHint::deletion(
+                self.span(try_span.start(), operand.span.start()),
+                "the scope block already yields a `Result` when used as a value: drop `try`",
+            ))
+        } else if single_line {
             diagnostic.with_fix_hint(FixHint::replacement(
                 whole,
-                format!("write `try {{ {shown} }}`"),
-                format!("try {{ {shown} }}"),
+                call_help,
+                shown,
             ))
         } else {
-            diagnostic.with_fix_hint(FixHint::new("wrap the expression in a block: `try { ... }`"))
+            diagnostic.with_fix_hint(FixHint::new(call_help))
         };
         self.diagnostics.push(diagnostic);
         Some(operand)

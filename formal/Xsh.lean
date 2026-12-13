@@ -22,6 +22,8 @@ import Xsh.Syntax.Sugar
 import Xsh.Typing.Connected.Types
 import Xsh.Typing.Assignability
 import Xsh.Typing.Optional
+import Xsh.Typing.StatementPosition
+import Xsh.Typing.ResultControl
 import Xsh.Typing.Union
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate

@@ -1,0 +1,36 @@
+{
+  "id": "pre2-hosts-merge",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "file-transformation",
+    "text-processing",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Merge hosts-file fragments into one hosts file. The fragments are the regular files directly inside `/work/hosts.d` whose names end in `.hosts`, hidden names included. Symbolic links, directories and files with other names are not fragments. Process the fragments in ascending order of file name, comparing names byte by byte.\n\nA fragment is UTF-8 text split into lines at `\\n`; lines are numbered from 1 in each fragment, and every line counts, blank ones included. On each line, everything from the first `#` to the end of the line is a comment and is dropped. The rest is split into fields at runs of spaces, tabs and carriage returns. A line with no field is skipped. A line with exactly one field is malformed. Any other line maps its first field, an address, to each of its other fields, which are host names. Addresses are compared as exact text. Host names are compared ignoring the case of ASCII letters, and are written in lowercase. A name mapped to the same address more than once, on one line or on several, is not a problem.\n\nA name that is mapped to two different addresses is a conflict. A malformed line or a conflict is an error. If there is any error, write nothing to standard output, change nothing under `/work`, write the error lines, and nothing else, to standard error and exit with status 4. The error lines are, first, one `malformed FILE LINE` for each malformed line, in processing order and then line order; then one `conflict NAME ADDRESS1 FILE1 ADDRESS2 FILE2` for each conflicting name, sorted by name byte by byte. `ADDRESS1` and `FILE1` are the first mapping of that name in processing order (a fragment's lines in order, and a line's names left to right); `ADDRESS2` and `FILE2` are the first later mapping of the same name to a different address. `FILE` is the fragment's file name without a directory. Each error line has single spaces between its parts.\n\nWithout errors, replace `/work/hosts` with the merged result, which has one line per distinct address, in the order in which the addresses first appeared. A line is the address, one space, and the names mapped to that address separated by single spaces, in the order in which each name first appeared; each name is on the line of its address once. Every line ends with `\\n`; with no mappings at all the file is empty. Replace the file atomically, so that a reader sees either the previous complete file or the new complete one, never a partial file: build the new content in a separate file inside `/work` and rename it over `/work/hosts`, leaving no other file behind. Print the number of distinct names as a decimal number on one line to standard output. Exit with status 0.",
+  "variants": [
+    "public",
+    "conflicts",
+    "malformed",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.read_text",
+    "method:Str.split",
+    "method:Str.fields",
+    "method:Str.lower",
+    "method:Path.write_atomic",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

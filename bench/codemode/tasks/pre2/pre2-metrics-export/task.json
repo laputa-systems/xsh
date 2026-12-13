@@ -1,0 +1,60 @@
+{
+  "id": "pre2-metrics-export",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "pagination",
+    "aggregation",
+    "atomic-write"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Export per-host statistics of one metric to `/work/metrics.csv`. The program's only argument is the metric name.\n\nRead the samples with `metrics_page` (`svc.metricsPage` in TypeScript), passing the metric name and a page number. Page 1 is the first page. Every page answers with `pages`, the number of pages in all (at least 1, the same on every page), and its `samples`. Read pages 1 to `pages` in order. The first answer tells how many pages there are, so never read a page again unless it failed. A sample has a `host` and a `value`, an integer from 0 up, or `null` when the host reported no reading; a sample whose `value` is `null` is ignored entirely.\n\nA read that fails with a transient kind (`Timeout`, `Unavailable`, `RateLimited`) is repeated at once, but a page gets at most 3 reads in all. A failure of any other kind is final and is never repeated. When a page cannot be read, stop: print a message to standard error, print nothing to standard output, change nothing under `/work` (an existing `/work/metrics.csv` included), and exit with status 4. Read no further page after that.\n\nGroup the samples that are not ignored by `host` (compared exactly, letter case included). For each host compute `count`, the number of its samples, `min` and `max`, the smallest and largest value, and `mean`, the sum of its values divided by `count` and rounded to the nearest whole number, a fraction of exactly one half rounding up. A host without any sample that is not ignored does not appear.\n\nWrite `/work/metrics.csv`: the header line `host,count,min,max,mean`, then one line per host with those five values separated by commas, hosts in ascending byte order of the host name, every line ending with `\\n`. Host names hold only letters, digits, `.`, `-` and `_`, so nothing needs quoting. `/work/metrics.csv` may already exist and may be read by someone at any moment, so never write it in place: write the new text to a temporary file inside `/work`, then rename that file over `/work/metrics.csv`, leaving no temporary file behind. Print the number of host lines written as a decimal number on one line to standard output. Exit with status 0.",
+  "variants": [
+    "public",
+    "rounding",
+    "exhausted",
+    "denied",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Sample": {
+      "type": "{host: Str, value: Int?}",
+      "doc": "One reading of a host; `value` is null when the host reported none."
+    },
+    "Page": {
+      "type": "{pages: Int, samples: List[Sample]}",
+      "doc": "One page of a metric's samples, with the total number of pages."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "metrics.page",
+      "effect": "read",
+      "input": {
+        "metric": "Str",
+        "page": "Int"
+      },
+      "output": "Page",
+      "description": "Reads one page of a metric's samples. Pages are numbered from 1."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "language:core.schema-validation",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Path.write_atomic",
+    "language:stream.sort",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "id": "pre2-price-cas",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "compare-and-set",
+    "conflict-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Apply the price changes in `/work/prices.csv` to the price service.\n\nThe file is text with `\\n` line endings. Its first line is a header and is ignored. Every later line that is not blank (empty, or only spaces and tabs) is one change with exactly three fields separated by commas, `sku,expected_old,new`: a non-empty SKU, and two non-negative whole numbers of cents written with decimal digits only. Spaces and tabs around a field are not part of it. There is no quoting. A SKU can appear on several lines: each line is a change of its own, and earlier changes may have altered the price that a later one sees.\n\nHandle the changes one at a time, in file order, finishing each before starting the next. For each change:\n\n1. Read the current price with `prices_get` (`svc.pricesGet` in TypeScript), passing the `sku`; it returns the price as `cents`. Read it again for every change: never reuse an answer from an earlier line. If the read fails, the change has failed, with the name of the failure kind, and nothing else is done for it.\n2. If the current price is not equal to `expected_old`, the change is mismatched: report the price you read as its current price, and write nothing. Otherwise, if `new` is equal to the current price, the change is unchanged: write nothing, because a write must never set a price to the value it already has.\n3. Otherwise write it with `prices_set` (`svc.pricesSet`), passing the `sku`, `expected` (the current price you just read) and `cents` (`new`). The store applies the write only if the price is still `expected`. If the write succeeds, the change is applied.\n4. If the write fails with `Conflict`, the price changed between your read and your write. Read the price again, once, with `prices_get`. If that read fails, the change has failed with that failure kind. If the fresh price is not equal to `expected_old`, the change is mismatched, with the fresh price as its current price. If it is equal to `expected_old`, write once more, with the same arguments. If that second write succeeds the change is applied; if it fails, with any kind, `Conflict` included, the change has failed with that kind.\n5. A write that fails with any other kind than `Conflict` ends the change: it has failed, with the name of that kind. Never repeat a read or a write in any other case than the ones above, and never write again after a write has succeeded.\n\nA mismatched or failed change does not stop the later ones. The failure kinds are named `Timeout`, `Unavailable`, `RateLimited`, `NotFound`, `PermissionDenied`, `Invalid`, `Conflict` and `Failed`.\n\nPrint one line to standard output, a JSON object with four lists, each in the order of the lines they come from: `{\"applied\": [{\"sku\": SKU, \"old\": EXPECTED_OLD, \"new\": NEW}, ...], \"unchanged\": [SKU, ...], \"mismatched\": [{\"sku\": SKU, \"expected\": EXPECTED_OLD, \"current\": CURRENT}, ...], \"failed\": [{\"sku\": SKU, \"kind\": KIND}, ...]}`. Every change is in exactly one list; a list without changes is `[]`. Exit with status 4 when any change is mismatched or failed, and with status 0 otherwise (also when there are no changes). Do not change any file.",
+  "variants": [
+    "public",
+    "conflicts",
+    "stale",
+    "clean",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Price": {
+      "type": "{sku: Str, cents: Int}",
+      "doc": "The price of one SKU in cents."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "prices.get",
+      "effect": "read",
+      "input": {
+        "sku": "Str"
+      },
+      "output": "Price",
+      "description": "Reads the current price of one SKU."
+    },
+    {
+      "id": "prices.set",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "sku": "Str",
+        "expected": "Int",
+        "cents": "Int"
+      },
+      "output": "Price",
+      "description": "Sets the price of a SKU to cents if its current price is still expected, and returns the new price; fails with Conflict when the price is not expected."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "api:json.encode",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

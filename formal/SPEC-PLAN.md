@@ -38,6 +38,13 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
+  defines consumption in each position. The Lean-emitted statement-position
+  corpus compares the judgment with checker diagnostics and the script runner.
+- **Concrete result-control checks (parts of 8.2–8.4).**
+  `Xsh/Typing/ResultControl.lean` covers assertion operands, fallback payloads
+  and handlers, and explicit propagation with checked types and context. The
+  generated corpus compares diagnostics and inferred expression types.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
@@ -87,6 +94,13 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   exit statuses and that a failure takes precedence over a chosen status. The
   host trace corpus (`formal/corpus/host/`, recorded from the runtime by
   `record.xsh`) checks both against the runtime.
+- **Cancellation and signal hooks** (12.1 and 12.2).
+  `Xsh/Host/SignalNames.lean` defines hook names and placement.
+  `Xsh/Host/SignalShutdown.lean` models shutdown checkpoints, hook outcomes,
+  and cleanup disposition separately from exit status.
+  `Xsh/Host/SignalCapture.lean` models signal capture and selected daemon
+  and process-group interfaces. The SPEC links these models alongside its
+  operational rules. Pure Lean checks cover status and cleanup precedence.
 - **Union admissibility and selection** (4.12). `Xsh/Typing/Union.lean` and
   `Xsh/Validation/Core/Union.lean` define admissibility and first-member
   selection. The typing corpus checks admissibility and static selection.
@@ -192,6 +206,21 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   tracebacks is not a contract: what trace events carry and which span a
   traceback reports are described on `TraceEvent` and `Traceback` in
   `src/trace.rs`, and the `xsht trace` options are in `xsht help trace`.
+- **Native tests** (was section 17). The rules are API data in
+  `crates/xsh-registry`, which `xsht api` prints: the test-file shape and
+  test declarations are the contract of the `core.native-tests` language
+  reference, how a test runs (setup once per file, a fresh evaluator per
+  test, pass, fail and skip) is the contract of the `test` module, and the
+  `test` functions carry their own rules, including the fixture and replay
+  formats of `test.linux_fake` and `test.unix_fake`. `TestContext` lists its
+  fields. `crates/xsh-registry/tests/standard_module_contracts.rs` fails when
+  one of them loses a rule. The rules were checked against the code as they
+  moved, and the old prose was wrong in places (a test file's setup runs
+  once per file, not before each test; the fakes reach the host for more
+  entries than it said). The declaration syntax is `test_declaration` in
+  `Productions.lean`, which the grammar corpus checks on every test file.
+  How to write and run tests is in `docs/TESTING.md`, and the section's
+  example is the API example `docs/snippets/api/native-tests.xsh`.
 
 ## Proposed order
 
@@ -224,7 +253,8 @@ Each step depends on the steps before it.
    Needs: conformance cases for each expression form.
 5. **Statements and results (8).** `Semantics/CoreControl`, `Results/` and the
    cleanup modules in `Core/` cover propagation, `defer`, `try` and `exit`.
-   Fill `assert` (8.2), `??` (8.4) and the error model (4.10).
+   Fill the remaining runtime coverage for `assert` (8.2) and `??` (8.4),
+   the propagation refinement (8.3), and the error model (4.10).
 6. **Functions and effects (9).** Parameters, producers and callable aliases
    build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
    in `Effects/`.
@@ -245,7 +275,8 @@ hold that kind of text, not to Lean:
 - 16 Runtime errors and traces is done (see [Done](#done)): the codes are
   Lean data, and the trace and traceback rules are described on the Rust
   types.
-- 17 Native tests goes to `docs/TESTING.md`.
+- 17 Native tests is done (see [Done](#done)): its rules are API data and
+  `docs/TESTING.md` teaches the rest.
 
 ## Other normative documents
 
@@ -264,7 +295,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | `docs/CORE.md` | Deleted | Each applet's `--help` and `##` doc comments, checked by its native tests in `core/tests/` | Done |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
 | `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | Deleted | `system-report --help` and `btop --help`; the JSON v1 schema with its constants and doc comments in `core/lib/system_report.xsh`; the native tests in `tests/xsh/system-report.xsh` and `core/tests/test-btop-*.xsh` | Done |
-| `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
+| `docs/XSHT.md` | Deleted | `xsht help COMMAND` sections and `xsht help config` (`crates/xsht/src/help_text.rs`), tied to the code by `crates/xsht` tests; Rust doc comments on `CheckedCallableContract` | Done |
 
 These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it
 will point at the Lean, not at `SPEC.md`), `docs/ARCHITECTURE.md`,

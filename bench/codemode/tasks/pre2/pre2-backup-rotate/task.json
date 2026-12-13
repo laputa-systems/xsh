@@ -1,0 +1,39 @@
+{
+  "id": "pre2-backup-rotate",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "small-reusable-script",
+    "file-inventory",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Write a rotation tool for the backup directory `/work/backups`. Its command line is `[--dry-run] KEEP`: the option, when given, comes before the operand, and `KEEP` is one or more decimal digits with a value of at least 1. Anything else (an unknown option, a missing or extra operand, a `KEEP` that is not a decimal integer of at least 1) is a usage error: print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nOnly the regular files directly inside `/work/backups` take part, hidden names included. Directories, symbolic links and everything inside subdirectories are never listed, kept or deleted.\n\nThe stem of a file name is the text before its first `.` (the whole name when it has no `.`); the rest of the name is its extension. A file is dated when its stem is a non-empty `PREFIX`, a `-`, and a date `YYYY-MM-DD` (four, two and two decimal digits) that is a real calendar date: months 01 to 12, days that exist in that month, and February 29 only in leap years (years divisible by 4, except years divisible by 100 that are not divisible by 400). The date is the last eleven characters of the stem (with its leading `-`), so `PREFIX` can itself contain `-` and digits. A regular file that is not dated is skipped: it is never deleted.\n\nGroup the dated files by `PREFIX`, compared exactly (upper and lower case differ). In each group the newest files are the ones with the latest dates; files of one group that have the same date rank by their whole names, the name later in byte order being the newer. Keep the `KEEP` newest files of each group and delete every other file of the group.\n\nPrint one line for every regular file in the directory, in byte order of the file names: `keep NAME`, `delete NAME` or `skip NAME`. With `--dry-run`, print the same lines and delete nothing; without it, delete the files marked `delete`, and change nothing else. Exit with status 0.",
+  "variants": [
+    "public",
+    "dry-run",
+    "dates",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:fs.children",
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "api:time.from_calendar",
+    "language:stream.group-by",
+    "language:stream.sort-by",
+    "method:Path.remove",
+    "method:Str.split",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:util"
+  ]
+}

@@ -21,7 +21,7 @@ from config import (
     NATIVE_ARCH,
     PI,
     PI_ISOLATION,
-    PREREGISTRATION,
+    PREREGISTRATIONS,
     ROOT,
     SYSTEM_PROMPT,
     SX_REVISION,
@@ -41,7 +41,8 @@ LUNA_SCHEMA = "codemode-luna-plan/1"
 LUNA_DEV_TASKS = (
     "dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs",
 )
-LUNA_SPLITS = ("dev", "pre", "explore")
+PREREGISTERED_SPLITS = tuple(PREREGISTRATIONS)
+LUNA_SPLITS = ("dev", *PREREGISTERED_SPLITS, "explore")
 EXPLORE_SPLITS = ("dev", "held")
 EXPLORE_SEED = 20261213
 LUNA_HARNESS = (
@@ -175,8 +176,16 @@ def load(out: Path) -> dict:
     return manifest
 
 
-def preregistration() -> dict:
-    return json.loads(PREREGISTRATION.read_text())
+def preregistration(split: str) -> dict:
+    return json.loads(PREREGISTRATIONS[split].read_text())
+
+
+def registered_xsh(split: str) -> str:
+    frozen = preregistration(split)["aids"]["xsh"]["file"].removeprefix("contexts/")
+    for name, condition in prompts.CONDITIONS.items():
+        if condition.arm == "xsh" and condition.context == frozen:
+            return name
+    raise ValueError(f"the {split} preregistration freezes {frozen}, which no XSH condition reads")
 
 
 def alternating_schedule(tasks: list[Task], conditions: list[str], samples: int) -> list[dict]:
@@ -193,8 +202,8 @@ def alternating_schedule(tasks: list[Task], conditions: list[str], samples: int)
     return cells
 
 
-def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
-    registration = preregistration()
+def preregistered_design(tasks: list[Task], contexts: dict, split: str) -> dict:
+    registration = preregistration(split)
     wanted = registration["tasks"]
     tracks = [task.data["track"] for task in tasks]
     if any(task.data["split"] != wanted["split"] for task in tasks):
@@ -213,7 +222,7 @@ def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
     samples = registration["design"]["samples_per_arm"]
     return {
         "purpose": "preregistered",
-        "preregistration": sha256(PREREGISTRATION),
+        "preregistration": sha256(PREREGISTRATIONS[split]),
         "samples": samples,
         "schedule": alternating_schedule(tasks, list(contexts), samples),
     }
@@ -222,7 +231,12 @@ def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
 def luna_plan(
     tasks: list[Task], split: str = "dev", *, samples: int = 1, jobs: int = 1, xsh: str = "xsh-luna",
 ) -> dict:
-    if xsh != "xsh-luna" and split != "explore":
+    if split in PREREGISTERED_SPLITS:
+        registered = registered_xsh(split)
+        if xsh not in ("xsh-luna", registered):
+            raise ValueError(f"the {split} preregistration freezes {registered}")
+        xsh = registered
+    elif xsh != "xsh-luna" and split != "explore":
         raise ValueError("only an exploratory plan may use another XSH guide")
     conditions = prompts.luna_conditions(xsh)
     contexts = {
@@ -238,8 +252,8 @@ def luna_plan(
             "purpose": "development-only", "samples": 1, "seed": 20261211,
             "schedule": schedule(tasks, list(conditions), 1, 20261211),
         }
-    elif split == "pre":
-        design = preregistered_design(tasks, contexts)
+    elif split in PREREGISTERED_SPLITS:
+        design = preregistered_design(tasks, contexts, split)
     elif split == "explore":
         if any(task.data["split"] not in EXPLORE_SPLITS for task in tasks):
             raise ValueError(f"an exploratory plan only takes tasks from {', '.join(EXPLORE_SPLITS)}")
@@ -268,7 +282,7 @@ def luna_plan(
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
         "contexts": contexts,
         "tasks": {task.id: task.digest() for task in tasks},
-        "jobs": jobs if split == "explore" else 1,
+        "jobs": jobs,
         **design,
     }
 

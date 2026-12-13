@@ -148,11 +148,49 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
 """,
       code: "parse.expected-token",
       cause: "`try` takes a block or a run form, not the expression `put(\"k\", value: \"v\")`",
-      fix: "write `try { put(\"k\", value: \"v\") }`",
+      fix: "a call that can fail already returns its `Result`: drop `try` (`let r = put(\"k\", value: \"v\")`) to keep the `Result`, or write `try { put(\"k\", value: \"v\")? }` to capture failures inside a larger block",
+    },
+    {
+      name: "try_method_call_without_block",
+      source: r"""let n = try "12".parse_int()
+print (n ?? 0)
+""",
+      code: "parse.expected-token",
+      cause: "`try` takes a block or a run form, not the expression `\"12\".parse_int()`",
+      fix: "drop `try` (`let r = \"12\".parse_int()`) to keep the `Result`",
+    },
+    {
+      name: "try_before_cd_scope",
+      source: r"""let r = try cd (p"/") {
+  run.capture --text ls
+}
+""",
+      code: "parse.expected-token",
+      cause: "`try` takes a block or a run form, not the expression `cd (p\"/\") { ...`",
+      fix: "the scope block already yields a `Result` when used as a value: drop `try`",
+    },
+    {
+      name: "try_before_env_scope",
+      source: r"""let r = try env ({A: "1"}) {
+  run.capture --text ls
+}
+""",
+      code: "parse.expected-token",
+      cause: "`try` takes a block or a run form, not the expression `env ({A: \"1\"}) { ...`",
+      fix: "the scope block already yields a `Result` when used as a value: drop `try`",
     },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }
+}
+
+test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
+  let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
+  let rejected = run.capture --text "xsht" check $wrapped
+  assert ! rejected.status.exited_with(0), rejected.stderr
+  assert "err[parse.expected-token]" in rejected.stderr, rejected.stderr
+  test.expect(ctx, "let n = \"12\".parse_int()\nprint (n ?? 0)\n", status: 0, stdout: ["12"])?
+  test.expect(ctx, "let listing = cd (p\"/\") { run.capture --text ls }\nprint (listing is Ok(_))\n", status: 0, stdout: ["true"])?
 }
 
 test test_shell_habits_name_the_xsh_spelling { |ctx|
@@ -855,6 +893,24 @@ print $doubled
       fix: r"""-> (["a"] |> len())""",
     },
     {
+      name: "splice_of_field_path",
+      source: r"""let job = {argv: ["echo", "hi"]}
+run @job.argv
+""",
+      code: "check.splice-target",
+      cause: "`@` splices a bound name, not a field path",
+      fix: "bind it first: `let argv = job.argv`, then `@argv`",
+    },
+    {
+      name: "splice_of_record",
+      source: r"""let job = {argv: ["echo", "hi"]}
+run @job
+""",
+      code: "check.splice-target",
+      cause: "`@` splices require List values",
+      fix: "",
+    },
+    {
       name: "pipeline_bare_value_stage",
       source: r"""let size = ["a"] |> where . == "a" |> len
 print $size
@@ -881,4 +937,13 @@ test test_result_compared_with_null_names_the_result_once_per_comparison { |ctx|
   assert "expected Result[Int, Error], found" not in report, report
   let hints = [line for line in report.lines() if line.starts_with("help: unwrap it with `parsed?` (propagate), `parsed ?? 0` (recover), or `match`")]
   assert hints.len() == 2, report
+}
+
+test test_splice_field_path_rewrite_checks_and_runs { |ctx|
+  let file = test.temp_file(ctx, name: "splice_bound.xsh", contents: bytes.from_text("let job = {argv: [\"echo\", \"spliced-ok\"]}\nlet argv = job.argv\nrun @argv\n"))?
+  let checked = run.capture --text "xsht" check $file
+  assert checked.status.exited_with(0), checked.stderr
+  let ran = run.capture --text "xsh" $file
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout.trim() == "spliced-ok", ran.stdout
 }

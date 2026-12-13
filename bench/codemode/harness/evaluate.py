@@ -102,6 +102,17 @@ def run_variant(arm: str, task: Task, program: Path, variant: str, directory: Pa
     return VariantRun(variant, setup_json(setup), execution.to_json(), completed, verdict.to_json(), calls, effects)
 
 
+def run_variant_once_more(arm: str, task: Task, program: Path, variant: str, directory: Path, public: bool) -> VariantRun:
+    # The fixture service can fail to start for host reasons (a bind-mounted log
+    # directory refused with EACCES under concurrent runs); the program is
+    # deterministic, so one clean rerun of the variant is judged instead.
+    try:
+        return run_variant(arm, task, program, variant, directory, public)
+    except boundary.BoundaryError as failure:
+        directory.with_name(f"{directory.name}.infra-retry.txt").write_text(f"{failure}\n")
+        return run_variant(arm, task, program, variant, directory, public)
+
+
 def failure_feedback(arm: str, run: VariantRun) -> str:
     execution = run.execution
     if execution["timed_out"]:
@@ -137,7 +148,7 @@ def evaluate(arm: str, task: Task, code: str, directory: Path) -> Evaluation:
     run_seconds = 0.0
     for index, variant in enumerate(task.variants):
         try:
-            run = run_variant(arm, task, program, variant, directory / f"variant-{variant}", public=index == 0)
+            run = run_variant_once_more(arm, task, program, variant, directory / f"variant-{variant}", public=index == 0)
         except boundary.BoundaryError as failure:
             return Evaluation("infra-error", f"{variant}: {failure}", None, check_record, runs, [], commands,
                               checked.seconds, run_seconds)

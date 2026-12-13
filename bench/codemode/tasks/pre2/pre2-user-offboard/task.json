@@ -1,0 +1,77 @@
+{
+  "id": "pre2-user-offboard",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "retry-policy",
+    "json"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Offboard the people who have left. The directory service marks them as departed.\n\nCall `users_list` (`svc.usersList` in TypeScript) once, passing `status` `\"departed\"`; it returns the accounts of the departed users, each with a `name` and whether it is `disabled`. If that call fails, write the failure's kind (for example `Unavailable`) to standard error, print nothing to standard output, make no other call, and exit with status 5.\n\nGo through the accounts one at a time, in the order the listing returned them, finishing each before the next. An account that is already disabled is skipped: no call is made for it. For every other account:\n\n1. Revoke its tokens with `tokens_revoke` (`svc.tokensRevoke`), passing the account's `name` as `account`. Revoking is safe to repeat. When a call fails with a transient kind (`Timeout`, `Unavailable` or `RateLimited`), call it again at once, but an account gets at most 3 calls in all. A failure of any other kind is not retried. When the revoking fails in the end, the account has failed at the step `revoke`, with the kind of the last failure, and the account is not disabled.\n2. Only after the revoking has succeeded, disable the account with `users_disable` (`svc.usersDisable`), passing the `name` as `account`. `users_disable` is not idempotent: call it once for the account, never again, even when it fails. When it fails, the account has failed at the step `disable`, with the failure's kind.\n\nA failed account does not stop the others.\n\nPrint one JSON object per line to standard output, one per account of the listing in listing order: `{\"name\": NAME, \"result\": RESULT, \"step\": STEP, \"kind\": KIND}`, where `RESULT` is `skipped` for an already disabled account, `offboarded` for an account that was revoked and disabled, and `failed` otherwise. For a failed account, `STEP` is `\"revoke\"` or `\"disable\"` and `KIND` is the failure kind; for the others both are `null`. Exit with status 0 when no account failed (also when the listing is empty), and with status 4 when at least one account failed.",
+  "variants": [
+    "public",
+    "clean",
+    "quiet",
+    "list-down"
+  ],
+  "exit_codes": [
+    0,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Account": {
+      "type": "{name: Str, disabled: Bool}",
+      "doc": "One user account of the directory."
+    },
+    "Revoked": {
+      "type": "{account: Str, revoked: Int}",
+      "doc": "The outcome of revoking a user's tokens."
+    },
+    "Disabled": {
+      "type": "{account: Str, disabled: Bool}",
+      "doc": "The state of an account after disabling it."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "users.list",
+      "effect": "read",
+      "input": {
+        "status": "Str"
+      },
+      "output": "List[Account]",
+      "description": "Lists the accounts that carry the given status, in the service's order."
+    },
+    {
+      "id": "tokens.revoke",
+      "effect": "write",
+      "idempotent": true,
+      "input": {
+        "account": "Str"
+      },
+      "output": "Revoked",
+      "description": "Revokes every token of a user."
+    },
+    {
+      "id": "users.disable",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "account": "Str"
+      },
+      "output": "Disabled",
+      "description": "Disables a user's account."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "language:core.exit",
+    "language:core.results"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

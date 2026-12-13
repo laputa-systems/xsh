@@ -13,6 +13,7 @@ from unittest.mock import patch
 import codemode
 from config import RUNS
 import contexts
+import evaluate
 import boundary
 import manifest
 import model
@@ -82,17 +83,83 @@ class ContextCommandTests(unittest.TestCase):
         self.assertIn("differs from the baseline", output)
 
 
+class VariantRetryTests(unittest.TestCase):
+    def test_a_boundary_failure_reruns_the_variant_once_and_keeps_its_cause(self):
+        with tempfile.TemporaryDirectory(dir=RUNS / "tmp") as scratch:
+            directory = Path(scratch) / "variant-public"
+            failure = boundary.BoundaryError("the fixture service exited early: EACCES")
+            with patch.object(evaluate, "run_variant", side_effect=[failure, "second"]) as run:
+                self.assertEqual(evaluate.run_variant_once_more("xsh", None, Path("."), "public", directory, True), "second")
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("EACCES", (Path(scratch) / "variant-public.infra-retry.txt").read_text())
+            with patch.object(evaluate, "run_variant", side_effect=[failure, failure]):
+                with self.assertRaises(boundary.BoundaryError):
+                    evaluate.run_variant_once_more("xsh", None, Path("."), "public", directory, True)
+
+
+class VaultUnlockTests(unittest.TestCase):
+    def test_a_locked_vault_blocks_the_run_instead_of_every_author_call(self):
+        locked = subprocess.TimeoutExpired(["vault"], codemode.VAULT_UNLOCK_S)
+        with patch.object(codemode.subprocess, "run", side_effect=locked):
+            self.assertFalse(codemode.vault_key_readable())
+        with patch.object(codemode.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            self.assertFalse(codemode.vault_key_readable())
+        with patch.object(codemode.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            self.assertTrue(codemode.vault_key_readable())
+
+
 class PreregisteredPlanTests(unittest.TestCase):
     @staticmethod
     def task(index: int, track: str) -> tasks.Task:
         return tasks.Task(f"pre-{index:02d}", Path("."), {"split": "pre", "track": track}, None)
 
     def contexts(self) -> dict:
-        registration = manifest.preregistration()["aids"]
+        registration = manifest.preregistration("pre")["aids"]
         return {
             "xsh-luna": {"file": "luna.md", "sha256": registration["xsh"]["sha256"]},
             "ts": {"file": "typescript-sx.md", "sha256": registration["ts"]["sha256"]},
         }
+
+    def test_only_an_explore_plan_takes_another_guide(self):
+        for split in ("dev", "pre"):
+            with self.assertRaises(ValueError):
+                manifest.luna_plan([self.task(0, "native")], split, xsh="xsh-luna2")
+        self.assertEqual(prompts.luna_conditions("xsh-luna3")["xsh-luna3"].context, "luna-3.md")
+        self.assertIn("luna-3.md", prompts.AUTHORED_GUIDES)
+        self.assertNotIn("baseline.md", prompts.AUTHORED_GUIDES)
+
+    def test_a_second_preregistration_freezes_its_own_guide(self):
+        self.assertEqual(manifest.registered_xsh("pre"), "xsh-luna")
+        registration = manifest.preregistration("pre")
+        registration["tasks"]["split"] = "pre2"
+        registration["aids"]["xsh"] = {
+            "file": "contexts/luna-4.md", "sha256": prompts.context_digest(prompts.CONDITIONS["xsh-luna4"]),
+        }
+        with tempfile.TemporaryDirectory(dir=RUNS / "tmp") as scratch:
+            path = Path(scratch) / "preregistration-2.json"
+            path.write_text(json.dumps(registration))
+            fresh = [
+                tasks.Task(f"pre2-{i:02d}", Path("."), {"split": "pre2", "track": "native" if i < 12 else "shared"}, None)
+                for i in range(24)
+            ]
+            contexts = {
+                name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
+                for name, condition in prompts.luna_conditions("xsh-luna4").items()
+            }
+            with patch.dict(manifest.PREREGISTRATIONS, {"pre2": path}):
+                self.assertEqual(manifest.registered_xsh("pre2"), "xsh-luna4")
+                design = manifest.preregistered_design(fresh, contexts, "pre2")
+                self.assertEqual(design["preregistration"], manifest.sha256(path))
+                with self.assertRaises(ValueError):
+                    manifest.preregistered_design(fresh, self.contexts(), "pre2")
+                with self.assertRaises(ValueError):
+                    manifest.preregistered_design([self.task(i, "native" if i < 12 else "shared") for i in range(24)], contexts, "pre2")
+                with patch.object(tasks.Task, "digest", return_value="0" * 64):
+                    plan = manifest.luna_plan(fresh, "pre2", jobs=6)
+                    self.assertEqual(plan["jobs"], 6)
+                    self.assertEqual(manifest.luna_plan(fresh, "pre2", jobs=6, xsh="xsh-luna4"), plan)
+                    with self.assertRaises(ValueError):
+                        manifest.luna_plan(fresh, "pre2", xsh="xsh-luna5")
 
     def test_arm_order_alternates_by_task_and_sample(self):
         selected = [self.task(i, "native") for i in range(4)]
@@ -108,15 +175,15 @@ class PreregisteredPlanTests(unittest.TestCase):
 
     def test_design_refuses_wrong_track_counts_and_changed_aids(self):
         balanced = [self.task(i, "native") for i in range(12)] + [self.task(i, "shared") for i in range(12, 24)]
-        design = manifest.preregistered_design(balanced, self.contexts())
+        design = manifest.preregistered_design(balanced, self.contexts(), "pre")
         self.assertEqual(design["samples"], 3)
         self.assertEqual(len(design["schedule"]), 24 * 2 * 3)
         with self.assertRaises(ValueError):
-            manifest.preregistered_design(balanced[:-1], self.contexts())
+            manifest.preregistered_design(balanced[:-1], self.contexts(), "pre")
         changed = self.contexts()
         changed["xsh-luna"]["sha256"] = "0" * 64
         with self.assertRaises(ValueError):
-            manifest.preregistered_design(balanced, changed)
+            manifest.preregistered_design(balanced, changed, "pre")
 
     def test_margin_readings(self):
         self.assertEqual(report.margin_reading((-0.05, 0.02), 0.10), "comparable")
@@ -126,7 +193,7 @@ class PreregisteredPlanTests(unittest.TestCase):
         self.assertEqual(report.margin_reading((1.1, 1.4), 1.25, ratio=True), "not established")
 
     def test_too_many_excluded_pairs_invalidate_the_decision(self):
-        rows = report.decision_rows([], "xsh-luna", manifest.preregistration(), 8, 72)
+        rows = report.decision_rows([], "xsh-luna", manifest.preregistration("pre"), 8, 72)
         self.assertIn("The run is invalid", rows[-1])
 
 

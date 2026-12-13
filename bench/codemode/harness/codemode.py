@@ -150,7 +150,7 @@ def context(args: argparse.Namespace) -> int:
         print(f"{path} differs from the baseline the selection rule builds; rebuild with --write")
         return 1
     print(f"baseline {path.name}: sha256 {contexts.digest(built)}, {len(built.encode())} bytes")
-    for name in ("candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md"):
+    for name in prompts.AUTHORED_GUIDES:
         other = path.parent / name
         if other.exists():
             text = other.read_text()
@@ -375,7 +375,7 @@ def report_luna(args: argparse.Namespace) -> int:
     if plan != expected:
         print("Luna report blocked: the plan differs from the registered route, task, context, or budget", file=sys.stderr)
         return 2
-    registration = manifest.preregistration() if plan["split"] == "pre" else None
+    registration = manifest.preregistration(plan["split"]) if plan["split"] in manifest.PREREGISTERED_SPLITS else None
     rendered, complete = report.render_luna(out, plan, registration)
     print(rendered, end="")
     return 0 if complete else 2
@@ -405,6 +405,20 @@ def smoke_luna(args: argparse.Namespace) -> int:
     return 0 if failed == 0 else 1
 
 
+# A locked Secure Enclave identity makes vault get wait for the owner; pi then
+# reports no key on every author call instead of failing the run once.
+VAULT_UNLOCK_S = 20
+
+
+def vault_key_readable() -> bool:
+    try:
+        read = subprocess.run(["vault", "get", "CODEX_API_KEY"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=VAULT_UNLOCK_S, check=False)
+    except subprocess.TimeoutExpired:
+        return False
+    return read.returncode == 0
+
+
 def run_luna(args: argparse.Namespace) -> int:
     out = Path(args.out)
     if args.resume:
@@ -422,7 +436,7 @@ def run_luna(args: argparse.Namespace) -> int:
             print(f"{out} is not empty; use a fresh Luna output directory", file=sys.stderr)
             return 2
         plan = manifest.luna_plan(
-            luna_tasks(args.split, None if args.split == "pre" else args.task), args.split,
+            luna_tasks(args.split, None if args.split in manifest.PREREGISTERED_SPLITS else args.task), args.split,
             samples=args.samples, jobs=args.jobs, xsh=args.xsh,
         )
         out.mkdir(parents=True, exist_ok=True)
@@ -432,6 +446,10 @@ def run_luna(args: argparse.Namespace) -> int:
         print("Luna trials blocked: the vault holds no CODEX_API_KEY entry; run vault set CODEX_API_KEY first",
               file=sys.stderr)
         return 2
+    if not vault_key_readable():
+        print(f"Luna trials blocked: vault get CODEX_API_KEY did not answer within {VAULT_UNLOCK_S} s; "
+              "the vault identity is locked, so unlock it (vault get CODEX_API_KEY) and rerun", file=sys.stderr)
+        return 2
     manifest.verify_toolchain()
     manifest.verify_images()
     agent_dir = model.luna_agent_dir(out / "luna-agent")
@@ -439,7 +457,7 @@ def run_luna(args: argparse.Namespace) -> int:
     for task_id, digest in plan["tasks"].items():
         if by_id[task_id].digest() != digest:
             raise RuntimeError(f"{task_id} changed since the plan was written")
-    rerun_unscored = plan["split"] in ("pre", "explore")
+    rerun_unscored = plan["split"] in (*manifest.PREREGISTERED_SPLITS, "explore")
 
     def set_aside(item: dict, directory: Path, reason: str) -> None:
         kept = out / "discarded" / item["task"] / f"{directory.name}-{reason}-{int(time.time())}"
@@ -587,14 +605,14 @@ def main() -> int:
     p.set_defaults(func=isolation)
 
     p = sub.add_parser("verify-guide", help="check every statement and example of a guide against the frozen toolchain")
-    p.add_argument("context", choices=["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md"])
+    p.add_argument("context", choices=prompts.AUTHORED_GUIDES)
     p.set_defaults(func=verify_guide)
 
     def luna_options(p: argparse.ArgumentParser, *, subset: bool) -> None:
         p.add_argument("--out", required=True)
         p.add_argument("--split", choices=manifest.LUNA_SPLITS, default="dev")
         p.add_argument("--samples", type=int, default=1, help="samples per arm; explore split only")
-        p.add_argument("--jobs", type=int, default=1, help="concurrent cells; explore split only")
+        p.add_argument("--jobs", type=int, default=1, help="concurrent cells")
         p.add_argument("--xsh", choices=prompts.EXPLORE_XSH, default="xsh-luna", help="XSH guide; explore split only")
         if subset:
             p.add_argument("--task", action="append")
@@ -644,8 +662,8 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command.startswith("luna-") and args.command != "luna-report":
-        if args.split != "explore" and (args.samples, args.jobs, args.xsh) != (1, 1, "xsh-luna"):
-            parser.error("--samples, --jobs and --xsh apply only to --split explore; dev and pre fix theirs in the plan")
+        if args.split != "explore" and (args.samples, args.xsh) != (1, "xsh-luna"):
+            parser.error("--samples and --xsh apply only to --split explore; the other splits fix theirs in the plan")
         if not 1 <= args.jobs <= LUNA_MAX_JOBS or args.samples < 1:
             parser.error(f"--jobs must be 1 to {LUNA_MAX_JOBS} and --samples at least 1")
     if args.command in ("trials", "sessions") and not args.resume and not args.condition:

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 429
+Next: 440
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,6 +19,102 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-429 · P2 · `cargo dev gate` cannot finish on macOS because the results reader stats `/proc/self/fd`
+
+- **Area:** Dev tooling
+- **Where:** `dev/performance/results.xsh` (`fs.stat(fp"/proc/self/fd/{fd}", follow_symlinks: true)` at three sites), ported to XSH in `03052faf18fb7`
+- **Problem:** On macOS, `/proc` does not exist. After the selected suites pass, `cargo dev gate tests/xsh/run.xsh` fails in the result reader with `[Errno 2]` and reports "Selected scope: incomplete" (exit 2). The Rust runtime cases stop at the same reader. Seen on 2026-12-13 on `fix/run-timeout-redirect`, where every selected suite passed when run directly.
+- **Recommendation:** Identify the opened descriptor through a host-neutral path: `/dev/fd/N` exists on both macOS and Linux, or `fs.stat` on the descriptor itself if the stdlib has it. Add a check that the gate's result reader runs on macOS.
+- **Effort:** S
+
+### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
+
+- **Area:** Runtime, lowering
+- **Where:** compact indexed build of process words (`err[compact.indexed-build]`)
+- **Problem:** `proc f(value) { run sh -c "echo hi" >&2; value }` fails to load with `err[compact.indexed-build]: … process word disagrees with its physical conversion role`. Any fd dup (`>&2`, `<&0`) fails the same way, in `run`, `run.text` and `run.status`. Annotating the parameter avoids it. Found on master and on `fix/run-timeout-redirect` (2026-12-13) by a soundness review.
+- **Recommendation:** Find where the inferred-parameter specialization assigns the conversion role of a dup redirect word, make it agree with the role the checked form assigns, and add a native test for each process form with `>&2` and `<&0` in a proc with an unannotated parameter.
+- **Effort:** S
+
+### XSH-431 · P3 · A list of Float cannot be sorted
+
+- **Area:** Stdlib, checker
+- **Where:** the `sort()` stage's `SortKey` bound (`err[check.stream-sort]`)
+- **Problem:** `[3.5, 1.25] |> sort()` is rejected with "SortKey does not support Float", and there is no other Float sort. The code mode report port (`bench/codemode/harness_xsh/luna.xsh`) needed a hand-written merge sort to reproduce Python's `sorted()` over bootstrap means.
+- **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port.
+- **Effort:** S
+
+### XSH-432 · P3 · A JSON number written with a fraction decodes as Int, so `require(Float)` rejects `3.0`
+
+- **Area:** Stdlib, JSON
+- **Where:** `json.decode` number decoding and `require(Float)`
+- **Problem:** `json.decode("3.0")?.require(Float)?` fails with "expected Float, found Int". Python's `json` reads `3.0` as a float, so a ported reader of Python-written records needs an Int-or-Float helper for every Float field.
+- **Recommendation:** Keep a number with a fraction or exponent as Float when decoding, or let `require(Float)` accept an integral JSON number. Pick whichever the JSON section of the language definition states, and add a native test for `3.0`, `3` and `3e0`.
+- **Effort:** S
+
+### XSH-433 · P3 · `require_exact` treats an optional field as required
+
+- **Area:** Stdlib, schema
+- **Where:** `require_exact` record schema checking
+- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
+- **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
+- **Effort:** S
+
+### XSH-434 · P3 · `fold([])` that concatenates lists fails to load
+
+- **Area:** Lowering
+- **Where:** compact indexed build of generic stage calls (`err[compact.indexed-build]`)
+- **Problem:** `let lists = [["a"], ["b"]]` then `lists |> fold([]) { |all, mine| all + mine }` fails `xsht check` and `xsh` with "indexed IR could not encode `full_ir_verification`: generic call substitution contains dynamic type List[Any]". The empty seed is inferred as `List[Any]`. Found on master (2026-12-13) by the code mode judge port (`bench/codemode/harness_xsh/rejudge.xsh`), which flattens with a `for` loop instead.
+- **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
+- **Effort:** S
+
+### XSH-435 · P3 · The `lint.redundant-optional-fallback` fix leaves parentheses the checker rejects
+
+- **Area:** Lint
+- **Where:** the `lint.redundant-optional-fallback` fix
+- **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
+- **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
+- **Effort:** S
+
+### XSH-438 · P3 · `.require(T)` on a `Map[Any]` value checks, then fails at run time
+
+- **Area:** Stdlib, JSON, checker
+- **Where:** `.require(T)` on a value statically typed `Map[Any]`
+- **Problem:** `xsht check` accepts `.require(Row)` on a `Map[Any]`, but at run time the schema check fails with "schema check failed at $: expected Record, found Map" and exit 3. The same call on the decoded `Any` succeeds. Repro:
+  ```
+  type Row = {id: Str}
+  let decoded = json.decode("{\"id\": \"a\"}")?
+  let fields: Map[Any] = decoded.require()?
+  print f"{decoded.require(Row)?.id}"   # a
+  print f"{fields.require(Row)?.id}"    # schema check failed, exit 3
+  ```
+  The code mode port (`bench/codemode/harness_xsh/tasks.xsh`) calls `require` on the decoded value instead. Related: XSH-397.
+- **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
+- **Effort:** S
+
+### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
+
+- **Area:** Stdlib, JSON
+- **Where:** `json.declared_keys(text, path:)`
+- **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
+- **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
+- **Effort:** S
+
+### XSH-437 · P3 · A consumer defect test expects a stale rejection message
+
+- **Area:** Runtime verifier tests
+- **Where:** `consumer_defect_tests::named_populated_map_source_must_stay_a_map_literal`
+- **Problem:** The test fails on master: its forged IR is still rejected, but with "full IR instruction belongs to another function" instead of the message the test asserts. A rejection now fires earlier, so the test no longer shows that the map-literal rule itself rejects the forgery. Seen by several lanes on 2026-12-13.
+- **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
+- **Effort:** S
+
+### XSH-439 · P4 · Two module-shadow edges after the binding relaxation
+
+- **Area:** Checker
+- **Where:** `reads_standard_module` in `src/sema/check/scopecheck.rs`; `check.module-command-syntax` in `src/sema/check/command.rs`
+- **Problem:** After bindings may take a standard module's name, two edges remain. `let csv = o; print f"{csv?.decode ?? 0}"` is accepted, because a null-safe field read is not counted as a module read. It runs correctly from the binding but goes unreported. `run json.encode foo` with `json` bound may still report `check.module-command-syntax`, which matches on spelling (read from the code, not run). Found by the soundness review of `feat/module-shadow` (2026-12-13).
+- **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -180,6 +276,20 @@ match total() {
 - **Recommendation:** Add an iteration policy that holds a pull only where the boundary returns it as a value (matching check_stream_pull_failure), carry it through FullIterationPolicy and the verifier, and apply it to inferred pipeline inputs and inferred collect receivers.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-461 · P2 · `spawn` opens a FIFO redirect in the parent and ignores TERM while it waits
+- **Area:** Runtime, process launch and signals
+- **Where:** `spawn run ... > $fifo` (redirect targets opened before the fork)
+- **Problem:** `spawn run sh -c "printf data; sleep 5" > p"/tmp/fifo"` blocks the script until some process opens the FIFO for reading, because the parent opens the redirect target itself. While it is blocked, a TERM from `timeout 3` neither runs the script's cancellation nor stops it: the script stays in `futex_do_wait` until it is killed. The Bun cleanup tests in `dev/tests/test-compression-bun.xsh` open each FIFO inside the child shell (`sh -c 'exec > "$1"; ...'`) to avoid it.
+- **Recommendation:** Open redirect targets in the child after the fork (or open with `O_NONBLOCK` and clear it), and keep the parent's wait cancellable; add the program below as a native test with a deadline.
+- **Fix with:** root-cause, lifecycle-concurrency
+```xsh
+proc main() {
+  let writer = spawn run sh -c "printf data; sleep 5" > p"/tmp/xsh-461.fifo" ?
+  print "spawned"
+  writer.cancel(signal: "TERM", kill_after: 1s)
+}
+```
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -627,6 +737,45 @@ proc main() [io] {
   print $parsed
 }
 ```
+### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
+- **Area:** stdlib process
+- **Where:** `run.capture` (stdin only from a path redirect, `< $path`); `process.command_argv(..., stdin: Bytes)`, whose run needs a `Path` for stdout
+- **Problem:** A harness that pipes known bytes into a product and captures its stdout has no direct call. `dev/performance/compression/campaign.xsh` (`launch`) writes the input to a file, starts `dd` writing it into a FIFO and redirects the child's stdin from the FIFO, so the product still reads a pipe as it did under the Python driver. `<<<` is not a here-string, so there is no inline form either.
+- **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
+- **Effort:** S
+```xsh
+proc main() {
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
+}
+```
+### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
+- **Area:** checker, lint
+- **Where:** `try` blocks whose last expression is a `Result` value
+- **Problem:** `assert try { reference.headers("gzip", bad) } is Err(_)` failed although `headers` returned `Err`: without `?` the block's value is the `Result` itself, so `try` produces `Ok(Err(...))`. The checker accepts it silently; the test only showed the mistake because it failed. The compression tests write `try { f()? }`.
+- **Recommendation:** Warn when a `try` block's value is a `Result` that is never propagated with `?`, suggesting `try { f()? }` or dropping `try`.
+- **Effort:** S
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
+### XSH-463 · P4 · `Bytes` has no `hex` or `repeat`, and `Str` has no `repeat`
+- **Area:** stdlib bytes and strings
+- **Where:** `Bytes` and `Str` methods
+- **Problem:** `data.sha256().hex()` exists, but a plain `Bytes` value has no `hex()`, so `dev/performance/compression/reference.xsh` keeps a private `hex` helper for gzip CRC fields. Test fixtures that need `b"data" * 100` build the text in a loop (`repeated` in `dev/tests/test-compression-bun.xsh`), because neither `Bytes` nor `Str` has `repeat`.
+- **Recommendation:** Add `Bytes.hex()`, `Bytes.repeat(count)` and `Str.repeat(count)`, with native tests.
+- **Effort:** S
+### XSH-464 · P4 · A module cannot find files beside itself
+- **Area:** stdlib process, modules
+- **Where:** `process.script_path()` (the entry script, not the calling module)
+- **Problem:** `dev/performance/compression/corpus.xsh` needs a manifest that used to sit beside it as `corpus.json`. `process.script_path()` names the entry script, which differs for a test or another harness importing the module, so the manifest moved into the module as the `PINNED` constant.
+- **Recommendation:** Add a way to name the current module's own file (for example `module.path()`), so a module can read data files beside it; add a native test importing it from another directory.
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks

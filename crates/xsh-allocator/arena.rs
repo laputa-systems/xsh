@@ -664,6 +664,16 @@ impl Arena {
             let purged = unsafe { os::purge(start, size, Opt::PurgeDecommits.is_on()) };
             if takes_bitmaps {
                 map::records(start, run.len()).for_each(|it| _ = it.give_back_bitmap());
+            } else {
+                // A record page crossing an arena or map region boundary cannot
+                // be reclaimed as a whole. Return its bitmaps while we own the slices.
+                for address in (start..start + size).step_by(SLICE) {
+                    if let Some(record) = map::find(address) {
+                        if self.record_page(address).is_none() {
+                            _ = record.give_back_bitmap();
+                        }
+                    }
+                }
             }
             stats::COMMITTED.sub(bits::count(group.dirty.get() & mask) * SLICE);
             clear_bits(&group.dirty, mask);
@@ -681,12 +691,19 @@ impl Arena {
         }
     }
 
+    /// Finds a whole record page whose slices all belong to this arena.
+    fn record_page(&self, address: usize) -> Option<(usize, &'static [Page])> {
+        let (start, records) = map::records_in_system_page(address)?;
+        let index = self.index_of(start);
+        (index + records.len() <= self.slices).then_some((index, records))
+    }
+
     /// Gives the system the page that has the record of a slice, if all of its records are of purged slices.
     fn purge_records(&self, slice: usize) -> Option<()> {
-        let (start, records) = map::records_in_system_page(self.start + slice * SLICE)?;
-        let (index, count) = (self.index_of(start), records.len());
+        let (index, records) = self.record_page(self.start + slice * SLICE)?;
+        let count = records.len();
         let is_clean = |it: Part| self.groups[it.group].dirty.get() & it.mask == 0;
-        let is_unused = index + count <= self.slices && parts(index, count).all(is_clean);
+        let is_unused = parts(index, count).all(is_clean);
         (is_unused && self.try_take(index, count)).then(|| {
             if records.iter().all(Page::give_back_bitmap) {
                 meta::discard(records);
@@ -788,11 +805,31 @@ fn search_again_or_grow(only: Option<&'static Arena>, slices: usize) -> Option<T
     // Arenas are never unmapped, so the step has to overtake a buffer that keeps growing.
     let step = (step << (all().count() / 8).min(9)).min(step.max(LARGEST_STEP));
     let size = step.max(needed);
-    let arena = Arena::reserve(size, large_page_size()).or_else(|| {
-        let is_worth_trying = (needed..size).contains(&FALLBACK_SIZE);
-        is_worth_trying.then(|| Arena::reserve(FALLBACK_SIZE, None))?
-    })?;
+    #[cfg(all(target_os = "linux", not(miri)))]
+    let size = budgeted_arena_size(size, needed, os::address_space_limit());
+    let arena = reserve_with_fallback(size, needed, large_page_size(), Arena::reserve)?;
     Some((arena, arena.take(slices, slices, Want::Any)?))
+}
+
+// Keep most of a finite address-space budget available for the process's
+// stacks, allocator metadata, and other mappings. A single request can still
+// use a larger arena. Leave room for the emergency group taken by Arena::reserve.
+#[cfg(any(test, all(target_os = "linux", not(miri))))]
+fn budgeted_arena_size(size: usize, needed: usize, limit: Option<usize>) -> usize {
+    let Some(limit) = limit else { return size };
+    let share = limit / 4 / GROUP * GROUP;
+    size.min(share.max(SMALLEST_STEP).max(needed.saturating_add(GROUP)))
+}
+
+fn reserve_with_fallback<T>(
+    size: usize,
+    needed: usize,
+    page_size: Option<usize>,
+    reserve: impl Fn(usize, Option<usize>) -> Option<T>,
+) -> Option<T> {
+    reserve(size, page_size).or_else(|| {
+        (needed..size).contains(&FALLBACK_SIZE).then(|| reserve(FALLBACK_SIZE, None))?
+    })
 }
 
 /// From `least` to `most` slices. A page that `may_stay_empty` leaves resident slices to those that will fill them.
@@ -990,6 +1027,37 @@ mod tests {
     }
 
     #[test]
+    fn finite_address_space_limits_speculation_but_leaves_room_for_the_request() {
+        let default_size = 1 << 30;
+        let process_limit = 3 << 30;
+        assert_eq!(budgeted_arena_size(default_size, SLICE, None), default_size);
+        assert_eq!(budgeted_arena_size(default_size, SLICE, Some(process_limit)), 768 << 20);
+        let between_groups = process_limit + GROUP;
+        assert_eq!(budgeted_arena_size(default_size, SLICE, Some(between_groups)), 768 << 20);
+        let needed = 800 << 20;
+        assert_eq!(budgeted_arena_size(default_size, needed, Some(process_limit)), needed + GROUP);
+    }
+
+    #[test]
+    fn an_ordinary_request_retries_a_smaller_reservation_after_a_denial() {
+        let attempts = core::cell::Cell::new(0);
+        let size = budgeted_arena_size(1 << 30, 2 * SLICE, Some(3 << 30));
+        let result = reserve_with_fallback(size, 2 * SLICE, None, |requested_size, _| {
+            attempts.set(attempts.get() + 1);
+            (requested_size == FALLBACK_SIZE).then_some(requested_size)
+        });
+        assert_eq!(result, Some(FALLBACK_SIZE));
+        assert_eq!(attempts.get(), 2);
+        attempts.set(0);
+        let result = reserve_with_fallback(FALLBACK_SIZE, 2 * SLICE, None, |_, _| {
+            attempts.set(attempts.get() + 1);
+            None::<()>
+        });
+        assert_eq!(result, None);
+        assert_eq!(attempts.get(), 1);
+    }
+
+    #[test]
     fn a_search_that_failed_is_only_repeated_after_a_release() {
         let misses = Misses(AtomicU64::new(0));
         (0..2).for_each(|_| assert_eq!(misses.find(9, Want::Any, || None), None));
@@ -1042,6 +1110,43 @@ mod tests {
         unsafe { crate::mi_heap_destroy(heap) };
         crate::mi_collect(true);
         assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == part.mask));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_small_purge_returns_a_boundary_bitmap() {
+        crate::thread::init_process();
+        let mapping = os::reserve_aligned(2 * GROUP, GROUP).unwrap();
+        let start = (1..64)
+            .map(|slice| mapping + slice * SLICE)
+            .find(|&address| {
+                map::find_or_add(address, false).unwrap();
+                map::records_in_system_page(address).is_some_and(|(first, _)| first < address)
+            })
+            .expect("a record page spans the arena start");
+        let traits = Traits {
+            is_committed: true,
+            is_pinned: false,
+            is_zero: true,
+            is_exclusive: true,
+        };
+        // SAFETY: this slice belongs to the new, permanently mapped range.
+        let arena = unsafe { Arena::adopt(start, SLICE, traits) }.unwrap();
+        let heap = crate::mi_heap_new_in_arena(Some(arena)).unwrap();
+        let block = crate::mi_heap_malloc(heap, 16_000);
+        let page = Page::containing(block.addr()).unwrap();
+        assert_eq!(page.start(), start);
+        let empty_words = bitmap::EMPTY[2..].as_ptr();
+        assert_ne!(page.words().as_ptr(), empty_words);
+
+        // SAFETY: this test owns the heap and will not use the block again.
+        unsafe { crate::mi_heap_destroy(heap) };
+        crate::mi_collect(true);
+        assert_eq!(
+            page.words().as_ptr(),
+            empty_words,
+            "boundary bitmap was retained"
+        );
     }
 
     #[test]

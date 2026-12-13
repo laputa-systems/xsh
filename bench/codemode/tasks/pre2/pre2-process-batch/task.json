@@ -1,0 +1,38 @@
+{
+  "id": "pre2-process-batch",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "bounded-parallel-work",
+    "process-invocation",
+    "json"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Run a command once for each file in a directory, a few at a time, and report how each run ended.\n\nThe program's arguments are the command: the first argument is the program and the rest are its arguments, each passed exactly as given (an argument can be empty, can contain spaces, or can contain characters such as `*`, `$` or `;`, which have no special meaning here). Start the program directly, never through a shell. If the program has no arguments at all, print a usage message to standard error, print nothing to standard output, run nothing, and exit with status 2.\n\nThe files are the regular files directly inside `/work/in`, hidden names included. Symbolic links, directories and everything inside subdirectories are not files here. For each file, run the command once with the file's absolute path `/work/in/NAME` added as one more, last argument. Discard the standard output and standard error of the runs.\n\nThe runs are slow, so run them at the same time: while 3 or more files still wait for their run, keep exactly 3 runs going at once; never more than 3 at once. Every file is run exactly once, and a failed run is never repeated.\n\nA run ends with an exit status, which is its `exit` value. A run that has no exit status, because the program could not be started or because it was ended by a signal, has `exit` equal to `null`; the other runs still happen.\n\nPrint one JSON object per line to standard output, one per file, sorted by file name byte by byte: `{\"file\": NAME, \"exit\": STATUS}`. Print nothing else. Exit with status 0 when every run has `exit` equal to 0 (a directory with no files counts), and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "literal",
+    "missing",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 90,
+  "xsh_api": [
+    "api:fs.children",
+    "language:stream.sort-by",
+    "language:stream.par-map",
+    "language:run.capture---text",
+    "language:core.list-splicing",
+    "method:Status.exit_code",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:child_process"
+  ]
+}
