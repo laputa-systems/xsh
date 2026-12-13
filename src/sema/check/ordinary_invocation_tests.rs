@@ -6,7 +6,7 @@ use crate::syntax::parser::Parser;
 
 #[test]
 fn production_matches_lean_ordinary_invocation() {
-    production_matches_layout(
+    production_matches_replay_corpus(
         include_str!("../../../formal/corpora/OrdinaryInvocationCases.txt"),
         "# case, checker error, call expression, call type",
     );
@@ -14,13 +14,21 @@ fn production_matches_lean_ordinary_invocation() {
 
 #[test]
 fn production_matches_lean_variadic_layout() {
-    production_matches_layout(
+    production_matches_replay_corpus(
         include_str!("../../../formal/corpora/VariadicLayoutCases.txt"),
         "# case, checker errors, call expression, call type",
     );
 }
 
-fn production_matches_layout(corpus: &str, expected_header: &str) {
+#[test]
+fn production_matches_lean_ordinary_joins() {
+    production_matches_replay_corpus(
+        include_str!("../../../formal/corpora/OrdinaryJoinCases.txt"),
+        "# case, checker errors, observed expression, observed type",
+    );
+}
+
+fn production_matches_replay_corpus(corpus: &str, expected_header: &str) {
     let (header, cases) = corpus.trim_end().split_once("\n\n").unwrap();
     assert_eq!(header, expected_header);
     let directory = tempfile::tempdir().unwrap();

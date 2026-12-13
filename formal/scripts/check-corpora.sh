@@ -21,6 +21,7 @@ corpora=(
   MembershipPreparedCases
   OrdinaryInvocationCases
   OrdinaryIterationCases
+  OrdinaryJoinCases
   ProfileCases
   ResultControlCases
   StatementCases

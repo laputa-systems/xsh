@@ -56,7 +56,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   slots, using the existing argument-order model to select default events.
   `corpora/VariadicLayoutCases.txt` compares direct call diagnostics and types
   and replays values and evaluation traces. Inferred splice relationships
-  across callable schemes and mixed-source result and effect joins are separate.
+  across callable schemes and effect joins are separate.
+- Parts of 8.8 and 9.3, ordinary return and capture joins:
+  `Xsh/Results/OrdinaryJoins.lean` joins nominal domains, models plain and
+  application completions, and distinguishes a captured failure from a Result
+  preserved as success data. The generated corpus checks inferred types,
+  nominal error values and authored callable boundaries. General inferred
+  mixed Result applications, effect joins and scalar error conversion remain
+  separate.
 
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position

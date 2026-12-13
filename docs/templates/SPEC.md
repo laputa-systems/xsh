@@ -3097,9 +3097,9 @@ type failures, other runtime failures such as `index-out-of-range`,
 `division-by-zero` and `integer-overflow`, `exit`, and cancellation are not
 captured. The tail value is
 computed before the block's defers run; a cleanup failure becomes the `Err`
-when the body succeeded. The error type is the narrowest common family, or
-`Error`. A block that can only fail needs a `Result` annotation for its success
-type.
+when the body succeeded. See [ordinary joins](../formal/Xsh/Results/OrdinaryJoins.lean)
+for the outer error type of captured nominal failures. A block that can only
+fail needs a `Result` annotation for its success type.
 
 `try` directly before a run form captures that one form: `try run.text cmd`
 is the form's `Result` as a value (11.1). A run form inside a `try` block
@@ -3634,10 +3634,10 @@ component publishes no member scheme.
   failure-only `Err(...)`), the proc returns `Result[Unit]`. Value tails that
   disagree are `check.type-mismatch`; there is no fallback to `Result[Unit]`.
   Failure-only completions (`Err(...)` tails and early `return Err(...)`) and
-  `?` propagations join into the error type: matching types retain that type,
-  variants of one family join to the family, and incompatible types join to
-  `Error`. A plain value return uses its actual propagated error types when
-  present; a body without propagated errors retains the default `Error`.
+  `?` propagations contribute to the error type. See
+  [ordinary joins](../formal/Xsh/Results/OrdinaryJoins.lean) for nominal domains
+  and plain and application completions. A plain value return uses its actual
+  propagated error types when present, with `Error` as the default.
   Only an inferred proc completion converts a non-`Error` payload to `Error`.
   A `pure` function, and any branch join outside a proc completion, joins error
   types only when every payload is an `Error`-typed value (an error variant, a

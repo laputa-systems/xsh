@@ -56,6 +56,7 @@ import Xsh.Values.OrderedSet
 import Xsh.Sets.Algebra
 import Xsh.Values.MapPresence
 import Xsh.Results.Fallback
+import Xsh.Results.OrdinaryJoins
 import Xsh.Results.Propagation
 import Xsh.Control.OptionalAccess
 import Xsh.Json.Path
