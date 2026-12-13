@@ -44,6 +44,9 @@ mod orphans;
 #[allow(unsafe_code)]
 mod os;
 mod page;
+#[cfg(all(target_os = "linux", feature = "product-probe"))]
+#[doc(hidden)]
+pub mod product_probe;
 #[forbid(unsafe_code)]
 mod profile;
 #[forbid(unsafe_code)]

@@ -3,6 +3,10 @@
 #[macro_use]
 mod test_binary;
 
+#[cfg(all(target_os = "linux", target_env = "musl", feature = "allocator-product-probe", feature = "allocator-mimalloc", not(feature = "allocator-bun")))]
+#[path = "helpers/allocator_product_lane.rs"]
+mod allocator_product_lane;
+
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
