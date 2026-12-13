@@ -1,0 +1,38 @@
+{
+  "id": "pre3-empty-dir-prune",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "file-tree-walking",
+    "resource-handling",
+    "dry-run"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Remove the empty directories under a root. The command line is `[--dry-run] ROOT`: the option, when given, comes first, and `ROOT` is the one operand. Anything else (an unknown option, a missing or extra operand, or a `ROOT` that is not an existing directory) is a usage error: print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nExamine the tree below `ROOT`. Symbolic links are never followed: a symbolic link, even one that points to a directory or to nothing, is an ordinary entry and not a directory. Hidden entries are entries like any other. A directory is removed when nothing is left in it once the directories below it that are removed have been removed, so removing an empty directory can empty its parent, which is then removed too, and so on upward. `ROOT` itself is never removed, even when it ends up empty.\n\nA directory that directly contains a regular file named `.keep` is protected, and so is every directory below it: none of them is removed, whatever they hold. A `.keep` that is a directory or a symbolic link protects nothing.\n\nPrint one line to standard output for each directory removed: `removed PATH`, where `PATH` is the directory's path relative to `ROOT`, with `/` between names and no leading `./` and no trailing `/`. List a directory after all of the directories below it, and visit the entries of each directory in ascending byte order of name. Exit with status 0.\n\nWith `--dry-run`, remove nothing and change nothing, and print the lines the real run would print, each as `would remove PATH` instead (a directory that would only become empty once its subdirectories were removed is listed too). Exit with status 0.",
+  "variants": [
+    "public",
+    "dry-run",
+    "keep",
+    "links",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:fs.children",
+    "method:Path.remove_dir",
+    "method:Path.strip_prefix",
+    "method:Path.is_dir",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:path",
+    "node:util"
+  ]
+}
