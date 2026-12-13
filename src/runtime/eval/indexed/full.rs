@@ -13715,7 +13715,7 @@ impl<'a> FullDecoder<'a> {
         };
         if base_type == Type::Any
             && let Some(prefix) = &self.producer_prefix
-            && let Some(narrowed) = prefix.runtime_list_read_type(self, base)?
+            && let Some(narrowed) = prefix.runtime_list_read_type(self, base, &base_type)?
         { return Self::checked_index_type(narrowed); }
         if let Some(index) = index
             && let Type::Module(module) = &base_type

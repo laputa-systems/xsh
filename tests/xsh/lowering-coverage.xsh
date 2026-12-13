@@ -637,3 +637,34 @@ print $low.min
   )?
   assert output.stdout == "4\n"
 }
+
+test test_record_field_rejects_an_optional_read_whose_guard_a_defer_clears { |ctx|
+  for source in [
+    r"""type Low = {min: Int}
+var r: Int? = 3
+var low = Low(min: 9)
+if r != null {
+  low = Low(min: {
+    {
+      defer { r = null }
+      print "in"
+    }
+    if r < low.min { r } else { low.min }
+  })
+}
+print $low.min
+""",
+    r"""type Low = {min: Int}
+var r: Int? = 3
+var low = Low(min: 9)
+if r != null {
+  low = Low(min: if r < low.min { { defer { r = null }; r } } else { low.min })
+}
+print $low.min
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert output.stdout == "", output.stdout
+    assert "err[compact.indexed-build]" in output.stderr, output.stderr
+  }
+}

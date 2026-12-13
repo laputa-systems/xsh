@@ -513,16 +513,18 @@ impl ProducerPrefixContext<'_> {
             parents: &self.evidence.parents, statements: &self.evidence.statements, children: &self.evidence.children, siblings: &self.evidence.siblings }
     }
 
-    pub(in crate::runtime::eval::indexed::full) fn runtime_list_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        Ok(self.runtime_tested_read_type(decoder, instruction)?.filter(|ty| matches!(ty, Type::List(_))))
+    pub(in crate::runtime::eval::indexed::full) fn runtime_list_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
+        Ok(self.runtime_tested_read_type(decoder, instruction, read)?.filter(|ty| matches!(ty, Type::List(_))))
     }
 
-    pub(in crate::runtime::eval::indexed::full) fn runtime_tested_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        Ok(self.tested_read_type(decoder, instruction, &Type::Any)?.filter(|ty| !is_nominal_error_type(ty)))
+    pub(in crate::runtime::eval::indexed::full) fn runtime_tested_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
+        if read != &Type::Any { return Ok(None); }
+        Ok(self.tested_read_type(decoder, instruction, read)?.filter(|ty| !is_nominal_error_type(ty)))
     }
 
-    fn tested_error_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        Ok(self.tested_read_type(decoder, instruction, &Type::Any)?.filter(is_nominal_error_type))
+    fn tested_error_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
+        if read != &Type::Any { return Ok(None); }
+        Ok(self.tested_read_type(decoder, instruction, read)?.filter(is_nominal_error_type))
     }
 
     pub(in crate::runtime::eval::indexed::full) fn validated_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, declared: &Type) -> Result<Option<Type>, IrVerifyError> {
@@ -4842,7 +4844,7 @@ impl<'a> ProducerProof<'a> {
     fn declared_read_type(&self, decoder: &FullDecoder<'a>, instruction: usize, declared: Arc<Type>) -> Result<Arc<Type>, IrVerifyError> {
         if declared.as_ref() == &Type::Any
             && let Some(prefix) = &decoder.producer_prefix
-            && let Some(narrowed) = prefix.runtime_tested_read_type(decoder, instruction)?
+            && let Some(narrowed) = prefix.runtime_tested_read_type(decoder, instruction, &declared)?
         { return Ok(Arc::new(narrowed)); }
         if matches!(declared.as_ref(), Type::Union(_))
             && let Some(prefix) = &decoder.producer_prefix
@@ -6303,11 +6305,11 @@ impl<'a> ProducerProof<'a> {
                 } else { match actual.unvalidated() {
                     Type::Any | Type::Union(_) => self.declared_read_type(&decoder, instruction, Arc::clone(actual))?.as_ref() == container
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
-                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction)?.as_ref() == Some(container),
+                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction, actual.unvalidated())?.as_ref() == Some(container),
                             None => false,
                         }
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
-                            Some(prefix) => prefix.tested_error_read_type(&decoder, instruction)?.is_some_and(|tested| tested.matches_expected(container)),
+                            Some(prefix) => prefix.tested_error_read_type(&decoder, instruction, actual.unvalidated())?.is_some_and(|tested| tested.matches_expected(container)),
                             None => false,
                         },
                     Type::Int | Type::UInt | Type::Path | Type::List(_) if matches!(container, Type::Validated(_)) => match &decoder.producer_prefix {
@@ -8737,7 +8739,7 @@ impl<'a> ProducerProof<'a> {
         self.expression_with_fact(decoder.owner, receiver, Arc::clone(&receiver_type), false, receiver_fact);
         let receiver_type = if receiver_type.as_ref() == &Type::Any
             && let Some(prefix) = &decoder.producer_prefix
-            && let Some(tested) = prefix.runtime_tested_read_type(decoder, receiver)?
+            && let Some(tested) = prefix.runtime_tested_read_type(decoder, receiver, &receiver_type)?
         {
             self.budget.charge_clone(&tested)?;
             Arc::new(tested)
@@ -9233,7 +9235,7 @@ impl<'a> ProducerProof<'a> {
         if let Some(item) = source.iteration_item_type() { return Ok(Some(item)); }
         if source == &Type::Any {
             let Some(prefix) = &decoder.producer_prefix else { return Ok(None) };
-            let Some(ty) = prefix.runtime_list_read_type(decoder, instruction)? else { return Ok(None) };
+            let Some(ty) = prefix.runtime_list_read_type(decoder, instruction, source)? else { return Ok(None) };
             self.budget.charge_clone(&ty)?;
             return Ok(ty.iteration_item_type());
         }
