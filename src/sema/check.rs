@@ -413,7 +413,7 @@ mod resource;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;
-#[cfg(test)]
+#[cfg(all(test, feature = "native-tests"))]
 mod statement_position_tests;
 #[path = "check/stmt.rs"]
 mod stmt;
