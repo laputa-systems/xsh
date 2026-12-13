@@ -14,6 +14,7 @@ conditions intact. Its XSH arm, `xsh-luna`, reads `luna.md`.
 | `selected.md` | `xsh-selected` | The guide selected on development evidence, frozen before held-out runs |
 | `luna.md` | `xsh-luna` | `selected.md` plus prefix `!`, labeled-argument and reserved-keyword lines from Luna and HY4 development failures; frozen by digest in `preregistration.json` |
 | `luna-2.md` | `xsh-luna2` | `luna.md` plus verified lines for the habits behind explore-split failures (conversions, built-in type names, removed error forms, `try` results, option values, mixed `and`/`or`); measured on the explore split only |
+| `luna-3.md` | `xsh-luna3` | `luna-2.md` plus `Map.get` returning a `Result`, the predeclared `args`, and slicing a `Str` instead of indexing it, from the `luna-2` explore run; explore split only |
 
 `bench/codemode/codemode context` rebuilds `baseline.md` from its rule and fails if the
 committed file differs. It checks `selected.md` against the held-out manifest and
