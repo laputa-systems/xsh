@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 447
+Next: 467
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -25,7 +25,8 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Dev tooling
 - **Where:** `dev/performance/results.xsh` (`fs.stat(fp"/proc/self/fd/{fd}", follow_symlinks: true)` at three sites), ported to XSH in `03052faf18fb7`
 - **Problem:** On macOS, `/proc` does not exist. After the selected suites pass, `cargo dev gate tests/xsh/run.xsh` fails in the result reader with `[Errno 2]` and reports "Selected scope: incomplete" (exit 2). The Rust runtime cases stop at the same reader. Seen on 2026-12-13 on `fix/run-timeout-redirect`, where every selected suite passed when run directly.
-- **Recommendation:** Identify the opened descriptor through a host-neutral path: `/dev/fd/N` exists on both macOS and Linux, or `fs.stat` on the descriptor itself if the stdlib has it. Add a check that the gate's result reader runs on macOS.
+- **Recommendation:** Stat the descriptor itself. `/dev/fd/N` is not a substitute: on macOS `fs.stat(fp"/dev/fd/{fd}")` reports the fdesc device and a mode derived from the open flags (dev 704753654, mode 0o100444 for a 0o100644 file), so the trace fingerprint check reports "trace file changed during inspection" (2 of 29 `dev/tests/test-performance-results.xsh` cases; the `/proc` version fails more). `unix.fd_info` returns only kind, dev and ino; the fingerprint also needs mode, size, mtime and ctime, so the stdlib needs a full `fstat`. Add a check that the gate's result reader runs on macOS.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
@@ -42,6 +43,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `match_bind_initializer_for_use` and `checked_argument_type` in `src/runtime/eval/indexed/full.rs` and `src/runtime/eval/indexed/full/verify_schemes.rs` (compact indexed build)
 - **Problem:** `pure identity(v) { v }` then `if true { var r = 1; r = 2; print ${identity(r)} }` fails to load with `err[compact.indexed-build]: … generic argument temporary is not bound on a unique path to its use`. The same program passes inside a `proc` and with `let r = 1`. In driver code a reassigned `var` is a temporary slot with no checked type the verifier trusts, so the generic argument has neither a hoisted match initializer nor a slot type. Found on `fix/ground-pattern-projection` (2026-12-13) by a soundness review, next to the match-statement binding case that branch fixes.
 - **Recommendation:** Type the argument from the binding's writers. One option: a type derived from the initializer, accepted only if a Slot obligation proves every writer against it, as `derive_slot_context_type_for_binding` already does for scoped declarations. Add a native test for block-local and top-level `var` arguments, and a forged-writer test that must still fail.
+- **Effort:** M
+
+### XSH-465 · P2 · Driver-code pattern bindings reach non-generic consumers without a type proof
+
+- **Area:** runtime · indexed IR verifier
+- **Where:** src/runtime/eval/indexed/full/verify_schemes (driver pattern bindings)
+- **Problem:** In top-level (driver) code a forged IR that turns `Err(e) => print $e.message` into `Ok(e)` still verifies, so `$e.message` would run on a `Str`; pointing an f-string or field read at a slot of another type also verifies. Generic calls are checked (e4e63c05); field reads, interpolation and print are not. Found by an adversarial review that mutated driver IR (scratch repros in the review notes of fix/ground-pattern-projection). Present on 8ca6836 and after.
+- **Recommendation:** Give driver pattern-binding consumers the same pattern-view proof generic arguments get, or prove the binding's slot type from its pattern for every read. Acceptance: a Rust test forging Err→Ok on a driver match whose arm reads `.message` is rejected.
+- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-431 · P3 · A list of Float cannot be sorted
@@ -799,6 +809,15 @@ proc main() {
   print f"{out.stdout.len()} of {data.len()}"
 }
 ```
+### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
+
+- **Area:** runtime · indexed IR verifier
+- **Where:** src/runtime/eval/indexed/full/verify_schemes
+- **Problem:** For `for k in [0, 1] { let m = k |> identity(_); print f"{m + 1}" }`, forging the pipeline input read (instr 5, slot 0 to 2) to read `m`'s own slot makes the verifier recurse without bound; it aborts even with a 1 GiB stack. Reproduced on 8ca6836 and with e4e63c05. Only forged IR reaches it, but a verifier must reject, not crash.
+- **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
 - **Area:** checker, lint
 - **Where:** `try` blocks whose last expression is a `Result` value
