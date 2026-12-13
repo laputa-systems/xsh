@@ -2546,8 +2546,12 @@ fallbacks, including their trace and statement coverage.
 
 ## Spec cases
 
-The spec cases define the values and expressions of the reference (SPEC 4.2
-to 4.5, 6.2 to 6.11) by example, with Lean computing each expected result.
+Lean computes expected results for the spec cases. The
+[result-control cases](tests/spec/result_control.xsh) observe values, local
+write order and assertion failure kinds. The
+[Core proofs](Xsh/Proofs/Core/ResultControl.lean) establish model laws from
+evaluated operands. The generated native tests compare the corresponding
+finite cases against the production runtime.
 A case file, [`tests/spec/<file>.xsh`](tests/spec), is an XSH program; each
 top-level `let case_*` or `const case_*` binding is one case, and the
 statements before it are its setup. Every case file passes `xsht check` and

@@ -1,0 +1,140 @@
+import Xsh.Semantics.CoreControl
+import Xsh.Results.Propagation
+
+/-! Runtime result-control laws for ordinary expressions. These relate Core
+    execution to the small result models at the point where an operand has
+    been evaluated. The spec cases separately use production parser trees
+    and replay observed values, local write order, and failure kinds. -/
+
+namespace Xsh.Proofs.Core.ResultControl
+
+open Xsh.Core Xsh.Semantics.CoreWorld Xsh.Semantics.CoreEval Xsh.Semantics.CoreControl
+open Xsh.Syntax
+
+variable {Declaration Identity Source : Type}
+variable {world : World Declaration Identity Source}
+
+local notation "Datum" => Value Declaration Identity Source
+
+section CheckedCore
+
+variable [DecidableEq Declaration]
+
+/-- Once the condition returned true, the exact frame it left continues.
+    There is no evaluation of the message on this path. -/
+theorem assert_true_skips_message (machine : Machine world) (fuel : Nat) (start next : Frame world)
+    (condition : Expr) (message : Option Expr)
+    (test : evalExpr machine fuel start condition = .value (.scalar (.boolean true)) next) :
+    runStatement machine (fuel + 1) start (.assert condition message) = .normal next := by
+  simp [runStatement, test, Outcome.toExec, Value.eraseNominal]
+
+/-- Once the condition returned false, a present message is evaluated from
+    its resulting frame, and a successful message leaves the assertion's
+    failure in the frame that evaluated it. -/
+theorem assert_false_evaluates_message (machine : Machine world) (fuel : Nat)
+    (start next last : Frame world) (condition message : Expr) (text : Datum)
+    (test : evalExpr machine fuel start condition = .value (.scalar (.boolean false)) next)
+    (written : evalExpr machine fuel next message = .value text last) :
+    runStatement machine (fuel + 1) start (.assert condition (some message)) =
+      .failed (.raised (machine.assertion (some text))) last := by
+  simp [runStatement, test, written, Outcome.toExec, Value.eraseNominal]
+
+/-- The projection covers successful values and raised language errors.
+    Runtime faults and control transfers stay outside it. -/
+def completion (outcome : Valued world) : Option (Xsh.Results.Fallback.Completion Datum Datum) :=
+  match outcome with
+  | .value value _ => some (.value value)
+  | .exec (.failed (.raised error) _) => some (.propagated error)
+  | _ => none
+
+def resultValue : Except Datum Datum → Datum
+  | .ok payload => .ok payload
+  | .error problem => .err problem
+
+def resultSource : Except Datum Datum → Xsh.Results.Fallback.Source Datum Datum
+  | .ok payload => .resultOk payload
+  | .error problem => .resultErr problem
+
+/-- A plain call tail agrees with the Result fallback model. A successful
+    operand does not depend on the tail. If the operand is an error, the
+    tail's own completion, including a raised error, is the completion. -/
+theorem result_fallback_completion (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (left callee : Expr) (args : List CallArgument)
+    (reply : Except Datum Datum) (tail : Xsh.Results.Fallback.Tail Datum Datum)
+    (evaluated : runValue machine fuel start left = .value (resultValue reply) next)
+    (tailAgrees : ∀ error, reply = .error error →
+      completion (runValue machine fuel next (.call callee args)) =
+        some (tail (.originalError error) ()).completion) :
+    completion (runValue machine (fuel + 1) start (.binary .resultFallback left (.call callee args))) =
+      some (Xsh.Results.Fallback.evalFallback (resultSource reply) tail).completion := by
+  cases reply with
+  | ok payload =>
+    simp [runValue, evaluated, resultValue, resultSource, Outcome.bind, completion,
+      Value.eraseNominal, Xsh.Results.Fallback.evalFallback]
+  | error problem =>
+    simp [runValue, evaluated, resultValue, resultSource, Outcome.bind, Value.eraseNominal,
+      Xsh.Results.Fallback.evalFallback, Xsh.Results.Fallback.invoke, tailAgrees problem rfl]
+
+/-- A present integer Optional yields its payload without evaluating the call
+    tail. A null Optional takes the tail with the left operand's frame. -/
+theorem integer_optional_fallback (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (left callee : Expr) (args : List CallArgument)
+    (value : Option Xsh.Values.IntValue)
+    (evaluated : runValue machine fuel start left =
+      .value (value.map (fun int => .scalar (.integer int)) |>.getD (.scalar .null)) next) :
+    runValue machine (fuel + 1) start (.binary .resultFallback left (.call callee args)) =
+      match value with
+      | some int => .value (.scalar (.integer int)) next
+      | none => runValue machine fuel next (.call callee args) := by
+  cases value <;> simp [runValue, evaluated, Outcome.bind, Value.eraseNominal]
+
+/-- A handler receives the original error. The named binder and implicit
+    item routes both start with the left operand's resulting frame. -/
+theorem fallback_handler_error (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (left : Expr) (problem : Datum)
+    (parameter : Option RawName) (body : List Statement)
+    (evaluated : runValue machine fuel start left = .value (.err problem) next) :
+    runValue machine (fuel + 1) start (.binary .resultFallback left (.handlerBlock parameter body)) =
+      handlerScope machine fuel next (if parameter.isNone then some problem else next.item)
+        (parameter.toList.map fun name => (name, problem)) body := by
+  simp [runValue, evaluated, Outcome.bind, Value.eraseNominal]
+
+/-- The ordinary Result operand determines the value sent through `?`
+    and an enclosing capture. This law does not include scope cleanup. -/
+theorem captured_question_completion (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (operand : Expr) (reply : Except Datum Datum)
+    (evaluated : runValue machine fuel start operand = .value (resultValue reply) next) :
+    capture (runValue machine (fuel + 1) start (.tryExpr operand)) =
+      match Xsh.Results.Propagation.propagateResult
+          (.push .tryBlock .topLevel : Xsh.Results.Propagation.BoundaryStack Datum Datum) reply with
+      | .value payload _ => .value (.ok payload) next
+      | .tryError problem _ => .value (.err problem) next
+      | _ => .exec .unsupported := by
+  cases reply <;>
+    simp [runValue, evaluated, resultValue, Outcome.bind, propagate, fromEval, resultThen, Value.eraseNominal,
+      capture, Xsh.Results.Propagation.propagateResult, Xsh.Results.Propagation.questionCompletion,
+      Xsh.Results.Propagation.deliverQuestion, Xsh.Results.Propagation.resolveQuestionError,
+      Xsh.Results.Propagation.resolveQuestionError.scan]
+
+/-- A raised error from `?` becomes the Result function's Err with its
+    payload intact. This is the identity-embedding instance of the abstract
+    boundary model. It assumes the invocation already has Result return kind. -/
+theorem question_result_function_error (machine : Machine world) (fuel : Nat)
+    (caller start next : Frame world) (operand : Expr) (problem : Datum)
+    (evaluated : runValue machine fuel start operand = .value (.err problem) next) :
+    returnTo caller .result
+      ((runValue machine (fuel + 1) start (.tryExpr operand)).toExec fun value frame =>
+        .returned value frame) =
+      match Xsh.Results.Propagation.resolveQuestionError
+          (Value := Datum) (.push (.resultFunction ⟨id⟩) .topLevel) problem with
+      | .functionError error =>
+        .value (.err error)
+          { caller with store := keep caller.store next.store, variables := next.variables, streams := next.streams }
+      | _ => .exec .unsupported := by
+  simp [runValue, evaluated, Outcome.bind, Outcome.toExec, propagate, fromEval, resultThen,
+    Value.eraseNominal, returnTo, Xsh.Results.Propagation.resolveQuestionError,
+    Xsh.Results.Propagation.resolveQuestionError.scan]
+
+end CheckedCore
+
+end Xsh.Proofs.Core.ResultControl
