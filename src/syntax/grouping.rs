@@ -1408,7 +1408,7 @@ pub fn grouping_diagnostics_in_range(
         let tag = arena.expr_tags[parent.index()];
         // An expansion's own expressions are not spelled in the source, so
         // they hold nothing and no source text follows them.
-        if arena.expr_is_synthetic(parent) {
+        if arena.expr_is_synthetic(parent) || arena.is_item_method_shorthand_call(parent) {
             continue;
         }
         let logical = matches!(

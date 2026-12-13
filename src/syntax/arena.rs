@@ -5950,7 +5950,18 @@ impl AstArena {
         if !matches!(self.expr_kind(base), ArenaExprKind::Item) { return None; }
         let call = ExprId::from_index(field.index() + 1);
         if call.index() >= self.expr_tags.len() { return None; }
-        matches!(self.expr_kind(call), ArenaExprKind::Call { callee, args } if callee == field && args.is_empty()).then_some(call)
+        // A written `.name()` spans from its dot; the pushed call spans the
+        // name alone, so the two never match.
+        let after_dot = self.expr_span(call).start() == self.expr_span(field).start() + 1;
+        (after_dot && matches!(self.expr_kind(call), ArenaExprKind::Call { callee, args } if callee == field && args.is_empty())).then_some(call)
+    }
+
+    /// Whether `call` is the call the parser pushed beside an uncalled
+    /// `.name` (`item_method_shorthand_call`): no source text spells it, so
+    /// it is no operand's parent.
+    pub fn is_item_method_shorthand_call(&self, call: ExprId) -> bool {
+        let ArenaExprKind::Call { callee, .. } = self.expr_kind(call) else { return false; };
+        self.item_method_shorthand_call(callee) == Some(call)
     }
 
     pub fn expr_kind(&self, id: ExprId) -> ArenaExprKind {
