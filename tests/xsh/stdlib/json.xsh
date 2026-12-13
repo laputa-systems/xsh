@@ -630,19 +630,19 @@ test test_json_declared_keys_validate_the_document_before_selecting_an_object {
   test.error_kind(json.declared_keys(r"""{"tools":{},"bad":1e999}""", ["missing"]), "CodecError.Overflow")
   test.error_kind(json.declared_keys("{} false"), "CodecError.Syntax")
   for text in ["null", "[]", "0"] {
-    match json.declared_keys(text) {
-      Err(.Schema {format, value_path, ..}) => {
-        assert format == "json"
-        assert value_path == null
-      }
-      else => return test.fail("expected a root schema error")
+    if let Err(.Schema {format, value_path, ..}) = json.declared_keys(text) {
+      assert format == "json"
+      assert value_path == null
+    } else {
+      return test.fail("expected a root schema error")
     }
   }
   let text = r"""{"tools":{"scalar":1,"list":[{}]}}"""
   for name in ["missing", "scalar", "list"] {
-    match json.declared_keys(text, ["tools", name, "other"]) {
-      Err(.Schema {value_path, ..}) => assert value_path == f"tools.{name}"
-      else => return test.fail("expected a path schema error")
+    if let Err(.Schema {value_path, ..}) = json.declared_keys(text, ["tools", name, "other"]) {
+      assert value_path == f"tools.{name}"
+    } else {
+      return test.fail("expected a path schema error")
     }
   }
 }
