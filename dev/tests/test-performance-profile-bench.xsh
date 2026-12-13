@@ -128,7 +128,7 @@ test test_observe_enforces_the_oracle { |ctx|
   let root = ctx.temp_root
   let work = fp"{root}/work"
   work.mkdir()
-  fp"{work}/kept".write("x")
+  fp"{work}/kept".write("x", mode: 0o644)
   assert failure(["sh", "-c", "echo ok"], b"ok\n", work, root) == "accepted"
   assert failure(["sh", "-c", "echo no"], b"ok\n", work, root) == "case: observation differs from the oracle: stdout differs"
   assert failure(["sh", "-c", "echo ok; exit 4"], b"ok\n", work, root) == "case: observation differs from the oracle: exit 4"

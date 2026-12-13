@@ -351,6 +351,22 @@ const analysis_cases = [
   {stem: "stats_shape", id: "verification/stats-shape", seconds: 30, reason: "stats shape measurement contract"},
 ]
 
+const benchmark_cases = [
+  {id: "verification/benchmark-driver", file: "dev/tests/test-bench.xsh",
+    sources: ["dev/bench.xsh", "dev/performance/bench.xsh", "dev/performance/qualified_bench.xsh", "dev/performance/bench.py",
+      "dev/performance/qualified_bench.py", "dev/performance/harness_tests.py", "dev/performance/test_bench.py", "dev/performance/test_qualified_bench.py"]},
+  {id: "verification/measurement", file: "dev/tests/test-performance-measure.xsh",
+    sources: ["dev/performance/measure.xsh"]},
+  {id: "verification/owned-containers", file: "dev/tests/test-performance-owned-containers.xsh",
+    sources: ["dev/performance/owned_containers.xsh"]},
+  {id: "verification/owned-case", file: "dev/tests/test-performance-owned-case.xsh",
+    sources: ["dev/performance/owned_case.xsh", "dev/performance/owned_containers.xsh"]},
+  {id: "verification/profile-bench", file: "dev/tests/test-performance-profile-bench.xsh",
+    sources: ["dev/performance/profile_bench.xsh", "dev/performance/test_profile_bench.py", "dev/performance/measure.xsh"]},
+  {id: "verification/workloads", file: "dev/tests/test-performance-workloads.xsh",
+    sources: ["dev/performance/workloads.xsh"]},
+]
+
 const python_performance_check_case_id = "verification/python-performance-check"
 const tokei_corpus_case_id = "verification/tokei-corpus"
 const tokei_adapter_case_id = "verification/tokei-scenario"
@@ -1077,6 +1093,11 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
       products: [tests.Xsh, tests.Xsht], prerequisite_ids: [], reasons: [item.reason],
       execution: RunCommand(native_gate(ctx, profile, file)))]
   }
+  for item in benchmark_cases {
+    entries += [CatalogCase(id: item.id, tier: Change, limit: RuntimeSeconds(90),
+      products: [tests.Xsh, tests.Xsht], prerequisite_ids: [], reasons: ["native benchmark contract"],
+      execution: RunCommand(native_gate(ctx, profile, item.file)))]
+  }
   entries += [CatalogCase(id: "verification/python-results", tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["result reconciliation contract"],
@@ -1359,6 +1380,16 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       for id in analysis { selected_ids += [id] when id not in selected_ids }
       continue
     }
+    let benchmarks = [item.id for item in benchmark_cases if changed_path == item.file or changed_path in item.sources]
+    if ! benchmarks.is_empty() {
+      for id in benchmarks { selected_ids += [id] when id not in selected_ids }
+      if changed_path == "dev/performance/measure.xsh" {
+        for id in ["verification/closure-rows", "verification/worker-dag", "verification/par-map"] {
+          selected_ids += [id] when id not in selected_ids
+        }
+      }
+      continue
+    }
     if changed_path in ["dev/performance/results.py", "dev/performance/test_results.py"] {
       selected_ids += ["verification/python-results"] when "verification/python-results" not in selected_ids
       if changed_path == "dev/performance/results.py" {
@@ -1368,11 +1399,11 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       }
       continue
     }
-    if changed_path in ["dev/performance/closure_fixture.xsh", "dev/performance/closure_rows.xsh", "dev/tests/test-performance-closure-rows.xsh"] {
+    if changed_path in ["dev/performance/closure_fixture.py", "dev/performance/closure_rows.py", "dev/performance/test_closure_rows.py", "dev/performance/closure_fixture.xsh", "dev/performance/closure_rows.xsh", "dev/tests/test-performance-closure-rows.xsh"] {
       selected_ids += ["verification/closure-rows"] when "verification/closure-rows" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/worker_dag.xsh", "dev/performance/worker_dag/driver.xsh", "dev/performance/worker_dag/worker.xsh", "dev/tests/test-performance-worker-dag.xsh", "dev/performance/pinned_launch.xsh", "dev/performance/pinned_launch/launch.sh", "dev/tests/test-performance-pinned-launch.xsh"] {
+    if changed_path in ["dev/performance/worker_dag.py", "dev/performance/pinned_launch.py", "dev/performance/test_worker_dag.py", "dev/performance/test_pinned_launch.py", "dev/performance/worker_dag.xsh", "dev/performance/worker_dag/driver.xsh", "dev/performance/worker_dag/worker.xsh", "dev/tests/test-performance-worker-dag.xsh", "dev/performance/pinned_launch.xsh", "dev/performance/pinned_launch/launch.sh", "dev/tests/test-performance-pinned-launch.xsh"] {
       selected_ids += ["verification/worker-dag"] when "verification/worker-dag" not in selected_ids
       continue
     }
@@ -1380,7 +1411,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/python-m1"] when "verification/python-m1" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/par_map.xsh", "dev/tests/test-performance-par-map.xsh"] or changed_path.starts_with("dev/performance/par_map/") {
+    if changed_path in ["dev/performance/par_map.py", "dev/performance/test_par_map.py", "dev/performance/par_map.xsh", "dev/tests/test-performance-par-map.xsh"] or changed_path.starts_with("dev/performance/par_map/") {
       selected_ids += ["verification/par-map"] when "verification/par-map" not in selected_ids
       continue
     }
@@ -1403,13 +1434,13 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/erase-sites"] when "verification/erase-sites" not in selected_ids
       continue
     }
-    if changed_path == "dev/performance/inference_workloads.xsh" {
+    if changed_path in ["dev/performance/inference_workloads.xsh", "dev/performance/inference_workloads.py"] {
       selected_ids += ["verification/inference-workloads"] when "verification/inference-workloads" not in selected_ids
       selected_ids += ["verification/inference-measurement"] when "verification/inference-measurement" not in selected_ids
       selected_ids += ["verification/frontend-cases"] when "verification/frontend-cases" not in selected_ids
       continue
     }
-    if changed_path == "dev/tests/test-inference-workloads.xsh" {
+    if changed_path in ["dev/tests/test-inference-workloads.xsh", "dev/performance/test_inference_workloads.py"] {
       selected_ids += ["verification/inference-workloads"] when "verification/inference-workloads" not in selected_ids
       continue
     }
@@ -1418,24 +1449,24 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/frontend-cases"] when "verification/frontend-cases" not in selected_ids
       continue
     }
-    if changed_path == "dev/tests/test-inference-measurement.xsh" {
+    if changed_path in ["dev/tests/test-inference-measurement.xsh", "dev/performance/test_inference_measurement.py"] {
       selected_ids += ["verification/inference-measurement"] when "verification/inference-measurement" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/frontend_cases.xsh", "dev/performance/frontend_run.xsh", "dev/performance/frontend_scenario.xsh", "dev/tests/test-frontend-cases.xsh"] {
+    if changed_path in ["dev/performance/frontend_cases.py", "dev/performance/frontend_scenario.py", "dev/performance/test_frontend_cases.py", "dev/performance/frontend_cases.xsh", "dev/performance/frontend_run.xsh", "dev/performance/frontend_scenario.xsh", "dev/tests/test-frontend-cases.xsh"] {
       selected_ids += ["verification/frontend-cases"] when "verification/frontend-cases" not in selected_ids
       continue
     }
-    if changed_path == "dev/performance/tokei_corpus.xsh" {
+    if changed_path in ["dev/performance/tokei_corpus.xsh", "dev/performance/tokei_corpus.py"] {
       selected_ids += [tokei_corpus_case_id] when tokei_corpus_case_id not in selected_ids
       selected_ids += [tokei_adapter_case_id] when tokei_adapter_case_id not in selected_ids
       continue
     }
-    if changed_path == "dev/tests/test-tokei-corpus.xsh" {
+    if changed_path in ["dev/tests/test-tokei-corpus.xsh", "dev/performance/test_tokei_corpus.py"] {
       selected_ids += [tokei_corpus_case_id] when tokei_corpus_case_id not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/tokei_scenario.xsh", "dev/performance/tokei_case.xsh", "dev/performance/tokei_driver.xsh", "dev/tests/test-tokei-scenario.xsh"] {
+    if changed_path in ["dev/performance/tokei_scenario.py", "dev/performance/test_tokei_scenario.py", "dev/performance/tokei_scenario.xsh", "dev/performance/tokei_case.xsh", "dev/performance/tokei_driver.xsh", "dev/tests/test-tokei-scenario.xsh"] {
       selected_ids += [tokei_adapter_case_id] when tokei_adapter_case_id not in selected_ids
       continue
     }
@@ -1474,7 +1505,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [python_resource_diagnostics_case_id] when python_resource_diagnostics_case_id not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/laputa_plan.xsh", "dev/tests/test-performance-laputa-plan.xsh"] {
+    if changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py", "dev/performance/laputa_plan.xsh", "dev/tests/test-performance-laputa-plan.xsh"] {
       selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
       continue
     }
@@ -1567,7 +1598,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
       "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/python-results", "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/python-m1", "verification/par-map", "verification/consolidation-harness", "verification/core-workloads", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, python_performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, python_resource_diagnostics_case_id, laputa_adapter_case_id,
       native_leases_case_id]
-    continue when entry.id in [item.id for item in analysis_cases]
+    continue when entry.id in [item.id for item in analysis_cases] or entry.id in [item.id for item in benchmark_cases]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
     chosen += [entry]
