@@ -11,6 +11,7 @@ use docs as documentation
 use gates
 use images
 use install as installations
+use lean
 use prose
 use internal as container_internal
 use release as releases
@@ -119,6 +120,7 @@ commands:
   gate [PATH...] [--tier edit|change] [--case ID] [--plan [--json]]
   gate [PATH...] [--case ID] --status
   gate --full
+  grammar [--check]  build Productions.lean and write (or check) the Rust grammar files
   docs [check|prose]  prose: only the prose guard, without building the release tools
   lint --fix
   test [xsh|linux|macos] [--ci]
@@ -237,6 +239,10 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
     }
     "gate" => {
       return gates.execute(ctx, args)
+    }
+    "grammar" => {
+      return Err(usage("grammar accepts only --check")) unless args == [] or args == ["--check"]
+      return lean.grammar(ctx.root, check: args == ["--check"])
     }
     "docs" => {
       return prose.check(ctx.root) when args == ["prose"]
