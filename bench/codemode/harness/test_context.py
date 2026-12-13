@@ -94,6 +94,14 @@ class PreregisteredPlanTests(unittest.TestCase):
             "ts": {"file": "typescript-sx.md", "sha256": registration["ts"]["sha256"]},
         }
 
+    def test_only_an_explore_plan_takes_another_guide(self):
+        for split in ("dev", "pre"):
+            with self.assertRaises(ValueError):
+                manifest.luna_plan([self.task(0, "native")], split, xsh="xsh-luna2")
+        self.assertEqual(prompts.luna_conditions("xsh-luna3")["xsh-luna3"].context, "luna-3.md")
+        self.assertIn("luna-3.md", prompts.AUTHORED_GUIDES)
+        self.assertNotIn("baseline.md", prompts.AUTHORED_GUIDES)
+
     def test_arm_order_alternates_by_task_and_sample(self):
         selected = [self.task(i, "native") for i in range(4)]
         cells = manifest.alternating_schedule(selected, ["xsh-luna", "ts"], 3)

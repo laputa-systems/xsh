@@ -2656,6 +2656,7 @@ dependencies = [
  "xsh-net",
  "xsh-registry",
  "xsh-root",
+ "zeroize",
 ]
 
 [[package]]
@@ -2735,6 +2736,9 @@ dependencies = [
 [[package]]
 name = "xsh-registry"
 version = "0.0.1"
+dependencies = [
+ "xsh-registry",
+]
 
 [[package]]
 name = "xsh-root"

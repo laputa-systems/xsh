@@ -7,6 +7,8 @@
 #![allow(clippy::single_call_fn)]
 
 mod error_causes;
+#[cfg(test)]
+mod lean;
 pub use error_causes::{ERROR_CAUSE_DEPTH_LIMIT, TraceErrorDetail};
 
 use crate::source::{SourceMap, Span};
@@ -24,6 +26,48 @@ pub mod model {
     };
 }
 
+/// Defines a code enum: its variants, `ALL` in declaration order, and the
+/// spelling that `as_str` gives each variant.
+///
+/// These spellings are what trace consumers read. `trace::lean` renders them
+/// into `formal/Xsh/Runtime/Codes.lean`, and a test fails when that file
+/// differs, so one table states each code.
+macro_rules! code_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($variant:ident => $spelling:literal,)+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        $vis enum $name {
+            $($variant,)+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            /// The spelling of the code in trace output.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $spelling,)+
+                }
+            }
+        }
+    };
+}
+
+/// One node of the runtime graph that tracing records.
+///
+/// An event has an id, a parent id, a depth, a kind, a source span when one
+/// is available, a name and timing. Argv, environment overlays and statuses
+/// are structured fields, never reconstructed shell strings. Network events
+/// carry only ids, timing, status, sizes and error kinds, never bodies,
+/// headers, queries or credentials. Trace output is separate from script
+/// stdout. This describes the current data; the event set and the payload
+/// fields are not a language contract.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TraceEvent {
     pub event_id: u64,
@@ -91,120 +135,69 @@ impl TraceEvent {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TraceKind {
-    ScriptEnter,
-    ScriptExit,
-    ProcEnter,
-    ProcExit,
-    PureEnter,
-    PureExit,
-    CoreCall,
-    CoreResult,
-    ModuleCall,
-    ModuleResult,
-    MethodCall,
-    MethodResult,
-    RunStart,
-    RunEnd,
-    SpawnStart,
-    SpawnReady,
-    WaitStart,
-    WaitEnd,
-    SpawnCancel,
-    NetJobAccepted,
-    NetJobScheduled,
-    NetTransportStarted,
-    NetTransportCompleted,
-    NetJobWait,
-    NetJobCancel,
-    NetJobCleanup,
-    NetJobShutdownCancel,
-    NetRuntimeFailure,
-    PipelineEnter,
-    PipelineExit,
-    PipelineSegmentStart,
-    PipelineSegmentEnd,
-    RedirectionSetup,
-    StreamEnter,
-    StreamExit,
-    StreamStageEnter,
-    StreamStageExit,
-    StreamItemError,
-    ParallelJobStart,
-    ParallelJobEnd,
-    ParallelCancel,
-    RetryAttempt,
-    CwdEnter,
-    CwdExit,
-    SignalReceived,
-    SignalHookEnter,
-    SignalHookExit,
-    SignalForward,
-    SignalEscalate,
-    ResultPropagate,
-    RuntimeError,
-    CoverageStatement,
-    CoverageBranch,
-}
-
-impl TraceKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ScriptEnter => "script.enter",
-            Self::ScriptExit => "script.exit",
-            Self::ProcEnter => "proc.enter",
-            Self::ProcExit => "proc.exit",
-            Self::PureEnter => "pure.enter",
-            Self::PureExit => "pure.exit",
-            Self::CoreCall => "core.call",
-            Self::CoreResult => "core.result",
-            Self::ModuleCall => "module.call",
-            Self::ModuleResult => "module.result",
-            Self::MethodCall => "method.call",
-            Self::MethodResult => "method.result",
-            Self::RunStart => "run.start",
-            Self::RunEnd => "run.end",
-            Self::SpawnStart => "spawn.start",
-            Self::SpawnReady => "spawn.ready",
-            Self::WaitStart => "wait.start",
-            Self::WaitEnd => "wait.end",
-            Self::SpawnCancel => "spawn.cancel",
-            Self::NetJobAccepted => "net.job.accepted",
-            Self::NetJobScheduled => "net.job.scheduled",
-            Self::NetTransportStarted => "net.transport.started",
-            Self::NetTransportCompleted => "net.transport.completed",
-            Self::NetJobWait => "net.job.wait",
-            Self::NetJobCancel => "net.job.cancel",
-            Self::NetJobCleanup => "net.job.cleanup",
-            Self::NetJobShutdownCancel => "net.job.shutdown_cancel",
-            Self::NetRuntimeFailure => "net.runtime.failure",
-            Self::PipelineEnter => "pipeline.enter",
-            Self::PipelineExit => "pipeline.exit",
-            Self::PipelineSegmentStart => "pipeline.segment.start",
-            Self::PipelineSegmentEnd => "pipeline.segment.end",
-            Self::RedirectionSetup => "redirection.setup",
-            Self::StreamEnter => "stream.enter",
-            Self::StreamExit => "stream.exit",
-            Self::StreamStageEnter => "stream.stage.enter",
-            Self::StreamStageExit => "stream.stage.exit",
-            Self::StreamItemError => "stream.item.error",
-            Self::ParallelJobStart => "parallel.job.start",
-            Self::ParallelJobEnd => "parallel.job.end",
-            Self::ParallelCancel => "parallel.cancel",
-            Self::RetryAttempt => "retry.attempt",
-            Self::CwdEnter => "cwd.enter",
-            Self::CwdExit => "cwd.exit",
-            Self::SignalReceived => "signal.received",
-            Self::SignalHookEnter => "signal.hook.enter",
-            Self::SignalHookExit => "signal.hook.exit",
-            Self::SignalForward => "signal.forward",
-            Self::SignalEscalate => "signal.escalate",
-            Self::ResultPropagate => "result.propagate",
-            Self::RuntimeError => "runtime.error",
-            Self::CoverageStatement => "coverage.statement",
-            Self::CoverageBranch => "coverage.branch",
-        }
+code_enum! {
+    /// The kind of a trace event.
+    ///
+    /// The kinds cover script, `proc` and `pure` entry and exit, core, module
+    /// and method calls, `run` start and end, spawn, wait and cancel (with
+    /// handle ids), network jobs, pipelines and redirections, `cwd` scopes,
+    /// stream stages and parallel jobs, retry attempts, signal receipt, hooks,
+    /// forwarding and escalation, result propagation, runtime errors and
+    /// coverage counts.
+    pub enum TraceKind {
+        ScriptEnter => "script.enter",
+        ScriptExit => "script.exit",
+        ProcEnter => "proc.enter",
+        ProcExit => "proc.exit",
+        PureEnter => "pure.enter",
+        PureExit => "pure.exit",
+        CoreCall => "core.call",
+        CoreResult => "core.result",
+        ModuleCall => "module.call",
+        ModuleResult => "module.result",
+        MethodCall => "method.call",
+        MethodResult => "method.result",
+        RunStart => "run.start",
+        RunEnd => "run.end",
+        SpawnStart => "spawn.start",
+        SpawnReady => "spawn.ready",
+        WaitStart => "wait.start",
+        WaitEnd => "wait.end",
+        SpawnCancel => "spawn.cancel",
+        NetJobAccepted => "net.job.accepted",
+        NetJobScheduled => "net.job.scheduled",
+        NetTransportStarted => "net.transport.started",
+        NetTransportCompleted => "net.transport.completed",
+        NetJobWait => "net.job.wait",
+        NetJobCancel => "net.job.cancel",
+        NetJobCleanup => "net.job.cleanup",
+        NetJobShutdownCancel => "net.job.shutdown_cancel",
+        NetRuntimeFailure => "net.runtime.failure",
+        PipelineEnter => "pipeline.enter",
+        PipelineExit => "pipeline.exit",
+        PipelineSegmentStart => "pipeline.segment.start",
+        PipelineSegmentEnd => "pipeline.segment.end",
+        RedirectionSetup => "redirection.setup",
+        StreamEnter => "stream.enter",
+        StreamExit => "stream.exit",
+        StreamStageEnter => "stream.stage.enter",
+        StreamStageExit => "stream.stage.exit",
+        StreamItemError => "stream.item.error",
+        ParallelJobStart => "parallel.job.start",
+        ParallelJobEnd => "parallel.job.end",
+        ParallelCancel => "parallel.cancel",
+        RetryAttempt => "retry.attempt",
+        CwdEnter => "cwd.enter",
+        CwdExit => "cwd.exit",
+        SignalReceived => "signal.received",
+        SignalHookEnter => "signal.hook.enter",
+        SignalHookExit => "signal.hook.exit",
+        SignalForward => "signal.forward",
+        SignalEscalate => "signal.escalate",
+        ResultPropagate => "result.propagate",
+        RuntimeError => "runtime.error",
+        CoverageStatement => "coverage.statement",
+        CoverageBranch => "coverage.branch",
     }
 }
 
@@ -388,20 +381,13 @@ pub struct TraceStatus {
     pub code: Option<i32>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TraceStatusKind {
-    Exit,
-    Signal,
-    Exec,
-}
-
-impl TraceStatusKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Exit => "exit",
-            Self::Signal => "signal",
-            Self::Exec => "exec",
-        }
+code_enum! {
+    /// How a process finished: it exited, a signal ended it, or it could not
+    /// be executed.
+    pub enum TraceStatusKind {
+        Exit => "exit",
+        Signal => "signal",
+        Exec => "exec",
     }
 }
 
@@ -426,6 +412,29 @@ impl TraceError {
     }
 }
 
+/// The report of a runtime failure or a top-level `Err`.
+///
+/// It holds the failing span, the error with its context and cause chain,
+/// the user call path with call sites, the runtime executable and, for a
+/// process failure, the structured status. Internal operation names stay in
+/// structured traces. A traceback describes only the failure it reports.
+///
+/// The failing span is the form that propagates: the `?` with its operand, a
+/// propagating condition, an `as` conversion, a propagating statement, or the
+/// deferred call that failed. It lies in the function that holds the form,
+/// and the call that reached that function is the last frame. An error that
+/// a function returns with `return Err(...)` or `fail` has propagated nowhere
+/// yet, so its traceback starts at the caller's form.
+///
+/// An `Err` that each caller propagates again directly with `?` keeps the
+/// span and call path of the `?` that first propagated it. Once a caller
+/// handles the `Err` instead (matches, binds or tests it, takes the fallback
+/// of `??`, or matches it in a value `match`), the next statement, call or
+/// `?` operand discards that record, and a later failure reports its own
+/// span and call path. A record is kept only for the error it was made for:
+/// an `Err` that replaces a handled one inside the same operand or statement,
+/// as in `(f() ?? Err(other))?`, starts its traceback at the `?` that
+/// propagates it, even when the two errors have the same kind and message.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Traceback {
     pub failing_span: Option<Span>,
@@ -476,23 +485,22 @@ impl TracebackName {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TracebackFrameKind {
-    Proc,
-    Pure,
-    Stream,
-}
-
-impl TracebackFrameKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Proc => "proc",
-            Self::Pure => "pure",
-            Self::Stream => "stream",
-        }
+code_enum! {
+    /// The kind of function a traceback frame runs.
+    pub enum TracebackFrameKind {
+        Proc => "proc",
+        Pure => "pure",
+        Stream => "stream",
     }
 }
 
+/// Renders a [`Traceback`] as the text a failed script prints on stderr.
+///
+/// The first line starts with `err:`. A process exit failure gives a compact
+/// summary such as ``err: `tar` exited 1``; other failures keep their error
+/// variant and message. The runtime executable follows, then the cause
+/// chain, the failing span and the call path. Child output keeps its normal
+/// streaming and redirection. The wording is not a contract.
 #[derive(Clone, Debug, Default)]
 pub struct TracebackRenderer;
 
@@ -653,20 +661,11 @@ fn quote_bytes(bytes: &[u8]) -> String {
     output
 }
 
-/// Why a retry region finished after its most recent attempt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RetryStopReason {
-    Success,
-    Nonmatching,
-    Exhausted,
-}
-
-impl RetryStopReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Success => "success",
-            Self::Nonmatching => "nonmatching",
-            Self::Exhausted => "exhausted",
-        }
+code_enum! {
+    /// Why a retry region finished after its most recent attempt.
+    pub enum RetryStopReason {
+        Success => "success",
+        Nonmatching => "nonmatching",
+        Exhausted => "exhausted",
     }
 }

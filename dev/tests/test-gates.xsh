@@ -39,14 +39,7 @@ const harnesses_run_outside_change_cases = [
   {package: "oxish-client", harness: "exec"},
   {package: "oxish-client", harness: "stream"},
   {package: "oxish-client", harness: "agent"},
-  {package: "oxish-client", harness: "authentication"},
-  {package: "oxish-client", harness: "descriptors"},
-  {package: "oxish-client", harness: "hostile"},
   {package: "oxish-client", harness: "known_hosts"},
-  {package: "oxish-client", harness: "protocol"},
-  {package: "oxish-client", harness: "wipe"},
-  {package: "oxish-client", harness: "private_key_wipe"},
-  {package: "oxish-client", harness: "review_probes"},
   {package: "xsh-archive", harness: "interop"},
 ]
 
@@ -683,6 +676,7 @@ test test_generated_formal_artifacts_and_examples_select_their_checks {
   assert "test-formal-raw-export" in stages
   assert "test-formal-grammar-export" in stages
   assert "test-formal-corpora" in stages
+  assert "test-formal-runtime-codes" in stages
   assert "check-formal-inventory" in stages
   assert "check-examples" in stages
   assert "test-formal-connected" in stages
@@ -696,7 +690,7 @@ test test_every_formal_path_has_the_formal_owner {
     assert gates.areas_for(changed_path)? == [gates.Formal]
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert plan.unresolved.is_empty()
-    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-corpora", "test-formal-connected", "check-formal-inventory", "native-formal/tests/scripts"]
+    assert [entry.id for entry in plan.cases] == ["test-formal-raw-export", "test-formal-grammar-export", "test-formal-corpora", "test-formal-runtime-codes", "test-formal-connected", "check-formal-inventory", "native-formal/tests/scripts"]
   }
 }
 
@@ -1001,6 +995,8 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-net/tests/explicit_dns.rs", stage: "test-net-explicit-dns", words: ["-p", "xsh-net", "--test", "explicit_dns"], debug: true},
     {path: "crates/graviola-cpu/src/lib.rs", stage: "test-graviola-cpu-unit", words: ["-p", "graviola-cpu", "--lib"], debug: true},
     {path: "crates/xsh-registry/tests/api_reference.rs", stage: "test-registry-reference", words: ["-p", "xsh-registry", "--test", "api_reference"], debug: true},
+    {path: "crates/xsh-registry/tests/standard_module_contracts.rs", stage: "test-registry-module-contracts", words: ["-p", "xsh-registry", "--test", "standard_module_contracts"], debug: true},
+    {path: "crates/xsh-registry/src/errors.rs", stage: "test-registry-runtime-codes", words: ["-p", "xsh", "--lib", "trace::lean::"], debug: true},
     {path: "crates/xsh-fuzz/src/driver.rs", stage: "test-effect-oracle", words: ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true},
     {path: "crates/xsht/src/lint.rs", stage: "test-tooling-unit", words: ["-p", "xsht", "--lib", "--skip", "sugar_expansion_tests", "--skip", "desugar_tests"], debug: true},
     {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--features", "laputa-asterinas", "--lib"], debug: true},
@@ -1185,7 +1181,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-allocator-unit"] {
+        if spec.stage in ["test-lib", "test-allocator-unit", "test-ssh-unit"] {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1346,7 +1342,7 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
       }
-      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"]]
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client"]]
       for spec in plan |> where .argv[1] == "test" {
         let package = cargo_flag_values(spec.argv, "-p")[0]
         let target = cargo_flag_values(spec.argv, "--test")
@@ -1385,6 +1381,7 @@ p"{observed}".write(args.join("|"))?
     "test-products",
     "test-rust", "test-rust", "test-rust", "test-rust", "test-rust", "test-rust",
     "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global", "test-xsht",
+    "test-ssh-unit", @["test-ssh" for _ in tests.ssh_offline_harnesses],
     "test-linux-priv", "test-linux-priv",
   ]
 
