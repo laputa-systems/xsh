@@ -12155,7 +12155,9 @@ mod checked_type_fact_tests {
         });
         recorded.extend(generated.iter().cloned());
         let path = root.join("formal/corpus/typing.json");
-        let header = format!("{{\"processError\":\"{}\",\"pairs\":[", crate::symbol::Name::PROCESS_ERROR);
+        let optional = typing_corpus::optional_witnesses();
+        let unions = crate::symbol::SymbolOwner::new().with_current(typing_corpus::union_rows);
+        let header = format!("{{\"processError\":\"{}\",\"optional\":{optional},\"unions\":{unions},\"pairs\":[", crate::symbol::Name::PROCESS_ERROR);
         if std::env::var_os("XSH_WRITE_TYPING_CORPUS").is_some() {
             let lines: Vec<_> = recorded.iter().map(String::as_str).collect();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
