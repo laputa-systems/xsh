@@ -86,8 +86,6 @@ let prefix = "later"
 """,
     """pure dynamic(value: Any) { value }
 """,
-    """pure parsed(value: Str) { value.parse_int()? }
-""",
     """pure mixed(value: Bool) { if value { return 1 } }
 """,
     """pure mismatch(value: Bool) { if value { 1 } else { "one" } }
@@ -243,13 +241,20 @@ test test_private_pure_inference_requires_annotations_for_contextual_returns { |
       source: "pure value() { map.empty() }\n",
       code: "check.local-inference",
     },
-    {
-      source: "pure parsed(text: Str) { text.parse_int()? }\n",
-      code: "check.try-context",
-    },
   ] {
     test.expect(ctx, source, status: 2, stderr: [f"[{code}]"])?
   }
+  # `?` gives an unannotated pure function a failure, not a `Result` return.
+  let parsed = test.expect(
+    ctx,
+    r"""pure parsed(text: Str) { text.parse_int()? }
+print ${parsed("4") + 1}
+print ${parsed("x")}
+""",
+    status: 3,
+    stderr: ["invalid integer `x`"],
+  )?
+  assert parsed.stdout == "5\n", parsed.stdout
 }
 
 test test_private_pure_inference_destructured_capture { |ctx|

@@ -129,7 +129,7 @@ test test_checker_rejects_loop_pattern_schema_and_parameter_errors { |ctx|
       code: "check.loop-control",
     },
     {
-      source: r"""let value = 1
+      source: r"""let value: Int? = null
 match value { Ok(x) => print ${x} }
 """,
       code: "check.pattern-type",

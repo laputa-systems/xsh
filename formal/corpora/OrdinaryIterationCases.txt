@@ -18,7 +18,7 @@ pure inspect(input: Result[List[Int]]) -> Result[Unit] { let caught: Result[Unit
 result-list-pure-result	-	-	-	-
 pure inspect(input: Result[List[Int]]) -> Result[Unit] { for item in input { let _ = item }; Ok() }
 
-result-list-pure-value	check.try-context	-	-	-
+result-list-pure-value	-	-	-	-
 pure inspect(input: Result[List[Int]]) -> Unit { for item in input { let _ = item } }
 
 result-list-missing-effect	check.effect-violation	-	-	-

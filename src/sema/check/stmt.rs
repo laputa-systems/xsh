@@ -3769,6 +3769,10 @@ impl Checker {
                 }
                 ty => ty,
             };
+            // A plain subject of `Ok`/`Err` patterns is matched as `Ok(value)`.
+            let ty = if !ty.is_result() && self.plain_result_subjects.contains(&arena.arena.expr_span(value)) {
+                Type::Result(Box::new(ty), Box::new(Type::Error))
+            } else { ty };
             let reported = self.diagnostics.len();
             self.check_pattern_arena(
                 arena,
