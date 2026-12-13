@@ -1610,7 +1610,7 @@ impl Checker {
                 }
                 ArenaStmtKind::ProcDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    self.check_standard_module_shadow(&def.name.as_str(), span);
+                    self.check_standard_module_function(&def.name.as_str(), span);
                     if CoreCommand::from_name(&def.name.as_str()).is_some() {
                         self.error(
                             span,
@@ -1628,7 +1628,7 @@ impl Checker {
                 }
                 ArenaStmtKind::PureDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    self.check_standard_module_shadow(&def.name.as_str(), span);
+                    self.check_standard_module_function(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
                             span,
@@ -1639,7 +1639,7 @@ impl Checker {
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    self.check_standard_module_shadow(&def.name.as_str(), span);
+                    self.check_standard_module_function(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
                             span,
@@ -1801,7 +1801,7 @@ impl Checker {
                 }
                 ArenaStmtKind::ProcDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    self.check_standard_module_shadow(&def.name.as_str(), span);
+                    self.check_standard_module_function(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
                             span,
@@ -1822,7 +1822,7 @@ impl Checker {
                 }
                 ArenaStmtKind::PureDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    self.check_standard_module_shadow(&def.name.as_str(), span);
+                    self.check_standard_module_function(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
                             span,
@@ -1841,7 +1841,7 @@ impl Checker {
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    self.check_standard_module_shadow(&def.name.as_str(), span);
+                    self.check_standard_module_function(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
                             span,

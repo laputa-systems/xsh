@@ -170,6 +170,8 @@ print ${user.name}
 csv += "a\n"
 print $csv
 """,
+    "proc bytes() -> Result[Unit] { return Ok() }\n",
+    "pure hash() -> Int { return 1 }\n",
   ] {
     let checked = check(ctx, source)?
     assert checked.status.exited_with(0), f"{source}: {checked.stderr}"
@@ -180,8 +182,6 @@ test test_checker_rejects_standard_module_shadowing { |ctx|
   for source in [
     "let args = [\"one\"]\n",
     "type fs = Str\n",
-    "proc bytes() -> Result[Unit] { return Ok() }\n",
-    "pure hash() -> Int { return 1 }\n",
   ] {
     let checked = check(ctx, source)?
     assert checked.status.exited_with(2), f"{source}: {checked.stderr}"

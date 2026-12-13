@@ -182,3 +182,19 @@ print (show())
   assert assigned.status == 2, assigned.stderr
   assert "check.assign-let" in assigned.stderr, assigned.stderr
 }
+
+test test_a_function_may_take_a_standard_module_name { |ctx|
+  let source = r"""proc process(n: Int) -> Int { n * 2 }
+pure json(n: Int) -> Int { n + 1 }
+let twice = process
+let decoded = json.decode("[1, 2]")?.require(List[Int])?
+print ${process(3)} ${json(1)} ${twice(4)} ${decoded.len()}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "6 2 8 2\n", ran.stdout
+  check_clean(ctx, "module_named_function", source)
+  # A type still may not take a standard module's name.
+  let typed = test.run_script(ctx, "type json = Int\n")?
+  assert typed.status == 2, typed.stderr
+  assert "check.standard-module-shadow" in typed.stderr, typed.stderr
+}

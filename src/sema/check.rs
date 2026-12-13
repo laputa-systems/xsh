@@ -3042,6 +3042,14 @@ impl Checker {
         }
     }
 
+    /// A proc, pure or stream may take a standard module's name; in its file
+    /// the name means the function. A root `args` is still rejected.
+    pub(crate) fn check_standard_module_function(&mut self, name: &str, span: Span) {
+        if name == "args" {
+            self.check_standard_module_shadow(name, span);
+        }
+    }
+
     /// A binding or parameter may take a standard module's name; inside its
     /// scope the name means the binding. Only a root `args` is rejected.
     fn check_standard_module_binding(&mut self, name: &str, span: Span) {

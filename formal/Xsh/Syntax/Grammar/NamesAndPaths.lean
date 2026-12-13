@@ -37,13 +37,16 @@ def barePathDiagnostic? (atOperand : Bool) (before tail : String) : Option (Nat 
   let trimmed := ((line.toList.dropWhile isUnicodeWhitespace).reverse.dropWhile isUnicodeWhitespace).reverse
   return (before.utf8ByteSize, before.utf8ByteSize + path.utf8ByteSize, "write `" ++ String.ofList trimmed ++ "`")
 
-/-- A binding or parameter, or a declared type, function, variant or module alias. -/
+/-- A binding or parameter; a declared proc, pure or stream; or a declared type, variant or
+module alias. -/
 inductive NameSite where
-  | binding | declaration
+  | binding | function | declaration
   deriving DecidableEq
 
 /-- Applied where a name is declared, with the module inventory and scope supplied by resolution.
-A binding may take a standard module's name and shadows the module in its scope. -/
+A binding may take a standard module's name and shadows the module in its scope. A function may
+too: a call or value read of the name means the function, and `name.member` still reads the
+module, since a function has no members. -/
 def shadowsStandardModule (site : NameSite) (name : String) (standard root : Bool) : Bool :=
   if name == "args" then root else site == .declaration && name != "error" && standard
 
@@ -56,6 +59,6 @@ def readsStandardModule (_name : String) (_function : Bool) : Bool := false
 def missingModuleAlias (last : String) (hasAlias : Bool) : Bool :=
   !hasAlias && last.contains '-'
 
-def namesAndPathsRustDigest : String := "a9f010e84ed961dfbaedf9f82236f58ed1cf09c68cef0bb8f26031cfa4b14b72"
+def namesAndPathsRustDigest : String := "445f5ee8dc99a677f83342574d05d59f52cb9c9d8c10f359fbaddb620104d28d"
 
 end Xsh.Syntax.Grammar

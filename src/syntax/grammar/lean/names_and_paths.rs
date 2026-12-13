@@ -106,6 +106,8 @@ fn write_names_and_paths_corpus() {
             writeln!(out, "#guard shadowsStandardModule .binding {name:?} {standard} {root} == {shadow}").unwrap();
         }
         let shadow = check(format!("pure {name}() -> Int {{ 1 }}\n"), DiagnosticCode::CheckStandardModuleShadow);
+        writeln!(out, "#guard shadowsStandardModule .function {name:?} {standard} true == {shadow}").unwrap();
+        let shadow = check(format!("type {name} = Int\n"), DiagnosticCode::CheckStandardModuleShadow);
         writeln!(out, "#guard shadowsStandardModule .declaration {name:?} {standard} true == {shadow}").unwrap();
     }
     for (name, member) in [("path", "absolute"), ("path", "name"), ("env", "HOME"), ("error", "fail"), ("value", "absolute")] {

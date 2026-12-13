@@ -34,6 +34,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   in that module the name means yours.
 - A binding or parameter may take a standard module's name, such as `path` or `csv`;
   in its scope the name means the binding, so `path.name()` calls the value's method.
+  A proc, pure or stream may too (`proc process(...)`): a call or value read of the name
+  means the function, and `process.member` still reads the module.
 - `run`, `stream`, `type`, `match`, `retry`, `loop` and `spawn` may name a binding,
   parameter, pattern or assignment target (`let run = ...`, `Ok(run) =>`, `run += 1`). A use is a name when a
   closing bracket, `,`, `;`, a line end, `.field`, `[i]`, `?`, `??`, `|>`, `==`, `!=`, `<`, `>`,
