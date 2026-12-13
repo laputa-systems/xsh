@@ -1706,12 +1706,12 @@ cargo dev test-health            # print rankings
 cargo dev test-health --record   # also write bench/test-suite-health-YYYY-MM-DD.json
 ```
 
-`dev/performance/rank.py` ranks any recorded native event stream or Cargo
+`dev/performance/cli/rank.xsh` ranks any recorded native event stream or Cargo
 timing file directly, for example a bounded native run:
 
 ```sh
 xsht test --jobs 8 --events-jsonl .work/tmp/native.jsonl core/tests/test-uu-sort-
-python3 dev/performance/rank.py .work/tmp/native.jsonl
+xsh dev/performance/cli/rank.xsh -- .work/tmp/native.jsonl
 ```
 
 The native run start records its worker count, and each case start records a
