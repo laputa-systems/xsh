@@ -1556,6 +1556,7 @@ implement only the facets below (`xsht api language:facet`);
 | `Signal` | A process was terminated by a signal. | Implemented by `ProcessError.Signal`. |
 | `Timeout` | The operation exceeded its time limit. | Implemented by `ProcessError.Timeout`, `NetError.ConnectTimeout`, `NetError.Timeout`, `ArchiveError.Open`, `ArchiveError.Io`, `SshError.Timeout`, `SshError.Local`, host OS errors of kind `TimedOut`. |
 | `UnexpectedExport` | A module has an export its exact contract does not list. | Implemented by a failed `.require(Contract)` on a module with an export outside an `exact module` contract. |
+| `WouldBlock` | A nonblocking operation could not proceed immediately. | Implemented by a nonblocking `fs.lock` acquisition that finds the lock held. |
 
 ```xsh
 match process.run(command) {
