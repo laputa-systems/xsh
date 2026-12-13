@@ -62,13 +62,13 @@ test test_yaml_compose_alias_identity_and_merge {
 
 test test_yaml_compose_problem_marks {
   test.error_kind(yaml.compose("%YAML 1.1\n--- yes"), "CodecError.Syntax")
-  if let Err(CodecError.Syntax {line: line, column: column, message: message, ..}) = yaml.compose("--- &a x\n---\né: *a") {
+  if let Err(.Syntax {line, column, message, ..}) = yaml.compose("--- &a x\n---\né: *a") {
     assert line == 3 and column == 4
     assert "undefined alias" in message
   } else {
     return test.fail("expected undefined alias")
   }
-  if let Err(CodecError.Syntax {line: line, column: column, message: message, ..}) = yaml.compose("ok: 1\né: ]") {
+  if let Err(.Syntax {line, column, message, ..}) = yaml.compose("ok: 1\né: ]") {
     assert line == 2 and column == 4
     assert "unexpected end of flow collection" in message
   } else {
