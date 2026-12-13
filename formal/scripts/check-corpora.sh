@@ -19,6 +19,7 @@ corpora=(
   MembershipPreparedCases
   ProfileCases
   StatementCases
+  StatementPositionCases
 )
 gzipped=(EffectPredicateCases)
 

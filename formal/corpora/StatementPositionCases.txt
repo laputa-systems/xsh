@@ -1,0 +1,121 @@
+# case, checker errors and optional script status
+
+initializer	-	-
+let answer = false
+
+argument	-	-
+pure flip(value: Bool) -> Bool { !value }
+let answer = flip(false)
+
+operand	-	-
+let answer = false == true
+
+return-payload	-	-
+pure answer() -> Bool { return false }
+
+condition	-	-
+if false { let _ = 1 }
+
+bool-tail	-	-
+pure answer() -> Bool { false }
+
+result-tail	-	-
+pure answer() -> Result[Int] { Ok(2) }
+
+result-unit-construction	-	-
+pure done() -> Result[Unit] { Ok() }
+
+non-tail-body	check.bool-statement	-
+pure answer() -> Int { false; 2 }
+
+block-statement	check.ignored-result	-
+if true { 2 }
+
+loop-statement	check.ignored-result	-
+for item in [2] { item + 1 }
+
+top-level-bool	check.bool-statement	-
+false
+
+non-final-int	check.ignored-result	-
+2
+0
+
+final-int	-	7
+7
+
+final-uint	-	9
+const answer: UInt = 9
+answer + 0
+
+implicit-main-owns-exit	check.ignored-result	-
+proc main() [] -> Int { 4 }
+5
+
+non-status-tail	check.ignored-result	-
+"data"
+
+unit	-	-
+pure done() -> Unit {}
+done()
+0
+
+result-unit	-	-
+pure done() -> Result[Unit] { Ok() }
+done()
+0
+
+result-unit-error-stops-script	-	3
+error LocalError = Stop(message: Str)
+proc stop() [] -> Result[Unit, LocalError] { Err(LocalError.Stop("example")) }
+stop()
+7
+
+dropped-result	check.ignored-result	-
+pure answer() -> Result[Int] { Ok(2) }
+answer()
+0
+
+explicit-discard	-	-
+let _ = false
+
+unit-tail-bool	check.bool-statement	-
+proc work() [] -> Unit { false }
+
+unit-tail-data	check.type-mismatch	-
+proc work() [] -> Unit { "data" }
+
+result-unit-tail-bool	check.bool-statement	-
+proc work() [] -> Result[Unit] { false }
+
+result-unit-tail-forwards	-	-
+pure done() -> Result[Unit] { Ok() }
+proc work() [] -> Result[Unit] { done() }
+
+discardable-success	-	-
+test example { |ctx|
+  test.expect(ctx, "0", status: 0)?
+}
+
+discardable-unpropagated	check.ignored-result	-
+test example { |ctx|
+  test.expect(ctx, "0", status: 0)
+  let _ = 0
+}
+
+discardable-result-unit-tail	check.type-mismatch	-
+test example { |ctx|
+  test.expect(ctx, "0", status: 0)
+}
+
+inert-list	-	-
+[]
+0
+
+plain-run	-	-
+run true
+0
+
+status-run	-	-
+run.status true
+0
