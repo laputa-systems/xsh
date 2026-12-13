@@ -1,0 +1,41 @@
+{
+  "id": "pre3-tool-versions",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "process-invocation",
+    "json",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "`/work/tools.json` is a JSON array of tool checks, each an object `{\"name\": NAME, \"path\": PATH, \"arg\": ARG, \"min\": MIN, \"timeout_ms\": MS}`. `NAME` has no whitespace, `PATH` is the absolute path of a program, `ARG` is a string, `MS` is a positive integer, and `MIN` is a version: decimal numbers written with digits only (no leading zero) and joined by dots, such as `2` or `1.10`.\n\nCheck every tool exactly once. Start the program at `PATH` directly, not through a shell, with `ARG` as its one and only argument and no standard input. A tool that is still running `MS` milliseconds after it was started is stopped. The output of a tool is the text it wrote to standard output followed by the text it wrote to standard error.\n\nThe version a tool reports is the leftmost piece of its output that is two or more decimal numbers joined by single dots (digits, then one or more groups of a dot and digits), taken as long as it goes: in `tool 12 (build 7.1.9-14) 8.0` it is `7.1.9`, and a lone number such as `12` is not a version. The status of a tool is the first that applies:\n\n- `missing`: its program cannot be started at all.\n- `timeout`: it was stopped for running too long, whatever it had printed.\n- `unknown`: it ended on its own with an exit status other than 0, or its output holds no version.\n- `old`: the reported version is older than `MIN`.\n- `ok`: otherwise.\n\nVersions are compared number by number from the left, each number as an integer, so `1.10` is newer than `1.9`; a version with fewer numbers counts as if it were padded with zeros, so `2.0` equals `2.0.0` and is older than `2.0.1`. A version equal to `MIN` is not older.\n\nPrint one line per tool, in file order: `NAME STATUS VERSION`, with single spaces, where `VERSION` is the reported version exactly as it appears in the output for `ok` and `old`, and `-` for every other status. Then exit with status 0 when every tool is `ok`, and with status 4 otherwise. An empty array prints nothing and exits with status 0.",
+  "variants": [
+    "public",
+    "edges",
+    "timeouts",
+    "clean",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "language:run.capture---text",
+    "language:facet.Timeout",
+    "method:Status.exit_code",
+    "language:core.regex-literals",
+    "method:Regex.find",
+    "method:Str.split",
+    "method:Str.parse_int",
+    "language:stream.all",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:child_process"
+  ]
+}
