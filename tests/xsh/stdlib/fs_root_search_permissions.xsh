@@ -2,8 +2,7 @@ test fs_root_anchors_at_a_search_only_directory { |ctx|
   if unix.id()?.euid == 0 { test.skip("root bypasses directory permission checks") }
   let dir = test.temp_dir(ctx, name: "search-only-anchor")?
   let file = fp"{dir}/file"
-  file.write("data")
-  file.chmod(0o644)
+  file.write("data", mode: 0o644)
   dir.chmod(0o111)
   defer dir.chmod(0o700)
 
@@ -22,8 +21,7 @@ test fs_root_traverses_a_search_only_directory { |ctx|
   let dir = fp"{base}/search"
   let file = fp"{dir}/file"
   dir.mkdir()
-  file.write("data")
-  file.chmod(0o644)
+  file.write("data", mode: 0o644)
   dir.chmod(0o111)
   defer dir.chmod(0o700)
 
