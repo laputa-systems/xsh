@@ -94,6 +94,13 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   exit statuses and that a failure takes precedence over a chosen status. The
   host trace corpus (`formal/corpus/host/`, recorded from the runtime by
   `record.xsh`) checks both against the runtime.
+- **Cancellation and signal hooks** (12.1 and 12.2).
+  `Xsh/Host/SignalNames.lean` defines hook names and placement.
+  `Xsh/Host/SignalShutdown.lean` models shutdown checkpoints, hook outcomes,
+  and cleanup disposition separately from exit status.
+  `Xsh/Host/SignalCapture.lean` models signal capture and selected daemon
+  and process-group interfaces. The SPEC links these models alongside its
+  operational rules. Pure Lean checks cover status and cleanup precedence.
 - **Union admissibility and selection** (4.12). `Xsh/Typing/Union.lean` and
   `Xsh/Validation/Core/Union.lean` define admissibility and first-member
   selection. The typing corpus checks admissibility and static selection.
