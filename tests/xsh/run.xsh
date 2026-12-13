@@ -1229,6 +1229,70 @@ test test_descriptor_duplication_is_a_fallible_redirection { |ctx|
   }
 }
 
+test test_inferred_proc_run_duplicates_descriptors { |ctx|
+  let output = test.expect(ctx, r"""proc send(value) {
+  run printf sent >&2
+  value
+}
+proc receive(value) {
+  run cat <&0
+  value
+}
+proc annotated(value: Int) {
+  run printf control >&2
+  value
+}
+let sent = send(7)?
+assert sent == 7
+let control = annotated(8)?
+assert control == 8
+let received = receive("retained")?
+assert received == "retained"
+""", status: 0, stdin: b"received")?
+  assert output.stdout == "received", output.stdout
+  assert output.stderr == "sentcontrol", output.stderr
+}
+
+test test_inferred_proc_run_text_duplicates_descriptors { |ctx|
+  let output = test.expect(ctx, r"""proc send(value) {
+  let captured = run.text printf sent >&2
+  assert captured == ""
+  value
+}
+proc receive(value) {
+  let captured = run.text cat <&0
+  assert captured == "received"
+  value
+}
+let sent = send(7)?
+assert sent == 7
+let received = receive("retained")?
+assert received == "retained"
+""", status: 0, stdin: b"received")?
+  assert output.stdout == "", output.stdout
+  assert output.stderr == "sent", output.stderr
+}
+
+test test_inferred_proc_run_status_duplicates_descriptors { |ctx|
+  let output = test.expect(ctx, r"""proc send(value) {
+  let completed = run.status sh -c "printf sent; exit 7" >&2
+  assert completed.exited_with(7)
+  value
+}
+proc receive(value) {
+  let completed = run.status sh -c "cat; exit 8" <&0
+  assert completed.exited_with(8)
+  value
+}
+let sent = send(7)?
+assert sent == 7
+let received = receive("retained")?
+assert received == "retained"
+""", status: 0, stdin: b"received")?
+  assert output.stdout == "received", output.stdout
+  assert output.stderr == "sent", output.stderr
+}
+
 proc redirected_success(target: Path) [process, error] -> Bool {
   let status = run true > $target
   status.success

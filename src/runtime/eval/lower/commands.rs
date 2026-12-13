@@ -170,6 +170,11 @@ fn lower_env_command_word_reference(
     }
 }
 
+enum RunWordFormat {
+    Path,
+    Descriptor,
+}
+
 fn lowered_run_capture_type(kind: RunKind) -> Option<LoweredType> {
     match kind {
         RunKind::CaptureText => Some(LoweredType::Str),
@@ -708,7 +713,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.lower_run_redirection_path_target_in_domain(target, slots, current_function, item_slot, domain)?
             }
             crate::syntax::arena::ArenaRedirectionTarget::Fd(target) => {
-                self.lower_run_arg_in_domain(target, slots, current_function, item_slot, domain)?
+                self.lower_run_arg_in_domain(target, slots, current_function, item_slot, RunWordFormat::Descriptor, domain)?
             }
         };
         Some(LoweredRunRedirection {
@@ -742,7 +747,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             env.push(self.lower_run_env_in_domain(assignment, slots, current_function, item_slot, domain)?);
         }
         let source_target = segment.target.clone();
-        let target = self.lower_run_arg_in_domain(&source_target, slots, current_function, item_slot, domain)?;
+        let target = self.lower_run_arg_in_domain(&source_target, slots, current_function, item_slot, RunWordFormat::Path, domain)?;
         let source_tail = self.program.arena.run_tail_operands(segment.tail).to_vec();
         let mut tail = Vec::with_capacity(source_tail.len());
         for operand in source_tail {
@@ -753,7 +758,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         &arg,
                         slots,
                         current_function,
-                        item_slot, domain)?)
+                        item_slot, RunWordFormat::Path, domain)?)
                 }
                 crate::syntax::arena::ArenaRunTailOperand::Redirection(redirection) => {
                     let redirection = self.program.arena.redirection(redirection).clone();
@@ -794,7 +799,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             }
         }
-        self.lower_run_arg_in_domain(target, slots, current_function, item_slot, domain)
+        self.lower_run_arg_in_domain(target, slots, current_function, item_slot, RunWordFormat::Path, domain)
     }
 
     fn lower_run_env_in_domain(
@@ -813,7 +818,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ) {
                     return None;
                 }
-                self.lower_run_arg_in_domain(arg, slots, current_function, item_slot, domain)?
+                self.lower_run_arg_in_domain(arg, slots, current_function, item_slot, RunWordFormat::Path, domain)?
             }
             crate::syntax::arena::ArenaEnvAssignmentValue::Expr(expr) => LoweredRunArg {
                 kind: LoweredRunArgKind::Single(self.lower_command_expression(
@@ -836,6 +841,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope,
         current_function: Option<Name>,
         item_slot: Option<usize>,
+        format: RunWordFormat,
         domain: &mut CommandLoweringDomain<'_>,
     ) -> Option<LoweredRunArg> {
         let span = self.program.arena.span(arg.span);
@@ -880,7 +886,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 }
                             }
                         }
-                        LoweredRunArgKind::Single(self.build_command_expression(BuildExprRow::PathFmtString { parts: lowered, span }, Type::Path, domain))
+                        // Descriptor words are checked as text, not filesystem paths.
+                        let (row, ty) = match format {
+                            RunWordFormat::Path => (BuildExprRow::PathFmtString { parts: lowered, span }, Type::Path),
+                            RunWordFormat::Descriptor => (BuildExprRow::FmtString(lowered), Type::Str),
+                        };
+                        LoweredRunArgKind::Single(self.build_command_expression(row, ty, domain))
                     }
                 }
                 ArenaCommandArgKind::SpliceName(name) => LoweredRunArgKind::Splice(
