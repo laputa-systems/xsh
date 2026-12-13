@@ -13,15 +13,11 @@ const O_RESOLVE_BENEATH: libc::c_int = 0x0000_1000;
 const O_NOFOLLOW_ANY: libc::c_int = 0x2000_0000;
 
 pub(crate) fn open_root(path: &CStr) -> io::Result<OwnedFd> {
-    // SAFETY: `path` is a NUL-terminated C string. The flags require a
-    // directory descriptor and the returned descriptor is adopted once.
-    let fd = unsafe {
-        libc::open(
-            path.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    root_from_fd(fd)
+    open_directory(|flags| {
+        // SAFETY: `path` is a NUL-terminated C string and the flags require a
+        // directory without creating one.
+        unsafe { libc::open(path.as_ptr(), flags) }
+    })
 }
 
 pub(crate) fn open_dir(
@@ -29,14 +25,19 @@ pub(crate) fn open_dir(
     path: &CStr,
     resolve: Resolve,
 ) -> io::Result<OwnedFd> {
-    let fd = openat(
-        dirfd,
-        path,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        0,
-        resolve,
-    );
-    root_from_fd(fd)
+    open_directory(|flags| openat(dirfd, path, flags, 0, resolve))
+}
+
+fn open_directory(open: impl Fn(libc::c_int) -> libc::c_int) -> io::Result<OwnedFd> {
+    let flags = libc::O_DIRECTORY | libc::O_CLOEXEC;
+    match root_from_fd(open(flags | libc::O_RDONLY)) {
+        // Darwin keeps search authority on an O_SEARCH descriptor, so use it
+        // only when the ordinary directory open is denied.
+        Err(error) if error.raw_os_error() == Some(libc::EACCES) => {
+            root_from_fd(open(flags | libc::O_SEARCH))
+        }
+        result => result,
+    }
 }
 
 pub(crate) fn open_stat_target(dirfd: BorrowedFd<'_>, path: &CStr) -> io::Result<File> {
@@ -49,27 +50,22 @@ pub(crate) fn open_stat_target(dirfd: BorrowedFd<'_>, path: &CStr) -> io::Result
     ))
 }
 
-pub(crate) fn open_readable_dir(dirfd: BorrowedFd<'_>) -> io::Result<File> {
-    // macOS roots already hold readable directory descriptors, so duplication
-    // preserves the opened object without another pathname lookup.
-    // SAFETY: `dirfd` remains borrowed for this call and fcntl returns a new
-    // descriptor that is adopted exactly once below.
-    let fd = unsafe { libc::fcntl(dirfd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    file_from_fd(fd)
-}
-
 /// Opens a fresh description of a directory that denies search permission,
 /// which `openat(fd, ".")` needs. The reopen goes through the directory's
 /// current path, so it fails unless it reaches the same directory.
-pub(crate) fn reopen_unsearchable_dir(directory: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+pub(crate) fn open_readable_dir(directory: BorrowedFd<'_>) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, fstat, getpath, open};
     let path = getpath(directory)?;
-    let reopened = open(path.as_c_str(), OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    let reopened = open(
+        path.as_c_str(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
     let (expected, found) = (fstat(directory)?, fstat(&reopened)?);
     if (expected.st_dev, expected.st_ino) != (found.st_dev, found.st_ino) {
-        return Err(io::Error::new(io::ErrorKind::Other, "directory moved while it was reopened for listing"));
+        return Err(io::Error::other("directory moved while it was reopened for listing"));
     }
-    Ok(reopened)
+    Ok(File::from(reopened))
 }
 
 pub(crate) fn open_file(
