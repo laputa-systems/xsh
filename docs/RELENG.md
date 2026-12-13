@@ -155,11 +155,11 @@ name-keyed sorts through one helper (0.5 to 0.8 MB), consolidating cold-path
 
 ## Allocator
 
-Linux `xsh` and `xsht` use the Bun-derived `xsh-allocator` for Rust allocations.
+Linux `xsh`, `xsht`, and interactive `xshi` use the Bun-derived `xsh-allocator` for Rust allocations.
 `xsht` wraps the same allocator to count allocations for its statistics commands.
 On other platforms both use the system allocator. The standard distribution
-ships a disabled `xshi` stub. The interactive `xshi` built for Asterinas still
-uses mimalloc.
+ships a disabled `xshi` stub. Interactive `xshi` is enabled by the
+`laputa-asterinas` feature.
 
 `cargo dev` can preload jemalloc into compiler steps to speed up builds. Product
 binaries do not link jemalloc.
