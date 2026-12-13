@@ -1,12 +1,22 @@
 #!/bin/sh
 here=$(dirname "$0")
+root=$(cd "$here/../.." && pwd)
+# The harness needs an xsh at least as new as this checkout; the PATH xsh can be older.
+xsh=${CODEMODE_XSH:-$root/target/debug/xsh}
+run_xsh() {
+    if [ ! -x "$xsh" ]; then
+        echo "codemode: no xsh at $xsh; run cargo dev build in $root or set CODEMODE_XSH" >&2
+        exit 2
+    fi
+    exec "$xsh" "$@"
+}
 case ${1-} in
 references | judges | isolation | verify-guide | prompt | failures | luna-plan | luna-smoke | luna-trials)
-    exec xsh "$here/harness_xsh/codemode.xsh" -- "$@"
+    run_xsh "$here/harness_xsh/codemode.xsh" -- "$@"
     ;;
 luna-report)
     shift
-    exec xsh "$here/harness_xsh/luna_report.xsh" -- "$@"
+    run_xsh "$here/harness_xsh/luna_report.xsh" -- "$@"
     ;;
 esac
 exec "$here/codemode-py" "$@"

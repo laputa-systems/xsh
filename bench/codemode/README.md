@@ -250,8 +250,9 @@ checker and run records per variant, service ledgers, tree effects, verdicts and
 stayed unavailable past the backoff budget; the manifest is kept for a later resume.
 
 `codemode` runs the XSH harness in `harness_xsh/` for `references`, `judges`, `isolation`,
-`verify-guide`, `prompt`, `failures` and the Luna commands. It needs an `xsh` built from this
-checkout on `PATH`. `context`, `measure-contexts`, `trials`, `sessions`, `taxonomy-draft` and `report`
+`verify-guide`, `prompt`, `failures` and the Luna commands. It runs the checkout's
+`target/debug/xsh` (`cargo dev build`), or the `xsh` that `CODEMODE_XSH` names, because the
+`xsh` on `PATH` can be too old to load the harness. `context`, `measure-contexts`, `trials`, `sessions`, `taxonomy-draft` and `report`
 still run `harness/codemode.py`. `codemode-py` runs the Python harness for every command; it stays the
 reference until its owner retires it. A plan written by one harness pins that harness's files, so
 resume a Python-written Luna run with `codemode-py luna-trials --resume`.
