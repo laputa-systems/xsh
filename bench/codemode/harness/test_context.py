@@ -13,6 +13,7 @@ from unittest.mock import patch
 import codemode
 from config import RUNS
 import contexts
+import evaluate
 import boundary
 import manifest
 import model
@@ -80,6 +81,20 @@ class ContextCommandTests(unittest.TestCase):
         status, output = self.run_context()
         self.assertEqual(status, 1)
         self.assertIn("differs from the baseline", output)
+
+
+class VariantRetryTests(unittest.TestCase):
+    def test_a_boundary_failure_reruns_the_variant_once_and_keeps_its_cause(self):
+        with tempfile.TemporaryDirectory(dir=RUNS / "tmp") as scratch:
+            directory = Path(scratch) / "variant-public"
+            failure = boundary.BoundaryError("the fixture service exited early: EACCES")
+            with patch.object(evaluate, "run_variant", side_effect=[failure, "second"]) as run:
+                self.assertEqual(evaluate.run_variant_once_more("xsh", None, Path("."), "public", directory, True), "second")
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("EACCES", (Path(scratch) / "variant-public.infra-retry.txt").read_text())
+            with patch.object(evaluate, "run_variant", side_effect=[failure, failure]):
+                with self.assertRaises(boundary.BoundaryError):
+                    evaluate.run_variant_once_more("xsh", None, Path("."), "public", directory, True)
 
 
 class PreregisteredPlanTests(unittest.TestCase):
