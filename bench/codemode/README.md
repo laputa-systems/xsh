@@ -118,6 +118,30 @@ bench/codemode/codemode luna-trials --split pre --out <runs>/luna-pre
 bench/codemode/codemode luna-report --out <runs>/luna-pre
 ```
 
+### Preregistered result (2026-12-13)
+
+The `pre` matrix ran 144 cells on toolchain `0aedae48` with the frozen aids. All 72
+pairs were attested and none was excluded. It was scored by `luna-report` from the
+harness the plan pinned (commit `0db1ddc0`):
+
+| Measure | XSH − TS [95% CI] | Margin | Reading |
+|---|---|---|---|
+| First-program correct (primary) | −63.9% [−76.4, −51.4] | −10% | worse |
+| Correct within three | −11.1% [−19.4, −2.8] | −5% | inconclusive |
+| Tokens per solved task, ratio | 4.67 [4.07, 5.40] | 1.25 | not established |
+| Primary without the four hidden-file tasks | −61.7% [−75.0, −48.3] | −10% | worse |
+
+XSH was correct first shot on 27.8% and within three on 84.7%. TypeScript scored
+91.7% and 95.8%. Static rejection ended 77 of XSH's 149 programs. Classes:
+
+- 16 were `try`/`retry` syntax or pattern alternations split across lines.
+- About 12 used a Result without unwrapping it.
+- 7 were internal verifier errors on valid programs (`compact.indexed-build`).
+- The rest were single habits: mixed `and`/`or`, module-name shadowing, labels.
+
+An exploratory run (`--split explore`, 20 dev and held tasks, five samples, 200
+cells) agreed: 40.0% against 90.0% first shot.
+
 [preregistration.json](preregistration.json) fixes the next matrix before its tasks exist:
 12 native and 12 shared-capability fresh tasks, three samples per arm with
 alternating arm order, and first-shot correctness (XSH minus TypeScript) as the
