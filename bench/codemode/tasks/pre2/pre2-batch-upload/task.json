@@ -1,0 +1,60 @@
+{
+  "id": "pre2-batch-upload",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "retry",
+    "batching"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Upload the records in `/work/records.jsonl` to the record store in batches.\n\nEvery line of the file that is not blank (empty, or only spaces and tabs) holds one record, a JSON object `{\"id\": STRING, \"qty\": INTEGER}`. Take the records in file order and cut them into batches of exactly 10 records: batch 1 holds the first 10 records, batch 2 the next 10, and so on, and the last batch holds the remaining 1 to 10. No batch is empty, and a file without records uploads nothing.\n\nUpload the batches one at a time, in order, finishing each before starting the next, with `records_upload` (`svc.recordsUpload` in TypeScript). Pass the batch number (1 for the first batch) and the batch's records unchanged. It returns `stored`, the number of records of that batch the store did not hold yet, so it can be below the batch size.\n\nA call that fails with a transient kind (`Timeout`, `Unavailable`, `RateLimited`) is tried again, but a batch gets at most 3 attempts in all: wait 100 milliseconds after the first failed attempt before the second attempt, and 300 milliseconds after the second failed attempt before the third. A failure of any other kind is final and is never retried. Once a batch has succeeded, never send it again.\n\nA batch fails when its attempt fails with a kind that is not transient, or when its third attempt also fails. The first failed batch ends the run: no later batch is sent.\n\nPrint one line to standard output, a JSON object `{\"batches\": B, \"stored\": S, \"failed\": F}`. `B` is the number of batches that succeeded and `S` is the sum of `stored` over them. `F` is `null` when no batch failed, and otherwise `{\"batch\": N, \"kind\": KIND}`, where `N` is the number of the batch that failed and `KIND` is the name of the failure kind of its last attempt (`Timeout`, `Unavailable`, `RateLimited`, `NotFound`, `PermissionDenied`, `Invalid`, `Conflict`, or `Failed`). Exit with status 0 when no batch failed, and with status 4 when one did.",
+  "variants": [
+    "public",
+    "invalid",
+    "exhausted",
+    "exact"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Row": {
+      "type": "{id: Str, qty: Int}",
+      "doc": "One record to store."
+    },
+    "Stored": {
+      "type": "{batch: Int, stored: Int}",
+      "doc": "The result of one uploaded batch: its number and how many of its records the store did not hold yet."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "records.upload",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "batch": "Int",
+        "records": "List[Row]"
+      },
+      "output": "Stored",
+      "description": "Uploads one batch of records to the store."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "api:json.decode",
+    "language:core.schema-validation",
+    "api:json.encode",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:timers/promises"
+  ]
+}
