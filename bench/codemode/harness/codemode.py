@@ -2,6 +2,7 @@ import argparse
 import json
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -149,7 +150,7 @@ def context(args: argparse.Namespace) -> int:
         print(f"{path} differs from the baseline the selection rule builds; rebuild with --write")
         return 1
     print(f"baseline {path.name}: sha256 {contexts.digest(built)}, {len(built.encode())} bytes")
-    for name in ("candidate.md", "revised.md", "selected.md"):
+    for name in prompts.AUTHORED_GUIDES:
         other = path.parent / name
         if other.exists():
             text = other.read_text()
@@ -321,9 +322,37 @@ def render_report(args: argparse.Namespace) -> int:
     return 0
 
 
+MAX_EXCLUDED_IN_A_ROW = 3
+LUNA_MAX_JOBS = 8
+
+
+def luna_tasks(split: str, only: list[str] | None) -> list[tasks.Task]:
+    if split == "dev":
+        return tasks.load("dev", only or list(manifest.LUNA_DEV_TASKS))
+    if split == "explore":
+        found = [t for name in manifest.EXPLORE_SPLITS for t in tasks.load(name)]
+        unknown = sorted(set(only or []) - {t.id for t in found})
+        if unknown:
+            raise ValueError(f"no explore task named {', '.join(unknown)}")
+        return [t for t in found if not only or t.id in only]
+    return tasks.load(split, only)
+
+
+def stored_plan(out: Path) -> tuple[dict, dict]:
+    plan = json.loads((out / "luna-plan.json").read_text())
+    xsh = next(name for name in plan["contexts"] if name != "ts")
+    expected = manifest.luna_plan(
+        luna_tasks(plan["split"], list(plan["tasks"])), plan["split"], samples=plan["samples"], jobs=plan["jobs"],
+        xsh=xsh,
+    )
+    return plan, expected
+
+
 def plan_luna(args: argparse.Namespace) -> int:
     out = Path(args.out)
-    plan = manifest.luna_plan(tasks.load("dev", args.task or list(manifest.LUNA_DEV_TASKS)))
+    plan = manifest.luna_plan(
+        luna_tasks(args.split, args.task), args.split, samples=args.samples, jobs=args.jobs, xsh=args.xsh,
+    )
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         print(f"{out} is not empty; use a fresh Luna output directory", file=sys.stderr)
@@ -339,17 +368,17 @@ def plan_luna(args: argparse.Namespace) -> int:
 def report_luna(args: argparse.Namespace) -> int:
     out = Path(args.out)
     try:
-        plan = json.loads((out / "luna-plan.json").read_text())
-        expected = manifest.luna_plan(tasks.load("dev", list(plan["tasks"])))
+        plan, expected = stored_plan(out)
     except (OSError, ValueError, KeyError, TypeError) as invalid:
         print(f"Luna report blocked: {invalid}", file=sys.stderr)
         return 2
     if plan != expected:
         print("Luna report blocked: the plan differs from the registered route, task, context, or budget", file=sys.stderr)
         return 2
-    rendered, scored = report.render_luna(out, plan)
+    registration = manifest.preregistration() if plan["split"] == "pre" else None
+    rendered, complete = report.render_luna(out, plan, registration)
     print(rendered, end="")
-    return 0 if scored == len(plan["schedule"]) else 2
+    return 0 if complete else 2
 
 
 def smoke_luna(args: argparse.Namespace) -> int:
@@ -360,8 +389,8 @@ def smoke_luna(args: argparse.Namespace) -> int:
     if any(out.iterdir()):
         print(f"{out} is not empty; use a fresh smoke directory", file=sys.stderr)
         return 2
-    selected = tasks.load("dev", args.task or list(manifest.LUNA_DEV_TASKS))
-    plan = manifest.luna_plan(selected)
+    plan = manifest.luna_plan(luna_tasks(args.split, None), args.split)
+    selected = luna_tasks(args.split, args.task)
     (out / "smoke-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     rows = []
     for case in smoke.cases(selected):
@@ -380,8 +409,7 @@ def run_luna(args: argparse.Namespace) -> int:
     out = Path(args.out)
     if args.resume:
         try:
-            plan = json.loads((out / "luna-plan.json").read_text())
-            expected = manifest.luna_plan(tasks.load("dev", list(plan["tasks"])))
+            plan, expected = stored_plan(out)
         except (OSError, ValueError, KeyError, TypeError) as invalid:
             print(f"Luna trials blocked: {invalid}", file=sys.stderr)
             return 2
@@ -393,8 +421,10 @@ def run_luna(args: argparse.Namespace) -> int:
         if out.exists() and any(out.iterdir()):
             print(f"{out} is not empty; use a fresh Luna output directory", file=sys.stderr)
             return 2
-        selected = tasks.load("dev", args.task or list(manifest.LUNA_DEV_TASKS))
-        plan = manifest.luna_plan(selected)
+        plan = manifest.luna_plan(
+            luna_tasks(args.split, None if args.split == "pre" else args.task), args.split,
+            samples=args.samples, jobs=args.jobs, xsh=args.xsh,
+        )
         out.mkdir(parents=True, exist_ok=True)
         (out / "luna-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     keyed = subprocess.run(["vault", "ls"], capture_output=True, text=True, check=False)
@@ -405,10 +435,20 @@ def run_luna(args: argparse.Namespace) -> int:
     manifest.verify_toolchain()
     manifest.verify_images()
     agent_dir = model.luna_agent_dir(out / "luna-agent")
-    by_id = {t.id: t for t in tasks.load("dev", sorted(plan["tasks"]))}
+    by_id = {t.id: t for t in luna_tasks(plan["split"], sorted(plan["tasks"]))}
     for task_id, digest in plan["tasks"].items():
         if by_id[task_id].digest() != digest:
             raise RuntimeError(f"{task_id} changed since the plan was written")
+    rerun_unscored = plan["split"] in ("pre", "explore")
+
+    def set_aside(item: dict, directory: Path, reason: str) -> None:
+        kept = out / "discarded" / item["task"] / f"{directory.name}-{reason}-{int(time.time())}"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        directory.rename(kept)
+
+    def rerun_spent(item: dict, directory: Path) -> bool:
+        return any((out / "discarded" / item["task"]).glob(f"{directory.name}-unscored-*"))
+
     pending = []
     for item in plan["schedule"]:
         if args.task is not None and item["task"] not in args.task:
@@ -416,12 +456,14 @@ def run_luna(args: argparse.Namespace) -> int:
         directory = trial.trial_directory(out, item["task"], item["condition"], item["sample"])
         record = trial.load(directory / "trial.json")
         if args.retry_infra and record is not None and record.state == "infra-error":
-            kept = out / "discarded" / item["task"] / f"{directory.name}-infra-{int(time.time())}"
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            directory.rename(kept)
+            set_aside(item, directory, "infra")
             record = None
         if record is not None and record.state == "done":
             continue
+        if rerun_unscored and record is not None and record.state == "unscored":
+            if rerun_spent(item, directory):
+                continue
+            set_aside(item, directory, "unscored")
         pending.append(item)
         if args.limit is not None and len(pending) >= args.limit:
             break
@@ -436,25 +478,62 @@ def run_luna(args: argparse.Namespace) -> int:
     def author(prompt: str, room: Path, events_path: Path) -> tuple[model.Reply, str]:
         return model.ask_luna_with_backoff(prompt, room, events_path, backoff, agent_dir)
 
+    def run_cell(item: dict) -> trial.TrialRecord:
+        return trial.run_trial(
+            by_id[item["task"]], prompts.luna_condition(item["condition"]), item["sample"], out, backoff,
+            plan["contexts"][item["condition"]]["sha256"], luna_author=author, synthetic=False,
+        )
+
     manifest.log_event(out, {"event": "luna-start", "tasks": sorted(plan["tasks"]), "pending": len(pending)})
-    for item in pending:
+    lock = threading.Lock()
+    stopped = threading.Event()
+    state = {"code": 0, "excluded_in_a_row": 0}
+
+    def stop(code: int, event: dict, message: str) -> None:
+        state["code"] = code
+        stopped.set()
+        manifest.log_event(out, event)
+        print(message, flush=True)
+
+    def work(item: dict) -> None:
+        if stopped.is_set():
+            return
+        directory = trial.trial_directory(out, item["task"], item["condition"], item["sample"])
         try:
-            record = trial.run_trial(
-                by_id[item["task"]], prompts.LUNA_CONDITIONS[item["condition"]], item["sample"], out, backoff,
-                plan["contexts"][item["condition"]]["sha256"], luna_author=author, synthetic=False,
-            )
+            record = run_cell(item)
+            if rerun_unscored and record.state == "unscored" and not rerun_spent(item, directory):
+                with lock:
+                    print(f"{item['order']:3} {item['cell']:44} unscored    rerun once: "
+                          f"{record.attempts[-1].status if record.attempts else '-'}", flush=True)
+                set_aside(item, directory, "unscored")
+                record = run_cell(item)
         except model.ProviderUnavailable as unavailable:
-            manifest.log_event(out, {"event": "luna-stop", "provider_stop": str(unavailable), "backoff": backoff.log})
-            print(f"provider unavailable: {unavailable}", flush=True)
-            return 3
-        print(f"{item['order']:3} {item['cell']:44} {record.state:11} {[a.status for a in record.attempts]}",
-              flush=True)
-        if record.state != "done":
-            manifest.log_event(out, {"event": "luna-stop", "cell": item["cell"], "state": record.state,
-                                     "backoff": backoff.log})
-            print(f"stopping: {item['cell']} ended {record.state}; fix the cause, remove its trial directory to "
-                  "retry the cell, then resume", flush=True)
-            return 3
+            with lock:
+                stop(3, {"event": "luna-stop", "provider_stop": str(unavailable), "backoff": backoff.log},
+                     f"provider unavailable: {unavailable}")
+            return
+        with lock:
+            print(f"{item['order']:3} {item['cell']:44} {record.state:11} {[a.status for a in record.attempts]}",
+                  flush=True)
+            if rerun_unscored and record.state == "unscored":
+                state["excluded_in_a_row"] += 1
+                manifest.log_event(out, {"event": "luna-exclude", "cell": item["cell"],
+                                         "status": record.attempts[-1].status if record.attempts else None})
+                if state["excluded_in_a_row"] >= MAX_EXCLUDED_IN_A_ROW:
+                    stop(3, {"event": "luna-stop", "cell": item["cell"], "state": "excluded-in-a-row"},
+                         f"stopping: {state['excluded_in_a_row']} cells in a row stayed unscored after their rerun; "
+                         "fix the cause before resuming")
+                return
+            state["excluded_in_a_row"] = 0
+            if record.state != "done":
+                stop(3, {"event": "luna-stop", "cell": item["cell"], "state": record.state, "backoff": backoff.log},
+                     f"stopping: {item['cell']} ended {record.state}; fix the cause, remove its trial directory to "
+                     "retry the cell, then resume")
+
+    with ThreadPoolExecutor(max_workers=plan["jobs"]) as pool:
+        list(pool.map(work, pending))
+    if state["code"]:
+        return state["code"]
     print(f"all {len(pending)} Luna cells done; score them with luna-report --out {out}", flush=True)
     return 0
 
@@ -508,12 +587,20 @@ def main() -> int:
     p.set_defaults(func=isolation)
 
     p = sub.add_parser("verify-guide", help="check every statement and example of a guide against the frozen toolchain")
-    p.add_argument("context", choices=["candidate.md", "revised.md", "selected.md"])
+    p.add_argument("context", choices=prompts.AUTHORED_GUIDES)
     p.set_defaults(func=verify_guide)
 
-    p = sub.add_parser("luna-plan", help="write an offline Luna Medium static development plan")
-    p.add_argument("--out", required=True)
-    p.add_argument("--task", action="append", choices=manifest.LUNA_DEV_TASKS)
+    def luna_options(p: argparse.ArgumentParser, *, subset: bool) -> None:
+        p.add_argument("--out", required=True)
+        p.add_argument("--split", choices=manifest.LUNA_SPLITS, default="dev")
+        p.add_argument("--samples", type=int, default=1, help="samples per arm; explore split only")
+        p.add_argument("--jobs", type=int, default=1, help="concurrent cells; explore split only")
+        p.add_argument("--xsh", choices=prompts.EXPLORE_XSH, default="xsh-luna", help="XSH guide; explore split only")
+        if subset:
+            p.add_argument("--task", action="append")
+
+    p = sub.add_parser("luna-plan", help="write an offline Luna Medium plan: development tasks or the preregistered pre split")
+    luna_options(p, subset=True)
     p.set_defaults(func=plan_luna)
 
     p = sub.add_parser("luna-report", help="report only complete, attested Luna comparison pairs")
@@ -521,13 +608,11 @@ def main() -> int:
     p.set_defaults(func=report_luna)
 
     p = sub.add_parser("luna-smoke", help="non-billable smoke: replayed programs through the real boundary")
-    p.add_argument("--out", required=True)
-    p.add_argument("--task", action="append", choices=manifest.LUNA_DEV_TASKS)
+    luna_options(p, subset=True)
     p.set_defaults(func=smoke_luna)
 
-    p = sub.add_parser("luna-trials", help="run the Luna Medium development cells against the live provider (billable)")
-    p.add_argument("--out", required=True)
-    p.add_argument("--task", action="append", choices=manifest.LUNA_DEV_TASKS)
+    p = sub.add_parser("luna-trials", help="run Luna Medium cells against the live provider (billable)")
+    luna_options(p, subset=True)
     p.add_argument("--limit", type=int)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--retry-infra", action="store_true")
@@ -558,6 +643,11 @@ def main() -> int:
     p.set_defaults(func=render_report)
 
     args = parser.parse_args()
+    if args.command.startswith("luna-") and args.command != "luna-report":
+        if args.split != "explore" and (args.samples, args.jobs, args.xsh) != (1, 1, "xsh-luna"):
+            parser.error("--samples, --jobs and --xsh apply only to --split explore; dev and pre fix theirs in the plan")
+        if not 1 <= args.jobs <= LUNA_MAX_JOBS or args.samples < 1:
+            parser.error(f"--jobs must be 1 to {LUNA_MAX_JOBS} and --samples at least 1")
     if args.command in ("trials", "sessions") and not args.resume and not args.condition:
         parser.error(f"{args.command} needs --condition unless it resumes")
     if args.command == "trials" and args.jobs > 2:

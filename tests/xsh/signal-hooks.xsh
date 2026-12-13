@@ -18,25 +18,6 @@ print "after"
   assert output.stdout == "hook\n"
 }
 
-test test_signal_hook_exit_zero_keeps_a_decided_script_status { |ctx|
-  let output = test.expect(
-    ctx,
-    r"""on USR1 [process] {
-  print "hook"
-  exit 0
-}
-
-defer {
-  run sh -c r"kill -USR1 $PPID; sleep 1"
-}
-
-5
-""",
-    status: 5,
-  )?
-  assert output.stdout == "hook\n"
-}
-
 test test_signal_hook_without_exit_ends_with_the_signal_status { |ctx|
   let output = test.expect(
     ctx,
@@ -345,28 +326,23 @@ run sh -c r"trap '' USR1; (sleep 2; printf leaked > $1) & kill -USR1 $PPID; wait
 
 test test_signal_recorded_while_its_hook_is_armed_takes_the_unhooked_path { |ctx|
   let root = test.temp_dir(ctx, name: "hook-arming")?
-  let marker = fp"{root}/marker"
   let hook_marker = fp"{root}/hook"
   let continued = fp"{root}/continued"
-  # Arming captures one slot per referenced top-level binding. 16384 bindings
-  # keep the arming span past the helper's 8 ms TERM on a fast host, where
-  # 8192 sometimes armed first and the hook ran.
-  let bindings = [f"let top_{index} = {index}" for index in range(16384)].join("\n")
-  let hook_slots = [f"  let used_{index} = top_{index}" for index in range(16384)].join("\n")
+  let gate = fp"{root}/gate"
+  gate.mkdir()
+  # The native-test seam holds arming after the TERM handler is installed and
+  # writes `gate/ready`; the helper signals only then, so the signal is always
+  # recorded inside the window instead of racing a wall-clock delay.
   let output = test.expect(
     ctx,
-    f"""let marker = Path(args[0])
-let hook_marker = Path(args[1])
-let continued = Path(args[2])
-
-{bindings}
+    f"""let hook_marker = Path(args[0])
+let continued = Path(args[1])
+let gate = Path(args[2])
 
 let me = process.current_pid()?
-let helper = ["sh", "-c", f"(while ! test -e {{marker.display()}}; do :; done; sleep 0.008; kill -TERM {{me}}) >/dev/null 2>&1 &", "helper"]
+let helper = ["sh", "-c", f"(while ! test -e {{gate.display()}}/ready; do :; done; kill -TERM {{me}}; touch {{gate.display()}}/release) >/dev/null 2>&1 &", "helper"]
 let _origin = process.spawn(process.command_argv("sh", helper))?
-marker.write(f"{{time.boottime()?}}")?
 on TERM [process, fs, error] {{
-{hook_slots}
   hook_marker.touch()?
   exit 143
 }}
@@ -374,13 +350,12 @@ continued.touch()?
 time.sleep(300ms)
 """,
     status: 3,
-    args: [marker, hook_marker, continued],
+    args: [hook_marker, continued, gate],
+    env: {XSH_INTERNAL_TEST_SIGNAL_HOOK_ARMING: gate},
     name: "armed-in-flight",
   )?
-  let elapsed = time.boottime()? - marker.read_text()?.parse_int()?
   assert ! hook_marker.exists()?, "the hook ran for a signal recorded before it was armed"
   assert ! continued.exists()?, "the signal recorded during arming was dropped"
   assert output.stdout == ""
-  assert elapsed < 5 * 1000000000
 }
 

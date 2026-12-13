@@ -373,6 +373,9 @@ pub use removed_fs::call_receiver_text;
 mod effect_bounds;
 #[path = "check/infer_effects.rs"]
 mod infer_effects;
+#[cfg(test)]
+#[path = "check/effect_solver_conformance.rs"]
+mod effect_solver_conformance;
 #[path = "check/infer_param.rs"]
 mod infer_param;
 #[path = "check/infer_return.rs"]
@@ -410,6 +413,8 @@ mod resource;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;
+#[cfg(all(test, feature = "native-tests"))]
+mod statement_position_tests;
 #[path = "check/stmt.rs"]
 mod stmt;
 pub(crate) use stmt::{block_callable_body_cannot_fall_through_arena, proc_tail_requires_value_checking};

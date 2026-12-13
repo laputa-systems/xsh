@@ -5,7 +5,7 @@ use crate::records::linux_system_v_semaphore_element_type;
 use super::methods::{bytes_copy_type, cli_token_type};
 use super::streams::fs_entry_stream;
 use super::{
-    ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleSig, RuntimeOp, Type,
+    ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleFnSig, ModuleSig, RuntimeOp, Type,
     archive_entry_type, btree_map, default_param, diff_result_type, dns_host_type, dns_lookup_type,
     elf_info_type, env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type,
     fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
@@ -189,7 +189,7 @@ pub(in crate::signature) fn build_api_spec() -> ApiSpec {
                 name: "utils",
                 sig: utils_module(),
             },
-            ModuleEntry { name: "yaml", sig: text_codec_module([RuntimeOp::YamlDecode, RuntimeOp::YamlEncode, RuntimeOp::YamlRead, RuntimeOp::YamlWrite]) },
+            ModuleEntry { name: "yaml", sig: yaml_module() },
             ModuleEntry {
                 name: "sqlite",
                 sig: sqlite_module(),
@@ -1177,6 +1177,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "download_at",
+            sig(
+                vec![param("root", fs_root_type()), param("dest", Type::RelPath), param("request", Type::Record(BTreeMap::new()))],
+                result(net_response_type(false)),
+                false,
+                RuntimeOp::NetDownloadAt,
+            ),
+        ),
+        (
             "download_many",
             sig(
                 vec![param("batch", Type::Record(BTreeMap::new()))],
@@ -2061,6 +2070,18 @@ fn fs_module() -> ModuleSig {
             ),
         ),
         (
+            "lock_identity",
+            sig(
+                vec![param("lock", fs_lock_type())],
+                result(Type::Record(btree_map(vec![
+                    ("dev".to_string(), Type::Int),
+                    ("ino".to_string(), Type::Int),
+                ]))),
+                false,
+                RuntimeOp::FsLockIdentity,
+            ),
+        ),
+        (
             "unlock",
             sig(
                 vec![param("lock", fs_lock_type())],
@@ -2326,8 +2347,13 @@ fn hash_module() -> ModuleSig {
     ])
 }
 
+fn declared_keys_sig(op: RuntimeOp) -> ModuleFnSig {
+    sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, op)
+}
+
 fn json_module() -> ModuleSig {
     module_sig(vec![
+        ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys)),
         (
             "decode",
             sig(
@@ -4871,6 +4897,11 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
             "The path and link_name hold the raw archive bytes; the path is an archive-relative member name, not an unrestricted host path. A field the format does not store is null, never zero: size, mode, modified (seconds since the epoch), uid, gid and the device numbers. kind is an archive.EntryKind; Other marks an entry this build cannot classify.",
             &["archive", "path", "record"],
         ),
+        "YamlNode" => (
+            "Describes a scalar, sequence or mapping in a composed YAML document.",
+            "line and column are one-based character coordinates. end_line and end_column are exclusive. Scalars have decoded text and plain, single, double, literal or folded style. Collections have block or flow style and empty text. Sequence items and mapping entries (key and value) index the document. Unused lists are empty.",
+            &["yaml", "text", "record"],
+        ),
         "DiffResult" => (
             "Summarizes a generated unified diff.",
             "The counts describe the returned diff text and do not imply that a patch was applied.",
@@ -5294,7 +5325,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "TestContext" => (
             "Carries native-test resources and assertion context.",
-            "The context is owned by one native test invocation and must not escape that test's lifecycle.",
+            "The context is owned by one native test invocation and must not escape that test's lifecycle. Its fields are `name` (the test's name), `file` (the test file), `temp_root` (the test's temporary directory, removed after the test), `core_dir` (the directory two levels above the test file) and `xsh_bin` (the xsh binary the harness runs).",
             &["test", "native-tests", "ownership"],
         ),
         "Uname" => (
@@ -5376,8 +5407,11 @@ fn codec_option(name: &'static str) -> super::ParamSig {
     option
 }
 
-fn text_codec_module(ops: [RuntimeOp; 4]) -> ModuleSig {
-    module_sig(text_codec_entries(ops))
+fn yaml_module() -> ModuleSig {
+    let mut entries = text_codec_entries([RuntimeOp::YamlDecode, RuntimeOp::YamlEncode, RuntimeOp::YamlRead, RuntimeOp::YamlWrite]);
+    let document = Type::List(Box::new(crate::records::yaml_node_type()));
+    entries.push(("compose", sig(vec![param("text", Type::Str)], codec_result(Type::List(Box::new(document))), true, RuntimeOp::YamlCompose)));
+    module_sig(entries)
 }
 
 fn text_codec_entries(ops: [RuntimeOp; 4]) -> Vec<(&'static str, super::ModuleFnSig)> {
@@ -5393,7 +5427,7 @@ fn text_codec_entries(ops: [RuntimeOp; 4]) -> Vec<(&'static str, super::ModuleFn
 fn toml_module() -> ModuleSig {
     let mut entries = text_codec_entries([RuntimeOp::TomlDecode, RuntimeOp::TomlEncode, RuntimeOp::TomlRead, RuntimeOp::TomlWrite]);
     entries[1].1 = sig(vec![param("value", Type::Any), codec_source()], codec_result(Type::Str), true, RuntimeOp::TomlEncode);
-    entries.push(("declared_keys", sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, RuntimeOp::TomlDeclaredKeys)));
+    entries.push(("declared_keys", declared_keys_sig(RuntimeOp::TomlDeclaredKeys)));
     module_sig(entries)
 }
 

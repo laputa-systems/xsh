@@ -74,6 +74,11 @@ sub handle {
     reply($sock, $method, 302, 'Found', ["Location: $u"], "moved\n");
   } elsif ($path eq '/bare-redirect') {
     reply($sock, $method, 302, 'Found', [], "no location\n");
+  } elsif ($path eq '/empty-reason') {
+    reply($sock, $method, 404, '', [], '');
+  } elsif ($path eq '/missing-asset') {
+    # End early so reading this body would replace the status with an I/O error.
+    print $sock "HTTP/1.1 404 Asset never published\r\nContent-Length: 100\r\n\r\n";
   } elsif ($path eq '/slow') {
     select(undef, undef, undef, 3);
     reply($sock, $method, 200, 'OK', [], "late\n");
@@ -279,6 +284,30 @@ test test_net_redirect_drops_credentials_across_origins { |ctx|
   assert across.effective_url == f"{second.base}/echo"
   assert "Authorization" not in across.body as Str, across.body as Str
   assert "X-Keep: yes" in across.body as Str
+}
+
+test test_net_http_reason_phrase { |ctx|
+  let server = start_server(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let root = test.temp_dir(ctx, name: "net-reason")?
+  let dest = fp"{root}/output"
+  let url = f"{fixture.base}/status/404"
+  assert net.request({method: "GET", url: url})?.reason == "Status"
+  assert net.download({url: url, dest: dest})?.reason == "Status"
+  let empty = f"{fixture.base}/empty-reason"
+  assert net.request({method: "GET", url: empty})?.reason == "Not Found"
+  let missing = f"{fixture.base}/missing-asset"
+  match net.request({method: "GET", url: missing, fail_status: true}) {
+    Ok(_) => assert false, "expected status error"
+    Err(failure) => assert failure.message == "HTTP status 404 Asset never published"
+  }
+  match net.download({url: missing, dest: dest, overwrite: true, fail_status: true}) {
+    Ok(_) => assert false, "expected status error"
+    Err(failure) => assert failure.message == "HTTP status 404 Asset never published"
+  }
+  assert dest.read_text()? == "status 404\n"
 }
 
 test test_net_failures_are_net_error_variants { |ctx|

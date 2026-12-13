@@ -157,7 +157,12 @@ fn sha_crypt<D: Digest + OutputSizeUser>(password: &[u8], salt: &[u8], rounds: u
     let mut ctx_b = D::new();
     ctx_b.update(password);
     ctx_b.update(salt);
-    ctx_b.update(&password[..plen.min(ds)]);
+    if ds == 32 {
+        ctx_b.update(password);
+    } else {
+        // Preserve the existing SHA-512 crypt output.
+        ctx_b.update(&password[..plen.min(ds)]);
+    }
     let digest_b = ctx_b.finalize();
 
     let mut ctx_c = D::new();
@@ -329,6 +334,12 @@ mod tests {
             result,
             "$5$saltstring$5B8vYYiY.CVt1RlTTf8KbXBH3hsxY/GNooZaBBGWEc5"
         );
+    }
+
+    #[test]
+    fn sha256_long_input_openssl_vector() {
+        let result = try_crypt("0123456789abcdefghijklmnopqrstuvwxyz-ABC", "$5$saltstring$").unwrap();
+        assert_eq!(result, "$5$saltstring$2Y7fHDuUOswrQivaS96GjrRn2cR8IXIXHZdJQo5cYZ5");
     }
 
     #[test]

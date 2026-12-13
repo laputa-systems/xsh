@@ -1,0 +1,96 @@
+{
+  "schema": "codemode-luna-preregistration/1",
+  "registered_before": "any task in the pre split exists or any Luna call on it is made",
+  "route": {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "reasoning": "medium"
+  },
+  "aids": {
+    "xsh": {
+      "file": "contexts/luna.md",
+      "sha256": "0f772ead895c194f89182c56633a9e5e743287cbc17259977d3ee84457c265ea"
+    },
+    "ts": {
+      "file": "contexts/typescript-sx.md",
+      "sha256": "debbecd44799ac1462290ca745413903f7a2d4ef234c3c83c40674947152bd12"
+    },
+    "frozen": "no aid edit after this registration; a run whose aid digests differ is not this study"
+  },
+  "tasks": {
+    "split": "pre",
+    "native": 12,
+    "shared_capability": 12,
+    "coverage": [
+      "paths",
+      "process boundaries",
+      "filtering",
+      "JSON",
+      "input failures",
+      "persistent effects"
+    ],
+    "qualification": "before any scored call: both references correct on every variant, every judge rejects its wrong programs, luna-smoke holds on every task",
+    "historical": "dev and held tasks stay for historical comparison and are not pooled with pre"
+  },
+  "design": {
+    "samples_per_arm": 3,
+    "order": "within each task and sample the arm that runs first alternates: xsh first when (task index + sample) is even, in task-id order",
+    "author": "a fresh stateless author per call; at most three programs per cell; budgets as in the Luna plan",
+    "unscored": "an unscored cell (attestation, provider, author budget) is rerun once; still unscored, its pair is excluded and listed; more than 10% of pairs excluded makes the run invalid",
+    "max_excluded_fraction": 0.1
+  },
+  "analysis": {
+    "unit": "task-clustered: samples averaged within a task, then tasks averaged; 95% percentile bootstrap over tasks, matched pairs, 4000 rounds, seed 7",
+    "tracks": [
+      "all",
+      "native",
+      "shared"
+    ],
+    "primary": {
+      "measure": "first-program correct rate, xsh minus ts",
+      "margin": 0.1,
+      "reading": {
+        "comparable": "the interval's lower bound is above -0.10",
+        "worse": "the interval's upper bound is below -0.10",
+        "inconclusive": "otherwise"
+      },
+      "decides": "the all-tasks track; native and shared are reported, not separately decided",
+      "key": "first"
+    },
+    "secondary": [
+      {
+        "measure": "correct-within-three rate, xsh minus ts",
+        "margin": 0.05,
+        "reading": "comparable when the lower bound is above -0.05",
+        "key": "final"
+      },
+      {
+        "measure": "total tokens per solved task, xsh over ts (failed cells' tokens included)",
+        "margin": 1.25,
+        "reading": "comparable when the upper bound is below 1.25",
+        "key": "tokens_ratio"
+      },
+      {
+        "measure": "repairs per solved task, per arm",
+        "reading": "reported with intervals; no margin",
+        "key": "repairs"
+      }
+    ],
+    "per_task": "every task's per-arm first-shot and within-three rates are reported",
+    "no_claim": "TypeScript parity is never claimed from within-three alone",
+    "sensitivity": {
+      "measure": "the primary measure without the four tasks whose fixtures need hidden and gitignored files counted",
+      "exclude_tasks": [
+        "pre-dir-mirror",
+        "pre-largest-files",
+        "pre-symlink-audit",
+        "pre-template-render"
+      ],
+      "reading": "reported with its interval beside the primary; it does not change the decision"
+    }
+  },
+  "separate": "interactive sessions and discovery are a separate study",
+  "limitations": [
+    "The XSH arm receives xsht api entries chosen from its reference; the TypeScript arm receives only module names. Some entries name the operation the task needs, which favours XSH."
+  ]
+}

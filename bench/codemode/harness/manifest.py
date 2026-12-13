@@ -18,13 +18,16 @@ from config import (
     LUNA_ROUTE,
     MAX_PROGRAMS,
     MODEL,
+    NATIVE_ARCH,
     PI,
     PI_ISOLATION,
+    PREREGISTRATION,
     ROOT,
     SYSTEM_PROMPT,
     SX_REVISION,
     THINKING,
     TOOLCHAIN,
+    TOOLCHAIN_REVISION,
     TOOLCHAIN_SHA256,
     TS_BASE_IMAGE,
     TS_TREE_SHA256,
@@ -38,6 +41,9 @@ LUNA_SCHEMA = "codemode-luna-plan/1"
 LUNA_DEV_TASKS = (
     "dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs",
 )
+LUNA_SPLITS = ("dev", "pre", "explore")
+EXPLORE_SPLITS = ("dev", "held")
+EXPLORE_SEED = 20261213
 LUNA_HARNESS = (
     "bindings.py", "boundary.py", "codemode.py", "config.py", "evaluate.py", "fixtures.py", "manifest.py", "model.py",
     "prompts.py", "report.py", "service.mjs", "tasks.py", "trial.py",
@@ -49,9 +55,10 @@ def sha256(path: Path) -> str:
 
 
 def verify_toolchain() -> dict[str, str]:
-    found = {name: sha256(TOOLCHAIN / name) for name in TOOLCHAIN_SHA256}
-    if found != TOOLCHAIN_SHA256:
-        raise RuntimeError(f"the frozen toolchain changed: {found} != {TOOLCHAIN_SHA256}")
+    expected = TOOLCHAIN_SHA256[NATIVE_ARCH]
+    found = {name: sha256(TOOLCHAIN / name) for name in expected}
+    if found != expected:
+        raise RuntimeError(f"the frozen {NATIVE_ARCH} toolchain changed: {found} != {expected}")
     return found
 
 
@@ -90,8 +97,9 @@ def verify_images() -> dict[str, str]:
     if image_layers(TS_IMAGE_TAG)[:len(base)] != base:
         raise RuntimeError(f"{TS_IMAGE_TAG} is not built on {TS_BASE_IMAGE}; rebuild bench/codemode/ts")
     tree = ts_tree_digest()
-    if tree != TS_TREE_SHA256:
-        raise RuntimeError(f"{TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {TS_TREE_SHA256}; rebuild bench/codemode/ts")
+    expected = TS_TREE_SHA256[NATIVE_ARCH]
+    if tree != expected:
+        raise RuntimeError(f"{TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {NATIVE_ARCH} {expected}; rebuild bench/codemode/ts")
     return {
         "xsh": XSH_IMAGE, "xsh_id": image_id(XSH_IMAGE), "ts_tag": TS_IMAGE_TAG, "ts_id": image_id(TS_IMAGE_TAG),
         "ts_tree": tree, "ts_base": TS_BASE_IMAGE,
@@ -107,7 +115,8 @@ def harness_revision() -> dict[str, str]:
     dirty = subprocess.run(
         ["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench/codemode"], capture_output=True, text=True,
     ).stdout.strip()
-    return {"head": head, "bench_dirty": bool(dirty), "lane_base": LANE_BASE, "sx_revision": SX_REVISION}
+    return {"head": head, "bench_dirty": bool(dirty), "lane_base": LANE_BASE, "toolchain_revision": TOOLCHAIN_REVISION,
+            "sx_revision": SX_REVISION}
 
 
 def schedule(tasks: list[Task], conditions: list[str], samples: int, seed: int) -> list[dict]:
@@ -166,15 +175,84 @@ def load(out: Path) -> dict:
     return manifest
 
 
-def luna_plan(tasks: list[Task]) -> dict:
-    if not tasks or any(task.id not in LUNA_DEV_TASKS or task.data["split"] != "dev" for task in tasks):
-        raise ValueError("the Luna development plan only accepts the registered development tasks")
-    conditions = prompts.LUNA_CONDITIONS
+def preregistration() -> dict:
+    return json.loads(PREREGISTRATION.read_text())
+
+
+def alternating_schedule(tasks: list[Task], conditions: list[str], samples: int) -> list[dict]:
+    xsh, ts = conditions
+    cells = []
+    for sample in range(samples):
+        for index, task in enumerate(sorted(tasks, key=lambda t: t.id)):
+            order = (xsh, ts) if (index + sample) % 2 == 0 else (ts, xsh)
+            cells += [
+                {"cell": f"{task.id}/{c}/{sample}", "task": task.id, "condition": c, "sample": sample} for c in order
+            ]
+    for order, cell in enumerate(cells):
+        cell["order"] = order
+    return cells
+
+
+def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
+    registration = preregistration()
+    wanted = registration["tasks"]
+    tracks = [task.data["track"] for task in tasks]
+    if any(task.data["split"] != wanted["split"] for task in tasks):
+        raise ValueError(f"the preregistered plan only accepts tasks from the {wanted['split']} split")
+    if (tracks.count("native"), tracks.count("shared")) != (wanted["native"], wanted["shared_capability"]):
+        raise ValueError(
+            f"the preregistration needs {wanted['native']} native and {wanted['shared_capability']} shared tasks, "
+            f"found {tracks.count('native')} and {tracks.count('shared')}"
+        )
+    aids = registration["aids"]
+    found = {contexts[name]["file"]: contexts[name]["sha256"] for name in contexts}
+    for aid in (aids["xsh"], aids["ts"]):
+        name = aid["file"].removeprefix("contexts/")
+        if found.get(name) != aid["sha256"]:
+            raise ValueError(f"{name} differs from the digest the preregistration froze")
+    samples = registration["design"]["samples_per_arm"]
+    return {
+        "purpose": "preregistered",
+        "preregistration": sha256(PREREGISTRATION),
+        "samples": samples,
+        "schedule": alternating_schedule(tasks, list(contexts), samples),
+    }
+
+
+def luna_plan(
+    tasks: list[Task], split: str = "dev", *, samples: int = 1, jobs: int = 1, xsh: str = "xsh-luna",
+) -> dict:
+    if xsh != "xsh-luna" and split != "explore":
+        raise ValueError("only an exploratory plan may use another XSH guide")
+    conditions = prompts.luna_conditions(xsh)
+    contexts = {
+        name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
+        for name, condition in conditions.items()
+    }
+    if not tasks:
+        raise ValueError("a Luna plan needs at least one task")
+    if split == "dev":
+        if any(task.id not in LUNA_DEV_TASKS or task.data["split"] != "dev" for task in tasks):
+            raise ValueError("the Luna development plan only accepts the registered development tasks")
+        design = {
+            "purpose": "development-only", "samples": 1, "seed": 20261211,
+            "schedule": schedule(tasks, list(conditions), 1, 20261211),
+        }
+    elif split == "pre":
+        design = preregistered_design(tasks, contexts)
+    elif split == "explore":
+        if any(task.data["split"] not in EXPLORE_SPLITS for task in tasks):
+            raise ValueError(f"an exploratory plan only takes tasks from {', '.join(EXPLORE_SPLITS)}")
+        design = {
+            "purpose": "exploratory", "samples": samples, "seed": EXPLORE_SEED,
+            "schedule": schedule(tasks, list(conditions), samples, EXPLORE_SEED),
+        }
+    else:
+        raise ValueError(f"no Luna plan for the {split} split")
     provider, model, reasoning = LUNA_ROUTE
     return {
         "schema": LUNA_SCHEMA,
-        "purpose": "development-only",
-        "split": "dev",
+        "split": split,
         "requested": {"provider": provider, "model": model, "reasoning": reasoning},
         "required_evidence": "provider-response",
         "system": SYSTEM_PROMPT,
@@ -184,18 +262,14 @@ def luna_plan(tasks: list[Task]) -> dict:
             "output_tokens_per_call": LUNA_OUTPUT_TOKEN_LIMIT, "author_seconds_per_call": LUNA_AUTHOR_TIMEOUT_S,
         },
         "extraction_rule": prompts.EXTRACTION_RULE,
-        "toolchain_expected": TOOLCHAIN_SHA256,
-        "images_expected": {"xsh": XSH_IMAGE, "ts_tree": TS_TREE_SHA256, "ts_base": TS_BASE_IMAGE},
+        "arch": NATIVE_ARCH,
+        "toolchain_expected": TOOLCHAIN_SHA256[NATIVE_ARCH],
+        "images_expected": {"xsh": XSH_IMAGE, "ts_tree": TS_TREE_SHA256[NATIVE_ARCH], "ts_base": TS_BASE_IMAGE},
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
-        "contexts": {
-            name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
-            for name, condition in conditions.items()
-        },
+        "contexts": contexts,
         "tasks": {task.id: task.digest() for task in tasks},
-        "samples": 1,
-        "jobs": 1,
-        "seed": 20261211,
-        "schedule": schedule(tasks, list(conditions), 1, 20261211),
+        "jobs": jobs if split == "explore" else 1,
+        **design,
     }
 
 

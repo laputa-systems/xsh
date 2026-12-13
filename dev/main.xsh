@@ -38,9 +38,16 @@ enum ReleaseOperation {
     Package,
     Core,
     Validate,
+    Archive,
+    TestRunner,
 }
 
-type ReleaseOptions = {action: Str, tag: Str}
+enum RunnerPlatform {
+    LinuxRunner,
+    DarwinRunner,
+}
+
+type ReleaseOptions = {action: Str, platform: Str, tag: Str}
 
 pure test_kind(value: Str) -> Result[TestKind] {
   match value {
@@ -58,7 +65,17 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "package" => Package
     "core" => Core
     "validate" => Validate
+    "archive" => Archive
+    "test-runner" => TestRunner
     else => Err(usage(f"unsupported release action {value}"))
+  }
+}
+
+pure runner_platform(value: Str) -> Result[RunnerPlatform] {
+  match value {
+    "linux" => LinuxRunner
+    "darwin" => DarwinRunner
+    else => Err(usage("release test-runner requires linux or darwin"))
   }
 }
 
@@ -109,7 +126,7 @@ commands:
   bench --tier TIER | --workload NAME [--full] | --fast | --syscalls
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
-  release smoke|package|core|validate [--tag RELEASE-TAG]
+  release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG]
 
 internal container commands are intentionally omitted from public help.
 """
@@ -195,7 +212,8 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         return Err(usage(f"no recorded full run at {records}; run cargo dev test linux first"))
       }
       let cargo_records = [entry.path.display() for entry in fs.children(fp"{records}/cargo")? if entry.name.starts_with("cargo-")]
-      var argv = ["python3", "-B", "dev/performance/rank.py", "--limit", "15"]
+      let xsh = applet.current_exe()?.display()
+      var argv = [xsh, "dev/performance/cli/rank.xsh", "--", "--limit", "15"]
       if args == ["--record"] {
         let recorded = fp"{records}/commit"
         guard recorded.exists() else {
@@ -204,7 +222,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         let day = time.format(time.now() * 1000000, "%Y-%m-%d", utc: true)?
         argv += ["--json", fp"{ctx.root}/bench/test-suite-health-{day}.json".display(), "--label", recorded.read_text()?.trim()]
       }
-      return stages.execute(stages.command("test-health", ctx.target.triple, "python3",
+      return stages.execute(stages.command("test-health", ctx.target.triple, xsh,
         [@argv, native_events.display(), @cargo_records], ctx.root, {}))
     }
     "check" => {
@@ -224,7 +242,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       return Err(usage("docs accepts only the optional check action")) unless args == [] or args == ["check"]
 
       documentation.build_release(ctx)
-      return documentation.check(ctx.root, tools) when args == ["check"]
+      return documentation.check_repository(ctx.root, tools) when args == ["check"]
 
       return documentation.generate(ctx.root, tools)
     }
@@ -309,6 +327,10 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
             form: "ACTION",
             required: true,
           },
+          platform: {
+            form: "PLATFORM",
+            default: "",
+          },
           tag: {
             form: "--tag RELEASE-TAG",
             default: default_tag,
@@ -317,11 +339,22 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       )?
 
       let options: ReleaseOptions = parsed.require()?
+      guard options.platform == "" or options.action == "test-runner" else {
+        return Err(usage(f"release {options.action} accepts no platform"))
+      }
+
       match release_operation(options.action)? {
         Smoke => return releases.smoke(ctx)
         Package => return releases.package_binaries(ctx, options.tag)
         Core => return releases.package_core(ctx, options.tag)
         Validate => return releases.validate_artifacts(ctx, options.tag)
+        Archive => return releases.package_archives(ctx.artifact_dir, options.tag)
+        TestRunner => {
+          match runner_platform(options.platform)? {
+            LinuxRunner => return releases.test_runner_linux(ctx)
+            DarwinRunner => return releases.test_runner_darwin(ctx)
+          }
+        }
       }
     }
     "internal" => {

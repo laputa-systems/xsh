@@ -59,6 +59,8 @@ mod call_plan;
 use call_plan::ModuleCallPlan;
 #[cfg(test)]
 mod declaration_trace;
+#[cfg(test)]
+mod statement_cases_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
@@ -940,6 +942,38 @@ struct EvaluatorSignalState {
     test_cancel_delivered: bool,
     run_outcome_call: Option<LoweredFunctionKey>,
     outcome_decided: bool,
+}
+
+impl EvaluatorSignalState {
+    fn finish_hook_exit(&mut self, status: u8, force: bool) {
+        // Leave the script-selected status in place after a decided success.
+        if !self.outcome_decided || status != 0 {
+            self.shutdown_status = Some(status);
+        }
+        self.shutdown_force = force;
+        self.shutdown_complete = true;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn signal_hook_exit_status_precedence() {
+    for (outcome_decided, status, force, expected) in [
+        (true, 0, false, None),
+        (true, 0, true, None),
+        (true, 9, false, Some(9)),
+        (false, 0, false, Some(0)),
+        (false, 9, true, Some(9)),
+    ] {
+        let mut state = EvaluatorSignalState {
+            outcome_decided,
+            ..Default::default()
+        };
+        state.finish_hook_exit(status, force);
+        assert_eq!(state.shutdown_status, expected);
+        assert_eq!(state.shutdown_force, force);
+        assert!(state.shutdown_complete);
+    }
 }
 
 /// What the evaluator still owes a harness test cancellation.
@@ -4794,6 +4828,9 @@ impl Evaluator {
         let guard = install_hook_signal_handler(signal.number)
             .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
         self.signal_handler_guards.push(guard);
+        #[cfg(feature = "native-tests")]
+        crate::runtime::process::native_test_pause_signal_hook_arming()
+            .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
         let ignore_pending_primary = signal_snapshot().primary == Some(signal.number);
         self.signal_hooks.insert(
             signal.name.clone(),
@@ -5388,13 +5425,7 @@ impl Evaluator {
             }
             Err(error) => {
                 if let Some(abort) = error.abort {
-                    // `exit 0` after the outcome was decided as success keeps
-                    // that outcome, including a status the script chose.
-                    if !(self.signal_state.outcome_decided && abort.status == 0) {
-                        self.signal_state.shutdown_status = Some(abort.status);
-                    }
-                    self.signal_state.shutdown_force = abort.force;
-                    self.signal_state.shutdown_complete = true;
+                    self.signal_state.finish_hook_exit(abort.status, abort.force);
                     if self.signal_state.outcome_decided && abort.status != 0 {
                         return Err(error);
                     }
@@ -6978,6 +7009,15 @@ impl Evaluator {
             if !cleanup.as_ref().err().is_some_and(|error| error.abort.is_some_and(|signal| signal.force)) {
                 cleanup = self.cleanup_scope_owned_activities(self.current_scope_id(), cleanup);
                 if !self.signal_state.shutdown_force { self.release_owned_capabilities(self.current_scope_id()); }
+            }
+            // A cleanup failure takes precedence over a script-chosen exit (12.3).
+            if traceback.is_none()
+                && abort.is_some_and(|signal: AbortSignal| !signal.force)
+                && self.signal_state.shutdown_status.is_none()
+                && (matches!(cleanup, Ok(Flow::Propagate(_)))
+                    || cleanup.as_ref().err().is_some_and(|error| error.abort.is_none()))
+            {
+                abort = None;
             }
             if (traceback.is_some() || abort.is_some())
                 && let Err(error) = &cleanup

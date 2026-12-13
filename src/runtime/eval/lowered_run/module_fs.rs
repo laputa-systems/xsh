@@ -610,12 +610,12 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
-    pub(super) fn eval_lowered_fs_unlock_values(
+    pub(super) fn eval_lowered_fs_lock_handle_values(
         &mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let value = {
             let Some(LoweredValue::FsLock(lock)) = values.pop() else {
-                return Err(RuntimeError::new("type-error", "fs.unlock expected FsLock").with_span(span));
+                return Err(RuntimeError::new("type-error", "expected FsLock").with_span(span));
             };
             if !std::sync::Arc::ptr_eq(&lock.owner, &self.resource_owner) {
                 return Ok(ControlFlow::Continue(lowered_result_err_value(
@@ -631,6 +631,13 @@ impl Evaluator {
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
                 )));
             };
+            if op == RuntimeOp::FsLockIdentity {
+                let result = match self.fs_capabilities[index].as_ref().map(|entry| &entry.value) {
+                    Some(super::super::FsCapability::Lock(file)) => fs_module::lock_identity(file, span),
+                    _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
+                };
+                return Ok(ControlFlow::Continue(lowered_runtime_result(result, span)?));
+            }
             let file = match self.take_fs_capability(index) {
                 Some(super::super::FsCapability::Lock(file)) => file,
                 Some(super::super::FsCapability::Root(_) | super::super::FsCapability::Sqlite(_)) => unreachable!("FsLock identity names a lock"),

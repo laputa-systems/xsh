@@ -152,7 +152,7 @@ fn examples_have_timed_trace_output() {
             case.path
         );
         assert!(
-            stderr.contains("hot commands (top 10 by total ms)"),
+            stderr.contains("hot commands (top 10 by total µs)"),
             "{}: {stderr}",
             case.path
         );

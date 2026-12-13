@@ -1,0 +1,36 @@
+{
+  "id": "pre-largest-files",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "file-inventory",
+    "filtering",
+    "paths"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "List the largest files under a directory, as JSON. The command line is `[--count N] [--ext EXT]... ROOT`: options first, then exactly one operand, `ROOT`, the directory to search. `--count` (default 5) is how many files to list and must be a decimal integer of at least 1. `--ext` may be given any number of times; each value is one file extension, non-empty and written without a dot (for example `--ext log --ext txt`). An unknown option, a malformed or out-of-range value, an empty `--ext` value, a number of operands other than one, or a `ROOT` that is not a directory is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2.\n\nThe candidates are the regular files at any depth below `ROOT`. Hidden files and hidden directories (names starting with `.`) are searched like any others, and every file counts, whatever a `.gitignore` file in the tree says. Symbolic links are never candidates and are never followed: a link to a file is not a file, and the contents of a directory reached through a link are not searched. Empty files are candidates.\n\nThe extension of a file is the text after the last `.` in its name (the last path component), except that a name has no extension when that dot is its first character (`.bashrc`) or its last character (`notes.`). A name with no extension never matches. When `--ext` is given, only the candidates whose extension equals one of the `--ext` values, ignoring ASCII case, are kept.\n\nOrder the kept files by size in bytes, largest first. Files of equal size are ordered by their path relative to `ROOT`, written with `/` separators, compared as UTF-8 bytes (so `a-b.txt` comes before `a/b.txt`, and `B.txt` before `a.txt`). List the first `--count` of them, or all of them when there are fewer. Print one JSON document to standard output: an array of objects `{\"path\": RELATIVE_PATH, \"bytes\": SIZE}` in that order, an empty array when nothing is kept. Exit with status 0. Never modify any file.",
+  "variants": [
+    "public",
+    "ext",
+    "ties",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:fs.walk",
+    "method:Path.relative_to",
+    "method:Str.lower",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:util"
+  ]
+}

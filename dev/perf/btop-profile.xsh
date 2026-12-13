@@ -6,6 +6,8 @@ use core.lib.sys_proc as sysproc
 use core.tests.support.btop as fixture
 use core.tests.support.btop_process_fixture as process_fixture
 
+# The qualified p95 budget for model, render, and diff of one preloaded
+# 1,000-process frame at 120 by 40; docs/TESTING.md#profile-btop has the runs.
 const FRAME_BUDGET_NS = 250000000
 
 proc measured_process_join(current: List[sysproc.Process], previous: List[sysproc.Process]) [time, error] -> Int {

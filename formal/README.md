@@ -37,6 +37,25 @@ its tests read from it, and a Cargo test fails when that data drifts.
 Rust lexer implements them by hand, the lexer corpus compares the two on every
 source of the repository and on mutated copies and edge cases, and a recorded
 digest of the Rust code makes a Cargo test fail when that code changes.
+`Literal.lean` defines what a quoted literal stands for: the text, bytes,
+environment name or f-string parts and the diagnostics; the lexer corpus
+compares it with the Rust parser on the same sources, under its own digest.
+`NumberLiteral.lean` defines what a number, duration or size literal stands
+for, reusing `Values/IntegerOps`, `Values/DurationOps` and
+`Values/FloatLiterals`, and how an f-string part's width spec is read; the
+lexer corpus compares it with the Rust parser on the same sources, under its
+own digest.
+`NamesAndPaths.lean` defines binding and label positions, standard-module
+shadowing, the resolved-import alias check and the bare-path diagnostic.
+Its focused corpus uses the Rust parser, loader and checker.
+`DocBlocks.lean` defines the `##!` and `##` documentation blocks, what they
+document and their diagnostics; the lexer corpus compares it with the Rust
+parser and checker, under its own digest.
+[`Xsh/Syntax/Diagnostic/Render.lean`](Xsh/Syntax/Diagnostic/Render.lean)
+defines the lines and columns of spans and the human rendering of a
+diagnostic with its source excerpts, and proves that an excerpt line and its
+marker line fit in 160 scalar values; the diagnostic corpus compares it with
+the Rust renderer, under its own digest.
 `Tokens.lean` is generated from the lexer's token kinds; do not edit it. `Lookahead.lean` defines
 the lookaheads; the Rust grammar implements them by hand, the corpus checks
 the two at every position, and a recorded digest of the Rust code makes a
@@ -45,9 +64,78 @@ defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.
 `docs/TESTING.md` (Grammar proofs) has the commands that write the Rust data,
-regenerate the token module, compare the recognizer with the parser and
-compare the Lean lexer with the Rust lexer.
+regenerate the token module, compare the recognizer with the parser,
+compare the Lean lexer with the Rust lexer and compare the Lean diagnostic
+rendering with the Rust renderer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
+
+## Assignability
+
+[`Xsh/Typing/Assignability.lean`](Xsh/Typing/Assignability.lean) defines which
+type a value may stand where another is expected (`fits`, with `stored`,
+`invariant`, the callable rules and the module contract rules), transcribed
+from the checker in `src/sema/types.rs`. The checker implements it by hand.
+[`corpus/typing.json`](corpus/typing.json) holds the checker's verdict on
+every pair of types it compares while it checks the repository's sources and
+on every pair of a set of generated types; the encoding is described in
+`src/sema/types/typing_corpus.rs`. Build and run the check from the
+repository root:
+
+```sh
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+.work/formal-build/bin/typing-corpus formal/corpus/typing.json
+```
+
+It exits 0 when every verdict agrees. The Cargo test
+`typing_corpus_is_current` fails when the checker answers a committed pair
+differently; `XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib
+typing_corpus_is_current` rewrites the corpus.
+
+## Effect table
+
+[`Xsh/Effects/ApiClassification.lean`](Xsh/Effects/ApiClassification.lean)
+defines which effects a standard-library call and a method call require
+(`moduleCallRows`, `methodRows`). After changing it, build the module and run
+`scripts/ExportEffects.lean` from the repository root to write
+`src/syntax/effects/table.rs`; the Cargo test
+`syntax::effects::tests::rust_effect_table_is_generated_from_the_lean_definition`
+fails while the two differ.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportEffects.lean
+```
+
+## Effect solver corpus
+
+[`scripts/EffectSolverCases.lean`](scripts/EffectSolverCases.lean) writes
+[`corpora/EffectSolverCases.txt`](corpora/EffectSolverCases.txt) from
+[`Xsh/Effects/JointSolver.lean`](Xsh/Effects/JointSolver.lean) and
+[`Xsh/Effects/Bounds.lean`](Xsh/Effects/Bounds.lean): 400 effect graphs from a
+fixed seed with each declaration's known effects and unknown chain, and the
+`scopedCheck` verdict for 4,032 calls under caller clauses and `without`
+paths. The formal CI job regenerates it and fails when the committed copy
+differs. The Cargo tests in `src/sema/check/effect_solver_conformance.rs`
+replay every row against `EffectGraph::solve_with_external` and the checker.
+After changing either model, regenerate the corpus:
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectSolverCases.lean > formal/corpora/EffectSolverCases.txt
+```
+## Runtime codes
+
+[`Xsh/Runtime/Codes.lean`](Xsh/Runtime/Codes.lean) holds the codes that a
+script or a trace consumer sees: the trace event kinds, process status kinds,
+traceback frame kinds and retry stop reasons of `src/trace.rs`, and the error
+facets and built-in error families (variants and the facets each implements)
+of `crates/xsh-registry/src/errors.rs`. The Rust tables are the source, and
+the module is generated from them; do not edit it. The Cargo test
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. `CodeFacts.lean` proves that each code list is
+complete and its spellings are distinct, and that every facet has a built-in
+source. The wording of error messages and tracebacks is not a contract;
+`TraceEvent` and `Traceback` in `src/trace.rs` describe what traces and
+tracebacks hold. `docs/TESTING.md` (Grammar proofs) has the command that
+regenerates the module.
 
 ### Checking a candidate arithmetic translation
 
@@ -1266,6 +1354,15 @@ runs an `errdefer` after a failing `defer` and still exits 0, and fails an
 out-of-range status with `exit-status`; the witnesses check each, with a
 counter the actions add to, and reject a `try` that captures the exit.
 
+The [statement cases](Xsh/Proofs/Core/StatementCases.lean) pair source
+scripts with syntax trees. The kernel checks each tree's exit status and final
+counter. The Rust test `production_matches_lean_statement_cases` runs the
+paired sources through the script runner. It registers a printing defer first
+so the counter is observed after the script's other cleanup. The corpus also
+pins the Rust source spans for final status conversion, postfix propagation,
+and deferred-action selection with BLAKE3. These checks cover the named
+examples. Source-to-tree correspondence is by inspection.
+
 The `retry_backoff` root, in the same module, adds `retry backoff first..cap
 within limit` (SPEC 8.8). Its three durations evaluate once, in order, and the
 form runs as a written list of the delays it takes: the schedule is `first`,
@@ -1411,7 +1508,7 @@ checks are evidence about the selected traces, not a universal Rust refinement.
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ProfileCases.lean > "$TMPDIR/profile-cases.txt"
-XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
+XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
 ```
 After building from the repository root, replay the module in a fresh kernel
 environment with:
@@ -1584,7 +1681,7 @@ it. `threadStep` is `CoreEval.step` with the frame threaded and the same
 `binary`, `unary`, `indexAt` and `fieldOf`: operands, list elements, record
 fields, branch tests, call arguments, assignment selectors and omitted
 defaults evaluate left to right, each in the frame the one before it left
-(SPEC 1: "Evaluation order is source order"). A value block nested in an
+(docs/DESIGN.md, Purpose: "Evaluation order is source order"). A value block nested in an
 expression runs as a block in the current frame, so `[{ x = 2; 1 }]` writes a
 cell that existed before it. Every call that runs a body goes through
 `callBlock`, which returns through `returnTo`, so a captured mutable cell
@@ -2323,8 +2420,8 @@ Restricted-call permission keeps its separate known-bound rule.
 The proof covers the shared effect domain, not source admission or Rust
 conformance. It closes no universal obligation.
 
-[`check-inventory.py`](scripts/check-inventory.py) and its
-[tests](tests/inventory/test_check_inventory.py) validate inventory structure,
+[`check-inventory.xsh`](scripts/check-inventory.xsh) and its
+[tests](tests/scripts/test-check-inventory.xsh) validate inventory structure,
 owner coverage, root reachability, and evidence records. They do not test Lean
 theorem behavior or Rust conformance. [`xsh-lean.md`](../xsh-lean.md) is the
 owner-managed plan and is parsed by the inventory checker; preserve its
@@ -2414,7 +2511,7 @@ planned.
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ArithCases.lean > "$TMPDIR/arith-cases.txt"
-XSH_ARITH_CASES="$TMPDIR/arith-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::arith_conformance::production_matches_lean_int_arithmetic
+XSH_ARITH_CASES="$TMPDIR/arith-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --exact runtime::eval::arith_conformance::production_matches_lean_int_arithmetic
 ```
 
 Both exit 0. Five altered corpora, with a wrong remainder, a missing row, a
@@ -2447,6 +2544,58 @@ prepared closed invocation is retained for the ordinary failure unwinder.
 The finite checks compare the registered generic helper and the polymorphic
 fallbacks, including their trace and statement coverage.
 
+## Spec cases
+
+The spec cases define the values and expressions of the reference (SPEC 4.2
+to 4.5, 6.2 to 6.11) by example, with Lean computing each expected result.
+A case file, [`tests/spec/<file>.xsh`](tests/spec), is an XSH program; each
+top-level `let case_*` or `const case_*` binding is one case, and the
+statements before it are its setup. Every case file passes `xsht check` and
+`xsht lint`; a program the checker rejects is not a case but an `xsht check`
+test. A case that fails at runtime is a `let`, since a `const` whose
+initializer fails is a `check.const` error, and lint wants module data whose
+initializer is a bare literal to be a `const` that something reads.
+
+1. `src/syntax/spec_trees.rs` parses each case file with the production
+   parser and writes its trees as
+   [`Xsh/Conformance/Spec/Trees/<File>.lean`](Xsh/Conformance/Spec/Trees),
+   one module per file with its own name table, and the index
+   `Xsh/Conformance/Spec/Trees.lean` that lists them. A Cargo test fails when
+   a module is stale. Its own sample,
+   [`tests/spec-trees/sample.xsh`](tests/spec-trees/sample.xsh), has one
+   statement of each form it exports and goes to
+   `Xsh/Conformance/Spec/Sample.lean`; it is not a case file.
+2. [`Xsh/Semantics/SpecMachine.lean`](Xsh/Semantics/SpecMachine.lean) is an
+   executable machine for `CoreControl.runScript`: literals as
+   `Syntax/Grammar/NumberLiteral` reads them, runtime errors with their
+   kinds, and the file's names.
+3. [`scripts/SpecCases.lean`](scripts/SpecCases.lean) runs each case after
+   the statements before it (leaving out earlier cases that fail) and writes
+   `tests/xsh/spec/<file>.xsh`: a case with a value stays in place and a test
+   asserts its value; a case that fails becomes a test that runs it with
+   `test.run_script` and checks the error kind on stderr. A case that Lean
+   cannot judge (a form the machine does not model, a stuck evaluation, a
+   value with no literal) stops generation with the file and the case. With
+   `--check` it writes nothing and fails when a test file is stale; the
+   `formal` CI job runs it, and the native job runs the tests.
+
+To add a case, or a case file, and regenerate, from the repository root:
+
+```sh
+cargo test -p xsh --lib syntax::spec_trees::write_spec_trees -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build spec-cases
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" exe spec-cases
+xsht check formal/tests/spec/<file>.xsh tests/xsh/spec/<file>.xsh
+xsht lint formal/tests/spec/<file>.xsh tests/xsh/spec/<file>.xsh
+xsht test tests/xsh/spec/<file>.xsh
+```
+
+When generation names a case, add the missing rule to `Xsh/Semantics/` (or
+the literal to `SpecMachine`), or correct the case. When the native test
+fails, Lean and the runtime disagree: fix whichever is wrong. A section is
+done when its case file covers every rule of the section and its prose is
+deleted from `docs/templates/SPEC.md` ([`SPEC-PLAN.md`](SPEC-PLAN.md)).
+
 ## Build and check
 
 The [Lake config](lakefile.toml) keeps build and package output under the
@@ -2469,9 +2618,27 @@ Use the pinned toolchain on `PATH`. From the repository root, check the
 inventory:
 
 ```sh
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 ```
+
+Each `scripts/*Cases.lean` prints a corpus that a `production_matches_lean_*`
+Rust test compares the production code against. The corpora are committed
+under [`corpora/`](corpora) (the largest gzipped), and the Rust tests read them
+in every `cargo test -p xsh --lib` run. CI's formal job regenerates each one and
+fails when it differs from the committed file. After changing a model that a
+corpus prints, refresh the committed files and rerun the Rust tests:
+
+```sh
+formal/scripts/check-corpora.sh --write
+cargo test --locked -p xsh --lib production_matches_lean_
+```
+
+The `XSH_*_CASES` variables in the commands below point a test at another file,
+such as an altered control corpus, instead of the committed one. The lexer and
+grammar corpora hold every repository source and are too large to commit: CI's
+Rust job writes them and the `lean-corpora` job checks them (see
+[Testing](../docs/TESTING.md), Grammar proofs).
 
 After building the model, generate the effect decision corpus from the
 repository root:
@@ -2489,11 +2656,11 @@ corpus path to its location inside that container:
 XSH_EFFECT_PREDICATE_CASES="$TMPDIR/effect-predicate-cases.txt" \
   cargo test --locked --profile verification --target x86_64-unknown-linux-musl \
   -p xsh --lib sema::effects::effect_predicate_conformance::production_matches_lean_effect_predicates \
-  -- --ignored --exact
+  -- --exact
 ```
 
 The test rejects incomplete closed-mask coverage, malformed rows and a changed
-expected result. Ordinary Rust tests do not require Lean or the corpus.
+expected result. Ordinary Rust tests read the committed corpus and do not require Lean.
 
 Generate and compare the deadline-selection corpus in the same environment:
 
@@ -2503,7 +2670,7 @@ LEAN_PATH="$repo_root/.work/formal-build/lib/lean" \
 XSH_DEADLINE_POLICY_CASES="$TMPDIR/deadline-policy-cases.txt" \
   cargo test --locked --profile verification --target x86_64-unknown-linux-musl \
   -p xsh --lib runtime::eval::deadline_policy_conformance::production_matches_lean_deadline_policy \
-  -- --ignored --exact
+  -- --exact
 ```
 
 The deadline comparison requires every admitted input exactly once. Nine
@@ -2690,14 +2857,14 @@ Host verification with Lean 4.35.0 used these commands from the repository root:
 export TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache"
 mkdir -p "$TMPDIR" "$LAKE_CACHE_DIR"
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipCases.lean > "$TMPDIR/membership-cases.txt"
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipPreparedCases.lean > "$TMPDIR/membership-prepared-cases.txt"
 wc -l "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
 sha256sum "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
-XSH_MEMBERSHIP_CASES="$TMPDIR/membership-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --ignored --exact
-XSH_MEMBERSHIP_PREPARED_CASES="$TMPDIR/membership-prepared-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_prepared_membership -- --ignored --exact
+XSH_MEMBERSHIP_CASES="$TMPDIR/membership-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --exact
+XSH_MEMBERSHIP_PREPARED_CASES="$TMPDIR/membership-prepared-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_prepared_membership -- --exact
 cargo test --locked --profile verification -p xsh --lib runtime::eval::type_view
 ```
 
@@ -2722,7 +2889,7 @@ for name, content in [('wrong', wrong), ('missing', missing), ('duplicate', dupl
     (p / ('membership-' + name + '.txt')).write_text('\n'.join(content) + '\n')
 PYCONTROL
 for name in wrong missing duplicate outside malformed extra; do
-  XSH_MEMBERSHIP_CASES="$TMPDIR/membership-$name.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --ignored --exact > "$TMPDIR/membership-$name.log" 2>&1
+  XSH_MEMBERSHIP_CASES="$TMPDIR/membership-$name.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --exact > "$TMPDIR/membership-$name.log" 2>&1
   status=$?
   printf '%s exit=%s\n' "$name" "$status"
   rg 'model/source disagreement|incomplete corpus|duplicate input|out-of-domain type|malformed row|corpus exceeds bound' "$TMPDIR/membership-$name.log"
@@ -2737,14 +2904,16 @@ the 216-row prepared corpus has SHA-256
 `05e19b43625c88be161c19eb4acc85982f0c475e5cbb978e183e76149256d50e`.
 
 From `formal/`, run the [project axiom audit](scripts/audit-axioms.sh), its
-self-test, and the [fresh paranoid check](scripts/check-fresh.py):
+self-test, and the [fresh paranoid check](scripts/check-fresh.xsh):
 
 ```sh
 /bin/bash scripts/audit-axioms.sh
 /bin/bash scripts/audit-axioms.sh --self-test
-python3 scripts/check-fresh.py
-python3 -B tests/test_check_fresh.py
+xsh scripts/check-fresh.xsh
 ```
+
+The fresh check's [tests](tests/scripts/test-check-fresh.xsh) run from the
+repository root with `xsht test formal/tests/scripts/test-check-fresh.xsh`.
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
 `sorry`; its permitted dependency list is defined in the linked script. The
@@ -2791,7 +2960,7 @@ Host verification used the build environment above:
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectCases.lean > "$TMPDIR/effect-cases.txt"
-XSH_EFFECT_CASES="$TMPDIR/effect-cases.txt" cargo test --locked --profile verification -p xsh --lib sema::effects_conformance -- --ignored
+XSH_EFFECT_CASES="$TMPDIR/effect-cases.txt" cargo test --locked --profile verification -p xsh --lib sema::effects_conformance
 ```
 
 Both exited 0. The corpus has 16,761 rows (SHA-256 `c74bc152a80e735d165fdd58d04e7ddc1d317a1e2b3512ab25695b96b6a231b3`).
@@ -2820,7 +2989,7 @@ managed/unmanaged plain/forced failures:
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/CleanupPolicyCases.lean > "$TMPDIR/cleanup-cases.txt"
-XSH_CLEANUP_CASES="$TMPDIR/cleanup-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_policy_conformance::production_matches_lean_cleanup_policy -- --ignored --exact
+XSH_CLEANUP_CASES="$TMPDIR/cleanup-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_policy_conformance::production_matches_lean_cleanup_policy -- --exact
 ```
 
 Both exit 0 over 349 rows. Four altered corpora, with a flipped report list,
@@ -2836,8 +3005,8 @@ The model and inventory checks run with:
 
 ```sh
 (cd formal && lake build)
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 (cd formal && /bin/bash scripts/audit-axioms.sh)
 ```
 
@@ -2868,7 +3037,7 @@ actions over three kinds and three outcomes, with both initial flags:
 
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/CleanupOrderCases.lean > "$TMPDIR/cleanup-order-cases.txt"
-XSH_CLEANUP_ORDER_CASES="$TMPDIR/cleanup-order-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_order_conformance::production_matches_lean_cleanup_order -- --ignored --exact
+XSH_CLEANUP_ORDER_CASES="$TMPDIR/cleanup-order-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::cleanup_order_conformance::production_matches_lean_cleanup_order -- --exact
 ```
 
 Both exit 0 over 14,762 rows. An altered expected trace exits 101 with
@@ -2879,8 +3048,8 @@ The model and inventory checks run with:
 ```sh
 lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build
 (cd formal && bash scripts/audit-axioms.sh)
-python3 formal/scripts/check-inventory.py
-python3 -m unittest formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 ```
 
 ### Cleanup order and precedence composition

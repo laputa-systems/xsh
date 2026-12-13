@@ -353,7 +353,7 @@ class FocusedTests(unittest.TestCase):
                     with self.assertRaises(check.CheckError):
                         focused._parse_config(malformed)
 
-    def test_gate_source_and_product_binding_must_match_before_container_launch(self):
+    def test_gate_selection_and_product_binding_must_match_before_container_launch(self):
         for field in ('source_digest', 'product_digest', 'product_mode'):
             with self.subTest(field=field), self.config() as config:
                 source_digest = 'd' * 64 if field == 'source_digest' else config.source_digest

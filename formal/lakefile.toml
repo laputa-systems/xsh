@@ -25,3 +25,15 @@ root = "scripts.HostTraceCorpus"
 [[lean_lib]]
 name = "HostTraceScripts"
 globs = ["scripts.HostTrace.*"]
+
+[[lean_exe]]
+name = "typing-corpus"
+root = "scripts.TypingCorpus"
+
+[[lean_exe]]
+name = "diagnostic-corpus"
+root = "scripts.DiagnosticCorpus"
+
+[[lean_exe]]
+name = "spec-cases"
+root = "scripts.SpecCases"

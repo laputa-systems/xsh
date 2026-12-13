@@ -205,7 +205,7 @@ gap has an explanation.
 
 | Family | Workload ID | Runner command | Revision | Median [range] | Oracle | Host | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| preparation and checking | frontend-inference | `python3 -B -m dev.performance.frontend_scenario --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
+| preparation and checking | frontend-inference | `XSH_MODULE_PATH=$PWD/dev xsh dev/performance/frontend_scenario.xsh -- --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
 | preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 706a9c4b | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
 | text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 706a9c4b | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
 | text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 706a9c4b | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
@@ -250,8 +250,8 @@ No row has a cited cause, so every row remains unexplained.
 | 8 | annotated → inferred | 0.3427 [0.3347, 0.3585] | 0.2616 [0.2571, 0.2679] | 0.763 | 1.063 |
 
 In the stage pair, uninstrumented process wall medians were 0.5392 s for the
-builtin and 0.8017 s for the helper. The result supports keeping SPEC 13.6's
-advice for this cheap string operation; it does not establish the cause or
+builtin and 0.8017 s for the helper. The result supports keeping the
+[stream advice](DESIGN.md#using-streams-well) for this cheap string operation; it does not establish the cause or
 cover other stages and operations.
 
 On 2026-11-16 the owner approved the recommendation to count the passing
@@ -333,8 +333,8 @@ Util-linux `resources --check` passed on `ad9bb05a4` against a release
 baseline prepared from the base commit. Existing commands stayed within
 1.4 MiB of the baseline product's peak RSS. New cohort commands peaked at
 33–100 MiB against 11–16 MiB for the C reference under the same fixtures;
-these are reported, not limited. See
-[util-linux acceptance](../dev/util-linux/README.md) for the commands.
+these are reported, not limited. The resource check was removed after it
+passed; see [util-linux acceptance](../dev/util-linux/README.md#acceptance).
 
 ## Historical P0 loop measurements
 
@@ -367,11 +367,41 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, and `showcase/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
 | Fixtures | `tests/fixtures/` |
+
+## Writing native tests
+
+A native test file is an XSH file under a test root. Its tests are
+`test NAME [effects] { |ctx| ... }` declarations next to the `use`, `const`,
+`let` and declaration lines a module may hold. Each test body returns
+`Result[Unit]`: it fails when it propagates an `Err`, including a failed
+`assert`, and `ctx` carries its name, file and temporary root.
+
+`docs/snippets/api/native-tests.xsh` is a small test file, and
+`xsht api --details full language:core.native-tests` shows it.
+
+The rules live in code, and `xsht api` prints them:
+
+- `xsht api language:core.native-tests`: what a test file may contain and how
+  a test declaration checks.
+- `xsht api --details full module:test`: how each test runs (fresh evaluator, captured
+  output, temporary root, pass, fail and skip), and the `test` module:
+  assertions, temporary paths, mocks for `dns` and `net`, `test.timeout`,
+  `test.expect` and the `test.run_*` runners.
+- `xsht api api:test.linux_fake` and `xsht api api:test.unix_fake`: the
+  `linux` and `unix` fakes, with the storage and netlink fixture formats and
+  the replay files.
+- `xsht api record:TestContext`: the fields of `ctx`.
+
+`crates/xsh-registry/tests/standard_module_contracts.rs` fails when one of
+those contracts loses a rule, and the declaration syntax is the
+`test_declaration` production of
+`formal/Xsh/Syntax/Grammar/Productions.lean`, which only
+`top_level_declaration` reaches.
 
 ## Finding tests
 
@@ -409,18 +439,22 @@ Every file under `formal/` has the Formal owner. The gate image has no Lean
 toolchain, so its cases are the raw-export test, the grammar-export test
 (`test-formal-grammar-export`: the Rust grammar data matches the Lean grammar,
 the token module matches the lexer, and the lookahead digest matches the Rust
-lookahead code), the connected conformance tests that read
+lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
+`formal/Xsh/Runtime/Codes.lean` matches the Rust error and trace code
+tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
 builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
-runs the axiom audit and its self-test, and then runs the inventory check and
-its tests on the full history, because the check requires the frozen source
+runs the axiom audit and its self-test, and then runs the inventory check
+(`formal/scripts/check-inventory.xsh`, through the pinned XSH bootstrap) on the
+full history, because the check requires the frozen source
 commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
 `formal/lean-toolchain` must update that job's version and checksum. Files under
-`.github/workflows/` select `verification/workflows`, which parses each workflow
-and checks that every `cargo dev` command, Makefile target, script and unittest
-module it names exists (`python3 dev/check_workflows.py` runs the same check).
+`.github/workflows/`, `.github/forge.env` and `.github/tools.lock.json` select
+`dev/tests/test-check-workflows.xsh`, which decodes each workflow and checks that
+every `cargo dev` command, Makefile target, script and unittest module it names
+exists (`xsh dev/check_workflows.xsh` runs the same check).
 
 Every workspace library and test harness that lists tests has a Change case, and
 `dev/tests/test-gates.xsh` checks the manifests against the catalogue. A Cargo
@@ -438,11 +472,12 @@ runs them with `--ignored` from the ordinary build, and `profile_parity` compare
 builds that exist only on aarch64 Linux and macOS. The `oxish-client` connect, exec,
 stream and agent harnesses and the native `tests/xsh/ssh-` tests need disposable
 OpenSSH servers: run them through `crates/oxish-client/fixture/ssh-fixture.sh exec
-COMMAND` (Docker, loopback only). The `authentication`, `descriptors`, `hostile`,
-`known_hosts`, `protocol` and `review_probes` harnesses use a scripted peer but need `ssh-keygen`;
-the `private_key_wipe` allocator probe also needs it. The gate image lacks
-`ssh-keygen`; run these harnesses with `cargo test -p oxish-client --test NAME` on
-a host with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
+COMMAND` (Docker, loopback only). The scripted-peer harnesses (`authentication`,
+`descriptors`, `hostile`, `policy`, `protocol`, `review_probes`, `wipe`,
+`private_key_wipe`) need no server and no OpenSSH binary and are Change cases; every Rust test run (`test_workflows.ssh_offline_harnesses`) runs them too. The
+`known_hosts` harness compares host matching with OpenSSH's `ssh-keygen -F`, which the
+gate image lacks; run it with `cargo test -p oxish-client --test known_hosts` on a host
+with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
 harness needs the GNU tar and bsdtar oracle image built by
 `dev/reference/oracle.sh`.
 `split::` runs in its resource-limited container, and the `runtime::coverage`
@@ -629,7 +664,7 @@ container gets no added capability and no device, and `/proc` stays masked and i
 paths stay read-only. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
 namespace, or credential transitions that depend on one), so they are declared outside every
 lane. The private `lsipc` and `lslocks` cases run through
-`dev/util-linux/check.py parity`, which sets up their IPC, mount and PID namespaces.
+`dev/util-linux/check.xsh parity`, which sets up their IPC, mount and PID namespaces.
 A native file whose every test is declared outside the unprivileged lane is a reported gap
 that names these scenarios, not a case. A single native file with only some tests outside the
 lane is incomplete, exit 2, whether it is requested by path or by `--case native-FILE`: planning
@@ -881,6 +916,18 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 core archive. Use its `--help` for archive and output paths. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
+The release workflow starts each hosted test lane with
+`cargo dev release test-runner linux|darwin --target TRIPLE`. Linux lifts
+`kernel.apparmor_restrict_unprivileged_userns` when the kernel has it. Darwin
+links Homebrew's `gtimeout` as `timeout` in a scratch directory under
+`.work/tmp` (installing coreutils first when needed) and sets `TMPDIR` to the
+resolved `.work/tmp`. Both then run `cargo dev test ... --ci`. After the
+per-product assets are validated, `cargo dev release archive` builds
+`dist/xsh-TAG-TRIPLE.tar.xz` for each release target and writes
+`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`,
+`xshi` and `xsht` with mode 0755, owner 0 and modification time 0, so the same
+inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
+
 ## Remove a Docker-backed worktree
 
 Before removing a Docker-backed worktree, check every directory as the user
@@ -938,15 +985,39 @@ renders the Rust grammar data back to Lean and fails when it differs from
 `src/syntax/grammar.rs` implement them by hand. `Lexer.lean` defines the lexer
 and the token stream the grammar reads, and `src/syntax/lexer.rs`,
 `src/syntax/literal.rs` and `grammar_tokens` implement them by hand.
+`Literal.lean` defines what a quoted literal stands for, and
+`src/syntax/literal.rs` and `src/syntax/parser/literals.rs` implement it by
+hand. `NumberLiteral.lean` defines what a number, duration or size literal
+stands for and how an f-string part's width spec is read, and
+`src/syntax/node.rs`, `src/syntax/parser/literals.rs` and the literal arms of
+`src/sema/check/expr.rs` implement it by hand. `DocBlocks.lean` defines the
+documentation blocks, and `src/syntax/arena.rs` and `src/sema/check.rs`
+implement them by hand. `formal/Xsh/Syntax/Diagnostic/Render.lean` defines the
+lines, columns and source excerpts of diagnostics, and `src/diagnostic.rs` and
+`src/source.rs` implement them by hand.
 `Tokens.lean` is generated from the lexer's token kinds, and other
 `syntax::grammar::lean::` tests fail when it is stale or when the Rust
-lookahead or lexer code has changed. After a change to the token kinds,
-regenerate the token module; after a lookahead or lexer change, change
-`Lookahead.lean` or `Lexer.lean` to match, record the new digest the test
+lookahead, lexer, literal, number, documentation-block or renderer code has
+changed. After a change to the token kinds, regenerate the token module; after
+any other change, change `Lookahead.lean`, `Lexer.lean`, `Literal.lean`,
+`NumberLiteral.lean`, `DocBlocks.lean` or `Render.lean` to match, record the new digest the test
 prints and rerun the matching corpus below:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
+```
+
+The runtime's error and trace codes are generated the same way:
+`formal/Xsh/Runtime/Codes.lean` comes from the code enums in `src/trace.rs`
+and the error vocabulary in `crates/xsh-registry/src/errors.rs`, and
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. After a change to those tables, regenerate it and
+build `Xsh.Runtime.CodeFacts`, whose facts (complete code lists, distinct
+spellings, a built-in source for every facet) must still hold:
+
+```sh
+cargo test -p xsh --lib trace::lean::tests::write_lean_runtime_codes -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Runtime.CodeFacts
 ```
 
 The parser stays hand-written Rust and reads its operator, keyword, stage and
@@ -987,7 +1058,11 @@ the lexer's representative token spellings written together, hand-written
 edge cases and interpolations nested around the nesting limit, each with the
 Rust lexer's tokens and spans, line continuations, diagnostic codes and
 spans, whether an interpolation scan was refused, and the grammar's token
-stream:
+stream, the value and diagnostics the Rust parser reads from each quoted
+literal in it, the value it gives each number token, what follows the
+expression of each f-string part (nothing, or a width spec), and the parser's
+top-level statements with the documentation that Rust attaches to them and
+the diagnostics of checking it:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_lexer_corpus -- --ignored --exact
@@ -996,8 +1071,49 @@ lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build lexer-corpus
 ```
 
 It prints the number of sources, how many agree and differ and how many were
-refused at the nesting limit, and exits 1 when any differs. It takes about 20
-seconds for 37,372 sources.
+refused at the nesting limit, with counts of the literals, numbers, width
+specs and statements it compared, and exits 1 when any differs. A float whose
+exponent has more than six digits is skipped, because its exact value is too
+large to compute. Writing the corpus takes about a minute and checking it
+about 50 seconds for 37,457 sources, 283,372 literals, 107,619 numbers, 457
+width specs and 97,883 statements; the file is about 240 MB.
+
+The names-and-paths corpus checks keyword and contextual spellings in name
+positions, module shadowing and resolved imports, and operand path spans and
+replacement notes. The Rust test writes Lean assertions from small programs.
+
+```sh
+cargo test -p xsh --lib lean_names_and_paths_name_the_current_rust_rules
+cargo test -p xsh --lib write_names_and_paths_corpus -- --ignored
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Syntax.Grammar.NamesAndPaths Xsh.Syntax.Grammar.Recognizer Xsh.Syntax.Grammar.Productions
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean .work/NamesAndPathsCorpus.lean
+```
+
+The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
+every `.xsh` file of the repository, four mutated windows of each and
+hand-written sources with long, wide, multibyte and tab-indented lines, each
+with its lexer, parser and documentation diagnostics. The repository files
+also carry labels drawn from every token and line, and the hand-written
+sources labels at every offset. For each diagnostic it records what the Rust
+renderer prints without color and the line and column of each label's ends,
+and for each source whether the colored rendering shows the same text:
+
+```sh
+cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_diagnostic_corpus -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build diagnostic-corpus
+.work/formal-build/bin/diagnostic-corpus .work/diagnostic-corpus.jsonl
+```
+
+It prints the number of sources, diagnostics and labels and how many sources
+agree and differ, and exits 1 when any differs. Writing the corpus takes about
+2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
+diagnostics and 1,157,964 labels; the file is about 225 MB.
+
+CI runs both checks on every change: the Rust half of the Linux test job writes
+the two corpora, and the `lean-corpora` job builds the two checkers and runs
+them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
+tests are committed under `formal/corpora` and checked by the formal job (see
+the [formal README](../formal/README.md), Build and check).
 
 ## Host trace corpus
 
@@ -1027,12 +1143,6 @@ when a recorded file is stale. To add a section, add its cases, a checker in
 `scripts/HostTrace/` and its line in the `checkers` list of
 `scripts/HostTraceCorpus.lean`, then record again.
 
-A signal case (`cases/signals/`) signals the script from a child, as in
-`run sh -c r"kill -USR1 $PPID; sleep 1"`. When the forwarded signal must end
-the child, end the child with `exec sleep 1`: `dash` waits for its own child
-before it acts on `SIGINT`, so the grace period can run out and the recorded
-status becomes `SIGKILL`'s.
-
 ## Soundness fuzzing
 
 `cargo test --profile verification --target "$TARGET" -p xsh-fuzz --test
@@ -1046,7 +1156,7 @@ for checker, lowering, runtime and syntax changes, and
 
 ## Route differential
 
-`dev/route_differential.py` generates loop programs from a seed and compares the
+`dev/route_differential.xsh` generates loop programs from a seed and compares the
 default execution route with `XSH_INTERNAL_TEST_FORCE_FRAMES=1`. The programs
 mix rows the statement driver runs in place, statements it hands to frames
 (`print`, `defer`, `eprint`) and assigned procedure calls (`Call` rows that are
@@ -1055,17 +1165,20 @@ pure, effectful or failing). Stdout, stderr and exit status must match; with
 too.
 
 ```sh
-python3 dev/route_differential.py --xsh target/verification/xsh \
+target/verification/xsh dev/route_differential.xsh --xsh target/verification/xsh \
   --xsht target/verification/xsht --seed 0 --count 8 --coverage --keep .work/tmp/route-diff
 ```
 
 Program `N` is fixed by its seed `N` and cycles through four kinds (mixed or
 frames-heavy, in a proc or at top level), so a count of 4 or more covers each.
 The default seed 0 and count 8 take under a minute. A failing run prints each
-differing seed with a diff and writes its program to `--keep`. The Rust test
-`generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
-in `crates/xsht/tests/cli.rs` runs seeds 0 to 7 with coverage; the unit tests
-are `python3 -m unittest dev.test_route_differential`.
+differing seed with a diff and writes its program to `--keep`. The native test
+`test_generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
+in `dev/tests/test-route-differential.xsh` runs seeds 0 to 7 with coverage and
+`cargo dev gate dev/route_differential.xsh` selects that file; the rest of the
+file covers the generator and the runner with fake binaries. A generated
+program that does not check is a failure on its own, because both routes would
+otherwise agree on the same check error.
 
 ## Linux
 
@@ -1200,9 +1313,11 @@ as a limit.
 renderer and limiter files are pure native tests. `test-syslog-service.xsh`
 starts the real service the way a supervisor does (a readiness descriptor, one
 append-only log for stdout and stderr, signals to stop it) with the socket under
-a test directory, so it needs no namespace. Its senders are XSH and
-`core/tests/support/syslog_sender.py` (`python3`), which passes descriptors and
-floods. `test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
+a test directory, so it needs no namespace. Its senders are XSH, including
+`core/tests/support/syslog_sender.xsh` for floods and numbered or piped
+datagrams, and `core/tests/support/syslog_sender.py` (`python3`), which passes
+descriptors because XSH cannot send ancillary data yet (XSH-406).
+`test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
 the image's `clang-23` (`CC` overrides) and runs it against the service inside
 new user and mount namespaces whose `/dev` is a private tmpfs, because
 `syslog(3)` hard-codes `/dev/log` and the host already has one. The test
@@ -1616,6 +1731,9 @@ the 1k-to-2k process-join median ratios were 1.97–2.01. Evidence is under
 `.work/tmp/resume-btop/`. These are absolute qualification results, not a
 comparison with the earlier unqualified measurements.
 
+Only this Linux x86_64 release profile is qualified. Linux ARM64 is not
+qualified, and live battery readings are tested only with fixtures.
+
 ## Generated docs
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
@@ -1645,12 +1763,12 @@ cargo dev test-health            # print rankings
 cargo dev test-health --record   # also write bench/test-suite-health-YYYY-MM-DD.json
 ```
 
-`dev/performance/rank.py` ranks any recorded native event stream or Cargo
+`dev/performance/cli/rank.xsh` ranks any recorded native event stream or Cargo
 timing file directly, for example a bounded native run:
 
 ```sh
 xsht test --jobs 8 --events-jsonl .work/tmp/native.jsonl core/tests/test-uu-sort-
-python3 dev/performance/rank.py .work/tmp/native.jsonl
+xsh dev/performance/cli/rank.xsh -- .work/tmp/native.jsonl
 ```
 
 The native run start records its worker count, and each case start records a
