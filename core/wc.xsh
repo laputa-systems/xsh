@@ -1,4 +1,8 @@
 #!/bin/xsh
+##! wc: count lines, words, characters, bytes and display width. `-l` counts
+##! LF line endings, so a CRLF pair counts once, and `-c` counts bytes without
+##! decoding UTF-8. Characters, words and display width interpret text. A read
+##! failure is reported and makes the exit status fail.
 use lib.gnu
 use lib.operand_io
 

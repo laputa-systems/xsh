@@ -1000,13 +1000,11 @@ printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
 
 test test_gate_docker_uses_linked_worktree_common_dir_despite_git_overrides { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
-  let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-linked-git")?
   let source = fp"{root}/source"
   let linked = fp"{root}/linked"
   source.mkdir()
-  fp"{source}/dev".mkdir()
-  fp"{source}/dev/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
+  fp"{source}/tracked".write("tracked\n")
   let _ = run.capture --text git -C $source init --quiet
   let _ = run.capture --text git -C $source add .
   let _ = run.capture --text git -C $source -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m fixture

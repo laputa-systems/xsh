@@ -1,0 +1,53 @@
+{
+  "id": "pre-retry-publish",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "retry",
+    "json"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Publish a batch of items through the feed service. `/work/items.json` is a JSON array of items, each `{\"id\": STRING, \"title\": STRING, \"body\": STRING}`; ids are unique.\n\nPublish the items one at a time, in file order, finishing each item before starting the next. Publish an item with `feed_publish` (`svc.feedPublish` in TypeScript), passing its id, title and body unchanged. A call that fails with a transient kind (`Timeout`, `Unavailable`, `RateLimited`) is tried again, but an item gets at most 3 attempts in all: wait 100 milliseconds after the first failed attempt before the second attempt, and 250 milliseconds after the second failed attempt before the third. A failure of any other kind is final and is never retried. Once an item has been published, never publish it again. When the third attempt of an item also fails, the item has failed, with the kind of that last failure.\n\nPrint one JSON document to standard output: an array with one object per item, in file order. A published item is `{\"id\": ID, \"status\": \"published\", \"attempts\": N, \"receipt\": RECEIPT}`, where `N` is the number of attempts that were made and `RECEIPT` is the `receipt` the service returned. A failed item is `{\"id\": ID, \"status\": \"failed\", \"attempts\": N, \"kind\": KIND}`, where `KIND` is the name of the failure kind (`Timeout`, `Unavailable`, `RateLimited`, `NotFound`, `PermissionDenied`, `Invalid`, `Conflict`, or `Failed`). Every item gets an object, even after an earlier item failed. Exit with status 0 when every item was published, and with status 4 when any item failed.",
+  "variants": [
+    "public",
+    "kinds",
+    "clean",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Published": {
+      "type": "{id: Str, receipt: Str}",
+      "doc": "An item the feed has published, with its receipt."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "feed.publish",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str",
+        "title": "Str",
+        "body": "Str"
+      },
+      "output": "Published",
+      "description": "Publishes one item to the feed and returns its receipt."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "api:json.encode",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:timers/promises"
+  ]
+}

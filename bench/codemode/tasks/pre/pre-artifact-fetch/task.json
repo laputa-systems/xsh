@@ -1,0 +1,64 @@
+{
+  "id": "pre-artifact-fetch",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "paths",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Download a release's artifacts into `/work/out`. The program's one argument is the release id.\n\n`artifacts_list` (`svc.artifactsList` in TypeScript) returns the names of the release's artifacts, in the order to process them. `artifacts_fetch` (`svc.artifactsFetch`) returns the text of one artifact, given the release id and a name.\n\nAn artifact name is a relative path below `/work/out`, using `/` between components. A name is acceptable only when all of these hold: it is not empty; it does not start with `/`; none of its `/`-separated components is empty, `.` or `..` (so `a/../b`, `a//b`, `a/` and `.` are refused, while `..x`, `v1..2.txt` and `.hidden` are ordinary components); and writing it would not go through a symbolic link, meaning that no path that already exists on the way, from `/work/out/` and its first component up to the whole name, is a symbolic link (a dangling link counts). A name that is not acceptable is refused: do not ask the service for it and write nothing for it.\n\nFor every acceptable name, in list order, fetch its text exactly once (never retry) and write it, exactly as returned and encoded as UTF-8, to `/work/out/NAME`, creating missing directories and replacing a file that is already there. A fetch that fails writes no file and is recorded as failed; the run continues. Do not change or remove anything else under `/work`, and write nothing outside `/work/out`.\n\nPrint one line to standard output: a JSON object `{\"fetched\": [...], \"refused\": [...], \"failed\": [...]}`, where `fetched` and `refused` hold names, and `failed` holds an object `{\"name\": NAME, \"kind\": KIND}` for each failed fetch with `KIND` the failure kind, such as `NotFound`. Every list is in list order. Exit with status 0 when nothing was refused and nothing failed, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "tricky",
+    "links",
+    "failing",
+    "clean"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Content": {
+      "type": "{text: Str}",
+      "doc": "The text of one artifact."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "artifacts.list",
+      "effect": "read",
+      "input": {
+        "release": "Str"
+      },
+      "output": "List[Str]",
+      "description": "Lists the artifact names of a release, in processing order."
+    },
+    {
+      "id": "artifacts.fetch",
+      "effect": "read",
+      "input": {
+        "release": "Str",
+        "name": "Str"
+      },
+      "output": "Content",
+      "description": "Fetches the text of one artifact of a release."
+    }
+  ],
+  "xsh_api": [
+    "method:Str.split",
+    "method:Path.is_symlink",
+    "method:Path.mkdir",
+    "method:Path.parent",
+    "method:Path.write",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:path"
+  ]
+}

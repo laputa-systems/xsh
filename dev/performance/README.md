@@ -322,8 +322,8 @@ rows remain unexplained; the ratios alone do not identify a cause.
 | 8 | annotated / inferred bindings | 0.763 |
 
 The stage helper took 0.8102 seconds of median instrumented execution versus
-0.5571 seconds for the builtin on this fixture. This supports retaining SPEC
-13.6's advice for cheap per-item work, while leaving its generality and the
+0.5571 seconds for the builtin on this fixture. This supports retaining the
+[stream advice](../../docs/DESIGN.md#using-streams-well) for cheap per-item work, while leaving its generality and the
 mechanism unproven. See the baseline for the sample ranges and host conditions.
 
 ## par-map overhead

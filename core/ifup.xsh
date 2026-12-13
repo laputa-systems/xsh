@@ -324,6 +324,10 @@ proc find_stanza(config: Config, logical: Str) [error] -> Result[Interface] {
   Err(IfupError.Config(f"unknown interface {logical}"))
 }
 
+## Brings a DHCP interface up. A running dhcpc that holds the interface lock
+## is asked to bring it up through its control socket, and ifup waits for it.
+## Without one, ifup runs the shared client once: it acquires and configures
+## one lease and exits, so nothing renews it. A supervised dhcpc keeps a lease.
 proc configure_dhcp(physical: Str, wait_seconds: Int, verbose: Bool) [fs, process, net, env, time, error, io] {
   let settings = live.settings_from_environment(physical)?
   guard let held = live.lock_interface(settings)? else {
@@ -350,6 +354,9 @@ proc configure_dhcp(physical: Str, wait_seconds: Int, verbose: Bool) [fs, proces
   report_action(verbose, f"dhcp {physical}: {wire.ip_text(lease.address)}")
 }
 
+## Brings a static interface up: link up, the stanza's address and netmask,
+## and a default route through its gateway when the stanza names one. The
+## stanza's hooks run around this in configure_interface.
 proc configure_static(physical: Str, stanza: Interface, verbose: Bool) [process, error, io] {
   if stanza.address == "" or stanza.netmask == "" {
     return Err(IfupError.Config(f"{stanza.logical}: static inet stanza requires address and netmask"))
@@ -420,13 +427,16 @@ proc main(...argv: List[Str]) [fs, process, net, env, time, error, io] {
       all: {
         form: "-a --all",
         default: false,
+        help: "configure every interface marked auto",
       },
       verbose: {
         form: "-v --verbose",
         default: false,
+        help: "report each action",
       },
       patience: {
         form: "--wait SECONDS",
+        help: "wait this long for the DHCP client (default 10); without a running dhcpc, a DHCP interface gets one lease that is not renewed",
       },
       operands: {
         form: "...INTERFACE",

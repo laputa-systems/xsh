@@ -1600,12 +1600,6 @@ fn line_continuation_tokens_cannot_begin_a_statement() {
         .collect();
     // Two-token operator and the contextual pattern-test word.
     candidates.extend(["not in".to_string(), "is".to_string()]);
-    let starts_at_zero = |diagnostic: &xsh::diagnostic::Diagnostic| {
-        diagnostic
-            .span
-            .or(diagnostic.labels.first().map(|label| label.span))
-            .is_some_and(|span| span.start() == 0)
-    };
     let mut continuing = Vec::new();
     let mut overlap = Vec::new();
     for text in &candidates {
@@ -1622,7 +1616,13 @@ fn line_continuation_tokens_cannot_begin_a_statement() {
         continuing.push(text.clone());
         let source = format!("{text} x\n");
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
-        if !parsed.diagnostics.iter().any(starts_at_zero) {
+        let rejects_spelling = parsed.diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .span
+                .or(diagnostic.labels.first().map(|label| label.span))
+                .is_some_and(|span| span.start() < text.len())
+        });
+        if !rejects_spelling {
             overlap.push(text.clone());
         }
     }

@@ -399,6 +399,7 @@ pub enum RuntimeOp {
     CodecReadAll,
     CodecWrite,
     CodecFormats,
+    YamlCompose,
     YamlDecode,
     YamlEncode,
     YamlRead,
@@ -748,4 +749,6 @@ pub enum RuntimeOp {
     SqliteClose,
     SqliteCloseIfOpen,
     TextPercentDecode,
+    FsLockIdentity,
+    NetDownloadAt,
 }

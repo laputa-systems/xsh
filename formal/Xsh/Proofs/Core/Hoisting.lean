@@ -15,6 +15,59 @@ open Xsh.Proofs.Core.Control
 
 variable {Declaration Identity Source : Type}
 
+section TopLevel
+
+variable [DecidableEq Declaration]
+
+/-- A script's top-level statements run as `runStatements` runs them; the
+final value is kept beside the outcome. -/
+theorem runTopLevel_fst {world : World Declaration Identity Source} (machine : Machine world) :
+    ∀ fuel (frame : Frame world) body, (runTopLevel machine fuel frame body).1 = runStatements machine fuel frame body
+  | 0, _, _ => by simp [runTopLevel, runStatements]
+  | fuel + 1, frame, [] => by simp [runTopLevel, runStatements]
+  | fuel + 1, frame, [statement] => by
+    simp only [runTopLevel, runStatements]
+    cases fuel with
+    | zero => cases statement <;> simp [runStatement, Exec.andThen]
+    | succ inner => cases runStatement machine (inner + 1) frame statement <;> simp [Exec.andThen, runStatements]
+  | fuel + 1, frame, statement :: next :: more => by
+    simp only [runTopLevel, runStatements]
+    cases runStatement machine fuel frame statement <;> simp [Exec.andThen, runTopLevel_fst machine fuel]
+
+/-- A store change keeps an outcome's kind and frame otherwise. -/
+theorem withStore_normal {world : World Declaration Identity Source} (store : Store world) (status : Exec world)
+    (last : Frame world) (left : status.withStore store = .normal last) :
+    ∃ frame, status = .normal frame ∧ last.environment = frame.environment := by
+  cases status <;> simp [Exec.withStore] at left
+  exact ⟨_, rfl, by rw [← left]⟩
+
+/-- Deferred actions run against a normal outcome leave it normal only in the
+scope's environment: they write cells, not names. -/
+theorem runDeferred_normal {world : World Declaration Identity Source} (machine : Machine world) :
+    ∀ fuel (status : Exec world) actions (last : Frame world), runDeferred machine fuel status actions = .normal last →
+      ∃ frame, status = .normal frame ∧ last.environment = frame.environment
+  | 0, _, _, _, ran => by simp [runDeferred] at ran
+  | fuel + 1, status, [], last, ran => by
+    simp only [runDeferred] at ran
+    exact ⟨last, ran, rfl⟩
+  | fuel + 1, status, entry :: rest, last, ran => by
+    simp only [runDeferred] at ran
+    split at ran
+    · exact runDeferred_normal machine fuel status rest last ran
+    · split at ran
+      · exact ⟨last, ran, rfl⟩
+      · split at ran
+        · obtain ⟨changed, stored, same⟩ := runDeferred_normal machine fuel _ rest last ran
+          obtain ⟨frame, rfl, kept⟩ := withStore_normal _ status changed stored
+          exact ⟨frame, rfl, same.trans kept⟩
+        · obtain ⟨changed, failed, _⟩ := runDeferred_normal machine fuel _ rest last ran
+          cases status <;> simp [cleanupFailed] at failed
+        all_goals first
+          | (simp at ran; done)
+          | (rename_i notNormal _ _ _ _ _; exact (notNormal _ ran).elim)
+
+end TopLevel
+
 section Root
 
 variable [DecidableEq Declaration]
@@ -30,7 +83,9 @@ does not capture. Type and error constructors come from the program's
 declarations, which are visible throughout. -/
 theorem declaration_hoisting {world : World Declaration Identity Source} (machine : Machine world) :
     (∀ fuel (frame hoisted : Frame world) body, hoist machine frame body = some hoisted →
-      runScript machine fuel frame body = runStatements machine fuel hoisted body) ∧
+      runScript machine fuel frame body =
+        runDeferred machine fuel (runStatements machine fuel hoisted body)
+          (pendingOf (runStatements machine fuel hoisted body))) ∧
     (∀ fuel (frame : Frame world) body, hoist machine frame body = none →
       runScript machine fuel frame body = .internal .malformedTarget frame) ∧
     (∀ (frame : Frame world) body,
@@ -66,9 +121,9 @@ theorem declaration_hoisting {world : World Declaration Identity Source} (machin
         .exec (.failed (.runtime error) frame)) := by
   refine ⟨?_, ?_, fun _ _ => rfl, ?_, ?_, fun _ _ => rfl⟩
   · intro fuel frame hoisted body hoisted_
-    simp only [runScript, hoisted_]
+    simp only [runScript, runScriptWith, hoisted_, runTopLevel_fst]
   · intro fuel frame body failed
-    simp only [runScript, failed]
+    simp only [runScript, runScriptWith, failed]
   · intro activation environment mutable closures kind name parameters effects result body metadata test rest callable
       binder cell type kinded declared
     simp only [hoistClosures, hoistStatement, kinded, declared]

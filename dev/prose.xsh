@@ -55,11 +55,10 @@ export const policy = Policy(
   ],
   records: ["docs/design/", "docs/measurements/", "docs/reviews/", "docs/rfc/"],
   leaving: [
-    Leaving(path: "docs/SPEC.md", ceiling: 7892),
-    Leaving(path: "docs/templates/SPEC.md", ceiling: 6908),
+    Leaving(path: "docs/SPEC.md", ceiling: 7681),
+    Leaving(path: "docs/templates/SPEC.md", ceiling: 6736),
     Leaving(path: "docs/SPEC-INTERACTIVE.md", ceiling: 513),
     Leaving(path: "docs/XSHT-FMT.md", ceiling: 70),
-    Leaving(path: "docs/CORE.md", ceiling: 99),
     Leaving(path: "docs/ssh.md", ceiling: 352),
   ],
   exceptions: [],

@@ -1,0 +1,87 @@
+{
+  "id": "pre-user-sync",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Bring the directory service in line with the desired user list in `/work/users.json`, a JSON array of objects `{\"name\": STRING, \"email\": STRING}` with unique names.\n\nRead the service's whole user list with `users_page` (`svc.usersPage` in TypeScript): ask for the first page with a `null` cursor, then pass each page's `next` cursor, and stop after the page whose `next` is `null`. The list never has more than 20 pages. The list shifts while you read it, so a user may appear on more than one page, always with the same data; treat each name once. Each listed user has a `name`, an `email` and whether it is `enabled`. Names are compared exactly, letter case included.\n\nThen make these changes, each with one call:\n\n- A desired user that is not listed is created with `users_create` (`svc.usersCreate`), passing its name and email.\n- A desired user that is listed but not enabled is enabled with `users_enable` (`svc.usersEnable`).\n- A listed user that is enabled and not desired is disabled with `users_disable` (`svc.usersDisable`).\n\nTouch nothing else: a desired user that is listed and enabled is left alone even when its listed email differs from the desired one, and a listed user that is already disabled and not desired is left alone. The three change operations are writes and are not idempotent: call each at most once for a user, never retry, and call none for a user that needs no change. A change that fails is recorded and the sync continues with the next one.\n\nPrint one line to standard output: a JSON object `{\"created\": [...], \"enabled\": [...], \"disabled\": [...], \"failed\": [...], \"unchanged\": N}`. The first three hold the names of the users whose change succeeded. `failed` holds one object `{\"name\": NAME, \"action\": ACTION, \"kind\": KIND}` for each change that failed, where `ACTION` is `create`, `enable` or `disable` and `KIND` is the failure kind, such as `Unavailable`. Sort every list by name, comparing names as strings in byte order. `unchanged` is the number of distinct listed users for which no change was attempted. Exit with status 0 when no change failed and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "shifting",
+    "clean",
+    "purge"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Account": {
+      "type": "{name: Str, email: Str, enabled: Bool}",
+      "doc": "One user account of the directory service."
+    },
+    "AccountPage": {
+      "type": "{users: List[Account], next: Str?}",
+      "doc": "One page of the user list. `next` is the cursor of the following page, or null on the last page."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "users.page",
+      "effect": "read",
+      "input": {
+        "cursor": "Str?"
+      },
+      "output": "AccountPage",
+      "description": "Reads one page of the user list. Pass null for the first page, then the previous page's `next`."
+    },
+    {
+      "id": "users.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "email": "Str"
+      },
+      "output": "Account",
+      "description": "Creates an enabled user with this name and email."
+    },
+    {
+      "id": "users.enable",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str"
+      },
+      "output": "Account",
+      "description": "Enables a listed user."
+    },
+    {
+      "id": "users.disable",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str"
+      },
+      "output": "Account",
+      "description": "Disables a listed user."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "api:json.encode",
+    "method:Map.get",
+    "method:Map.set",
+    "method:Map.keys",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

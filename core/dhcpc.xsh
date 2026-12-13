@@ -20,6 +20,16 @@ pure notify_descriptor(raw: Result[Str, Error]) -> Int? {
 ## stopped. With --once it acquires one lease, configures it and exits; the
 ## lease is then not renewed and expires unmanaged. The --seconds limit must
 ## fit in signed milliseconds.
+##
+## Run one client per interface under a supervisor such as xinit, not as PID 1;
+## a second client for the same interface refuses to start. The client changes
+## only the addresses and routes it configured, recorded in a versioned lease
+## file under --lease-dir, and withdraws them route by route. Its resolver
+## contribution under --run-dir is merged with --static-file into
+## --resolv-dir/--resolv-name; a file there that it did not write, or a
+## symlink, is reported and never replaced. It publishes its state as JSON in
+## RUN_DIR/INTERFACE.status, with counters and the last trouble, and takes
+## down, up or stop on the datagram socket RUN_DIR/INTERFACE.control.
 cli main(
   interface: Str,
   lease_dir = p"/var/lib/dhcpc",

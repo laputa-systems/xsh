@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod rooted_download;
 mod runtime;
 mod trust;
 
@@ -63,10 +64,17 @@ impl NetError {
     }
 
     /// A response whose status the request asked to treat as a failure.
-    fn http_status(status: u16) -> Self {
+    fn http_status(response: &Response<Incoming>) -> Self {
+        let status = response.status().as_u16();
+        let reason = response_reason(response);
+        let mut message = format!("HTTP status {status}");
+        if !reason.is_empty() {
+            message.push(' ');
+            message.push_str(&reason);
+        }
         Self {
             status: Some(status),
-            ..Self::new("net-status", format!("HTTP status {status}"))
+            ..Self::new("net-status", message)
         }
     }
 
@@ -1089,17 +1097,28 @@ fn phase_timeout(config: &RequestConfig, phase_timeout: Option<Duration>) -> Opt
     }
 }
 
+fn response_reason<B>(response: &Response<B>) -> String {
+    let phrase = response.extensions().get::<hyper::ext::ReasonPhrase>();
+    let Some(phrase) = phrase.filter(|reason| !reason.as_bytes().is_empty()) else {
+        return response.status().canonical_reason().unwrap_or_default().to_owned();
+    };
+    let mut text = String::new();
+    for &byte in phrase.as_bytes() {
+        match byte {
+            b' '..=b'~' => text.push(char::from(byte)),
+            _ => text.extend(byte.escape_ascii().map(char::from)),
+        }
+    }
+    text
+}
+
 async fn h12_collect_response(
     response: Response<Incoming>,
     max_body_bytes: u64,
     config: &RequestConfig,
 ) -> NetResult<HttpResponse> {
     let status = response.status().as_u16();
-    let reason = response
-        .status()
-        .canonical_reason()
-        .unwrap_or("")
-        .to_string();
+    let reason = response_reason(&response);
     let headers = response
         .headers()
         .iter()
@@ -1296,8 +1315,7 @@ async fn h12_request_with_redirects(
             && matches!(step, RedirectStep::Final)
             && !(200..300).contains(&status)
         {
-            h12_discard_response(response, config).await?;
-            return Err(NetError::http_status(status));
+            return Err(NetError::http_status(&response));
         }
         let mut response = h12_collect_response(response, max_body_bytes, config).await?;
         response.effective_url = request.url.absolute();
@@ -1321,17 +1339,13 @@ async fn h12_response_record(
 async fn h12_write_download_response(
     runtime: &runtime::NetRuntime,
     response: Response<Incoming>,
-    output: Arc<DownloadOutput>,
+    output: DownloadSink,
     limit: u64,
     overwrite: bool,
     config: &RequestConfig,
 ) -> NetResult<NetResponse> {
     let status = response.status().as_u16() as i64;
-    let reason = response
-        .status()
-        .canonical_reason()
-        .unwrap_or("")
-        .to_string();
+    let reason = response_reason(&response);
     let headers = response
         .headers()
         .iter()
@@ -1340,7 +1354,7 @@ async fn h12_write_download_response(
             value: value.to_str().unwrap_or_default().to_string(),
         })
         .collect();
-    let output_to_open = Arc::clone(&output);
+    let output_to_open = output.clone();
     runtime.run_file(move || output_to_open.acquire(overwrite)).await?;
     let mut body = response.into_body();
     let mut bytes = 0_u64;
@@ -1354,7 +1368,7 @@ async fn h12_write_download_response(
                     format!("response body exceeds {limit} bytes"),
                 ));
             }
-            let output = Arc::clone(&output);
+            let output = output.clone();
             let data = data.to_vec();
             runtime
                 .run_file(move || output.append(&data))
@@ -1380,7 +1394,7 @@ async fn h12_download_with_redirects(
     request: HttpRequest,
     config: &RequestConfig,
     download: &NetDownload,
-    output: Arc<DownloadOutput>,
+    output: DownloadSink,
 ) -> NetResult<NetResponse> {
     let mut request = request;
     let mut followed = 0_usize;
@@ -1399,26 +1413,27 @@ async fn h12_download_with_redirects(
             && matches!(step, RedirectStep::Final)
             && !(200..300).contains(&status)
         {
-            h12_discard_response(response, config).await?;
-            return Err(NetError::http_status(status));
+            return Err(NetError::http_status(&response));
         }
         let result = h12_write_download_response(
             runtime,
             response,
-            Arc::clone(&output),
+            output.clone(),
             download.max_body_bytes.unwrap_or(u64::MAX),
             download.overwrite,
             config,
         )
         .await;
         let response = result?;
-        if download.atomic {
-            let output = Arc::clone(&output);
-            let destination = download.dest.clone();
-            let overwrite = download.overwrite;
-            runtime.run_file(move || output.publish(&destination, overwrite)).await?;
-        } else {
-            output.keep();
+        if let DownloadSink::Ambient(output) = &output {
+            if download.atomic {
+                let output = Arc::clone(output);
+                let destination = download.dest.clone();
+                let overwrite = download.overwrite;
+                runtime.run_file(move || output.publish(&destination, overwrite)).await?;
+            } else {
+                output.keep();
+            }
         }
         return Ok(NetResponse {
             url: download.url.clone(),
@@ -1493,7 +1508,7 @@ async fn run_download(
     runtime: &runtime::NetRuntime,
     agent: &NetAgent,
     download: NetDownload,
-    output: Arc<DownloadOutput>,
+    output: DownloadSink,
     protocol: runtime::NetProtocol,
     accepted_at: Instant,
 ) -> NetResult<NetResponse> {
@@ -1638,6 +1653,28 @@ fn read_source_file(path: &Path, kind: &'static str, canceled: impl Fn() -> bool
             return Ok(bytes);
         }
         bytes.extend_from_slice(&buffer[..count]);
+    }
+}
+
+#[derive(Clone)]
+enum DownloadSink {
+    Ambient(Arc<DownloadOutput>),
+    Rooted(Arc<rooted_download::RootedDownload>),
+}
+
+impl DownloadSink {
+    fn acquire(&self, overwrite: bool) -> NetResult<()> {
+        match self {
+            Self::Ambient(output) => output.acquire(overwrite),
+            Self::Rooted(output) => output.prepare(),
+        }
+    }
+
+    fn append(&self, data: &[u8]) -> NetResult<()> {
+        match self {
+            Self::Ambient(output) => output.append(data),
+            Self::Rooted(output) => output.append(data),
+        }
     }
 }
 
@@ -2212,6 +2249,88 @@ mod download_publication_tests {
     }
 
     #[test]
+    fn rooted_download_streams_chunked_loopback_and_cleans_after_limit() {
+        use std::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("asset");
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        for limit in [5, 6] {
+            fs::write(&dest, b"original").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                stream.read(&mut request).unwrap();
+                stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n3\r\ntwo\r\n0\r\n\r\n").unwrap();
+            });
+            let mut spec = download("asset".into(), url, true, true);
+            spec.max_body_bytes = Some(limit);
+            let op = owner.submit_rooted_download(agent(&owner), spec,
+                xsh_root::Root::open(dir.path()).unwrap(), NetProtocol::Http1).unwrap();
+            let result = op.receive().unwrap();
+            if limit == 6 {
+                assert_eq!(result.unwrap().bytes, 6);
+                assert_eq!(fs::read(&dest).unwrap(), b"onetwo");
+            } else {
+                assert_eq!(result.unwrap_err().kind, "net-body-limit");
+                assert_eq!(fs::read(&dest).unwrap(), b"original");
+            }
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn rooted_download_terminal_errors_leave_the_original_file() {
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        for ending in ["cancel", "shutdown", "idle-timeout", "total-timeout"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("asset");
+            fs::write(&dest, b"original").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let (ready, started) = mpsc::channel();
+            let (release, done) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                stream.read(&mut request).unwrap();
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\npart").unwrap();
+                ready.send(()).unwrap();
+                done.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+            let mut owner = NetRuntimeOwner::new().unwrap();
+            let mut spec = download("asset".into(), url, true, true);
+            if ending == "idle-timeout" {
+                spec.body_idle_timeout = Some(Duration::from_millis(100));
+            } else if ending == "total-timeout" {
+                spec.timeout = Some(Duration::from_secs(1));
+            }
+            let op = owner.submit_rooted_download(agent(&owner), spec,
+                xsh_root::Root::open(dir.path()).unwrap(), NetProtocol::Http1).unwrap();
+            started.recv_timeout(Duration::from_secs(10)).unwrap();
+            match ending {
+                "cancel" => op.cancel().unwrap(),
+                "shutdown" => owner.shutdown(),
+                _ => {}
+            }
+            let error = op.try_receive(Duration::from_secs(5)).unwrap().unwrap().unwrap_err();
+            let expected = match ending {
+                "idle-timeout" => "net-body-idle-timeout",
+                "total-timeout" => "net-timeout",
+                _ => "net-canceled",
+            };
+            assert_eq!(error.kind, expected);
+            assert_eq!(fs::read(&dest).unwrap(), b"original");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+            release.send(()).unwrap();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn loopback_destination_created_during_transfer() {
         use std::net::TcpListener;
         use std::sync::mpsc;
@@ -2404,6 +2523,14 @@ mod download_publication_tests {
 mod body_limit_tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn reason_phrase_uses_safe_text_and_falls_back_without_an_extension() {
+        let mut response = Response::builder().status(404).body(()).unwrap();
+        assert_eq!(response_reason(&response), "Not Found");
+        response.extensions_mut().insert(hyper::ext::ReasonPhrase::from_static(b"Asset\tmissing"));
+        assert_eq!(response_reason(&response), r"Asset\tmissing");
+    }
 
     fn serve(response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

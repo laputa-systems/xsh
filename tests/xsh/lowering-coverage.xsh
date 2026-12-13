@@ -369,3 +369,49 @@ print ok
   )?
   assert "compact.indexed-build" not in output.stderr, output.stderr
 }
+
+test test_loop_local_string_var_rewritten_before_a_scalar_predicate_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""for line in ["a", "b"] {
+  var verdict = "failed"
+  for _ in range(3) {
+    if verdict == "failed" {
+      verdict = "replayed"
+    }
+  }
+  match verdict {
+    "replayed" => print f"{line} replayed"
+    else => print f"{line} kept"
+  }
+}
+""",
+    status: 0,
+    stdout: ["a replayed\nb replayed\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_loop_local_string_var_rewritten_from_a_method_on_itself_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let sides = ["a", " bc "]
+for _ in range(2) {
+  var value = sides[1].trim()
+  if value.starts_with("b") {
+    value = value.byte_slice(1, 2)
+  }
+  var shout = " a b "
+  for _ in range(3) {
+    shout = shout.trim().upper() + shout.byte_slice(0, 1)
+    if shout.starts_with("A") {
+      print f"{value} {shout}"
+    }
+  }
+}
+""",
+    status: 0,
+    stdout: ["c A B \nc A BA\nc A BAA\nc A B \nc A BA\nc A BAA\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
