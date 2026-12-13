@@ -28,16 +28,16 @@ TS_TREE_SHA256 = {
 }
 TOOLCHAIN_SHA256 = {
     "x86_64": {
-        "xsh": "d88aca47690ab90a2290bdd0fd2f458d69fa68681c6b4a9fe25367deeae50a4c",
-        "xsht": "c56c6b529a34922a92fc291cfb6e219ce7530844cfe7f0c9193812e01bf5a20c",
+        "xsh": "2363f04e990c8db8170eae2b115e7ed2d2f77c3309f749ef4d1edb99341b0819",
+        "xsht": "2a93a07e46ee49796d511923812807799830cdab7d8569806a4f323b263c4ce5",
     },
     "aarch64": {
-        "xsh": "3e760bdd5d0ddcfa8248b9442535daeb7db7a2698c04b9bb98f665f01224001d",
-        "xsht": "a052fca49ecc44d06ea764de2905f8d41bc3cba2dd1bf73f01e0535aaee6b229",
+        "xsh": "4055e0df8328515b5fec2d9d2e97587d638b6934ae76f7e3031b80b9e81d97da",
+        "xsht": "f9a1a4dd89b7b240237d1f51121bf551dc72d424c4971582941c0e183a9da35e",
     },
 }
 LANE_BASE = "ded677340"
-TOOLCHAIN_REVISION = "468300e4eeb566c6d20983449b180cd80e13882a"
+TOOLCHAIN_REVISION = "0aedae4899d2849c7e2e330898ae340ef5efb6b1"
 SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
 
 MASKED_INTERPRETERS = ("/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/perl5.44.0")

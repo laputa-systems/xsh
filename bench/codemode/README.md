@@ -103,6 +103,21 @@ Tokens per solve were 2.05 times TypeScript's. That rerun used an incremental bu
 the same revision, whose binary differs from the pin only in stale build clocks. `luna.md` is now frozen by digest in
 the preregistration.
 
+The fresh `pre` split holds the preregistered 24 tasks (12 native, 12 shared). Four
+authors wrote them without reading either aid; an independent review found no
+unfair task, and its three wording and timing fixes landed before any scored call.
+Two authors hit the same internal verifier error on valid XSH, a top-level `var`
+string that is reassigned and then compared. `0aedae48` fixes it (reviewed sound)
+and is now the pinned toolchain. On it: both guides hold (55/55, 50/50); all 88
+references across dev, held and pre pass; every wrong program is rejected
+(177 in pre); isolation held; and `luna-smoke` holds 46/46 on dev and
+273/273 on pre.
+
+```sh
+bench/codemode/codemode luna-trials --split pre --out <runs>/luna-pre
+bench/codemode/codemode luna-report --out <runs>/luna-pre
+```
+
 [preregistration.json](preregistration.json) fixes the next matrix before its tasks exist:
 12 native and 12 shared-capability fresh tasks, three samples per arm with
 alternating arm order, and first-shot correctness (XSH minus TypeScript) as the
@@ -115,10 +130,10 @@ Interactive sessions and discovery remain a separate study.
 ```sh
 image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
 docker pull "$image"
-git worktree add .work/wt/codemode-base 468300e4eeb566c6d20983449b180cd80e13882a
+git worktree add .work/wt/codemode-base 0aedae4899d2849c7e2e330898ae340ef5efb6b1
 (cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
 docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
-  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797117849 -w /src "$image" \
+  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797126484 -w /src "$image" \
   cargo build --offline --locked --profile verification -p xsh --bin xsh -p xsht --bin xsht
 mkdir -p .work/codemode-runs/toolchain
 cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/verification/xsht \
