@@ -2,7 +2,7 @@
 
 Source: `https://github.com/laputa-systems/ssh-build`.
 
-Revision: `9286354b2cb826a0f56e436e632eeb9adeeba104`
+Revision: `b0dcf4731c033ad0abf7327ffb37753dacec9ccf`
 
 `crates/oxish-client` is ssh-build's `client/` crate (`oxish-client`) at that
 revision, with the files the XSH library does not use left out: `src/bin`, the

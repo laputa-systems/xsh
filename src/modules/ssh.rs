@@ -641,10 +641,398 @@ pub(crate) fn transfer(_id: u64, _owner: &Arc<()>, _target: u64) -> Option<u64> 
     None
 }
 
+/// The client crate's scripted SSH server, so session tests run without a real server.
+#[cfg(all(test, feature = "ssh"))]
+#[path = "../../crates/oxish-client/tests/support/mod.rs"]
+#[allow(clippy::all, clippy::wildcard_imports, unused_imports)]
+mod scripted_peer;
+
 #[cfg(all(test, feature = "ssh"))]
 mod tests {
     use super::*;
     use crate::source::SourceId;
+    use super::scripted_peer as peer;
+    use oxish_client::RemoteStop;
+
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    const ANY_PIN: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    fn span() -> Span {
+        Span::new(SourceId::new(0), 0, 0)
+    }
+
+    fn certainty_name(error: &RuntimeError) -> &str {
+        match error.payload.get("certainty") {
+            Some(Value::Tag { name, .. }) => name.as_ref(),
+            other => panic!("SshError without a certainty: {other:?}"),
+        }
+    }
+
+    fn variant_and_certainty(error: &RuntimeError) -> (&str, &str) {
+        assert_eq!(error.family, "SshError");
+        (error.variant.as_str(), certainty_name(error))
+    }
+
+    /// The position of a client error's kind; no wildcard, so a new client variant fails to
+    /// compile here until the mapping table below covers it.
+    fn kind(error: &SshError) -> usize {
+        match error {
+            SshError::InvalidFingerprint { .. } => 0,
+            SshError::HostKeyMismatch { .. } => 1,
+            SshError::UnknownHostKey { .. } => 2,
+            SshError::RevokedHostKey { .. } => 3,
+            SshError::UnsupportedTrust { .. } => 4,
+            SshError::InvalidTrust { .. } => 5,
+            SshError::HostKey { .. } => 6,
+            SshError::UnsupportedAlgorithm { .. } => 7,
+            SshError::StrictKexUnsupported => 8,
+            SshError::KeyFile { .. } => 9,
+            SshError::Agent { .. } => 10,
+            SshError::EncryptedKey => 11,
+            SshError::Authentication { .. } => 12,
+            SshError::Channel { .. } => 13,
+            SshError::NotSubmitted { .. } => 14,
+            SshError::Submitted { .. } => 15,
+            SshError::AfterSubmission { .. } => 16,
+            SshError::Protocol { .. } => 17,
+            SshError::Timeout { .. } => 18,
+            SshError::Cancelled { .. } => 19,
+            SshError::InvalidEnvironment { .. } => 20,
+            SshError::Rejected { .. } => 21,
+            SshError::OutputLimit { .. } => 22,
+            SshError::UnsupportedHardware { .. } => 23,
+            SshError::Unusable => 24,
+        }
+    }
+
+    #[test]
+    fn every_client_error_maps_to_its_ssh_error_variant_and_certainty() {
+        let detail = || "detail".to_owned();
+        let not_submitted = "NotSubmitted";
+        let submitted = "Submitted";
+        let rows: Vec<(SshError, &str, &str)> = vec![
+            (SshError::InvalidFingerprint { detail: detail() }, "TrustMaterial", not_submitted),
+            (SshError::HostKeyMismatch { expected: "SHA256:a".into(), actual: "SHA256:b".into() }, "HostKeyMismatch", not_submitted),
+            (SshError::UnknownHostKey { host: "h".into(), fingerprint: "SHA256:b".into() }, "HostKeyUnknown", not_submitted),
+            (SshError::RevokedHostKey { fingerprint: "SHA256:b".into() }, "HostKeyRevoked", not_submitted),
+            (SshError::UnsupportedTrust { detail: detail() }, "TrustMaterial", not_submitted),
+            (SshError::InvalidTrust { detail: detail() }, "TrustMaterial", not_submitted),
+            (SshError::HostKey { detail: detail() }, "HostKeyInvalid", not_submitted),
+            (SshError::UnsupportedAlgorithm { category: "host key", name: "ssh-rsa".into() }, "Algorithm", not_submitted),
+            (SshError::StrictKexUnsupported, "Algorithm", not_submitted),
+            (SshError::KeyFile { detail: detail() }, "Key", not_submitted),
+            (SshError::Agent { detail: detail() }, "Key", not_submitted),
+            (SshError::EncryptedKey, "Key", not_submitted),
+            (SshError::Authentication { detail: detail() }, "Authentication", not_submitted),
+            (SshError::Channel { detail: detail() }, "Channel", not_submitted),
+            (SshError::NotSubmitted { detail: detail() }, "Transport", not_submitted),
+            (SshError::Submitted { detail: detail() }, "Transport", submitted),
+            (
+                SshError::AfterSubmission { cause: Box::new(SshError::Protocol { detail: detail() }) },
+                "Protocol",
+                submitted,
+            ),
+            (SshError::Protocol { detail: detail() }, "Protocol", not_submitted),
+            (SshError::Timeout { certainty: Certainty::NotSubmitted }, "Timeout", not_submitted),
+            (SshError::Timeout { certainty: Certainty::Submitted }, "Timeout", submitted),
+            (
+                SshError::Cancelled { certainty: Certainty::NotSubmitted, remote: RemoteStop::Unacknowledged },
+                "Canceled",
+                not_submitted,
+            ),
+            (
+                SshError::Cancelled { certainty: Certainty::Submitted, remote: RemoteStop::Unacknowledged },
+                "Canceled",
+                submitted,
+            ),
+            (SshError::InvalidEnvironment { detail: detail() }, "Options", not_submitted),
+            (SshError::Rejected { request: "env" }, "Rejected", not_submitted),
+            (SshError::OutputLimit { stream: "stdout" }, "OutputLimit", submitted),
+            (SshError::UnsupportedHardware { feature: "aes" }, "Hardware", not_submitted),
+            (SshError::Unusable, "Unusable", not_submitted),
+        ];
+        let mut covered: Vec<usize> = rows.iter().map(|(error, _, _)| kind(error)).collect();
+        covered.sort_unstable();
+        covered.dedup();
+        assert_eq!(covered, (0..=24).collect::<Vec<_>>(), "every client error kind has a row");
+
+        let mut produced = std::collections::BTreeSet::from(["Busy", "Session", "Local", "Disabled"]);
+        for (error, variant, certainty) in rows {
+            let mapped = ssh_error(error.clone(), span());
+            assert_eq!(variant_and_certainty(&mapped), (variant, certainty), "{error:?}");
+            assert_eq!(mapped.message, error.to_string());
+            let after = ssh_error(SshError::AfterSubmission { cause: Box::new(error.clone()) }, span());
+            assert_eq!(variant_and_certainty(&after), (variant, submitted), "after submission: {error:?}");
+            produced.insert(variant);
+        }
+        let registry: std::collections::BTreeSet<&str> =
+            xsh_registry::errors::SSH_ERROR_VARIANTS.iter().map(|variant| variant.name).collect();
+        assert_eq!(produced, registry, "every SshError variant has a source");
+    }
+
+    fn options(fields: &[(&str, Value)]) -> RecordMap {
+        RecordMap::from_iter(fields.iter().map(|(name, value)| (Arc::from(*name), value.clone())))
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Str(value.into())
+    }
+
+    fn path(value: &str) -> Value {
+        Value::Path(crate::runtime::value::PathValue::new(value.as_bytes().to_vec()).unwrap())
+    }
+
+    /// Options that pass validation and would connect to 127.0.0.1:22.
+    fn valid() -> Vec<(&'static str, Value)> {
+        vec![
+            ("host", text("127.0.0.1")),
+            ("port", Value::Int(22)),
+            ("user", text("nobody")),
+            ("key", path("/nonexistent/key")),
+            ("host_key", text(ANY_PIN)),
+        ]
+    }
+
+    fn with(changes: &[(&'static str, Option<Value>)]) -> RecordMap {
+        let mut fields = valid();
+        for (name, value) in changes {
+            fields.retain(|(field, _)| field != name);
+            if let Some(value) = value {
+                fields.push((name, value.clone()));
+            }
+        }
+        options(&fields)
+    }
+
+    #[test]
+    fn connect_options_are_refused_before_any_network_io() {
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _entered = symbols.enter();
+        let root = tempfile::tempdir().unwrap();
+        let known_hosts = |name: &str, line: &str| {
+            let file = root.path().join(name);
+            std::fs::write(&file, format!("{line}\n")).unwrap();
+            path(file.to_str().unwrap())
+        };
+        let key_line = "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEhJZW5lZ2VyZ2VyZ2VyZ2VyZ2VyZ2VyZ2VyZ2VyZ2Vy";
+        let options_cases: Vec<(&str, RecordMap)> = vec![
+            ("missing host", with(&[("host", None)])),
+            ("missing port", with(&[("port", None)])),
+            ("missing user", with(&[("user", None)])),
+            ("host not Str", with(&[("host", Some(Value::Int(1)))])),
+            ("port 0", with(&[("port", Some(Value::Int(0)))])),
+            ("port 65536", with(&[("port", Some(Value::Int(65_536)))])),
+            ("timeout_ms 0", with(&[("timeout_ms", Some(Value::Int(0)))])),
+            ("timeout_ms negative", with(&[("timeout_ms", Some(Value::Int(-1)))])),
+            ("key not Path", with(&[("key", Some(text("/key")))])),
+            ("no identity", with(&[("key", None)])),
+            ("key and agent", with(&[("agent", Some(path("/agent.sock"))), ("agent_identity", Some(text(ANY_PIN)))])),
+            ("key and agent_identity", with(&[("agent_identity", Some(text(ANY_PIN)))])),
+            ("agent without agent_identity", with(&[("key", None), ("agent", Some(path("/agent.sock")))])),
+            ("no trust", with(&[("host_key", None)])),
+            ("host_key and known_hosts", with(&[("known_hosts", Some(known_hosts("both", key_line)))])),
+            ("host_key not Str", with(&[("host_key", Some(Value::Int(1)))])),
+            ("known_hosts not Path", with(&[("host_key", None), ("known_hosts", Some(text("/known_hosts")))])),
+        ];
+        for (case, options) in options_cases {
+            let error = config_from_options(&options, span()).err().unwrap_or_else(|| panic!("{case}: accepted"));
+            assert_eq!(variant_and_certainty(&error), ("Options", "NotSubmitted"), "{case}: {}", error.message);
+        }
+        let trust_cases: Vec<(&str, RecordMap)> = vec![
+            ("malformed pin", with(&[("host_key", Some(text("SHA256:bad")))])),
+            ("padded pin", with(&[("host_key", Some(text(&format!("{ANY_PIN}="))))])),
+            ("pin without SHA256", with(&[("host_key", Some(text("AAAA")))])),
+            ("malformed agent_identity", with(&[("key", None), ("agent", Some(path("/agent.sock"))), ("agent_identity", Some(text("SHA256:bad")))])),
+            ("missing known_hosts", with(&[("host_key", None), ("known_hosts", Some(path("/nonexistent/known_hosts")))])),
+            ("hashed known_hosts", with(&[("host_key", None), ("known_hosts", Some(known_hosts("hashed", "|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==")))])),
+            ("cert-authority known_hosts", with(&[("host_key", None), ("known_hosts", Some(known_hosts("ca", &format!("@cert-authority {key_line}"))))])),
+            ("malformed known_hosts", with(&[("host_key", None), ("known_hosts", Some(known_hosts("malformed", "127.0.0.1 ssh-ed25519")))])),
+        ];
+        for (case, options) in trust_cases {
+            let error = config_from_options(&options, span()).err().unwrap_or_else(|| panic!("{case}: accepted"));
+            assert_eq!(variant_and_certainty(&error), ("TrustMaterial", "NotSubmitted"), "{case}: {}", error.message);
+        }
+        for (case, options) in [
+            ("key and host_key", with(&[])),
+            ("key and known_hosts", with(&[("host_key", None), ("known_hosts", Some(known_hosts("listed", key_line)))])),
+            ("agent and host_key", with(&[("key", None), ("agent", Some(path("/agent.sock"))), ("agent_identity", Some(text(ANY_PIN)))])),
+        ] {
+            let config = config_from_options(&options, span()).unwrap_or_else(|error| panic!("{case}: {}", error.message));
+            assert_eq!(config.timeout, std::time::Duration::from_millis(10_000), "{case}: default timeout_ms");
+        }
+    }
+
+    #[test]
+    fn connect_all_options_are_refused_before_any_network_io() {
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _entered = symbols.enter();
+        let owner = Arc::new(());
+        let batch = |fields: &[(&str, Value)]| options(fields);
+        let targets = |list: Vec<Value>| Value::List(list.into());
+        for (case, record) in [
+            ("no targets", batch(&[])),
+            ("targets not a list", batch(&[("targets", text("host"))])),
+            ("jobs 0", batch(&[("targets", targets(Vec::new())), ("jobs", Value::Int(0))])),
+            ("jobs 17", batch(&[("targets", targets(Vec::new())), ("jobs", Value::Int(17))])),
+        ] {
+            let error = connect_all(&record, &owner, 1, span()).err().unwrap_or_else(|| panic!("{case}: accepted"));
+            assert_eq!(variant_and_certainty(&error), ("Options", "NotSubmitted"), "{case}");
+        }
+        let entries = connect_all(
+            &batch(&[("targets", targets(vec![Value::Int(1), Value::Record(with(&[("port", Some(Value::Int(0)))])), Value::Record(with(&[("host_key", Some(text("SHA256:bad")))]))]))]),
+            &owner,
+            1,
+            span(),
+        )
+        .unwrap();
+        let variants: Vec<String> = entries
+            .iter()
+            .map(|entry| match entry {
+                Value::Result(crate::runtime::value::ResultValue::Err(error)) => match error.as_ref() {
+                    Value::Error(error) => error.variant.clone(),
+                    other => panic!("not an error: {other:?}"),
+                },
+                other => panic!("not an Err entry: {other:?}"),
+            })
+            .collect();
+        assert_eq!(variants, ["Options", "Options", "TrustMaterial"], "one entry per target, in order");
+    }
+
+    fn connected(peer: &peer::Peer) -> (SshSessionValue, Arc<()>) {
+        let owner = Arc::new(());
+        let Value::SshSession(handle) = register(peer.connect(TIMEOUT), Arc::clone(&owner), 1, span()).unwrap() else {
+            panic!("register returns a session");
+        };
+        (handle, owner)
+    }
+
+    fn usable(handle: SshSessionValue) -> bool {
+        let Value::Record(info) = info(handle, span()).unwrap() else { panic!("info is a record") };
+        matches!(info.get("usable"), Some(Value::Bool(true)))
+    }
+
+    fn exit_code(value: &Value) -> i64 {
+        let Value::Record(result) = value else { panic!("exec returns a record") };
+        let Some(Value::Int(code)) = result.get("exit_code") else { panic!("exit_code") };
+        *code
+    }
+
+    #[test]
+    fn failures_before_the_request_starts_leave_the_session_usable() {
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _entered = symbols.enter();
+        let (commands, received) = std::sync::mpsc::channel();
+        let peer = peer::spawn(peer::Behavior::default(), move |link| {
+            link.accept_authentication();
+            let opened = link.accept_exec(1 << 20, 32 * 1024);
+            let _ = commands.send(opened.command);
+            link.exit_status(opened.client_channel, 0);
+            link.eof(opened.client_channel);
+            link.close(opened.client_channel);
+            link.expect_close();
+        });
+        let (handle, owner) = connected(&peer);
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        let cases: Vec<(&str, &str, RecordMap, &str)> = vec![
+            ("NUL in the command", "a\0b", options(&[]), "Options"),
+            ("timeout_ms 0", "true", options(&[("timeout_ms", Value::Int(0))]), "Options"),
+            ("max_output 0", "true", options(&[("max_output", Value::Int(0))]), "Options"),
+            ("stdin not Bytes", "true", options(&[("stdin", text("x"))]), "Options"),
+            ("env value not Str", "true", options(&[("env", Value::Record(options(&[("A", Value::Int(1))])))]), "Options"),
+            ("env name with =", "true", options(&[("env", Value::Record(options(&[("A=B", text("x"))])))]), "Options"),
+            ("unopenable stdin_path", "true", options(&[("stdin_path", path(missing.to_str().unwrap()))]), "Local"),
+            (
+                "uncreatable stdout_path",
+                "true",
+                options(&[("stdout_path", path(missing.join("out").to_str().unwrap()))]),
+                "Local",
+            ),
+        ];
+        for (case, command, exec_options, variant) in cases {
+            let error = exec(handle, command, &exec_options, &owner, span()).err().unwrap_or_else(|| panic!("{case}: ran"));
+            assert_eq!(variant_and_certainty(&error), (variant, "NotSubmitted"), "{case}: {}", error.message);
+            assert!(usable(handle), "{case} left the session unusable");
+        }
+        {
+            let connection = session(handle, span()).unwrap();
+            let _held = connection.lock().unwrap();
+            for error in [
+                exec(handle, "true", &options(&[]), &owner, span()).err().expect("busy exec"),
+                info(handle, span()).err().expect("busy info"),
+                close(handle, &owner, false, span()).err().expect("busy close"),
+            ] {
+                assert_eq!(variant_and_certainty(&error), ("Busy", "NotSubmitted"));
+            }
+        }
+        assert!(usable(handle), "Busy left the session unusable");
+        let result = exec(handle, "command", &options(&[]), &owner, span()).unwrap();
+        assert_eq!(exit_code(&result), 0);
+        assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), "command", "no earlier request reached the server");
+        assert_eq!(close(handle, &owner, false, span()).unwrap(), Some(1));
+        let error = close(handle, &owner, false, span()).err().expect("closed twice");
+        assert_eq!(variant_and_certainty(&error), ("Session", "NotSubmitted"));
+        let error = exec(handle, "true", &options(&[]), &owner, span()).err().expect("closed session");
+        assert_eq!(variant_and_certainty(&error), ("Session", "NotSubmitted"));
+        assert_eq!(close(handle, &owner, true, span()).unwrap(), None);
+        peer.finish();
+    }
+
+    fn unusable_after(script: impl FnOnce(&mut peer::Link) + Send + 'static, exec_options: RecordMap, expected: (&str, &str)) {
+        let peer = peer::spawn(peer::Behavior::default(), move |link| {
+            link.accept_authentication();
+            script(link);
+        });
+        let (handle, owner) = connected(&peer);
+        let error = exec(handle, "command", &exec_options, &owner, span()).err().expect("the command fails");
+        assert_eq!(variant_and_certainty(&error), expected, "{}", error.message);
+        assert!(!usable(handle), "{expected:?} left the session usable");
+        let later = exec(handle, "true", &options(&[]), &owner, span()).err().expect("an unusable session refuses");
+        assert_eq!(variant_and_certainty(&later), ("Unusable", "NotSubmitted"));
+        close(handle, &owner, false, span()).unwrap();
+        peer.finish();
+    }
+
+    #[test]
+    fn failures_once_the_request_started_leave_the_session_unusable() {
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _entered = symbols.enter();
+        // The connection ends after the command was submitted.
+        unusable_after(
+            |link| {
+                link.accept_exec(1 << 20, 32 * 1024);
+                link.hangup();
+            },
+            options(&[]),
+            ("Transport", "Submitted"),
+        );
+        // The command outlives its deadline.
+        unusable_after(
+            |link| {
+                link.accept_exec(1 << 20, 32 * 1024);
+                link.linger();
+            },
+            options(&[("timeout_ms", Value::Int(200))]),
+            ("Timeout", "Submitted"),
+        );
+        // The server refuses an environment variable: the command did not run, yet the
+        // channel was opened, so the connection's state is no longer known.
+        unusable_after(
+            |link| {
+                let open = link.expect(peer::CHANNEL_OPEN);
+                let client = open.u32_at(4 + open.u32_at(0) as usize);
+                link.send(&peer::message(
+                    peer::CHANNEL_CONFIRMATION,
+                    &[&peer::number(client), &peer::number(peer::SERVER_CHANNEL), &peer::number(1 << 20), &peer::number(32768)],
+                ));
+                link.expect(peer::CHANNEL_REQUEST);
+                link.send(&peer::message(peer::CHANNEL_FAILURE, &[&peer::number(client)]));
+                link.linger();
+            },
+            options(&[("env", Value::Record(options(&[("LANG", text("C"))])))]),
+            ("Rejected", "NotSubmitted"),
+        );
+    }
 
     #[test]
     fn a_failure_after_submission_keeps_its_variant_and_reports_submitted() {
