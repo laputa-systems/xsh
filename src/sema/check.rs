@@ -417,6 +417,8 @@ mod guard_control_tests;
 #[cfg(test)]
 mod ordinary_invocation_tests;
 #[cfg(test)]
+mod producer_callback_tests;
+#[cfg(test)]
 mod ordinary_iteration_tests;
 #[cfg(test)]
 mod result_control_tests;

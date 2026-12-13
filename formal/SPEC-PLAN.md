@@ -109,6 +109,12 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   compares the final nominal errors, messages, and context order in production.
   The replay uses unfiltered zero-delay retries; selector and timed behavior
   remain separate.
+- **Producer and callback effect sites (parts of 9.5–9.6).**
+  `Xsh/Effects/ProducerCallback.lean` specializes one finite callback contract
+  and separates the checked creation clause from a possible error at pull.
+  `corpora/ProducerCallbackCases.txt` compares exact effect denials and source
+  sites and runs accepted in-memory programs. The creation-effect probes use
+  a synthetic clause on an arithmetic proc.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
@@ -321,7 +327,9 @@ Each step depends on the steps before it.
    propagation refinements (8.3–8.4), and the wider error model (4.10).
 6. **Functions and effects (9).** Parameters, producers and callable aliases
    build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
-   in `Effects/`.
+   in `Effects/`. The new replay leaves generalized and recursive producer
+   provenance, multi-callback and opaque effect contracts, and resource-owning
+   consumers as separate conformance work.
 7. **Host-facing sections (10 to 14).** Commands, run forms, signals, streams
    and JSON, stated over an abstract host trace (`Semantics/BaseMachine`,
    `Semantics/BaseHostTrace`, `Semantics/Argv`, `Json/`), not over a real

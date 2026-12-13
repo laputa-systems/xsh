@@ -25,6 +25,7 @@ corpora=(
   OrdinaryIterationCases
   OrdinaryJoinCases
   OrdinaryScopeCases
+  ProducerCallbackCases
   ProfileCases
   ResultControlCases
   StatementCases

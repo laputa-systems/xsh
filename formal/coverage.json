@@ -3813,6 +3813,42 @@
   ],
   "fragment_roots": [
     {
+      "id": "fragment.Xsh.Effects.ProducerCallback.pull_effect_is_only_error",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.pull_effect_is_only_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Pulling can contribute only an escaping error, determined by the supplied origin and capture.",
+      "boundary": "Finite effect-site judgment given source provenance. The judgment takes Rust origin analysis as an input."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.capture_leaves_creation_check",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.capture_leaves_creation_check",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Capturing a pull error leaves the earlier producer creation check unchanged.",
+      "boundary": "Composition of the finite creation and pull checks, with capture around the pull."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.known_infallible_pull",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.known_infallible_pull",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A retained producer contract without error yields no pull effect.",
+      "boundary": "Finite effect judgment for a resolved producer, independent of its item type or runtime representation."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.unary_callback_specializes_to_union",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.unary_callback_specializes_to_union",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Specializing one resolved finite callback unions its effects with the forwarder body effects.",
+      "boundary": "One fully used callback slot. The corpus checks applications and denials with synthetic time and ordinary error."
+    },
+    {
       "id": "fragment.Xsh.Runtime.traceKind_spellings_distinct",
       "module": "Xsh.Runtime.CodeFacts",
       "declaration": "Xsh.Runtime.traceKind_spellings_distinct",

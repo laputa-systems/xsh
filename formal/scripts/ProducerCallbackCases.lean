@@ -1,0 +1,136 @@
+import Xsh.Effects.ProducerCallback
+
+open Xsh.Syntax
+open Xsh.Semantics.Effects.ProducerCallback
+
+
+private structure Site where
+  expression : String
+  effects : Xsh.Core.EffectSet
+  excluded : List Effect := []
+
+private structure Case where
+  name : String
+  clause : Xsh.Core.EffectSet
+  sites : List Site
+  source : String
+
+private def time : Xsh.Core.EffectSet := .ofList [.time]
+private def raising : Xsh.Core.EffectSet := .ofList [.error]
+private def quiet : Xsh.Core.EffectSet := .empty
+
+private def timedDeclarations :=
+  "proc stamped(value: Int) [time] -> Int { value + 2 }\n" ++
+  "stream finite() { yield stamped(5) }\n"
+
+private def directCases : List Case :=
+  [ ⟨"create_then_pull", time,
+      [⟨"finite()", time, []⟩, ⟨"items", pullEffects (.known time) false, [.time]⟩],
+      timedDeclarations ++
+      "proc exercise() [time] -> Int {\n" ++
+      "  let items = finite()\n  var total = 0\n" ++
+      "  without time {\n    for value in items { total += value }\n  }\n" ++
+      "  total\n}\nassert exercise() == 7"⟩,
+    ⟨"creation_requires_time", quiet, [⟨"finite()", time, []⟩],
+      timedDeclarations ++ "proc exercise() [] -> Int { let _ = finite(); 0 }"⟩,
+    ⟨"creation_inside_without", time, [⟨"finite()", time, [.time]⟩],
+      timedDeclarations ++ "proc exercise() [time] -> Int {\n" ++
+      "  without time {\n    let _ = finite()\n  }\n  0\n}"⟩,
+    ⟨"known_infallible_alias", quiet, [⟨"alias", pullEffects (.known quiet) false, []⟩],
+      "stream plain() { yield 7 }\nproc exercise() [] -> Int {\n" ++
+      "  let items = plain()\n  let alias = items\n  var total = 0\n" ++
+      "  for value in alias { total += value }\n  total\n}\nassert exercise() == 7"⟩,
+    ⟨"known_raised_value_captured", raising,
+      [⟨"included(failed)", raising, []⟩, ⟨"items", pullEffects (.known raising) true, []⟩],
+      "stream included(value: Result[Int]) { yield value? }\n" ++
+      "proc exercise() [error] -> Int {\n" ++
+      "  let failed: Result[Int] = try { assert false, \"stored\"; 7 }\n" ++
+      "  let items = included(failed)\n  let captured: Result[Int] = try {\n" ++
+      "    for value in items { let _ = value }\n    0\n  }\n" ++
+      "  if let Err(failure) = captured {\n" ++
+      "    if \"stored\" in failure.message { 7 } else { 0 }\n" ++
+      "  } else {\n    0\n  }\n}\nassert exercise() == 7"⟩ ]
+
+private def opaqueCases : List Case :=
+  [ ⟨"parameter_pull_requires_error", quiet, [⟨"items", pullEffects .unproven false, []⟩],
+      "proc exercise(items: Stream[Int]) [] -> Result[Int] {\n" ++
+      "  var total = 0\n  for value in items { total += value }\n  Ok(total)\n}"⟩,
+    ⟨"parameter_pull_captured", quiet, [⟨"items", pullEffects .unproven true, []⟩],
+      "stream plain() { yield 7 }\nproc exercise(items: Stream[Int]) [] -> Int {\n" ++
+      "  let computed: Result[Int] = try {\n    var total = 0\n" ++
+      "    for value in items { total += value }\n    total\n  }\n" ++
+      "  computed ?? 0\n}\nassert exercise(plain()) == 7"⟩,
+    ⟨"parameter_delegation_requires_error", quiet,
+      [⟨"items", pullEffects .unproven false, []⟩],
+      "stream delegate(items: Stream[Int]) [] -> Stream[Int] { yield @items }"⟩,
+    ⟨"delegated_stream_creation_captured", quiet,
+      [⟨"delegate(plain())", raising.without raising, []⟩,
+       ⟨"items", pullEffects (.known raising) true, []⟩],
+      "stream plain() { yield 7 }\nstream delegate(items: Stream[Int]) -> Stream[Int] { yield @items }\n" ++
+      "proc exercise() [] -> Int {\n  let computed: Result[Int] = try {\n" ++
+      "    let items = delegate(plain())\n    var total = 0\n" ++
+      "    for value in items { total += value }\n    total\n  }\n" ++
+      "  computed ?? 0\n}\nassert exercise() == 7"⟩ ]
+
+private def forwardingDeclarations :=
+  "proc stamped(value: Int) [time] -> Int { value + 2 }\n" ++
+  "proc callback(value: Int) -> Int { stamped(value) }\n" ++
+  "pure increment(value: Int) -> Int { value + 1 }\n" ++
+  "proc invoke(action, value) { action(value) }\n" ++
+  "proc relay(action, value) { invoke(action, value)? }\n"
+
+private def callbackCases : List Case :=
+  [ ⟨"pure_callback_direct", quiet, [⟨"invoke(increment, 5)", specialize quiet quiet, []⟩],
+      forwardingDeclarations ++
+      "proc exercise() [] -> Int { let value = invoke(increment, 5); value ?? 0 }\n" ++
+      "assert exercise() == 6"⟩,
+    ⟨"relay_requires_its_own_error", quiet,
+      [⟨"relay(increment, 5)", specialize raising quiet, []⟩],
+      forwardingDeclarations ++ "proc exercise() [] -> Int { let _ = relay(increment, 5); 0 }"⟩,
+    ⟨"relay_requires_selected_effects", quiet,
+      [⟨"relay(callback, 5)", specialize raising time, []⟩],
+      forwardingDeclarations ++ "proc exercise() [] -> Int { let _ = relay(callback, 5); 0 }"⟩,
+    ⟨"relay_covered", time.union raising,
+      [⟨"relay(callback, 5)", specialize raising time, []⟩],
+      forwardingDeclarations ++
+      "proc exercise() [time, error] -> Int { relay(callback, 5)? }\nassert exercise() == 7"⟩ ]
+
+private def streamCallbackCases : List Case :=
+  let declarations :=
+    "proc stamped(value: Int) [time] -> Int { value + 2 }\n" ++
+    "pure increment(value: Int) -> Int { value + 1 }\n" ++
+    "stream forwarded(action, value) { yield action(value) }\n"
+  [ ⟨"stream_creation_specializes_callback", quiet,
+      [⟨"forwarded(stamped, 5)", specialize quiet time, []⟩],
+      declarations ++
+      "proc exercise() [] -> Int { let _ = forwarded(stamped, 5); 0 }"⟩,
+    ⟨"stream_pull_without_infallible_origin", quiet,
+      [⟨"forwarded(increment, 5)", specialize quiet quiet, []⟩,
+       ⟨"items", pullEffects .unproven false, []⟩],
+      declarations ++
+      "proc exercise() [] -> Result[Int] {\n  let items = forwarded(increment, 5)\n" ++
+      "  for value in items { let _ = value }\n  Ok(0)\n}"⟩ ]
+
+private def name : Effect → String
+  | .time => "time"
+  | .error => "error"
+  | .fs => "fs"
+  | .net => "net"
+  | .process => "process"
+  | .env => "env"
+  | .io => "io"
+
+private def denied (clause : Xsh.Core.EffectSet) (site : Site) : List String :=
+  if permitsAt clause site.excluded site.effects then [] else
+    Xsh.Semantics.Effects.allEffects.filterMap fun effect =>
+      if site.effects.contains effect && !permitsAt clause site.excluded (.ofList [effect]) then
+        some (name effect ++ "@" ++ site.expression)
+      else none
+
+def main : IO Unit := do
+  IO.println "# case, denied effect@expression"
+  for sample in directCases ++ opaqueCases ++ callbackCases ++ streamCallbackCases do
+    let violations := sample.sites.flatMap (denied sample.clause)
+    IO.println ""
+    IO.println s!"{sample.name}\t{if violations.isEmpty then "-" else String.intercalate "|" violations}"
+    IO.println sample.source
