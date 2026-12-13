@@ -6380,12 +6380,15 @@ bounds above, including native byte scalars. Encoders additionally bound total
 raw scalar payload to 128 MiB before buffered serialization. Values that cannot
 be represented faithfully fail instead of being stringified or omitted.
 
-YAML uses version 1.2 scalar resolution, including explicit 1.2 directives;
+YAML decoding uses 1.2 scalar resolution, including explicit 1.2 directives;
 1.1 directives fail. Quoted values remain strings. Native binary scalars become
 Bytes. Custom tags, timestamps and non-string keys fail. Aliases may expand at
 most 10,000 events and 128 MiB of scalar/key bytes. Disjoint merge keys work;
 conflicting merged or explicit keys fail as duplicates. Single decode rejects
-additional documents.
+additional documents. For source positions before decoding, see
+`yaml.compose(text)` and `YamlNode` in `xsht api`. Each document starts at
+node zero. Sequence items and ordered key/value pairs refer to node indexes,
+so aliases share spans and duplicate, complex and merge keys remain visible.
 
 TOML preserves arrays of tables and finite floats. Datetime values have no XSH
 representation and fail. Null fields and native Bytes fail during encoding

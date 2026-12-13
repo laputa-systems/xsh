@@ -2089,6 +2089,7 @@
         "CodecReadAll",
         "CodecWrite",
         "CodecFormats",
+        "YamlCompose",
         "YamlDecode",
         "YamlEncode",
         "YamlRead",
