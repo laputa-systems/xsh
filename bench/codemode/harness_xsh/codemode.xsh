@@ -360,7 +360,7 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   let stored = json.decode(text)?.require(StoredPlan)?
   let route = plan.stored_route(text)?
   if route == .Luna {
-    if !vault_has_key() {
+    guard vault_has_key() else {
       eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
       exit 2
     }
