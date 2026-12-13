@@ -97,6 +97,17 @@ class VariantRetryTests(unittest.TestCase):
                     evaluate.run_variant_once_more("xsh", None, Path("."), "public", directory, True)
 
 
+class VaultUnlockTests(unittest.TestCase):
+    def test_a_locked_vault_blocks_the_run_instead_of_every_author_call(self):
+        locked = subprocess.TimeoutExpired(["vault"], codemode.VAULT_UNLOCK_S)
+        with patch.object(codemode.subprocess, "run", side_effect=locked):
+            self.assertFalse(codemode.vault_key_readable())
+        with patch.object(codemode.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            self.assertFalse(codemode.vault_key_readable())
+        with patch.object(codemode.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            self.assertTrue(codemode.vault_key_readable())
+
+
 class PreregisteredPlanTests(unittest.TestCase):
     @staticmethod
     def task(index: int, track: str) -> tasks.Task:

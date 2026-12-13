@@ -405,6 +405,20 @@ def smoke_luna(args: argparse.Namespace) -> int:
     return 0 if failed == 0 else 1
 
 
+# A locked Secure Enclave identity makes vault get wait for the owner; pi then
+# reports no key on every author call instead of failing the run once.
+VAULT_UNLOCK_S = 20
+
+
+def vault_key_readable() -> bool:
+    try:
+        read = subprocess.run(["vault", "get", "CODEX_API_KEY"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=VAULT_UNLOCK_S, check=False)
+    except subprocess.TimeoutExpired:
+        return False
+    return read.returncode == 0
+
+
 def run_luna(args: argparse.Namespace) -> int:
     out = Path(args.out)
     if args.resume:
@@ -431,6 +445,10 @@ def run_luna(args: argparse.Namespace) -> int:
     if keyed.returncode != 0 or "CODEX_API_KEY" not in keyed.stdout.split():
         print("Luna trials blocked: the vault holds no CODEX_API_KEY entry; run vault set CODEX_API_KEY first",
               file=sys.stderr)
+        return 2
+    if not vault_key_readable():
+        print(f"Luna trials blocked: vault get CODEX_API_KEY did not answer within {VAULT_UNLOCK_S} s; "
+              "the vault identity is locked, so unlock it (vault get CODEX_API_KEY) and rerun", file=sys.stderr)
         return 2
     manifest.verify_toolchain()
     manifest.verify_images()
