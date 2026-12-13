@@ -2431,6 +2431,33 @@ impl LiteralConstant {
 /// its constant declares. The statement check names the two types, and drops
 /// this report where it does.
 const OUTSIDE_CONSTANT_SUBSET: &str = "expression is outside the bounded constant data subset";
+
+/// Why a `const` value could not be prepared. `needs_runtime` marks a value
+/// that only the running program can compute, which a script's top-level
+/// `const` then binds at run time as `let` does.
+#[derive(Debug)]
+pub(crate) struct ConstantFailure {
+    message: String,
+    needs_runtime: bool,
+}
+
+impl ConstantFailure {
+    fn needs_runtime(message: &str) -> Self {
+        Self { message: message.to_string(), needs_runtime: true }
+    }
+}
+
+impl From<&str> for ConstantFailure {
+    fn from(message: &str) -> Self {
+        Self { message: message.to_string(), needs_runtime: false }
+    }
+}
+
+impl From<String> for ConstantFailure {
+    fn from(message: String) -> Self {
+        Self { message, needs_runtime: false }
+    }
+}
 const RUNTIME_BINDING_REFERENCE: &str = "const cannot reference a runtime binding";
 pub(crate) const CONSTANT_TYPE_FIT_FAILURE: &str =
     "constant value does not match its expected type";
@@ -3141,12 +3168,12 @@ impl PreparedConstants {
             if let Err((span, message)) = preparation.declaration(statement, 0) {
                 // A top-level `const` whose value needs the running program
                 // is an immutable runtime binding, as `let` is.
-                let runtime_value = message == OUTSIDE_CONSTANT_SUBSET || message == RUNTIME_BINDING_REFERENCE;
+                let runtime_value = message.needs_runtime;
                 if runtime_value && root_statements.contains(&statement) {
                     runtime_bindings.insert(statement);
                     continue;
                 }
-                let mut diagnostic = crate::diagnostic::Diagnostic::error(message)
+                let mut diagnostic = crate::diagnostic::Diagnostic::error(message.message)
                     .with_code(DiagnosticCode::CheckConst)
                     .with_label(crate::diagnostic::Label::primary(span, "constant preparation failed"));
                 if runtime_value {
@@ -3397,7 +3424,7 @@ impl ConstantPreparation<'_> {
         &mut self,
         id: StmtId,
         depth: usize,
-    ) -> Result<LiteralConstant, (crate::source::Span, String)> {
+    ) -> Result<LiteralConstant, (crate::source::Span, ConstantFailure)> {
         let statement = self.program.arena.stmt(id);
         let ArenaStmtKind::Const {
             target,
@@ -3477,12 +3504,12 @@ impl ConstantPreparation<'_> {
         binding: Option<crate::sema::check::BindingId>,
         span: crate::source::Span,
         depth: usize,
-    ) -> Result<LiteralConstant, (crate::source::Span, String)> {
+    ) -> Result<LiteralConstant, (crate::source::Span, ConstantFailure)> {
         let Some(binding) = binding else {
             return Err((span, "const reference must resolve to a const declaration".into()));
         };
         let Some(statement) = self.bindings.constant(binding) else {
-            return Err((span, RUNTIME_BINDING_REFERENCE.into()));
+            return Err((span, ConstantFailure::needs_runtime(RUNTIME_BINDING_REFERENCE)));
         };
         self.declaration(statement, depth + 1)
     }
@@ -3491,7 +3518,7 @@ impl ConstantPreparation<'_> {
         &mut self,
         id: ExprId,
         depth: usize,
-    ) -> Result<LiteralConstant, (crate::source::Span, String)> {
+    ) -> Result<LiteralConstant, (crate::source::Span, ConstantFailure)> {
         let arena = &self.program.arena;
         let binding = self.bindings.expressions.get(&id).copied();
         let value = self.reference(binding, arena.expr_span(id), depth)?;
@@ -3512,7 +3539,7 @@ impl ConstantPreparation<'_> {
         expected: Option<&Type>,
         schema: Option<SchemaExpectation>,
         depth: usize,
-    ) -> Result<LiteralConstant, (crate::source::Span, String)> {
+    ) -> Result<LiteralConstant, (crate::source::Span, ConstantFailure)> {
         let previous = std::mem::replace(&mut self.expected_schema, schema);
         let result = self.expression(id, namespace, expected, depth);
         self.expected_schema = previous;
@@ -3525,7 +3552,7 @@ impl ConstantPreparation<'_> {
         namespace: Option<Name>,
         expected: Option<&Type>,
         depth: usize,
-    ) -> Result<LiteralConstant, (crate::source::Span, String)> {
+    ) -> Result<LiteralConstant, (crate::source::Span, ConstantFailure)> {
         let group_depth = self.constructor_group_depth;
         let pending_length = self.pending_constructors.len();
         let previous_schema = self.expected_schema.clone();
@@ -3567,14 +3594,14 @@ impl ConstantPreparation<'_> {
         namespace: Option<Name>,
         expected: Option<&Type>,
         depth: usize,
-    ) -> Result<LiteralConstant, (crate::source::Span, String)> {
+    ) -> Result<LiteralConstant, (crate::source::Span, ConstantFailure)> {
         use crate::syntax::arena::ArenaCallArgKind;
         let arena = &self.program.arena;
         let expr = arena.expr(id);
         let failure = || {
             (
                 expr.span,
-                OUTSIDE_CONSTANT_SUBSET.to_string(),
+                ConstantFailure::needs_runtime(OUTSIDE_CONSTANT_SUBSET),
             )
         };
         self.steps += 1;
@@ -3934,7 +3961,7 @@ impl ConstantPreparation<'_> {
                         self.expected_schema.as_ref(),
                         &mut self.type_constraints,
                     )
-                    .map_err(|error| (expr.span, error.message))?;
+                    .map_err(|error| (expr.span, error.message.into()))?;
                 let constructor_nominal = inference.ty.nominal_name();
                 let Type::Record(field_types) = inference.ty.into_unvalidated() else {
                     return Err(failure());
@@ -4024,7 +4051,8 @@ impl ConstantPreparation<'_> {
                                             format!(
                                                 "expected {}, found {}",
                                                 conflict.expected, conflict.actual
-                                            ),
+                                            )
+                                            .into(),
                                         )
                                     })?;
                                 let value =
@@ -4046,7 +4074,8 @@ impl ConstantPreparation<'_> {
                         expr.span,
                         format!(
                             "fields `{left}` and `{right}` can hold the same value, so they must be passed by name"
-                        ),
+                        )
+                        .into(),
                     ));
                 }
                 if field_types.keys().any(|name| !values.contains_key(name)) {
@@ -4074,7 +4103,7 @@ impl ConstantPreparation<'_> {
                         let fact = self
                             .constructors
                             .finish_constructor_inference(arena, &instance, &self.type_constraints)
-                            .map_err(|error| (arena.expr_span(expression), error.message))?;
+                            .map_err(|error| (arena.expr_span(expression), error.message.into()))?;
                         let LiteralConstant::Record(record) = &value else { unreachable!() };
                         let constructor = record.constructor.as_ref().expect("constructor record retains its source proof");
                         if constructor.nominal != fact.ty.nominal_name() { return Err((arena.expr_span(expression), "constant constructor nominal identity changed during inference".into())); }
@@ -4192,7 +4221,7 @@ impl ConstantPreparation<'_> {
                     .map_err(|conflict| {
                         (
                             expr.span,
-                            format!("expected {}, found {}", conflict.expected, conflict.actual),
+                            format!("expected {}, found {}", conflict.expected, conflict.actual).into(),
                         )
                     })?;
             } else if !constant_matches_type(&value, expected) {
