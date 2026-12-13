@@ -78,7 +78,8 @@ pub const NUMBER_LITERAL_MODULE: &str = "formal/Xsh/Syntax/Grammar/NumberLiteral
 
 /// The spans of the Rust parser and checker that `NumberLiteral.lean`
 /// defines, like `LEXER_SPANS`.
-pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 7] = [
+pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 8] = [
+    ("src/syntax/arena.rs", "const ARENA_ABSENT:", "const ARENA_RUN_FORM_FLAG:"),
     ("src/syntax/node.rs", "/// The digits of a size literal", "    pub fn write(&self, output: &mut String) {"),
     ("src/syntax/node.rs", "impl FloatLiteral {", "    pub fn write(&self, output: &mut String) {"),
     ("src/syntax/node.rs", "pub enum DurationUnit {", "    pub fn write(&self, output: &mut String) {"),
