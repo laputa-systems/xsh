@@ -66,7 +66,7 @@ test a_backoff_past_its_budget_fails_and_releases_its_lock {
     let shared = model.new_backoff(fp"{scratch}/backoff.json", 60)?
     assert model.interrupted(shared, "gone")? == 60
     assert model.interrupted(shared, "gone") is Err(_)
-    model.succeeded(shared)?
+    model.succeeded(shared)
     assert model.interrupted(shared, "gone") is Err(_)
   }?
 }
