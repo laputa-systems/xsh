@@ -184,10 +184,10 @@ fresh on the fixed harness, with no change to tasks, aids or analysis.
 ```sh
 image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
 docker pull "$image"
-git worktree add .work/wt/codemode-base 0d432a80c32ed75a4bb25875f7b704adfa53f438
+git worktree add .work/wt/codemode-base e5f24f65022171410e375b6353622608fc9285c5
 (cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
 docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
-  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797141365 -w /src "$image" \
+  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797159461 -w /src "$image" \
   cargo build --offline --locked --profile verification -p xsh --bin xsh -p xsht --bin xsht
 mkdir -p .work/codemode-runs/toolchain
 cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/verification/xsht \
