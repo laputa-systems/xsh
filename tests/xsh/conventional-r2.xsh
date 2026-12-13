@@ -267,3 +267,24 @@ for n in [1, 2] {
   assert ran.status == 3, ran.stderr
   assert "FetchError.Gone" in ran.stderr, ran.stderr
 }
+
+test test_run_of_a_function_call_says_to_drop_run { |ctx|
+  let source = r"""type Order = {id: Int}
+proc place(n: Int) -> Result[Order] { Ok({id: n}) }
+proc go() -> Result[Unit] {
+  let order = try run place(3)
+  print ${order.id}
+  Ok()
+}
+go()
+"""
+  let rejected = test.run_script(ctx, source)?
+  assert rejected.status == 2, rejected.stderr
+  assert "err[check.argv-conversion]: `run` starts an external program, and `place(3)` calls a function" in rejected.stderr, rejected.stderr
+  assert "call the function without `run`: `try place(3)`" in rejected.stderr, rejected.stderr
+  # Only that one report: the `try` and the later field read are not
+  # checked against a `run` result.
+  assert rejected.stderr.split("err[").len() == 2, rejected.stderr
+  let fixed = test.expect(ctx, source.replace("try run place(3)", with: "try place(3)"), status: 0)?
+  assert fixed.stdout == "3\n", fixed.stdout
+}

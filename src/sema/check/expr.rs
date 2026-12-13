@@ -2988,8 +2988,12 @@ impl Checker {
             );
         }
         self.check_effect_not_excluded(&Effect::Process, run_span, "`run`");
+        let reported = self.diagnostics.len();
         let ty = self.check_run_arena(arena, source, run_id);
         let captured = arena.arena.run_form(run_id).captured;
+        if let Some(call_ty) = self.reject_run_of_function_call(arena, source, run_id, run_span, reported, captured) {
+            return call_ty;
+        }
         if captured && !ty.is_result() && !matches!(ty, Type::Unknown | Type::Invalid) {
             self.error(
                 run_span,
@@ -2998,6 +3002,56 @@ impl Checker {
             );
         }
         ty
+    }
+
+    /// `run place(3)` hands the function's value to `run` as its program,
+    /// which only the argv conversion rejected, without saying that the call
+    /// itself is the fix. When the only segment's whole command is a call
+    /// whose value cannot be a program, that rejection is replaced by one
+    /// that drops `run`, and the call's type stands for the form so later
+    /// uses of the value are checked against what was meant.
+    fn reject_run_of_function_call(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        run_id: RunFormId,
+        run_span: Span,
+        reported: usize,
+        captured: bool,
+    ) -> Option<Type> {
+        let [segment] = arena.arena.run_segments(arena.arena.run_form(run_id).segments) else { return None };
+        if !arena.arena.run_tail_operands(segment.tail).is_empty()
+            || !arena.arena.run_options(segment.options).is_empty()
+            || !arena.arena.env_assignments(segment.env).is_empty()
+        {
+            return None;
+        }
+        let crate::syntax::arena::ArenaCommandArgKind::Typed(call) = segment.target.kind else { return None };
+        if !matches!(arena.arena.expr_kind(call), ArenaExprKind::Call { .. }) { return None; }
+        let call_span = arena.arena.expr_span(call);
+        let rejected = |diagnostic: &Diagnostic| {
+            diagnostic.code == Some(DiagnosticCode::CheckArgvConversion)
+                && diagnostic.labels.first().is_some_and(|label| label.span == call_span)
+        };
+        if !self.diagnostics[reported..].iter().any(rejected) { return None; }
+        let mut index = reported;
+        while index < self.diagnostics.len() {
+            if rejected(&self.diagnostics[index]) { self.diagnostics.remove(index); } else { index += 1; }
+        }
+        let call_text = source.get(call_span.start()..call_span.end())?;
+        let written = if captured { format!("try {call_text}") } else { call_text.to_string() };
+        self.diagnostics.push(
+            Diagnostic::error(format!("`run` starts an external program, and `{call_text}` calls a function"))
+                .with_code(DiagnosticCode::CheckArgvConversion)
+                .with_label(Label::primary(call_span, "a function call, not a program"))
+                .with_note(format!("call the function without `run`: `{written}`"))
+                .with_fix_hint(FixHint::replacement(run_span, "call the function directly", call_text.to_string())),
+        );
+        Some(match self.expr_types.get_expr(arena, call).cloned() {
+            Some(Type::Result(ok, _)) if captured => *ok,
+            Some(ty) => ty,
+            None => Type::Unknown,
+        })
     }
 
     fn check_spawn_form_arena(
