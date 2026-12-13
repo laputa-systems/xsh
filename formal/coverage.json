@@ -2343,6 +2343,7 @@
         "TimeBoottime",
         "TimeClockResolution",
         "TimeFormat",
+        "TimeFormatMs",
         "TimeToCalendar",
         "TimeFromCalendar",
         "TimeSleep",

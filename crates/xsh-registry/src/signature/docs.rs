@@ -1784,7 +1784,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("time", "now") => Some((
             "Reads the current wall-clock time.",
-            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use it for display and calendar decisions only.",
+            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use time.format_ms to display it, not time.format, which expects nanoseconds.",
             &["time", "clock", "host-state"],
         )),
         ("time", "monotonic") => Some((
@@ -1800,6 +1800,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("time", "format") => Some((
             "Formats an epoch nanosecond timestamp as calendar text.",
             "Uses the process TZ and system timezone rules unless utc is true. Supports strftime directives plus nanoseconds (%N), epoch seconds (%s), quarter (%q), and colon timezone offsets. Format widths and total output are limited to 65536 bytes; embedded NUL and non-UTF-8 output are errors.",
+            &["time", "calendar", "timezone"],
+        )),
+        ("time", "format_ms") => Some((
+            "Formats an epoch millisecond timestamp as calendar text.",
+            "Accepts the milliseconds returned by time.now. Uses the same timezone, directives, and output limits as time.format. The %N directive renders millisecond precision with six trailing zeroes at its default width.",
             &["time", "calendar", "timezone"],
         )),
         ("time", "to_calendar") => Some(("Converts a Unix nanosecond timestamp into calendar fields.", "utc false selects the host local timezone. weekday uses Sunday zero and offset_seconds is the UTC offset. Native calendar conversion errors remain Result data.", &["time", "calendar"])),

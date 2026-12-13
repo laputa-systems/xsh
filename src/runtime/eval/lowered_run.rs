@@ -6514,11 +6514,18 @@ impl Evaluator {
                     Err(message) => lowered_result_err_value(RuntimeError::new("time-calendar", message).with_span(span)),
                 }
             }
-            callable; RuntimeOp::TimeFormat if (2..=3).contains(&values.len()) => {
-                let epoch = lowered_int_arg(values.get(0).cloned(), "time.format", span)?;
-                let format = lowered_str_arg_owned(values.get(1).cloned(), "", "time.format", span)?;
-                let utc = lowered_bool_arg_or(values.get(2).cloned(), false, "time.format", span)?;
-                lowered_runtime_result(crate::modules::time::format(epoch, &format, utc).map(|text| Value::Str(text.into())).map_err(|message| RuntimeError::new("time-format", message).with_span(span)), span)?
+            callable; RuntimeOp::TimeFormat | RuntimeOp::TimeFormatMs if (2..=3).contains(&values.len()) => {
+                let milliseconds = matches!(op, RuntimeOp::TimeFormatMs);
+                let operation = if milliseconds { "time.format_ms" } else { "time.format" };
+                let epoch = lowered_int_arg(values.get(0).cloned(), operation, span)?;
+                let format = lowered_str_arg_owned(values.get(1).cloned(), "", operation, span)?;
+                let utc = lowered_bool_arg_or(values.get(2).cloned(), false, operation, span)?;
+                let formatted = if milliseconds {
+                    crate::modules::time::format_ms(epoch, &format, utc)
+                } else {
+                    crate::modules::time::format(epoch, &format, utc)
+                };
+                lowered_runtime_result(formatted.map(|text| Value::Str(text.into())).map_err(|message| RuntimeError::new("time-format", message).with_span(span)), span)?
             }
             callable; RuntimeOp::TimeFromCalendar if (3..=8).contains(&values.len()) => {
                 let operation = "time.from_calendar";
