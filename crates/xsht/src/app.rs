@@ -400,11 +400,7 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         if api && !coverage {
             return Err("`--api` requires `--cov`".to_string());
         }
-        let mut positionals = parsed.positionals.iter();
-        let filter = positionals.next().cloned();
-        if positionals.next().is_some() {
-            return Err("`xsht test` accepts at most one FILTER".to_string());
-        }
+        let filters = parsed.positionals.clone();
         let list = parsed.flag("--list");
         let list_json = parsed.flag("--list-json");
         if list && list_json {
@@ -412,11 +408,11 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         }
         let exact = parsed.flag("--exact");
         let exact_ids = parsed.values("--exact-id").into_iter().map(str::to_owned).collect::<Vec<_>>();
-        if !exact_ids.is_empty() && (filter.is_some() || exact) {
+        if !exact_ids.is_empty() && (!filters.is_empty() || exact) {
             return Err("`--exact-id` cannot combine with FILTER or `--exact`".to_string());
         }
         let exact_ids_file = parsed.value("--exact-ids-file").map(std::path::PathBuf::from);
-        if exact_ids_file.is_some() && (filter.is_some() || exact || !exact_ids.is_empty()) {
+        if exact_ids_file.is_some() && (!filters.is_empty() || exact || !exact_ids.is_empty()) {
             return Err("`--exact-ids-file` cannot combine with FILTER, `--exact`, or `--exact-id`".to_string());
         }
         let events_jsonl = parsed.value("--events-jsonl").map(std::path::PathBuf::from);
@@ -426,12 +422,12 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         if list_json && events_jsonl.is_some() {
             return Err("`--events-jsonl` cannot combine with `--list-json`".to_string());
         }
-        if exact && filter.is_none() {
+        if exact && filters.is_empty() {
             return Err("`--exact` requires FILTER".to_string());
         }
         Ok(Command::Test {
             options: TestOptions {
-                filter,
+                filters,
                 list,
                 list_json,
                 exact,
@@ -911,7 +907,7 @@ mod tests {
         };
         assert!(options.force_frames);
         assert!(options.exact);
-        assert_eq!(options.filter.as_deref(), Some("selected-test"));
+        assert_eq!(options.filters, ["selected-test"]);
         assert!(
             !generated_command_help("test")
                 .expect("test command help")

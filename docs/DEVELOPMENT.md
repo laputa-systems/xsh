@@ -43,7 +43,8 @@ cargo dev build
 cargo dev test linux
 ```
 
-`cargo dev build` compiles the workspace for the host target. `cargo dev test
+`cargo dev build` compiles `xsh` and `xsht` for the host target into
+`target/debug`. `cargo dev test
 linux` runs the Rust and native Linux suite, including the privileged tests,
 inside the image pinned by `Dockerfile.test` and `dev/images.lock`; it needs a
 working Docker daemon and downloads that image on first use.

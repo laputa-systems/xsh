@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 442
+Next: 446
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -116,12 +116,36 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
 - **Effort:** S
 
-### XSH-440 · P3 · A context-scope test compares a resolved working directory with an unresolved temp path on macOS
+### XSH-442 · P2 · `xsht test` prints nothing while it discovers and checks the selected test files
 
-- **Area:** Tests
-- **Where:** `tests/xsh/context-scopes.xsh` `test_scope_run_capture_assignment_to_outer_binding` (added in `35a132d5`)
-- **Problem:** On macOS the test fails: `output.stdout` (the child's `pwd`) is `/private/var/folders/…/tmp-1`, while `repo.display()` is `/var/folders/…/tmp-1`, because `/var` is a symlink to `/private/var`. Seen on master on 2026-12-13.
-- **Recommendation:** Compare against the canonical path (`repo.canonical()` or the stdlib's resolve operation) or run `pwd -P` on both sides, so the test checks the scope's directory rather than the host's symlink layout.
+- **Area:** Tooling, test runner
+- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`, which runs before `running N tests` is written
+- **Problem:** A full `xsht test` writes no output until every test file and its module closure is parsed and checked. With a debug `xsht` on macOS arm64 (2026-12-13), `xsht test --list` over the configured roots (17,118 IDs) takes 48.7 s wall and 254 s CPU; with stdout redirected, agents saw an empty file for over 20 s and assumed the run was buffered. Once tests start, each result line is written and flushed as the test finishes (checked with stdout redirected to a file: the line count grew every second).
+- **Recommendation:** Either report discovery progress on stderr (files prepared out of the total), or start running a file's tests as soon as that file is checked and print the total at the end. Both change what consumers that parse the output or assert an empty stderr see (`crates/xsht/tests/cli.rs`, `dev/tests/test-util-linux-check.xsh`), so decide the output contract first.
+- **Effort:** M
+
+### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
+
+- **Area:** Tooling, test runner
+- **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
+- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
+- **Recommendation:** Run each test file in a child `xsht` process (the runner already re-executes itself for some cases) and report a child that dies on a signal as a failure of the tests it was running, or at least record the running test IDs so a crash names them. Measure the per-file process cost against the shared prepared program first.
+- **Effort:** L
+
+### XSH-444 · P3 · A debug `xsh` on macOS loses signals that arrive while they are blocked
+
+- **Area:** Runtime, signals
+- **Where:** `on_preparation_stack` in `src/runner.rs` and `SignalsRoutedToWorker` in `src/runtime/process.rs`; seen through `unix.signal_setup`
+- **Problem:** `tests/xsh/stdlib/unix_daemon.xsh::test_daemon_start_forwards_startup_signals_the_worker_receives_after_setup` fails on macOS arm64 with a debug `xsh` and passes with a verification one. A worker that sends HUP and TERM to itself while both are blocked (inherited from `daemon_start`) and then calls `unix.signal_setup` sees none of them with a debug build and both with a verification build (reproduction: `main.xsh` calling `unix.daemon_start` on a worker that does `process.kill(process.current_pid()?, signal: "HUP")`, sleeps, then drains `unix.take_signals()`). Debug builds run the script on a worker thread while the main thread blocks every signal; XNU keeps a signal pending on one thread when every thread blocks it, so it stays pending on the main thread and the worker's later unblock never receives it. Linux keeps a process-wide pending set, so it is not affected.
+- **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
+- **Effort:** M
+
+### XSH-445 · P3 · Four core tests assume Linux file, terminal and atime behavior
+
+- **Area:** Tests, macOS
+- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`, `core/tests/test-tui-terminal.xsh::test_tui_terminal_enter_and_leave_restore_the_saved_attributes`
+- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) these four still fail: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file; `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well; the restored terminal attributes differ from the saved ones only in `lflag` bit `0x20000000` (`PENDIN`), which the macOS tty driver sets on its own.
+- **Recommendation:** Decide per test whether the applet is wrong on macOS (touch and `test -N` atime handling) or the test assumes Linux (case-sensitive names, `PENDIN`), then fix the applet or skip the case on hosts without the property, naming it in the skip reason.
 - **Effort:** S
 
 ### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern

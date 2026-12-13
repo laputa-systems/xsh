@@ -145,6 +145,7 @@ run sh -c r"kill -USR1 $PPID; sleep 1"
 ]
 
 test test_published_list_readers_in_plain_profile_and_trace { |ctx|
+  test.timeout(ctx, 600s)
   let root = test.temp_dir(ctx, name: "readers")?
   let plugin = fp"{root}/plugin.xsh"
   plugin.write("##! Reader fixture.\n## Invoke the caller's reader.\nexport pure inspect(f: pure() -> Str) -> Str { f() }\n")

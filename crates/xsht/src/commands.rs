@@ -596,7 +596,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         name: "test",
         summary: "Run discovered tests",
         quick_label: "Run tests",
-        args: "[FILTER]",
+        args: "[FILTER...]",
         usage: &[&[UsagePart::Options, UsagePart::Args]],
         options: &[
             OptionSpec {
@@ -615,7 +615,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 names: &["--exact"],
                 arg: OptionArg::Flag,
                 repeatable: false,
-                description: "Match FILTER exactly",
+                description: "Match each FILTER exactly",
             },
             OptionSpec {
                 names: &["--exact-id"],
