@@ -2061,6 +2061,11 @@ impl RecordConstructors {
                 let name = Name::from_symbol(Symbol::from_raw(data.lhs));
                 if let Some(ty) = bindings.get(&name) {
                     ty.clone()
+                } else if !Type::is_reserved_type_name(&name.as_str())
+                    && !is_builtin_error_family(name)
+                    && let Some(id) = self.definition(namespace, name)
+                {
+                    self.instantiate(arena, id, &[], active)?
                 } else if let Some(ty) = Type::builtin_from_name(&name.as_str())
                     .or_else(|| standard_record_type(&name.as_str()))
                 {

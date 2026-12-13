@@ -1151,6 +1151,33 @@ impl Type {
         BuiltinTypeName::parse(name).map(Self::from_builtin_name)
     }
 
+    /// Whether a `type` declaration may take the built-in type name `name`:
+    /// a host handle, result or text type may be shadowed within the declaring
+    /// module; the core value types, `Record`, `Module`, the callable kinds and
+    /// the built-in error types stay reserved.
+    pub fn builtin_name_is_shadowable(name: BuiltinTypeName) -> bool {
+        matches!(
+            name,
+            BuiltinTypeName::Digest
+                | BuiltinTypeName::Regex
+                | BuiltinTypeName::Status
+                | BuiltinTypeName::EnvPathList
+                | BuiltinTypeName::Command
+                | BuiltinTypeName::ProcessHandle
+                | BuiltinTypeName::NetJob
+                | BuiltinTypeName::FsRoot
+                | BuiltinTypeName::FsLock
+                | BuiltinTypeName::SshSession
+                | BuiltinTypeName::RelPath
+                | BuiltinTypeName::SqliteDb
+        )
+    }
+
+    /// A built-in type name that no `type` declaration may take.
+    pub fn is_reserved_type_name(name: &str) -> bool {
+        BuiltinTypeName::parse(name).is_some_and(|name| !Self::builtin_name_is_shadowable(name))
+    }
+
     pub fn from_builtin_name(name: BuiltinTypeName) -> Self {
         match name {
             BuiltinTypeName::Unknown => Self::Unknown,

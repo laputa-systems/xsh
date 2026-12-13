@@ -7,16 +7,27 @@ test test_checker_accepts_top_level_producers_beside_tests {
   assert later_rows().collect() == [2]
 }
 
-test test_checker_reports_the_conflicting_standard_record_name_once { |ctx|
-  let rejected = test.expect(
+test test_checker_lets_a_type_shadow_a_standard_record_name { |ctx|
+  test.expect(
     ctx,
     r"""type Group = {name: Str, size: Int}
 pure label(member: Group) -> Str { member.name }
 let member = Group(name: "a", size: 1)
 print (label(member))
 """,
+    status: 0,
+    stdout: ["a\n"],
+  )?
+}
+
+test test_checker_reports_a_reserved_builtin_type_name_once { |ctx|
+  let rejected = test.expect(
+    ctx,
+    r"""type Str = {name: Str}
+print "x"
+""",
     status: 2,
-    stderr: ["err[check.duplicate-name]", "type name `Group` conflicts with a built-in type"],
+    stderr: ["err[check.duplicate-name]", "type name `Str` conflicts with a built-in type"],
   )?
   assert rejected.stderr.split("err[").len() == 2, rejected.stderr
 }

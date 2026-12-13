@@ -26,7 +26,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   `{name: Str, size: Int}`. Name a record type with `type Row = {...}` before putting it
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
-  Both branches of an `if` must have the same type.
+  Both branches of an `if` must have the same type. A `type` may reuse a standard type
+  name such as `Group`, `User`, `Command` or `Status`; in that module the name means yours.
 - A binding or parameter may take a standard module's name, such as `path` or `csv`;
   in its scope the name means the binding, so `path.name()` calls the value's method.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
