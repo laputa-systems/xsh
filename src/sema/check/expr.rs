@@ -1330,7 +1330,7 @@ impl Checker {
                     return Type::Invalid;
                 }
                 let projection_source = self.guarded_field_source_arena(arena, id);
-                let ty = self.check_field_arena(arena, source, *base, *name, expr.span, expected, projection_source);
+                let ty = self.check_field_arena(arena, source, id, *base, *name, expr.span, expected, projection_source);
                 view.unwrap_or(ty)
             }
             ArenaExprKind::NullSafeField { base, name } => {
@@ -1605,6 +1605,17 @@ impl Checker {
         ty
     }
 
+    /// The type an interpolation displays: an optional value displays its
+    /// payload, and `null` fails at run time with the `display-conversion`
+    /// error, as an index out of range does, rather than spell a path or a
+    /// word nobody wrote.
+    fn interpolated_payload(ty: &Type) -> &Type {
+        match ty {
+            Type::Optional(payload) => payload,
+            ty => ty,
+        }
+    }
+
     fn check_fmt_string_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -1622,7 +1633,7 @@ impl Checker {
                         None,
                         arena.arena.expr_span(expr_id),
                     );
-                } else if !self.require_value_conversion(&ty, crate::sema::schemes::ValueConversion::Display, arena.arena.expr_span(expr_id)) {
+                } else if !self.require_value_conversion(Self::interpolated_payload(&ty), crate::sema::schemes::ValueConversion::Display, arena.arena.expr_span(expr_id)) {
                     let span = arena.arena.expr_span(expr_id);
                     self.report_conversion(
                         span,
@@ -3936,10 +3947,12 @@ impl Checker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_field_arena(
         &mut self,
         arena: &ArenaProgram,
         source: &str,
+        field: ExprId,
         base: ExprId,
         name: Name,
         span: Span,
@@ -3965,6 +3978,7 @@ impl Checker {
             );
         }
         if matches!(&base_expr.kind, ArenaExprKind::Ident(module) if module == "env")
+            && matches!(self.lookup_value_binding_for_expr(arena, base), super::ValueBindingLookup::NoSite)
             && name == "PATH"
         {
             return Type::EnvPathList;
@@ -4102,6 +4116,9 @@ impl Checker {
                 self.held_field_type(arena, base, &held, name, span)
             }
             _ => {
+                if let Some(ty) = self.check_item_method_shorthand(arena, source, field, expected) {
+                    return ty;
+                }
                 self.error(
                     span,
                     "field access requires a record-like value",
@@ -4110,6 +4127,28 @@ impl Checker {
                 Type::Unknown
             }
         }
+    }
+
+    /// `.name` on the item of a stage or block, where the item is not
+    /// record-like, calls its zero-argument method `name`: `xs |> map .trim`
+    /// is `xs |> map .trim()`. The parser pushed that call beside the field;
+    /// checking it records the method plan lowering reads there. `None` when
+    /// the item has no such method; the caller then reports the field access.
+    fn check_item_method_shorthand(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        field: ExprId,
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        let call = arena.arena.item_method_shorthand_call(field)?;
+        let reported = self.diagnostics.len();
+        let ty = self.check_expr_arena(arena, source, call, expected);
+        if self.diagnostics[reported..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) {
+            self.diagnostics.truncate(reported);
+            return None;
+        }
+        Some(ty)
     }
 
     pub(super) fn optional_field_error(&mut self, inner: &Type, name: &str, span: Span) -> Type {
@@ -4407,7 +4446,9 @@ impl Checker {
             return None;
         };
         let namespace_kind = arena.arena.expr_kind(*namespace);
-        if !matches!(&namespace_kind, ArenaExprKind::Ident(module) if module == "env") {
+        if !matches!(&namespace_kind, ArenaExprKind::Ident(module) if module == "env")
+            || !matches!(self.lookup_value_binding_for_expr(arena, *namespace), super::ValueBindingLookup::NoSite)
+        {
             return None;
         }
         if self.boundary.in_pure {

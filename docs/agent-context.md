@@ -26,11 +26,13 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   `{name: Str, size: Int}`. Name a record type with `type Row = {...}` before putting it
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
-  Both branches of an `if` must have the same type.
-- A binding or parameter may take a standard module's name, such as `path` or `csv`,
-  but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
+  Both branches of an `if` must have the same type. A `type` may reuse a standard type
+  name such as `Group`, `User`, `Command` or `Status`; in that module the name means yours.
+- A binding or parameter may take a standard module's name, such as `path` or `csv`;
+  in its scope the name means the binding, so `path.name()` calls the value's method.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
-  `text.parse_int() ?? 0` falls back.
+  `text.parse_int() ?? 0` falls back. An optional operand converts too: `s as Path` with
+  `s: Str?` fails with a `schema` error on `null`.
 - Parentheses that change nothing are a check error (`check.redundant-parens`): write
   `x += a + "\n"` and `if ok and id not in seen`, not `(a + "\n")` or `(id not in seen)`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
@@ -40,8 +42,10 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   `archive.Format.Tar` and `Format.Tar` do not resolve.
 - Strings use double quotes only. `f"{expr}"` interpolates; plain `"..."` never does.
   Lists and records cannot appear in `f"..."`: use `xs.join(",")` or `json.encode(v)?`.
-  `print` takes a literal, an f-string, `$name`, or a parenthesized expression such as
-  `print (n + 1)`, never a bare name. `eprint` writes to standard error.
+  An optional `x` in `f"{x}"` or `fp"{x}"` displays its value; `null` stops the script.
+  `print` takes a literal, an f-string, a name or field path of a bound value (`print n`,
+  `print row.size`, also `$n`), or a parenthesized expression such as `print (n + 1)`;
+  an unbound bare word prints as itself. `eprint` writes to standard error.
 - Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`; methods include `read_text()`, `lines()`
   (a stream to loop over or pipe), `write(text)`, `write_atomic(text)`, `exists()`,
   `is_dir()`, `name()`, `parent()`, `remove()`, `readlink()`, `relative_to(base)`,
@@ -112,11 +116,13 @@ such as GNU and BusyBox.
 `|>` passes a list or stream through stages and yields a `List`: `where .size > 1`,
 `map .name`, `sort()`, `sort-by(desc: true) .date`, `take(n)`, `drop(n)`,
 `unique-by .id`, `count()`, `sum()`, `all { .ok }`, `any { . > 8 }`, `group-by .kind`,
-`fold(init) { |acc, x| ... }`. A stage block reads its item as `.`; name it
+`fold(init) { |acc, x| ... }`. `map .trim` on an item that is not a record calls its
+zero-argument method, as `map .trim()`. A stage block reads its item as `.`; name it
 (`{ |row| ... }`) when nesting. `par-map(jobs: 3) { |x| ... }` runs at most 3 blocks at
 once and keeps input order. Stage options are always named: `par-map(jobs: 3)`, never
 `par-map(3)`. Also: `[x.id for x in xs if x.ok]`, `x in xs`, `xs[1..]`,
-`xs += [y]`, `m[k] = v`, `m.get(k) ?? 0`, and `for {key, value} in m` in key order.
+`xs += [y]`, `m[k] = v`, `m.get(k) ?? 0`, and `for {key, value} in m` or `for (k, v) in m`
+in key order.
 
 ## Cleanup, retries, timeouts
 

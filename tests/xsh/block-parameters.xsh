@@ -54,7 +54,7 @@ test test_error_headers_reject_missing_inputs_and_invalid_bindings { |ctx|
     {
       source: """proc bad() [] { guard let value = Ok(1) else { |fs| print $fs.fsync; return } }
 """,
-      code: "check.standard-module-shadow",
+      code: "check.unknown-field",
     },
     {
       source: """if true { |failure| print $failure }

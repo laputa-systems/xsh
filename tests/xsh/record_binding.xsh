@@ -305,7 +305,7 @@ test test_nested_record_binding_rejects_contract_violations { |ctx|
     },
     {
       source: "let {a: fs} = {a: 1}\nprint $fs.fsync\n",
-      code: "check.standard-module-shadow",
+      code: "check.field-access",
     },
     {
       source: "type Inner = {a: Int}\ntype Outer = {inner: Inner}\npure take(value: Any) -> Unit { let {inner: {a}}: Outer = {inner: value} }\n",

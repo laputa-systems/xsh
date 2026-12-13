@@ -505,7 +505,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if !matches!(
             self.program.arena.expr_kind(base),
             ArenaExprKind::EnvPathList
-        ) && !is_env_module_expr(&self.program.arena, base)
+        ) && !is_env_module_expr(&self.program.arena, &self.bodies.resolved_bindings, base)
         {
             let receiver = self.lower_expr(base, slots, current_function, item_slot)?;
             bindings.push((receiver, slots.reserve("environment path receiver")));

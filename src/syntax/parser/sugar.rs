@@ -378,7 +378,7 @@ impl Parser<'_> {
         }
         self.bump();
         let item_start = self.current_start();
-        let item = self.parse_binding_target_arena_only("expected loop binding name", arena)?;
+        let item = self.parse_loop_target_arena_only("expected loop binding name", arena)?;
         let item_span = self.span(item_start, self.previous_end());
         self.expect_keyword(Keyword::In, "expected `in` in for loop");
         let source = self.parse_head_expr_arena_only(arena)?.id;

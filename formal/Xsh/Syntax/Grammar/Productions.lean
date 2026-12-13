@@ -1152,10 +1152,25 @@ def «for_statement» : Rule where
           .term ⟨.tag .ident, false⟩,
           .term ⟨.tag .comma, false⟩
         ]),
-      .rule "binding_target",
+      .rule "loop_target",
       .term ⟨.keyword .«in», false⟩,
       .rule "condition_expression",
       .rule "block"
+    ]
+
+def «loop_target» : Rule where
+  section_ := .statements
+  name := "loop_target"
+  body :=
+    .alt [
+      .rule "binding_target",
+      .seq [
+        .term ⟨.tag .lParen, false⟩,
+        .term ⟨.tag .ident, false⟩,
+        .term ⟨.tag .comma, false⟩,
+        .term ⟨.tag .ident, false⟩,
+        .term ⟨.tag .rParen, false⟩
+      ]
     ]
 
 def «loop_statement» : Rule where
@@ -2219,7 +2234,7 @@ def «comprehension» : Rule where
   body :=
     .seq [
       .term ⟨.keyword .«for», false⟩,
-      .rule "binding_target",
+      .rule "loop_target",
       .term ⟨.keyword .«in», false⟩,
       .rule "expression",
       .star (
@@ -2229,7 +2244,7 @@ def «comprehension» : Rule where
           .alt [
             .seq [
               .term ⟨.keyword .«for», false⟩,
-              .rule "binding_target",
+              .rule "loop_target",
               .term ⟨.keyword .«in», false⟩,
               .rule "expression"
             ],
@@ -4361,6 +4376,7 @@ def productions : List Rule := [
   Production.«exit_statement», Production.«fail_statement», Production.«wait_until_statement», Production.«continue_statement»,
   Production.«defer_statement», Production.«assert_statement», Production.«expression_statement», Production.«guarded_expression_statement»,
   Production.«if_statement», Production.«condition», Production.«while_statement», Production.«for_statement»,
+  Production.«loop_target»,
   Production.«loop_statement», Production.«without_statement», Production.«atomically_statement», Production.«match_statement»,
   Production.«arm_head», Production.«else_arm_head», Production.«arm_body», Production.«arm_statement»,
   Production.«guard_statement», Production.«guard_condition», Production.«expression_or_run», Production.«expression»,

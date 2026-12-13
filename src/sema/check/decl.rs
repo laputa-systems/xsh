@@ -1545,7 +1545,7 @@ impl Checker {
             match kind {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
-                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
+                    if is_reserved_type_name(def.name.as_str()) {
                         self.error(
                             span,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
@@ -1766,7 +1766,7 @@ impl Checker {
             match kind {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
-                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
+                    if is_reserved_type_name(def.name.as_str()) {
                         self.error(
                             span,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
@@ -3088,6 +3088,14 @@ impl Checker {
         self.error_families.insert(def.name, family);
         self.publish_error_declaration(arena, id);
     }
+}
+
+/// A built-in type name a `type` declaration may not take. A standard record
+/// type such as `Group` or `User`, and a shadowable built-in such as `Command`,
+/// may be declared: within the declaring module the name means the declaration,
+/// and the built-in stays the type of the values the standard library returns.
+pub(super) fn is_reserved_type_name(name: impl AsRef<str>) -> bool {
+    Type::is_reserved_type_name(name.as_ref())
 }
 
 pub(super) fn is_builtin_or_standard_record_type_name(name: impl AsRef<str>) -> bool {

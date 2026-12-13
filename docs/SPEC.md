@@ -3001,8 +3001,9 @@ loses information without saying so. A `Float` does not convert to `Int`,
 because the rounding is the author's choice (`.floor()`, `.ceil()`,
 `.round()`); an `Int` does not convert to `Float` (`.float()`), nor a `Path`
 to `Str` (`.display()` replaces bytes that are not UTF-8); an `Any` is
-validated with `.require(T)` (5.3); an optional or a `Result` is handled
-first; and a value that already has the type is not converted to it. The
+validated with `.require(T)` (5.3); a `Result` is handled first; an
+optional `T?` converts as `T` after `value.require(T)?`, so `null` fails with
+the `schema` error; and a value that already has the type is not converted to it. The
 stricter parsers `parse_int_decimal` and `parse_uint_positive` have no `as`
 spelling. A propagated operation of the table has one spelling, the
 conversion: `lint.prefer-as-conversion` rewrites `text.parse_int()?` as

@@ -326,18 +326,8 @@ fn path_literal_promotion_prepares_each_changed_source_without_extra_lint_checks
             loaded.parsed.diagnostics
         );
         let checked = loaded.checked.expect("a clean parse is checked");
-        assert_eq!(
-            checked.diagnostics.len(),
-            usize::from(round == 0),
-            "{:?}",
-            checked.diagnostics
-        );
-        if round == 0 {
-            assert_eq!(
-                checked.diagnostics[0].code,
-                Some(DiagnosticCode::CheckBarePrintIdent)
-            );
-        }
+        // `print target_path` prints the bound value: the checker reports nothing.
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let mut edits = checked
             .diagnostics
             .iter()
@@ -399,6 +389,6 @@ fn path_literal_promotion_prepares_each_changed_source_without_extra_lint_checks
     }
     assert_eq!(
         source,
-        "print tui.red()\nconst target_path = p\"/srv/xsh\"\nprint $target_path\n"
+        "print tui.red()\nconst target_path = p\"/srv/xsh\"\nprint target_path\n"
     );
 }

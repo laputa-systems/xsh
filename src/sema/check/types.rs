@@ -1097,13 +1097,15 @@ impl Checker {
             );
             return Type::Invalid;
         }
+        if !Type::is_reserved_type_name(&name.as_str())
+            && let Some(body) = self.type_defs.get(&name).cloned()
+        {
+            return self.type_from_body(name, body, span);
+        }
         if let Some(builtin) = Type::builtin_from_name(&name.as_str()) {
             return builtin;
         }
         if let Some(record) = standard_record_type(&name.as_str()) {
-            if let Some(body) = self.type_defs.get(&name).cloned() {
-                return self.type_from_body(name, body, span);
-            }
             return record;
         }
         if self.error_families.contains_key(&name) {

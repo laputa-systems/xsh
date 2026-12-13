@@ -5003,9 +5003,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn lower_conversion_value(
-        &mut self, conversion: Conversion, value: BuildExprId, target: TypeExprId, span: Span,
+        &mut self, conversion: Conversion, value: BuildExprId, optional: Option<Type>, target: TypeExprId, span: Span,
         mut record: impl FnMut(BuildExprId, Type),
     ) -> Option<BuildExprId> {
+        let value = match optional {
+            Some(payload) => {
+                let check = LoweredTypeCheck { schema: Some(self.prepared_schema(payload.clone())), ty: payload.clone(), name: Arc::from(payload.to_string()) };
+                let required = push_build_row!(self, expr, BuildExprRow::Require { unknown_fields: crate::syntax::arena::UnknownFields::Preserve, value, check, span });
+                record(required, Type::Result(Box::new(payload.clone()), Box::new(Type::Error)));
+                let present = push_build_row!(self, expr, BuildExprRow::Try { value: required, span });
+                record(present, payload);
+                present
+            }
+            None => value,
+        };
         let target_type = match conversion.target() {
             Some(ty) => ty,
             None => checked_type_annotation(self.declarations, self.current_namespace, target)?.clone(),
@@ -5252,6 +5263,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
         body: &mut Vec<BuildStmtId>,
     ) -> Option<BuildExprId> {
+        if let Some(call) = self.item_method_shorthand(expression) {
+            if facts.expression_types().contains_key(&expression) { visited.insert(expression); }
+            return self.lower_scheme_expression(call, slots, current_function, facts, visited, lowered_types, body);
+        }
         if slots.propagated_condition != Some(expression) && self.bodies.propagating_conditions.contains(&expression) {
             let outer = slots.propagated_condition.replace(expression);
             let operand = self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, body);
@@ -5466,15 +5481,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::EnvPathList => push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: RuntimeOp::EnvPathList, args: Vec::new(), span }),
             ArenaExprKind::Field { base, name } if name == "PATH"
-                && matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "env")
+                && self.names_env_module(base)
                 && ty.closed_ground_type() == Some(Type::EnvPathList) => {
                 if facts.expression_types().contains_key(&base) { visited.insert(base); }
                 push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: RuntimeOp::EnvPathList, args: Vec::new(), span })
             }
             ArenaExprKind::Convert { value, target } => {
                 let conversion = *self.bodies.conversions.get(&expression)?;
+                let optional = self.checked_expr_type(value).and_then(|operand| Conversion::optional_operand(&operand));
                 let value = self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?;
-                self.lower_conversion_value(conversion, value, target, span, |value, ty| { lowered_types.insert(value, SchemeType::Ground(ty)); })?
+                self.lower_conversion_value(conversion, value, optional, target, span, |value, ty| { lowered_types.insert(value, SchemeType::Ground(ty)); })?
             }
             ArenaExprKind::CodecSchema { kind, format, input, schema } => {
                 let check = self.lower_requirement_check(expression, Some(schema), crate::syntax::arena::UnknownFields::Preserve)?;
@@ -6353,6 +6369,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             "generic body is outside the supported parameter projection path".to_string(),
         ));
         None
+    }
+
+    /// The method call the checker elaborated `.name` on a stage item to,
+    /// when the item is not record-like (`Checker::check_item_method_shorthand`).
+    fn item_method_shorthand(&self, field: ExprId) -> Option<ExprId> {
+        let call = self.program.arena.item_method_shorthand_call(field)?;
+        self.bodies.expr_types.contains_key(&call).then_some(call)
     }
 
     fn block_scheme_lowering_expr(&mut self, expression: ExprId) -> Option<BuildExprId> {
@@ -8877,6 +8900,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
+        if let Some(call) = self.item_method_shorthand(id) {
+            return self.lower_expr(call, slots, current_function, item_slot);
+        }
         // The checker decided that this condition operand's `Result[Bool]`
         // propagates. It is the operand under a `?`, and nothing here decides
         // that again.
@@ -9275,8 +9301,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::Convert { value, target } => {
                 let conversion = *self.bodies.conversions.get(&id)?;
+                let optional = self.checked_expr_type(value).and_then(|operand| Conversion::optional_operand(&operand));
                 let value = self.lower_expr(value, slots, current_function, item_slot)?;
-                self.lower_conversion_value(conversion, value, target, span, |_, _| {})
+                self.lower_conversion_value(conversion, value, optional, target, span, |_, _| {})
             }
             ArenaExprKind::CodecSchema { kind, format, input, schema } => {
                 let check = self.lower_requirement_check(id, Some(schema), crate::syntax::arena::UnknownFields::Preserve)?;
@@ -10326,13 +10353,16 @@ fn construct_is_args_call_arg(program: &ArenaProgram, arg: &ArenaCallArg) -> boo
     matches!(program.arena.expr_kind(value), ArenaExprKind::Ident(name) if name == Name::intern("args"))
 }
 
+/// `env`, or a field path under it, where `env` names the standard module
+/// rather than a binding that shadows it.
 fn is_env_module_expr(
     arena: &crate::syntax::arena::AstArena,
+    bindings: &crate::sema::check::ResolvedBindings,
     expr: crate::syntax::arena::ExprId,
 ) -> bool {
     match arena.expr_kind(expr) {
-        ArenaExprKind::Ident(name) => name == "env",
-        ArenaExprKind::Field { base, .. } => is_env_module_expr(arena, base),
+        ArenaExprKind::Ident(name) => name == "env" && !bindings.expressions.contains_key(&expr),
+        ArenaExprKind::Field { base, .. } => is_env_module_expr(arena, bindings, base),
         _ => false,
     }
 }

@@ -283,7 +283,7 @@ diagnostic_codes! {
         CheckAssertMessage = "check.assert-message", error, "Reject an `assert` message that is not `Str`";
         CheckAssignLet = "check.assign-let", error, "Reject assignment to a binding that is not declared with `var`";
         CheckAssignTarget = "check.assign-target", error, "Reject field or index assignment on a value that is not a record, `List`, or `Map`";
-        CheckBarePrintIdent = "check.bare-print-ident", error, "Reject bare identifiers, bare words, and field access in `print` without `$` or quotes";
+        CheckBarePrintIdent = "check.bare-print-ident", error, "Reject a hyphenated bare word, or field access or indexing on an unbound name, in `print` without `$` or quotes";
         CheckBlockParams = "check.block-params", error, "Reject parameters on a block that does not receive any";
         CheckBoolStatement = "check.bool-statement", error, fixable, "Suggest `assert` for a Bool expression used as a statement, or `let _ =` to discard";
         CheckBytesChunks = "check.bytes-chunks", error, "Reject a non-positive `size` for a bytes `chunks` stage";
@@ -441,7 +441,7 @@ diagnostic_codes! {
         CheckSpreadHidesField = "check.spread-hides-field", error, "Reject a field written before a record spread whose operand type does not name it";
         CheckSpreadNotRecord = "check.spread-not-record", error, "Reject a record spread of a value that is not a record";
         CheckStandardModuleAlias = "check.standard-module-alias", error, "Reject aliasing a standard module in `use`";
-        CheckStandardModuleShadow = "check.standard-module-shadow", error, "Reject a declaration that shadows a standard module, a module read through a binding of its name, or a root `args` binding";
+        CheckStandardModuleShadow = "check.standard-module-shadow", error, "Reject a declaration that shadows a standard module, or a root `args` binding";
         CheckStdinSource = "check.stdin-source", error, "Reject `Bytes` input combined with another stdin source on one command";
         CheckStreamAdapter = "check.stream-adapter", error, "Reject an adapter stage that is not the first structured pipeline stage";
         CheckStreamBatch = "check.stream-batch", error, "Reject an invalid `batch` stage option or non-argv items in byte-bounded batches";

@@ -68,40 +68,36 @@ print $text
   assert checked.status.exited_with(0), checked.stderr
 }
 
-test test_checker_rejects_a_module_read_through_a_binding_of_its_name { |ctx|
+test test_a_binding_shadows_the_standard_module_of_its_name { |ctx|
+  # Inside its scope the name means the binding: a member read is an ordinary
+  # field or method access on the binding's value.
+  test.expect(
+    ctx,
+    "type Person = {name: Str, groups: Int}\npure count(user: Person) -> Int { user.groups }\nprint (count({name: \"a\", groups: 3}))\n",
+    status: 0,
+    stdout: ["3\n"],
+  )?
+  test.expect(
+    ctx,
+    "type Vars = {HOME: Str, PATH: Str}\nproc show(env: Vars) {\n  print $env.HOME\n  let dirs = env.PATH\n  print $dirs\n}\nshow({HOME: \"/home/a\", PATH: \"/bin\"})\n",
+    status: 0,
+    stdout: ["/home/a\n/bin\n"],
+  )?
+  # Outside the binding's scope the module is in reach again.
+  test.expect(
+    ctx,
+    "proc local() {\n  let json = 1\n  print $json\n}\nlocal()\nlet text = json.encode([2])?\nprint $text\n",
+    status: 0,
+    stdout: ["1\n[2]\n"],
+  )?
   for case in [
-    {
-      source: "let path = p\"/tmp\"\nprint path.absolute()\n",
-      read: "path.absolute",
-      at: ":2:7\n",
-      bound: "  let path = p\"/tmp\"\n  ------------------ `path` is bound here\n",
-    },
-    {
-      source: "type Person = {name: Str, groups: Int}\npure count(user: Person) -> Int { user.groups }\n",
-      read: "user.groups",
-      at: ":2:35\n",
-      bound: "             ------------ `user` is bound here\n",
-    },
-    {
-      source: "type Vars = {HOME: Str}\nproc show(env: Vars) {\n  print $env.HOME\n}\n",
-      read: "env.HOME",
-      at: ":3:9\n",
-      bound: "            --------- `env` is bound here\n",
-    },
-    {
-      source: "proc shadowed() -> Unit { let set = 1; var seen = set.empty() }\n",
-      read: "set.empty",
-      at: ":1:51\n",
-      bound: "                            ------------ `set` is bound here\n",
-    },
+    {source: "let path = p\"/tmp\"\nlet full = path.absolute()\n", message: "unknown method `absolute` on Path"},
+    {source: "proc shadowed() -> Unit { let set = 1; var seen = set.empty() }\n", message: "unknown method `empty` on Int"},
   ] {
     let checked = check(ctx, case.source)?
-    expect_codes(checked, ["check.standard-module-shadow"])
-    let name = case.read.split(".")[0]
-    assert f"name `{name}` shadows the standard module `{name}` that `{case.read}` reads" in checked.stderr, checked.stderr
-    assert case.at in checked.stderr, f"{case.source}: {checked.stderr}"
-    assert case.bound in checked.stderr, f"{case.source}: {checked.stderr}"
-    assert f"reads the module `{name}` through the binding" in checked.stderr, checked.stderr
+    expect_codes(checked, ["check.unknown-method"])
+    assert case.message in checked.stderr, checked.stderr
+    assert "[check.standard-module-shadow]" not in checked.stderr, checked.stderr
   }
 }
 

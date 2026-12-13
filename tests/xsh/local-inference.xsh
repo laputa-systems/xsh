@@ -502,7 +502,7 @@ test empty_set_without_mutable_local_seed_still_needs_context { |ctx|
     "proc shadowed() -> Unit { let set = 1; var seen = set.empty() }\n",
   )?
   assert ! shadowed.success
-  assert "check.standard-module-shadow" in shadowed.stderr, shadowed.stderr
+  assert "unknown method `empty` on Int" in shadowed.stderr, shadowed.stderr
 }
 
 test authored_immutable_collection_contract_is_shared_by_aliases { |ctx|
