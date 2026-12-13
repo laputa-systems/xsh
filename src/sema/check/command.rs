@@ -116,6 +116,13 @@ impl Checker {
                 self.report_unknown_field(span, field, fields.keys());
                 Type::Unknown
             }
+            Type::Module(exports) => match exports.get(&Name::intern(name)) {
+                Some(export) => self.module_export_value_type(export, span),
+                None => {
+                    self.error(span, "unknown export on known module contract", DiagnosticCode::CheckUnknownField);
+                    Type::Unknown
+                }
+            },
             Type::Status => match name {
                 "ok" | "success" => Type::Bool,
                 "kind" => Type::Str,

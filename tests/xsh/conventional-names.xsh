@@ -73,6 +73,21 @@ test test_a_shadowing_type_is_not_the_standard_type { |ctx|
   }
 }
 
+test test_print_reads_a_module_export_named_by_a_bare_field_path { |ctx|
+  let root = test.temp_dir(ctx, name: "print-module-export")?
+  fp"{root}/helper.xsh".write(r"""##! Helper values.
+## A count.
+export const value = 1
+""")
+  fp"{root}/main.xsh".write("use helper\nprint helper.value\n")
+  let output = run.capture --text "xsh" fp"{root}/main.xsh"
+  assert output.status.ok, output.stderr
+  assert output.stdout == "1\n", output.stdout
+  fp"{root}/main.xsh".write("use helper\nprint helper.missing\n")
+  let missing = run.capture --text --accept=[2] "xsh" fp"{root}/main.xsh"
+  assert "check.unknown-field" in missing.stderr, missing.stderr
+}
+
 test test_an_exported_type_may_shadow_a_standard_type_name { |ctx|
   let root = test.temp_dir(ctx, name: "shadowing-types")?
   fp"{root}/helper.xsh".write(r"""##! Helper types.
