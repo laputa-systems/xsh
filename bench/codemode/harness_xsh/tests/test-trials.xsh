@@ -114,7 +114,7 @@ test a_locked_vault_blocks_the_run_instead_of_every_author_call {
 }
 
 test every_xsh_guide_but_the_baseline_is_authored {
-  assert prompts.authored_guides() == ["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md", "luna-4.md", "luna-5.md", "luna-6.md"]
+  assert prompts.authored_guides() == ["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md", "luna-4.md", "luna-5.md", "luna-6.md", "luna-7.md"]
   assert prompts.explore_xsh(.XshLuna6)
   assert !prompts.explore_xsh(.XshSelected)
 }
