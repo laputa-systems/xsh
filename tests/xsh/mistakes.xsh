@@ -84,6 +84,72 @@ print $name
       cause: "missing variant(s) `Blue`",
       fix: "",
     },
+    {
+      name: "retry_on_pattern_without_parentheses",
+      source: r"""error FetchError = Busy(message: Str) | Timeout(message: Str)
+let r = retry [1ms] on FetchError.Busy {..} | FetchError.Timeout {..} {
+  1
+}
+""",
+      code: "parse.expected-token",
+      cause: "takes its pattern in parentheses",
+      fix: "write `retry [...] on (A {..} | B {..}) { ... }`",
+    },
+    {
+      name: "retry_on_parenthesis_on_next_line",
+      source: r"""error FetchError = Busy(message: Str)
+let r = retry [1ms] on
+  (FetchError.Busy) {
+  1
+}
+""",
+      code: "parse.expected-token",
+      cause: "the `(` of `on (...)` must be on the same line as `on`",
+      fix: "join `(` to `on`",
+    },
+    {
+      name: "retry_on_on_next_line",
+      source: r"""error FetchError = Busy(message: Str)
+let r = retry [1ms]
+  on (FetchError.Busy) {
+  1
+}
+""",
+      code: "parse.expected-token",
+      cause: "`on (...)` must be on the same line as `retry [...]`",
+      fix: "join `on` to the `retry` header",
+    },
+    {
+      name: "retry_block_on_next_line",
+      source: r"""let r = retry [1ms, 2ms]
+{
+  1
+}
+""",
+      code: "parse.expected-token",
+      cause: "the block of `retry` must start on the same line as",
+      fix: "join `{` to the `retry` header",
+    },
+    {
+      name: "retry_backoff_block_on_next_line",
+      source: r"""error FetchError = Busy(message: Str)
+let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
+{
+  1
+}
+""",
+      code: "parse.expected-token",
+      cause: "the block of `retry` must start on the same line as",
+      fix: "join `{` to the `retry` header",
+    },
+    {
+      name: "try_expression_without_block",
+      source: r"""let r = try put("k", value: "v")
+""",
+      code: "parse.expected-token",
+      cause: "`try` takes a block or a run form, not the expression `put(\"k\", value: \"v\")`",
+      fix: "write `try { put(\"k\", value: \"v\") }`",
+    },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }
