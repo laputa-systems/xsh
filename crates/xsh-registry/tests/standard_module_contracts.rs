@@ -489,6 +489,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ("module.unix.tty_table", &["dsusp and status"]),
     ("module.unix.tty_mode", &["eol and eol2"]),
     ("module.unix.fd_info", &["read, write or read_write"]),
+    ("module.unix.fd_stat", &["same record as fs.stat"]),
     ("module.unix.seek_fd", &["whence defaults to start"]),
     (
         "module.unix.poll_fds",

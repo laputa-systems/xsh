@@ -130,6 +130,59 @@ test test_fd_info_reports_the_descriptor_kind_from_fstat { |ctx|
   }
 }
 
+type Stat = {atime_ns: Int, birth_ns: Int?, blksize: Int, blocks_512: Int, ctime_ns: Int, dev: Int, gid: Int, ino: Int, kind: Str, mode: Int, mtime_ns: Int, nlink: Int, rdev: Int, size: Int, uid: Int}
+
+pure stat_identity(info: Stat) -> List[Int] {
+  [info.dev, info.ino, info.mode, info.size, info.nlink, info.uid, info.gid, info.mtime_ns, info.ctime_ns]
+}
+
+test test_fd_stat_reports_the_fs_stat_record_of_an_open_file { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-stat-file")?
+  let file = fp"{root}/data"
+  file.write("abc", mode: 0o644)
+  let fd = unix.open_fd(file, nonblock: false)?
+  defer unix.close_fd(fd)
+  let opened = unix.fd_stat(fd)?
+  let named = fs.stat(file)?
+  assert opened.kind == "file"
+  assert opened.mode == 0o100644, "a read-only descriptor reports the file's mode, not one derived from its open flags"
+  assert stat_identity(opened) == stat_identity(named)
+  assert opened.birth_ns == named.birth_ns
+  file.write("abcdefg")
+  assert unix.fd_stat(fd)?.size == 7, "each call reads the descriptor's current metadata"
+}
+
+test test_fd_stat_reports_a_directory_descriptor { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-stat-dir")?
+  let fd = unix.open_fd(root, nonblock: false, flags: ["directory"])?
+  defer unix.close_fd(fd)
+  let opened = unix.fd_stat(fd)?
+  assert opened.kind == "dir"
+  assert stat_identity(opened) == stat_identity(fs.stat(root)?)
+}
+
+test test_fd_stat_reports_named_and_anonymous_pipes { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-stat-pipe")?
+  let fifo = fp"{root}/pipe"
+  fs.mkfifo(fifo, mode: 384)
+  let fd = unix.open_fd(fifo, nonblock: true)?
+  defer unix.close_fd(fd)
+  let opened = unix.fd_stat(fd)?
+  assert opened.kind == "fifo"
+  assert [opened.dev, opened.ino] == [fs.stat(fifo)?.dev, fs.stat(fifo)?.ino]
+  let output = test.expect(ctx, "print unix.fd_stat(0)?.kind\n", status: 0, stdin: b"data")?
+  assert output.stdout == "fifo\n", "a piped standard input is an anonymous pipe"
+}
+
+test test_fd_stat_fails_with_ebadf_for_a_closed_descriptor { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-stat-closed")?
+  let file = fp"{root}/data"
+  file.write("x")
+  let fd = unix.open_fd(file, nonblock: false)?
+  unix.close_fd(fd)?
+  assert errno_of(unix.fd_stat(fd)) == 9
+}
+
 test test_fadvise_reports_the_error_of_posix_fadvise { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.error_kind(unix.fadvise(0, 0, 0, "dontneed"), "unix-fadvise")

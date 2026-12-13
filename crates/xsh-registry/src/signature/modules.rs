@@ -3491,6 +3491,10 @@ fn unix_module() -> ModuleSig {
             sig(vec![param("fd", Type::Int)], result(crate::records::unix_fd_status_type()), false, RuntimeOp::UnixFdInfo),
         ),
         (
+            "fd_stat",
+            sig(vec![param("fd", Type::Int)], result(crate::records::fs_stat_type()), false, RuntimeOp::UnixFdStat),
+        ),
+        (
             "set_fd_flags",
             sig(vec![param("fd", Type::Int), param("flags", Type::List(Box::new(Type::Str)))], result(Type::Unit), false, RuntimeOp::UnixSetFdFlags),
         ),

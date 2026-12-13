@@ -2011,6 +2011,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Returns access as read, write or read_write, flags using the open_fd vocabulary, and the fs.stat kind, device and inode from fstat, so a standard stream's type needs no path lookup through /dev/fd.",
             &["unix", "fd", "host-resource"],
         )),
+        ("unix", "fd_stat") => Some((
+            "Reads complete metadata for an open descriptor.",
+            "Returns the same record as fs.stat, from fstat of the descriptor itself, so a file, directory, pipe or socket needs no path and cannot be swapped by a rename between open and stat. Paths under /dev/fd are no substitute: on macOS they report the fdesc device and a mode derived from the open flags.",
+            &["unix", "fd", "metadata", "host-resource"],
+        )),
         ("unix", "set_fd_flags") => Some((
             "Sets descriptor status flags by name.",
             "Uses F_SETFL with the open_fd vocabulary; the kernel determines which flags can change.",

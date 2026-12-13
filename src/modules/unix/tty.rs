@@ -22,6 +22,7 @@ pub(crate) fn handles(op: RuntimeOp) -> bool {
             | RuntimeOp::UnixControllingTty
             | RuntimeOp::UnixOpenFd
             | RuntimeOp::UnixFdInfo
+            | RuntimeOp::UnixFdStat
             | RuntimeOp::UnixSetFdFlags
             | RuntimeOp::UnixCloseFd
             | RuntimeOp::UnixOpenPty
@@ -42,6 +43,7 @@ pub(crate) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError
         RuntimeOp::UnixControllingTty => controlling_tty(args),
         RuntimeOp::UnixOpenFd => open_fd(args),
         RuntimeOp::UnixFdInfo => fd_info(args),
+        RuntimeOp::UnixFdStat => fd_stat(args),
         RuntimeOp::UnixSetFdFlags => set_fd_flags(args),
         RuntimeOp::UnixCloseFd => close_fd(args),
         RuntimeOp::UnixOpenPty => open_pty(args),
@@ -206,6 +208,12 @@ fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
         (key("dev"), Value::Int(stat.st_dev as i64)),
         (key("ino"), Value::Int(stat.st_ino as i64)),
     ])))
+}
+
+fn fd_stat(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    let fd = borrow(fd_arg(args, 0, 0)?);
+    let stat = crate::modules::fs::fd_stat(fd).map_err(|e| RuntimeError::host("unix-fd-stat", &e).with_span(args.span()))?;
+    ok(stat)
 }
 
 fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
