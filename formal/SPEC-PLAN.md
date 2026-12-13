@@ -45,6 +45,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   `Xsh/Typing/ResultControl.lean` covers assertion operands, fallback payloads
   and handlers, and explicit propagation with checked types and context. The
   generated corpus compares diagnostics and inferred expression types.
+- **Ordinary result-control execution (parts of 8.2–8.4).**
+  `Xsh/Proofs/Core/ResultControl.lean` relates the Core evaluator to assertion
+  evaluation order, lazy fallback, and explicit propagation into capture and
+  Result return. Parser-exported spec cases replay selected outcomes and local
+  write traces in the native runtime.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
@@ -253,8 +258,8 @@ Each step depends on the steps before it.
    Needs: conformance cases for each expression form.
 5. **Statements and results (8).** `Semantics/CoreControl`, `Results/` and the
    cleanup modules in `Core/` cover propagation, `defer`, `try` and `exit`.
-   Fill the remaining runtime coverage for `assert` (8.2) and `??` (8.4),
-   the propagation refinement (8.3), and the error model (4.10).
+   Fill assertion report details (8.2), the remaining fallback and
+   propagation refinements (8.3–8.4), and the wider error model (4.10).
 6. **Functions and effects (9).** Parameters, producers and callable aliases
    build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
    in `Effects/`.

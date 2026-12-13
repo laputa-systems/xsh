@@ -15801,6 +15801,69 @@
       "boundary": "The Rust cross-check runs the paired sources. These finite examples do not prove parser correspondence or general runtime refinement."
     },
     {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.assert_true_skips_message",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.assert_true_skips_message",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A successful assertion continues in the frame left by its condition and skips its message.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.assert_false_evaluates_message",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.assert_false_evaluates_message",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A false assertion evaluates its message from the frame left by its condition and raises in the frame left by its message.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.result_fallback_completion",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.result_fallback_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The projected completion for a Result with an ordinary call tail agrees with the abstract fallback evaluator.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.integer_optional_fallback",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.integer_optional_fallback",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A present integer Optional skips the call tail and a null Optional evaluates it in the frame left by the operand.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.fallback_handler_error",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.fallback_handler_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result fallback handler receives the original error through its named binder or implicit item.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.captured_question_completion",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.captured_question_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Explicit propagation inside a capture agrees with the abstract try-boundary result for both success and failure.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.question_result_function_error",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.question_result_function_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An identity-embedded error from explicit propagation becomes the Err of the selected Result function.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Exits.script_exit",
       "module": "Xsh.Proofs.Core.Exits",
       "declaration": "Xsh.Proofs.Core.Exits.script_exit",

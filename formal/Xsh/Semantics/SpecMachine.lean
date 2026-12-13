@@ -59,6 +59,18 @@ def runtimeError (kind message : String) : SpecValue :=
     { family := "", variant := "", kind := kind, message := message, payload := [],
       facets := [], span := none, contexts := [], cause := none, abort := none }
 
+/-- The assertion failure's nominal identity and user message projection.
+    Source-dependent condition and operand details belong to the diagnostic
+    renderer. The case machine can observe the user text without those details. -/
+def assertionError (message : Option SpecValue) : SpecValue :=
+  let text := match message with
+    | some (.scalar (.string text)) => text
+    | _ => "assertion failed"
+  .error
+    { family := "AssertionError", variant := "Failed", kind := "AssertionError.Failed",
+      message := text, payload := [("message", .scalar (.string text))],
+      facets := [], span := none, contexts := [], cause := none, abort := none }
+
 /-- The kind of a form the machine does not model. -/
 def unsupportedKind : String := "spec-machine-unsupported"
 
@@ -168,6 +180,21 @@ private def conversionTarget (spelling : Xsh.Syntax.RawName → String) :
     | _ => none
   | _ => none
 
+/-- The concrete types needed by spec-case signatures and annotations. -/
+private def caseType (spelling : Xsh.Syntax.RawName → String) :
+    Xsh.Syntax.TypeExpr → Option (ValueType String)
+  | .result payload => do
+    return .result (← caseType spelling payload) (.primitive .error)
+  | .resultWith payload error => do
+    return .result (← caseType spelling payload) (← caseType spelling error)
+  | .named name =>
+    match spelling name with
+    | "Bool" => some (.primitive .boolean)
+    | "Unit" => some (.primitive .unit)
+    | "Error" => some (.primitive .error)
+    | _ => conversionTarget spelling (.named name)
+  | _ => none
+
 /-- The machine for a case program whose names are spelled by `spelling` and
 whose top-level statements are `program`. -/
 def machine (spelling : Xsh.Syntax.RawName → String) (program : List Xsh.Syntax.Statement) :
@@ -182,15 +209,12 @@ def machine (spelling : Xsh.Syntax.RawName → String) (program : List Xsh.Synta
   }
   operate := operate (context spelling) fallbackOperate
   resolution := resolution spelling
-  assertion := fun message =>
-    match message with
-    | some (.scalar (.string text)) => runtimeError "assert" text
-    | _ => runtimeError "assert" "assertion failed"
+  assertion := assertionError
   activationStep := 1
   conversion := fun value target =>
     (conversionTarget spelling target).bind fun ty =>
       Conversion.convert ⟨world.membership, decisions.contracts, ⟨fun _ => none⟩⟩ "SchemaError" errors value ty
-  typeOf := fun _ => none
+  typeOf := caseType spelling
   resultSubject := fun _ _ => true
   callableReference := fun _ => ⟨()⟩
   callableCell := fun _ => none
