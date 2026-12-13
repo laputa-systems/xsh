@@ -386,14 +386,10 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Bun-derived allocator experiment
 
-Keep mimalloc as the Linux default. The [Bun-derived candidate](RELENG.md#allocator)
-changes only the Rust allocation backend. Compare it on matching Linux products
-using the frozen startup, JSON, traversal and parallel stream workloads, the
-worker DAG with empty and primed caches, and the offline Laputa catalog and usr
-layer check. Check exact output before comparing per-workload wall time and peak
-RSS; measure RSS again after repeated work and an idle interval. Use the actual
-repomod and fleet paths once their ports are ready. Do not treat the worker DAG
-as a substitute for those application measurements.
+The original evaluation compared matching Linux products on startup, JSON,
+traversal, parallel streams, the worker DAG with empty and primed caches, the
+offline Laputa catalog and the usr layer check. It checked exact output before
+comparing wall time and RSS. Repomod and Fleet had their own application paths.
 
 First Linux x86-64 musl comparison (2026-12-10): pinned test image,
 `verification` builds on a busy Intel Xeon VM, not release qualification.
@@ -420,11 +416,14 @@ Bun `f71da0bf65b6e0868d32db18c5fe138dfa75eab8495981f6d4813c5f595e3250`.
 After four bursts of 32,000 1-KiB strings through a four-thread parallel map,
 median process RSS immediately after the burst and two seconds later was
 145,676 → 145,676 KiB with mimalloc and 112,988 → 28,392 KiB with Bun
-(three samples per allocator). That is a promising reclamation result for this
-probe, not a general retention bound. The slower trivial startup and mixed
-workload timings do not justify a default switch. Still needed: quiet-host
-release pairs, separate allocation-traffic diagnostics, native macOS tests,
-and the real repomod/fleet workloads.
+(three samples per allocator). This probe motivated a follow-up comparison on a native x86-64 Codex Cloud VM
+using matching Linux musl release builds with the correction from #147 in both
+source trees. Median idle RSS after two seconds was 150,040 KiB with mimalloc
+and 29,544 KiB with the Bun-derived allocator. Repomod substitute lookup was
+faster and Fleet catalog validation and parallel map were slower. The
+[Linux products](RELENG.md#allocator) adopt the Bun-derived backend based on
+the idle memory savings. Native arm64 and interactive Asterinas guest evidence
+are tracked separately.
 
 ### December optimization results
 

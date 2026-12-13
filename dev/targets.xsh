@@ -9,10 +9,10 @@ export const release_triples = ["aarch64-apple-darwin", "aarch64-unknown-linux-m
 ## Cargo features used by release-like distribution builds. The shipped
 ## `xsh` and `xshi` never enable native-test seams; `xsht` is the only
 ## product that needs them and is built in a separate invocation.
-export const distribution_features = "xsh/net xsh/ssh xsh/tools xsh/allocator-mimalloc"
+export const distribution_features = "xsh/net xsh/ssh xsh/tools"
 
 ## Cargo features for the separately built distribution test tool.
-export const distribution_test_features = "xsht/native-tests,xsht/allocator-mimalloc"
+export const distribution_test_features = "xsht/native-tests"
 
 ## All properties used by build, container, and verification policy.
 export type Target = {
