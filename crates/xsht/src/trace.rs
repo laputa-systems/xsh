@@ -1062,7 +1062,7 @@ impl TraceSummaryRenderer {
         );
         output.push('\n');
         render_summary_table(
-            "hot commands (top 10 by total ms)",
+            "hot commands (top 10 by total µs)",
             SummaryTable::Operations,
             &summary.operations,
             Some(10),

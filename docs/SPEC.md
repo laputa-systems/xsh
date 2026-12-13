@@ -5769,8 +5769,10 @@ on SIGINT --pre-cancel=150ms [fs, process, error] {
   the hook itself starts is not sent the primary signal, so a hook can run
   orderly handoff commands, but it is killed on escalation.
 
-Hook exit status: `exit status` in the hook commits `status`, still
-cancelling owned children (`force: true` also skips defers). A hook that
+Hook exit status: `exit status` in the hook commits `status`, except that
+`exit 0` preserves an already-decided successful outcome and its exit status.
+The usual rules for cancelling owned children and skipping defers with
+`force: true` still apply. A hook that
 finishes normally exits `3` for `INT` and `TERM` and `128 + signal` for other
 signals, unless the script's outcome was already decided as success (12.1),
 which it then keeps. A hook that fails exits `3` with a traceback. A hook runs
@@ -5779,8 +5781,7 @@ fails that statement there. After the script's outcome was decided as success,
 a hook that ends the run with a nonzero status, by failing or by `exit` with a
 nonzero status, makes the script a failed one from that point: the statement
 it interrupted stops, and the `errdefer` actions cleanup has not yet passed run
-with the remaining `defer` actions in their usual order (8.7). `exit 0` in the
-hook keeps the decided success.
+with the remaining `defer` actions in their usual order (8.7).
 
 `unix.signal_setup(signals)` installs evaluator-owned capture before unblocking
 those signals inherited from a daemon launcher. `unix.take_signals()` returns

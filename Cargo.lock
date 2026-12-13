@@ -2656,6 +2656,7 @@ dependencies = [
  "xsh-net",
  "xsh-registry",
  "xsh-root",
+ "zeroize",
 ]
 
 [[package]]

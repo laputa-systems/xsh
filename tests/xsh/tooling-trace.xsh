@@ -59,6 +59,17 @@ test test_trace_jsonl_is_on_stderr {
   }
 }
 
+type HotCommand = {kind: Str, total_us: Int}
+type HotCommandSummary = {hot_commands: List[HotCommand]}
+
+test test_trace_jsonl_reports_hot_command_totals_in_microseconds {
+  let traced = run.capture --text "xsht" trace --trace-format jsonl tests/fixtures/runtime/run-trace-argv.xsh
+  assert traced.status.exited_with(0), traced.stderr
+  let commands = json.decode(traced.stderr)?.require(HotCommandSummary)?.hot_commands
+  let runs = commands |> where { |entry| entry.kind == "run" } |> collect()
+  assert runs.len() == 1 and runs[0].total_us >= 0, traced.stderr
+}
+
 test test_trace_file_keeps_runtime_stderr_separate { |ctx|
   let root = test.temp_dir(ctx, name: "trace-file")?
   let file = fp"{root}/trace.txt"
@@ -67,7 +78,7 @@ test test_trace_file_keeps_runtime_stderr_separate { |ctx|
   assert traced.stdout == "hello\n"
   assert traced.stderr == ""
   let trace = file.read_text()?
-  for fragment in ["trace summary", "script duration", "hot commands (top 10 by total ms)", "┌"] {
+  for fragment in ["trace summary", "script duration", "hot commands (top 10 by total µs)", "┌"] {
     assert fragment in trace, trace
   }
 
