@@ -6,6 +6,7 @@ const LEADING = rx"^[\t\n\x0b\x0c\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200
 const TRAILING = rx"[\t\n\x0b\x0c\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]+$"
 const BOUNDARY = rx"\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x{85}\x{2028}\x{2029}]"
 const REPLACEMENT = "\u{fffd}"
+const HEX = "0123456789abcdef"
 
 ## str.strip().
 export pure strip(text: Str) -> Str {
@@ -65,6 +66,19 @@ pure sequence_length(data: Bytes, at: Int) -> Int {
     return if continuation(data, at + 3, 128, 191) { 4 } else { -3 }
   }
   0
+}
+
+## repr(str) for text whose only unprintable characters are ASCII controls, which it escapes as Python does.
+export pure repr(text: Str) -> Result[Str, Error] {
+  let quote = if "'" in text and !("\"" in text) { "\"" } else { "'" }
+  var body = text.replace("\\", with: "\\\\").replace(quote, with: "\\" + quote)
+  body = body.replace("\t", with: "\\t").replace("\n", with: "\\n").replace("\r", with: "\\r")
+  for code in [@[index for index in range(32)], 127] {
+    continue when code == 9 or code == 10 or code == 13
+    let control = bytes.from_ints([code])? as Str
+    body = body.replace(control, with: "\\x" + HEX.byte_slice(code / 16, length: 1) + HEX.byte_slice(code % 16, length: 1))
+  }
+  Ok(quote + body + quote)
 }
 
 ## bytes.decode("utf-8", errors="replace"): each maximal invalid subpart becomes one U+FFFD.

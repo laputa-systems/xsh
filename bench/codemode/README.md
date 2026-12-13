@@ -249,6 +249,14 @@ checker and run records per variant, service ledgers, tree effects, verdicts and
 `--resume` runs only cells with no finished record. Exit status 3 means the provider
 stayed unavailable past the backoff budget; the manifest is kept for a later resume.
 
+`codemode` runs the XSH harness in `harness_xsh/` for `references`, `judges`, `isolation`,
+`verify-guide`, `prompt`, `failures` and the Luna commands. It runs the checkout's
+`target/debug/xsh` (`cargo dev build`), or the `xsh` that `CODEMODE_XSH` names, because the
+`xsh` on `PATH` can be too old to load the harness. `context`, `measure-contexts`, `trials`, `sessions`, `taxonomy-draft` and `report`
+still run `harness/codemode.py`. `codemode-py` runs the Python harness for every command; it stays the
+reference until its owner retires it. A plan written by one harness pins that harness's files, so
+resume a Python-written Luna run with `codemode-py luna-trials --resume`.
+
 ## Sessions
 
 ```sh
@@ -274,8 +282,7 @@ and the final verdict. pi's native tool calls are not used: with
 `harness_xsh/` is the first slice of the harness port: `luna-report` in XSH. `luna.xsh`
 scores the run, `pyrandom.xsh` reproduces CPython's `random.Random` (MT19937, `random()`,
 `choices()`) for the bootstrap, and `pynum.xsh` reproduces `statistics.mean`, float `sum()`
-and the format specs the tables print. Python stays the reference and the writer of plans and
-trials.
+and the format specs the tables print. Python is the reference each slice is compared with.
 
 ```sh
 xsh bench/codemode/harness_xsh/luna_report.xsh -- --out <runs>/luna-pre
@@ -329,6 +336,15 @@ xsh bench/codemode/harness_xsh/codemode.xsh -- luna-plan --split dev --out <runs
 xsh bench/codemode/harness_xsh/codemode.xsh -- luna-smoke --split pre --out <runs>/port-trials-NAME
 xsh bench/codemode/harness_xsh/codemode.xsh -- luna-trials --out <runs>/port-trials-NAME --jobs 4
 ```
+
+The fourth slice ports qualification and guide work and switches `codemode` to the port.
+`qualify.xsh` runs `references`, `judges` and `isolation`, `guidecheck.xsh` ports `guidecheck.py`,
+and `codemode.xsh` adds `verify-guide`, `prompt` and `failures`. On toolchain `0d432a80` both
+harnesses gave the same verdict on all 136 `references` rows and all 428 `judges` rows over dev,
+held, pre and pre2, the same isolation report, the same output for every authored guide, and
+byte-identical `prompt` output for 165 task and condition pairs and `failures` output for three Luna
+runs. Judge details that quote measured milliseconds, container hostnames or set order differ from
+run to run in either harness.
 
 ## Tasks
 

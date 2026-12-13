@@ -84,3 +84,10 @@ test tree_effects_classify_like_fixtures {
   assert evaluate.tree_effects(before, after) == evaluate.Tree(created: ["e"], deleted: ["c"], modified: ["b", "d"], rewritten_same_content: ["a"])
   assert evaluate.snapshot_json(before)?.starts_with("{\"a\": {")
 }
+
+test guide_failures_quote_output_as_python_repr_does {
+  assert pytext.repr("")? == "''"
+  assert pytext.repr("a'b")? == "\"a'b\""
+  assert pytext.repr("a'b\"c")? == "'a\\'b\"c'"
+  assert pytext.repr("x\ny\u{1}\t\\z\u{7f}")? == "'x\\ny\\x01\\t\\\\z\\x7f'"
+}

@@ -24,6 +24,7 @@ export enum ConditionName: Str {
   XshLuna3 = "xsh-luna3",
   XshLuna4 = "xsh-luna4",
   XshLuna5 = "xsh-luna5",
+  XshLuna6 = "xsh-luna6",
   Ts = "ts",
 }
 
@@ -32,7 +33,7 @@ export type Condition = {name: ConditionName, arm: luna.Arm, context: Str?}
 
 ## Whether an exploratory plan may use this XSH guide, prompts.EXPLORE_XSH.
 export pure explore_xsh(name: ConditionName) -> Bool {
-  let allowed: List[ConditionName] = [.XshLuna, .XshLuna2, .XshLuna3, .XshLuna4, .XshLuna5]
+  let allowed: List[ConditionName] = [.XshLuna, .XshLuna2, .XshLuna3, .XshLuna4, .XshLuna5, .XshLuna6]
   name in allowed
 }
 
@@ -51,6 +52,7 @@ export pure condition(name: ConditionName) -> Condition {
     XshLuna3 => Condition(name:, arm: .Xsh, context: "luna-3.md")
     XshLuna4 => Condition(name:, arm: .Xsh, context: "luna-4.md")
     XshLuna5 => Condition(name:, arm: .Xsh, context: "luna-5.md")
+    XshLuna6 => Condition(name:, arm: .Xsh, context: "luna-6.md")
     Ts => Condition(name:, arm: .Ts, context: null)
   }
 }
@@ -60,8 +62,19 @@ export pure conditions() -> List[Condition] {
   [
     condition(.XshBaseline), condition(.XshCandidate), condition(.XshRevised), condition(.XshSelected),
     condition(.XshLuna), condition(.XshLuna2), condition(.XshLuna3), condition(.XshLuna4), condition(.XshLuna5),
-    condition(.Ts),
+    condition(.XshLuna6), condition(.Ts),
   ]
+}
+
+## prompts.AUTHORED_GUIDES: the aid of every XSH condition but the baseline, in condition order.
+export pure authored_guides() -> List[Str] {
+  collect {
+    for found in conditions() {
+      if let file = found.context {
+        yield file when found.arm == .Xsh and file != "baseline.md"
+      }
+    }
+  }
 }
 
 ## prompts.luna_condition: ts reads its own compact aid in a Luna plan.
@@ -111,14 +124,25 @@ export pure extract(reply: Str, arm: luna.Arm) -> Extracted {
   Extracted(code: pytext.strip(reply), rule: "whole-reply")
 }
 
-## prompts.xsh_api_facts: what `xsht api --strict` prints for the task's selectors.
-export proc xsh_api_facts(selectors: List[Str], toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[Str, Error] {
-  return Ok("") when selectors.is_empty()
+## What `xsht api --strict` printed for a task's selectors, or why they do not all resolve.
+export enum ApiFacts { Found(Str), Unresolved(Str) }
+
+## The lookup behind prompts.xsh_api_facts, with the selectors that do not resolve kept apart from other failures.
+export proc lookup_api(selectors: List[Str], toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[ApiFacts, Error] {
+  return Ok(.Found("")) when selectors.is_empty()
   let ran = boundary.run_xsht(["api", "--strict", @selectors], toolchain, API_TIMEOUT)?
   guard ran.exit == 0 else {
-    fail f"xsht api --strict {selectors.join(" ")} exited {ran.exit ?? -1}: {ran.stderr}"
+    return Ok(.Unresolved(f"xsht api --strict {selectors.join(" ")} exited {ran.exit ?? -1}: {ran.stderr}"))
   }
-  Ok(pytext.strip(ran.stdout))
+  Ok(.Found(pytext.strip(ran.stdout)))
+}
+
+## prompts.xsh_api_facts: what `xsht api --strict` prints for the task's selectors.
+export proc xsh_api_facts(selectors: List[Str], toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[Str, Error] {
+  match lookup_api(selectors, toolchain)? {
+    Found(facts) => Ok(facts)
+    Unresolved(problem) => fail problem
+  }
 }
 
 pure behavior() -> Str {

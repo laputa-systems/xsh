@@ -1,6 +1,12 @@
 #!/usr/bin/env -S xsh --
-##! The Luna commands of harness/codemode.py in XSH.
-##! Usage: xsh codemode.xsh -- luna-plan --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
+##! harness/codemode.py in XSH: the qualification, guide and Luna commands.
+##! Usage: xsh codemode.xsh -- references [--split SPLIT] [--task ID]... [--arm ARM]...
+##!        xsh codemode.xsh -- judges [--split SPLIT] [--task ID]...
+##!        xsh codemode.xsh -- isolation [--task ID]
+##!        xsh codemode.xsh -- verify-guide GUIDE
+##!        xsh codemode.xsh -- prompt --task ID --condition NAME [--split SPLIT]
+##!        xsh codemode.xsh -- failures OUT [--condition NAME]...
+##!        xsh codemode.xsh -- luna-plan --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
 ##!        xsh codemode.xsh -- luna-smoke --out DIR [--split SPLIT] [--task ID]...
 ##!        xsh codemode.xsh -- luna-trials --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
 ##!                            [--limit N] [--resume] [--retry-infra]
@@ -9,11 +15,14 @@
 use boundary
 use config
 use evaluate
+use guidecheck
 use luna
 use model
 use plan
 use prompts
 use pyjson
+use pytext
+use qualify
 use smoke
 use tasks
 use trial
@@ -23,6 +32,8 @@ const MAX_EXCLUDED_IN_A_ROW = 3
 const BACKOFF_BUDGET_S = 7200
 const VAULT_TIMEOUT = 120s
 const KEY_NAME = "CODEX_API_KEY"
+const VAULT_UNLOCK_S = 20
+const SPLITS = "'dev', 'held', 'session', 'pre', 'pre2'"
 
 type TrialOptions = {
   out: Str?,
@@ -52,6 +63,18 @@ type Run = {out: Path, paths: config.Paths, plan: StoredPlan, ready: Map[Ready],
 type RunState = {code: Int, excluded_in_a_row: Int}
 
 type Job = {live: Run, item: plan.Cell}
+
+type TaskOptions = {split: Str, task: List[Str]}
+
+type ReferenceOptions = {split: Str, task: List[Str], arm: List[Str]}
+
+type PromptOptions = {split: Str, task: List[Str], condition: Str?}
+
+type IsolationOptions = {task: Str}
+
+type GuideOptions = {context: Str}
+
+type FailureOptions = {out: Str, condition: List[Str]}
 
 type PlanOptions = {out: Str?, split: Str, task: List[Str], samples: Int, jobs: Int, xsh: Str}
 
@@ -326,6 +349,10 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
     exit 2
   }
+  if !model.vault_key_readable("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S)) {
+    eprint f"Luna trials blocked: vault get {KEY_NAME} did not answer within {VAULT_UNLOCK_S} s; the vault identity is locked, so unlock it (vault get {KEY_NAME}) and rerun"
+    exit 2
+  }
   let arch = config.native_arch()?
   plan.verify_toolchain(paths.toolchain, arch)
   plan.verify_images(arch)
@@ -386,13 +413,141 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   print f"all {pending.len()} Luna cells done; score them with luna-report --out {out}"
 }
 
+proc task_split(command: Str, split: Str) [io, error] -> tasks.Split {
+  split.require(tasks.Split) ?? { |_|
+    usage_error(command, f"argument --split: invalid choice: '{split}' (choose from {SPLITS})")
+    exit 2
+  }
+}
+
+proc show_prompt(paths: config.Paths, options: PromptOptions) [env, fs, io, process, time, error] {
+  let split = task_split("prompt", options.split)
+  guard let task_id = options.task.get(0) else {
+    usage_error("prompt", "the following arguments are required: --task")
+    exit 2
+  }
+  guard let condition = options.condition else {
+    usage_error("prompt", "the following arguments are required: --condition")
+    exit 2
+  }
+  let name = condition.require(prompts.ConditionName) ?? { |_|
+    usage_error("prompt", f"argument --condition: invalid choice: '{condition}'")
+    exit 2
+  }
+  let task = tasks.load(fp"{paths.bench}/tasks", split, [task_id])?[0]
+  let text = prompts.prompt_for(task, prompts.condition(name), fp"{paths.bench}/contexts", judge_for(paths).toolchain)?
+  io.write_stdout(text)
+}
+
+proc verify_guide(paths: config.Paths, context: Str) [env, fs, io, process, time, error] {
+  if context not in prompts.authored_guides() {
+    let choices = [f"'{guide}'" for guide in prompts.authored_guides()].join(", ")
+    usage_error("verify-guide", f"argument context: invalid choice: '{context}' (choose from {choices})")
+  }
+  let ready = try {
+    plan.verify_toolchain(paths.toolchain, config.native_arch()?)
+    plan.image_id(config.XSH_IMAGE)?
+  }
+  if let Err(unavailable) = ready {
+    eprint f"guide verification blocked: {unavailable.message}"
+    exit 2
+  }
+  let results = guidecheck.verify(fp"{paths.bench}/contexts", paths.runs, judge_for(paths).toolchain, context)?
+  for result in results {
+    let mark = if result.ok { "ok  " } else { "FAIL" }
+    print f"{mark} {result.name:<40} {result.detail}"
+  }
+  let failed = [result for result in results if !result.ok].len()
+  print f"{results.len() - failed} of {results.len()} guide checks hold"
+  exit 1 unless failed == 0
+}
+
+pure sorted_names(entries: List[FsEntry]) -> List[Str] {
+  entries |> map .name |> sort()
+}
+
+proc failures(options: FailureOptions) [fs, io, error] {
+  let out = fp"{options.out}".resolve()?
+  let trials = fp"{out}/trials"
+  return when !trials.exists() or !trials.is_dir()
+  for task in sorted_names(fs.children(trials)?.collect()) {
+    let task_dir = fp"{trials}/{task}"
+    continue unless task_dir.is_dir()
+    for cell in sorted_names(fs.children(task_dir)?.collect()) {
+      let file = fp"{task_dir}/{cell}/trial.json"
+      guard let record = trial.load(file)? else {
+        continue
+      }
+      for attempt in record.attempts {
+        continue when attempt.status == "correct"
+        continue when !options.condition.is_empty() and record.condition not in options.condition
+        print f"## {record.task}/{record.condition}/{record.sample}/{attempt.index} {attempt.status}"
+        print f"detail: {attempt.detail}"
+        if let feedback = attempt.feedback {
+          if !feedback.is_empty() {
+            print "feedback:"
+            print $feedback
+          }
+        }
+        if let code_file = attempt.code_file {
+          if !code_file.is_empty() {
+            print f"\x60\x60\x60\n{fp"{task_dir}/{cell}/{code_file}".read_text()?}\x60\x60\x60"
+          }
+        }
+        print ""
+      }
+    }
+  }
+}
+
 proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
   guard let command = argv.get(0) else {
-    eprint "usage: codemode.xsh -- {luna-plan,luna-smoke,luna-trials} --out DIR ..."
+    eprint "usage: codemode.xsh -- {references,judges,isolation,verify-guide,prompt,failures,luna-plan,luna-smoke,luna-trials} ..."
     exit 2
   }
   let paths = config.paths(process.script_path()?.resolve()?.parent())?
   match command {
+    "references" => {
+      let options: ReferenceOptions = cli.parse(argv[1..], {
+        split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        arm: {form: "--arm ARM", repeated: true},
+      })?
+      let arms: List[luna.Arm] = collect {
+        for arm in options.arm {
+          yield arm.require(luna.Arm) ?? { |_|
+            usage_error(command, f"argument --arm: invalid choice: '{arm}' (choose from 'xsh', 'ts')")
+            exit 2
+          }
+        }
+      }
+      let wanted: List[luna.Arm] = if arms.is_empty() { [.Xsh, .Ts] } else { arms }
+      exit 1 unless qualify.references(paths, judge_for(paths), task_split(command, options.split), options.task, wanted)
+    }
+    "judges" => {
+      let options: TaskOptions = cli.parse(argv[1..], {
+        split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+      })?
+      exit 1 unless qualify.judges(paths, judge_for(paths), task_split(command, options.split), options.task)
+    }
+    "isolation" => {
+      let options: IsolationOptions = cli.parse(argv[1..], {task: {form: "--task ID", default: "dev-audit-errors"}})?
+      qualify.isolation(paths, judge_for(paths), options.task)
+    }
+    "verify-guide" => {
+      let options: GuideOptions = cli.parse(argv[1..], {context: {form: "CONTEXT"}})?
+      verify_guide(paths, options.context)
+    }
+    "prompt" => {
+      let options: PromptOptions = cli.parse(argv[1..], {
+        split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        condition: {form: "--condition NAME"},
+      })?
+      show_prompt(paths, options)
+    }
+    "failures" => {
+      let options: FailureOptions = cli.parse(argv[1..], {out: {form: "OUT"}, condition: {form: "--condition NAME", repeated: true}})?
+      failures(options)
+    }
     "luna-plan" => {
       let options: PlanOptions = cli.parse(argv[1..], {
         out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},

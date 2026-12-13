@@ -34,12 +34,14 @@ export type ServiceRun = {spec: Str, directory: Path, harness: Path}
 ## A program run and the service ledger lines it left, the ready record excluded.
 export type Ran = {execution: Execution, calls: List[Str]}
 
-proc container_name(kind: Str) [fs, error] -> Result[Str] {
+## boundary.container_name: a fresh container name for one kind of run.
+export proc container_name(kind: Str) [fs, error] -> Result[Str, Error] {
   let digest = hash.sha256(bytes.read_at(p"/dev/urandom", 0, 16)?)
   Ok(f"codemode-{kind}-{digest.hex()[..12]}")
 }
 
-proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
+## boundary.base_flags: the docker run flags every container shares.
+export proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str], Error] {
   let id = unix.id()?
   Ok([
     "docker", "run", "--rm", "--name", name, "--network", network,
@@ -50,7 +52,8 @@ proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
   ])
 }
 
-pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
+## boundary.xsh_mounts: the pinned toolchain mounted read-only and the masked interpreters.
+export pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
   var mounts = ["-v", f"{toolchain.xsh}:/usr/local/bin/xsh:ro", "-v", f"{toolchain.xsht}:/usr/local/bin/xsht:ro"]
   for masked in config.MASKED_INTERPRETERS {
     mounts += ["-v", f"/dev/null:{masked}:ro"]
@@ -85,7 +88,8 @@ pure renamed(command: List[Str], name: Str, attempt_name: Str) -> List[Str] {
   [if part == name { attempt_name } else { part } for part in command]
 }
 
-proc execute(command: List[Str], name: Str, timeout: Duration, stdin: Path?) [fs, process, time, error] -> Result[Execution] {
+## boundary.execute: one container run, restarted when docker could not start it.
+export proc execute(command: List[Str], name: Str, timeout: Duration, stdin: Path?) [fs, process, time, error] -> Result[Execution, Error] {
   for attempt in range(START_ATTEMPTS) {
     let attempt_name = if attempt == 0 { name } else { f"{name}-r{attempt}" }
     let argv = renamed(command, name, attempt_name)
