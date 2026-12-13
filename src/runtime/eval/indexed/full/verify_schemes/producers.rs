@@ -766,7 +766,7 @@ impl ProducerPrefixContext<'_> {
         let mut work = self.evidence.work.borrow_mut();
         let ty = decoder.store.semantic.to_type_with_budget(ty, &mut work.semantic_types)?;
         ensure_closed_type(&ty)?;
-        if is_nominal_error_type(&ty) || super::runtime_complete_value_check_type(&ty, &mut work, 0)? { Ok(Some(ty)) } else { Ok(None) }
+        if is_nominal_error_type(&ty) || super::runtime_complete_check_type(&ty, &mut work, 0, false, Some(stored))? { Ok(Some(ty)) } else { Ok(None) }
     }
 
     fn exact_runtime_kind(ty: &Type, work: &mut SchemeInstantiationBudget) -> Result<Option<super::super::LoweredType>, IrVerifyError> {

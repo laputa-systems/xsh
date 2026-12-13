@@ -6532,6 +6532,7 @@ fn runtime_complete_check_type(
         Type::List(item) | Type::Optional(item) => {
             let source = match (ty, source) {
                 (Type::List(_), Some(Type::List(source))) | (Type::Optional(_), Some(Type::Optional(source))) => Some(source.as_ref()),
+                (_, Some(Type::Any)) => Some(&Type::Any),
                 _ => None,
             };
             runtime_complete_check_type(item, materialization, depth + 1, allow_dynamic, source)?
@@ -6539,7 +6540,7 @@ fn runtime_complete_check_type(
         Type::Map(key, value) => {
             key.is_map_key()
                 && runtime_complete_check_type(value, materialization, depth + 1, allow_dynamic,
-                    match source { Some(Type::Map(_, value)) => Some(value.as_ref()), _ => None })?
+                    match source { Some(Type::Map(_, value)) => Some(value.as_ref()), Some(Type::Any) => Some(&Type::Any), _ => None })?
         }
         Type::Set(item) => item.is_map_key(),
         Type::Record(fields) => {
@@ -7875,6 +7876,24 @@ mod tests {
             assert!(!runtime_complete_storage_check_from_source(&union, &union, &mut budget).unwrap());
             let mut exhausted = SchemeInstantiationBudget { remaining: 1, semantic_types: TypeMaterializationBudget::default() };
             assert!(runtime_complete_storage_check_from_source(&actual, &checked, &mut exhausted).unwrap_err().message.contains("exceeds its work bound"));
+        });
+    }
+
+    #[test]
+    fn checked_value_dynamic_items_are_complete_only_below_a_dynamic_source() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let list = Type::List(Box::new(Type::Any));
+            let map = Type::Map(Box::new(Type::Str), Box::new(Type::Any));
+            let nested = Type::List(Box::new(Type::Optional(Box::new(Type::Any))));
+            let record = Type::Record(Composite::new(BTreeMap::from([(Name::intern("value"), Type::Any)])));
+            let typed = Type::Union(vec![Type::List(Box::new(Type::Str)), Type::Int]);
+            let mut budget = SchemeInstantiationBudget { remaining: 4096, semantic_types: TypeMaterializationBudget::default() };
+            for checked in [&list, &map, &nested] {
+                assert!(!runtime_complete_value_check_type(checked, &mut budget, 0).unwrap(), "{checked:?}");
+                assert!(runtime_complete_check_type(checked, &mut budget, 0, false, Some(&Type::Any)).unwrap(), "{checked:?}");
+                assert!(!runtime_complete_check_type(checked, &mut budget, 0, false, Some(&typed)).unwrap(), "{checked:?}");
+            }
+            assert!(!runtime_complete_check_type(&record, &mut budget, 0, false, Some(&Type::Any)).unwrap());
         });
     }
 

@@ -581,3 +581,41 @@ print s.display()
   assert "value violates" not in output.stderr, output.stderr
   assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
 }
+
+test test_any_narrowed_to_a_dynamic_container_takes_its_methods { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""for text in ["[1, 2]", "{\"k\": 2}", "3"] {
+  let doc = json.decode(text)?
+  if doc is List[Any] {
+    print f"list {doc.len()}"
+  } else if doc is Map[Any] {
+    print f"map {doc.len()}"
+  } else {
+    print "scalar"
+  }
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "list 2\nmap 1\nscalar\n"
+}
+
+test test_any_narrowed_to_a_dynamic_list_is_a_loop_source { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""for text in ["[1, \"a\", \"b\"]", "{}"] {
+  let doc = json.decode(text)?
+  var strings = 0
+  if doc is List[Any] {
+    for item in doc {
+      if item is Str { strings += 1 }
+    }
+  }
+  print $strings
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "2\n0\n"
+}
