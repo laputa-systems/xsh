@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 430
+Next: 431
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -26,6 +26,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `dev/performance/results.xsh` (`fs.stat(fp"/proc/self/fd/{fd}", follow_symlinks: true)` at three sites), ported to XSH in `03052faf18fb7`
 - **Problem:** On macOS, `/proc` does not exist. After the selected suites pass, `cargo dev gate tests/xsh/run.xsh` fails in the result reader with `[Errno 2]` and reports "Selected scope: incomplete" (exit 2). The Rust runtime cases stop at the same reader. Seen on 2026-12-13 on `fix/run-timeout-redirect`, where every selected suite passed when run directly.
 - **Recommendation:** Identify the opened descriptor through a host-neutral path: `/dev/fd/N` exists on both macOS and Linux, or `fs.stat` on the descriptor itself if the stdlib has it. Add a check that the gate's result reader runs on macOS.
+- **Effort:** S
+
+### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
+
+- **Area:** Runtime, lowering
+- **Where:** compact indexed build of process words (`err[compact.indexed-build]`)
+- **Problem:** `proc f(value) { run sh -c "echo hi" >&2; value }` fails to load with `err[compact.indexed-build]: … process word disagrees with its physical conversion role`. Any fd dup (`>&2`, `<&0`) fails the same way, in `run`, `run.text` and `run.status`. Annotating the parameter avoids it. Found on master and on `fix/run-timeout-redirect` (2026-12-13) by a soundness review.
+- **Recommendation:** Find where the inferred-parameter specialization assigns the conversion role of a dup redirect word, make it agree with the role the checked form assigns, and add a native test for each process form with `>&2` and `<&0` in a proc with an unannotated parameter.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
