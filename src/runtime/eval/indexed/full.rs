@@ -11133,6 +11133,14 @@ impl<'a> FullDecoder<'a> {
                         }
                     }
                 }
+                FullTag::StmtMatch => {
+                    let schema::StmtView::Match { arms, .. } = self.statement_view(instruction)? else { continue };
+                    for arm in arms {
+                        charge(1)?;
+                        let (pattern, _, _) = arm?;
+                        if self.pattern_capture_slots_with_charge(pattern.raw() as usize, &mut |amount| charge(amount))?.contains(&slot) { return Ok(true); }
+                    }
+                }
                 FullTag::ExprMatch => {
                     let schema::ExprView::MatchExpr { arms, .. } = self.expression_view(instruction)? else { continue };
                     let arms = arms.collect::<Result<Vec<_>, _>>()?;

@@ -587,3 +587,25 @@ fn a_block_local_checked_type_is_only_a_hypothesis_its_writers_prove() {
     assert_eq!(rewritten, 1);
     assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "ground producer value disagrees with its checked contract");
 }
+
+const MATCH_STATEMENT_GENERIC_ARGUMENT: &str = "pure identity(value) { value }\n\
+pure fetch() -> Result[Int] { Ok(2) }\n\
+if true {\n\
+  match fetch() {\n\
+    Ok(v) => print f\"{identity(v)}\"\n\
+    Err(e) => print $e.message\n\
+  }\n\
+}\n";
+
+#[test]
+fn a_driver_match_statement_binding_reaches_a_generic_call_only_through_its_pattern() {
+    let program = checked_program("match-statement-generic-argument.xsh", MATCH_STATEMENT_GENERIC_ARGUMENT);
+    FullVerifier::verify(&program).unwrap();
+    let patterns = program.store.patterns.iter().enumerate()
+        .filter_map(|(index, tag)| (*tag == FullPatternTag::ResultOk).then_some(index))
+        .collect::<Vec<_>>();
+    let [pattern] = patterns.as_slice() else { panic!("one success pattern: {patterns:?}") };
+    let mut forged = program.clone();
+    forged.store.patterns[*pattern] = FullPatternTag::ResultErr;
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "generic call argument does not match its checked parameter slot");
+}

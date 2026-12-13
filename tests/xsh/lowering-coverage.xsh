@@ -680,6 +680,75 @@ while !done {
   assert output.stdout == "ok 20 after 2\n", output.stdout
 }
 
+test test_top_level_match_statement_bindings_feed_generic_calls { |ctx|
+  for case in [
+    {
+      source: r"""error Fetch = Busy | Gone
+pure fetch(n: Int) -> Result[Int, Error] {
+  if n < 1 { Err(Fetch.Busy(f"busy {n}")) } else { Ok(n * 10) }
+}
+pure identity(value) { value }
+if true {
+  var r = fetch(0)
+  match r { Err(_) => { r = fetch(2) } else => {} }
+  match r {
+    Ok(v) => print f"{identity(v) + 1}"
+    Err(e) => print $e.message
+  }
+}
+""",
+      stdout: "21\n",
+    },
+    {
+      source: r"""error Fetch = Busy | Gone
+pure fetch(n: Int) -> Result[Int, Error] {
+  if n < 1 { Err(Fetch.Busy(f"busy {n}")) } else { Ok(n * 10) }
+}
+pure identity(value) { value }
+if true {
+  let r = fetch(3)
+  match r {
+    Ok(v) => print f"{identity(v) + 1}"
+    Err(e) => print $e.message
+  }
+}
+""",
+      stdout: "31\n",
+    },
+    {
+      source: r"""error Fetch = Busy | Gone
+pure fetch(n: Int) -> Result[Int, Error] {
+  if n < 1 { Err(Fetch.Busy(f"busy {n}")) } else { Ok(n * 10) }
+}
+pure identity(value) { value }
+var r = fetch(0)
+match r { Err(_) => { r = fetch(4) } else => {} }
+match r {
+  Ok(v) => print f"{identity(v) + 1}"
+  Err(e) => print $e.message
+}
+""",
+      stdout: "41\n",
+    },
+    {
+      source: r"""error Fetch = Busy | Gone
+pure fetch(n: Int) -> Result[Int, Error] {
+  if n < 1 { Err(Fetch.Busy(f"busy {n}")) } else { Ok(n * 10) }
+}
+pure identity(value) { value }
+match fetch(0) {
+  Ok(v) => print f"{identity(v) + 1}"
+  Err(e) => print f"{identity(e.message)}"
+}
+""",
+      stdout: "busy 0\n",
+    },
+  ] {
+    let output = test.expect(ctx, case.source, status: 0)?
+    assert output.stdout == case.stdout, output.stdout
+  }
+}
+
 test test_record_field_rejects_an_optional_read_whose_guard_a_defer_clears { |ctx|
   for source in [
     r"""type Low = {min: Int}
