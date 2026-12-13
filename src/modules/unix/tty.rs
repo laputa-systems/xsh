@@ -202,6 +202,7 @@ fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
     ok(Value::Record(RecordMap::from([
         (key("access"), Value::Str(if mode == rustix::fs::OFlags::WRONLY { "write" } else if mode == rustix::fs::OFlags::RDWR { "read_write" } else { "read" }.into())),
         (key("flags"), Value::List(status_names(flags, args.span()))),
+        (key("kind"), Value::Str(crate::modules::fs::file_kind(u32::from(stat.st_mode)).into())),
         (key("dev"), Value::Int(stat.st_dev as i64)),
         (key("ino"), Value::Int(stat.st_ino as i64)),
     ])))

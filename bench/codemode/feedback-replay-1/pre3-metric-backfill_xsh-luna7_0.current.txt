@@ -1,0 +1,36 @@
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:29:18
+        let year = year_text as Int
+                   ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:30:19
+        let month = month_text as Int
+                    ^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:31:17
+        let day = day_text as Int
+                  ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:38:14
+    let year = text[0..4] as Int
+               ^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:39:15
+    let month = text[5..7] as Int
+                ^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:40:13
+    let day = text[8..10] as Int
+              ^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

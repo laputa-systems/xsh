@@ -1,0 +1,14 @@
+err[check.conversion]: no conversion from Str to Duration
+  /task/main.xsh:42:15
+    let limit = f"{tool.timeout_ms}ms" as Duration
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `as` does not convert Str to Duration
+note: `tool.timeout_ms` is an Int (`type Tool` at line 1); `as` has no Str-to-Duration conversion, but an Int times a duration literal is a Duration
+help: `let limit = tool.timeout_ms * 1ms`
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:58:14
+            if older(reported, tool.min)? {
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type Bool, not Result
+note: `older` is declared `proc older(version: Str, minimum: Str) -> Bool` at line 5; a proc's failures propagate to its caller on their own, so a call to it has type Bool
+help: drop the `?`: `if older(reported, tool.min) {`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

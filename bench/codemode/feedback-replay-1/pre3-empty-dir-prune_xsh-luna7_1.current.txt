@@ -1,0 +1,5 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:18:27
+        let child_removed = visit(entry.path, child_rel, true, dry_run)?
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

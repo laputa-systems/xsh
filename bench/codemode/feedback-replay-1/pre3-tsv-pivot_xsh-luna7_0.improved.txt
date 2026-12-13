@@ -1,0 +1,8 @@
+err[check.bare-print-ident]: bare identifiers in print are ambiguous; use `$ident` to dereference or `"text"` for a literal
+  /task/main.xsh:72:12
+      eprint message
+             ^^^^^^^ bare identifiers in print are ambiguous; use `$ident` to dereference or `"text"` for a literal
+help: use `$` shorthand -> $message
+note: `message` is the Str loop variable of `for message in messages |> sort()` at line 71; in `print`/`eprint` a bare word could mean that variable or the literal text "message"
+help: `eprint $message`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

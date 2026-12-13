@@ -13,8 +13,8 @@ use tasks
 const LUNA_TRIAL_SCHEMA = "codemode-luna-trial/1"
 const ALLOWED_CONTENT = ["text", "thinking"]
 
-## A live author: pi through the run's agent directory and shared backoff.
-export type LiveAuthor = {pi: Path, agent_dir: Path, backoff: model.Backoff}
+## A live author: its caller and the run's shared backoff.
+export type LiveAuthor = {caller: model.Caller, backoff: model.Backoff}
 
 ## Who writes the programs: the live provider, or fixed replies replayed as the smoke's synthetic author.
 export enum Author { Live(LiveAuthor), Replay(List[Str]) }
@@ -77,16 +77,24 @@ proc replay(replies: List[Str], index: Int, arm: luna.Arm, room: Path) [fs, erro
 proc author_call(author: Author, prompt: Str, index: Int, arm: luna.Arm, events: Path) [fs, process, time, error] -> Result[model.Authored, Error] {
   tempdir room {
     match author {
-      Live(live) => model.ask_luna_with_backoff(live.pi, prompt, room, events, live.backoff, live.agent_dir)?
+      Live(live) => model.ask_with_backoff(live.caller, prompt, room, events, live.backoff)?
       Replay(replies) => replay(replies, index, arm, room)?
     }
   }?
 }
 
-proc same_route(record: luna.TrialRecord, digest: Str?) -> Bool {
+## The route an author requests; the smoke's replayed replies stand in for Luna.
+export pure route_of(author: Author) -> config.AuthorRoute {
+  match author {
+    Live(live) => model.route_of(live.caller)
+    Replay(_) => .Luna
+  }
+}
+
+pure same_route(record: luna.TrialRecord, digest: Str?, wanted: model.Route) -> Bool {
   record.schema == LUNA_TRIAL_SCHEMA
-    and record.model == f"{config.LUNA_PROVIDER}/{config.LUNA_MODEL}"
-    and record.thinking_requested == config.LUNA_REASONING
+    and record.model == f"{wanted.provider ?? ""}/{wanted.model ?? ""}"
+    and record.thinking_requested == wanted.reasoning
     and record.context_digest == digest
 }
 
@@ -109,17 +117,19 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, process,
     fail f"{condition.name}: context digest {digest ?? "None"} differs from the manifest's {cell.expected_context ?? "None"}"
   }
   let arm_text = f"{condition.arm}"
+  let route = route_of(author)
+  let wanted = model.requested(route)
   var record = if let found = load(file)? {
     found
   } else {
     luna.TrialRecord(
       schema: LUNA_TRIAL_SCHEMA, cell: f"{task.id}/{condition.name}/{cell.sample}", task: task.id, task_digest: cell.digest,
       track: task.track, condition: f"{condition.name}", arm: arm_text, context_digest: digest, sample: cell.sample,
-      model: f"{config.LUNA_PROVIDER}/{config.LUNA_MODEL}", thinking_requested: config.LUNA_REASONING, state: .Running,
+      model: f"{wanted.provider ?? ""}/{wanted.model ?? ""}", thinking_requested: wanted.reasoning ?? "", state: .Running,
       attempts: [], started: now_seconds(), finished: null,
     )
   }
-  guard same_route(record, digest) else {
+  guard same_route(record, digest, wanted) else {
     fail f"{record.cell}: trial route or context differs from the requested route"
   }
   guard record.attempts |> all { |attempt| synthetic_of(attempt) == synthetic } else {
@@ -148,7 +158,7 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, process,
     let started = now_seconds()
     let authored = author_call(author, prompt, index, condition.arm, fp"{directory}/events-{index}.jsonl")?
     let reply = authored.reply
-    var evidence = model.luna_attestation(reply, authored.source, synthetic)
+    var evidence = model.attestation(route, reply, authored.source, synthetic)
     let reply_file = fp"{directory}/reply-{index}.md"
     reply_file.write(reply.text)
     var stopped = evidence.status != .Attested

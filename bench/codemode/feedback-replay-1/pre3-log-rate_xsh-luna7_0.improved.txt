@@ -1,0 +1,81 @@
+err[check.mixed-logical]: group `and`, `or`, and `??` explicitly when mixing them
+  /task/main.xsh:130:24
+      let offset_valid = offset_hour < 14 and offset_minute <= 59 or (offset_hour == 14 and offset_minute == 0)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add parentheses around the intended operand
+help: add parentheses -> (offset_hour < 14 and offset_minute <= 59)
+note: the rule: when `and`, `or` or `??` are mixed in one expression, each mixed operand must be parenthesized; the right operand of `or` already is, the left one is not
+help: the whole line: `let offset_valid = (offset_hour < 14 and offset_minute <= 59) or (offset_hour == 14 and offset_minute == 0)`
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:88:16
+      let year = fields[1] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: the enclosing function is declared `pure operand_minute(text: Str) -> Int?` at line 83; it is `pure` and does not return a Result, so a failed conversion has nowhere to go
+help: convert without failing and return null on bad text: `guard let year = fields[1].parse_int() else { return null }`; or declare the function `proc operand_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:89:17
+      let month = fields[2] as Int
+                  ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 88:16 (`operand_minute`, line 83)
+help: convert without failing and return null on bad text: `guard let month = fields[2].parse_int() else { return null }`; or declare the function `proc operand_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:90:15
+      let day = fields[3] as Int
+                ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 88:16 (`operand_minute`, line 83)
+help: convert without failing and return null on bad text: `guard let day = fields[3].parse_int() else { return null }`; or declare the function `proc operand_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:91:16
+      let hour = fields[4] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 88:16 (`operand_minute`, line 83)
+help: convert without failing and return null on bad text: `guard let hour = fields[4].parse_int() else { return null }`; or declare the function `proc operand_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:92:18
+      let minute = fields[5] as Int
+                   ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 88:16 (`operand_minute`, line 83)
+help: convert without failing and return null on bad text: `guard let minute = fields[5].parse_int() else { return null }`; or declare the function `proc operand_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:104:16
+      let year = fields[1] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: the enclosing function is declared `pure log_minute(line: Str) -> Hit?` at line 101; it is `pure` and does not return a Result, so a failed conversion has nowhere to go
+help: convert without failing and return null on bad text: `guard let year = fields[1].parse_int() else { return null }`; or declare the function `proc log_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:105:17
+      let month = fields[2] as Int
+                  ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 104:16 (`log_minute`, line 101)
+help: convert without failing and return null on bad text: `guard let month = fields[2].parse_int() else { return null }`; or declare the function `proc log_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:106:15
+      let day = fields[3] as Int
+                ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 104:16 (`log_minute`, line 101)
+help: convert without failing and return null on bad text: `guard let day = fields[3].parse_int() else { return null }`; or declare the function `proc log_minute(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:107:16
+      let hour = fields[4] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 104:16 (`log_minute`, line 101)
+help: convert without failing and return null on bad text: `guard let hour = fields[4].parse_int() else { return null }`; or declare the function `proc log_minute(...)` so the failure propagates to its caller
+
+[60 more lines]

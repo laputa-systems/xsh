@@ -1,0 +1,10 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:44:17
+          rows += collect(entry.path, root, patterns)?
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.stream-input]: structured pipelines require Stream or List input
+  /task/main.xsh:65:12
+  let rows = collect(root, root, patterns)? |> sort-by .path
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ structured pipelines require Stream or List input
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

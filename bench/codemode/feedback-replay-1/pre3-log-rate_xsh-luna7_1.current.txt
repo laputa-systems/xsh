@@ -1,0 +1,15 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:43:13
+  for line in log_text.lines()? {
+              ^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:47:25
+        let minute_text = utc_minute(
+                          ^^^^^^^^^^^ `??` requires a Result or Optional value
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:67:29
+            let minute_text = utc_minute(
+                              ^^^^^^^^^^^ `??` requires a Result or Optional value
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

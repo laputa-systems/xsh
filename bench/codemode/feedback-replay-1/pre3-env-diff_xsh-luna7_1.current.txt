@@ -1,0 +1,10 @@
+err[lex.unexpected-character]: unexpected character
+  /task/main.xsh:8:40
+  const double_quote_pattern = rx"^\"(.*)\"$"
+                                         ^ a `\` continues a command only as the last character of its line
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:8:39
+  const double_quote_pattern = rx"^\"(.*)\"$"
+                                        ^ expected expression
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

@@ -1,0 +1,338 @@
+[
+ {
+  "id": "pre3-alert-ack_xsh-luna7_0",
+  "cell": "pre3-alert-ack/xsh-luna7/0",
+  "task": "pre3-alert-ack",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-alert-ack/xsh-luna7-0",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:30:13\n  let today = date_ns(args[0])?\n              ^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:46:16\n    let raised = date_ns(alert.raised)?\n                 ^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-alert-ack_xsh-luna7_1",
+  "cell": "pre3-alert-ack/xsh-luna7/1",
+  "task": "pre3-alert-ack",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-alert-ack/xsh-luna7-1",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:44:13\n  let today = date_ns(args[0])?\n              ^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:60:16\n    let raised = date_ns(alert.raised)?\n                 ^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:73:5\n      perform(task)?\n      ^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.result-fallback]: `??` requires a Result or Optional value\n  /task/main.xsh:86:52\n        escalated += [EscRow(id: outcome.id, ticket: outcome.ticket ?? \"\")]\n                                                     ^^^^^^^^^^^^^^ `??` requires a Result or Optional value\n\nerr[check.result-fallback]: `??` requires a Result or Optional value\n  /task/main.xsh:89:70\n      failed += [FailRow(id: outcome.id, action: outcome.action, kind: outcome.kind ?? \"Failed\")]\n                                                                       ^^^^^^^^^^^^ `??` requires a Result or Optional value\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-alert-ack_xsh-luna7_2",
+  "cell": "pre3-alert-ack/xsh-luna7/2",
+  "task": "pre3-alert-ack",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-alert-ack/xsh-luna7-2",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:75:5\n      handle(alert)?\n      ^^^^^^^^^^^^^^ `?` can be applied only to Result values\nxsht check: 1 file in 0.06s (thread time by stage: discover 0.00s, load 0.04s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-archive-manifest_xsh-luna7_0",
+  "cell": "pre3-archive-manifest/xsh-luna7/0",
+  "task": "pre3-archive-manifest",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-archive-manifest/xsh-luna7-0",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:58:17\n          rows += gather(entry.path, rootdir, patterns)?\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.stream-input]: structured pipelines require Stream or List input\n  /task/main.xsh:92:13\n  let files = gather(rootdir, rootdir, patterns)? |> sort-by .path\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ structured pipelines require Stream or List input\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-archive-manifest_xsh-luna7_1",
+  "cell": "pre3-archive-manifest/xsh-luna7/1",
+  "task": "pre3-archive-manifest",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-archive-manifest/xsh-luna7-1",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:44:17\n          rows += collect(entry.path, root, patterns)?\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.stream-input]: structured pipelines require Stream or List input\n  /task/main.xsh:65:12\n  let rows = collect(root, root, patterns)? |> sort-by .path\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ structured pipelines require Stream or List input\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-archive-manifest_xsh-luna7_2",
+  "cell": "pre3-archive-manifest/xsh-luna7/2",
+  "task": "pre3-archive-manifest",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-archive-manifest/xsh-luna7-2",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:47:20\n          for row in scan_tree(entry.path, root, patterns)? {\n                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.stream-input]: structured pipelines require Stream or List input\n  /task/main.xsh:78:12\n  let rows = scan_tree(root, root, patterns)? |> sort-by .path\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ structured pipelines require Stream or List input\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-cart-checkout_xsh-luna7_1",
+  "cell": "pre3-cart-checkout/xsh-luna7/1",
+  "task": "pre3-cart-checkout",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-cart-checkout/xsh-luna7-1",
+  "feedback": "err[parse.expected-expression]: expected expression\n  /task/main.xsh:67:15\n      Ok(_) => ()\n                ^ expected expression\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:92:15\n      Ok(_) => ()\n                ^ expected expression\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-crontab-lint_xsh-luna7_0",
+  "cell": "pre3-crontab-lint/xsh-luna7/0",
+  "task": "pre3-crontab-lint",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-crontab-lint/xsh-luna7-0",
+  "feedback": "err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:75:5\n      else if name == \"feb\" { 2 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:76:5\n      else if name == \"mar\" { 3 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:77:5\n      else if name == \"apr\" { 4 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:78:5\n      else if name == \"may\" { 5 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:79:5\n      else if name == \"jun\" { 6 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:80:5\n      else if name == \"jul\" { 7 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:81:5\n      else if name == \"aug\" { 8 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:82:5\n      else if name == \"sep\" { 9 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:83:5\n      else if name == \"oct\" { 10 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\nerr[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block\n  /task/main.xsh:84:5\n      else if name == \"nov\" { 11 }\n      ^^^^ a newline before `else` ends the `if` statement\nhelp: join `else` to the closing `}` ->  \n\n[54 more lines]",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-crontab-lint_xsh-luna7_2",
+  "cell": "pre3-crontab-lint/xsh-luna7/2",
+  "task": "pre3-crontab-lint",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-crontab-lint/xsh-luna7-2",
+  "feedback": "err[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:51:7\n        \"jan\": 1, \"feb\": 2, \"mar\": 3, \"apr\": 4,\n        ^^^^^ write the label bare\nnote: write `jan: 1`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:51:17\n        \"jan\": 1, \"feb\": 2, \"mar\": 3, \"apr\": 4,\n                  ^^^^^ write the label bare\nnote: write `feb: 2`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:51:27\n        \"jan\": 1, \"feb\": 2, \"mar\": 3, \"apr\": 4,\n                            ^^^^^ write the label bare\nnote: write `mar: 3`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:51:37\n        \"jan\": 1, \"feb\": 2, \"mar\": 3, \"apr\": 4,\n                                      ^^^^^ write the label bare\nnote: write `apr: 4`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:52:7\n        \"may\": 5, \"jun\": 6, \"jul\": 7, \"aug\": 8,\n        ^^^^^ write the label bare\nnote: write `may: 5`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:52:17\n        \"may\": 5, \"jun\": 6, \"jul\": 7, \"aug\": 8,\n                  ^^^^^ write the label bare\nnote: write `jun: 6`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:52:27\n        \"may\": 5, \"jun\": 6, \"jul\": 7, \"aug\": 8,\n                            ^^^^^ write the label bare\nnote: write `jul: 7`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:52:37\n        \"may\": 5, \"jun\": 6, \"jul\": 7, \"aug\": 8,\n                                      ^^^^^ write the label bare\nnote: write `aug: 8`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:53:7\n        \"sep\": 9, \"oct\": 10, \"nov\": 11, \"dec\": 12\n        ^^^^^ write the label bare\nnote: write `sep: 9`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:53:17\n        \"sep\": 9, \"oct\": 10, \"nov\": 11, \"dec\": 12\n                  ^^^^^ write the label bare\nnote: write `oct: 10`\n\n[54 more lines]",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-empty-dir-prune_xsh-luna7_0",
+  "cell": "pre3-empty-dir-prune/xsh-luna7/0",
+  "task": "pre3-empty-dir-prune",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-empty-dir-prune/xsh-luna7-0",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:20:29\n          let child_removed = visit(entry.path, child_rel, protected, false, dry_run)?\n                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.unresolved-proc-command]: unresolved proc command `entry_path_placeholder`\n  /task/main.xsh:35:9\n          entry_path_placeholder\n          ^^^^^^^^^^^^^^^^^^^^^^ unresolved proc command\nnote: XSH never looks up commands on PATH implicitly; run an external program with `run entry_path_placeholder ...`\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-empty-dir-prune_xsh-luna7_1",
+  "cell": "pre3-empty-dir-prune/xsh-luna7/1",
+  "task": "pre3-empty-dir-prune",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-empty-dir-prune/xsh-luna7-1",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:18:27\n        let child_removed = visit(entry.path, child_rel, true, dry_run)?\n                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-empty-dir-prune_xsh-luna7_2",
+  "cell": "pre3-empty-dir-prune/xsh-luna7/2",
+  "task": "pre3-empty-dir-prune",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-empty-dir-prune/xsh-luna7-2",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:25:23\n          let removed = clean_dir(child.path, child_rel, false, dry_run)?\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\nxsht check: 1 file in 0.03s (thread time by stage: discover 0.00s, load 0.02s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-env-diff_xsh-luna7_1",
+  "cell": "pre3-env-diff/xsh-luna7/1",
+  "task": "pre3-env-diff",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-env-diff/xsh-luna7-1",
+  "feedback": "err[lex.unexpected-character]: unexpected character\n  /task/main.xsh:8:40\n  const double_quote_pattern = rx\"^\\\"(.*)\\\"$\"\n                                         ^ a `\\` continues a command only as the last character of its line\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:8:39\n  const double_quote_pattern = rx\"^\\\"(.*)\\\"$\"\n                                        ^ expected expression\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-env-diff_xsh-luna7_2",
+  "cell": "pre3-env-diff/xsh-luna7/2",
+  "task": "pre3-env-diff",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-env-diff/xsh-luna7-2",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:74:16\n  let old_file = parse_file(p\"/work/old.env\")?\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:80:16\n  let new_file = parse_file(p\"/work/new.env\")?\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-job-dag_xsh-luna7_1",
+  "cell": "pre3-job-dag/xsh-luna7/1",
+  "task": "pre3-job-dag",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-job-dag/xsh-luna7-1",
+  "feedback": "err[parse.expected-pattern]: expected pattern, found reserved word `run`\n  /task/main.xsh:68:10\n        Ok(run) => {\n           ^^^ `run` is reserved and cannot be used as a name; rename it, for example `run_value`\n\nerr[parse.expected-pattern]: expected pattern, found reserved word `let`\n  /task/main.xsh:69:9\n          let finished = svc.jobs_wait(run.run_id)\n          ^^^ `let` is reserved and cannot be used as a name; rename it, for example `let_value`\n\nerr[parse.expected-pattern]: expected pattern, found reserved word `match`\n  /task/main.xsh:70:9\n          match finished {\n          ^^^^^ `match` is reserved and cannot be used as a name; rename it, for example `match_value`\n\nerr[parse.expected-terminator]: expected statement terminator\n  /task/main.xsh:79:14\n        Err(_) => {}\n               ^^ expected statement terminator\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:79:14\n        Err(_) => {}\n               ^^ expected expression\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:81:3\n    }\n    ^ expected expression\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:88:1\n  }\n  ^ expected expression\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-job-dag_xsh-luna7_2",
+  "cell": "pre3-job-dag/xsh-luna7/2",
+  "task": "pre3-job-dag",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-job-dag/xsh-luna7-2",
+  "feedback": "err[parse.expected-pattern]: expected pattern, found reserved word `run`\n  /task/main.xsh:70:12\n          Ok(run) => {\n             ^^^ `run` is reserved and cannot be used as a name; rename it, for example `run_value`\n\nerr[parse.expected-pattern]: expected pattern, found reserved word `let`\n  /task/main.xsh:71:11\n            let finished = svc.jobs_wait(run.run_id)\n            ^^^ `let` is reserved and cannot be used as a name; rename it, for example `let_value`\n\nerr[parse.expected-pattern]: expected pattern, found reserved word `match`\n  /task/main.xsh:72:11\n            match finished {\n            ^^^^^ `match` is reserved and cannot be used as a name; rename it, for example `match_value`\n\nerr[parse.expected-terminator]: expected statement terminator\n  /task/main.xsh:83:16\n          Err(_) => status = \"failed\"\n                 ^^ expected statement terminator\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:83:16\n          Err(_) => status = \"failed\"\n                 ^^ expected expression\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:93:3\n    }\n    ^ expected expression\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:96:1\n  }\n  ^ expected expression\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "rejected",
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-license-audit_xsh-luna7_0",
+  "cell": "pre3-license-audit/xsh-luna7/0",
+  "task": "pre3-license-audit",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-license-audit/xsh-luna7-0",
+  "feedback": "err[parse.expected-token]: expected `]` after list type\n  /task/main.xsh:48:31\n  var violations: List[Violation> = []\n                                ^ expected `]` after list type\n\nerr[parse.expected-token]: expected `=` in binding\n  /task/main.xsh:48:31\n  var violations: List[Violation> = []\n                                ^ expected `=` in binding\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:48:31\n  var violations: List[Violation> = []\n                                ^ expected expression\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-log-rate_xsh-luna7_0",
+  "cell": "pre3-log-rate/xsh-luna7/0",
+  "task": "pre3-log-rate",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-log-rate/xsh-luna7-0",
+  "feedback": "err[check.mixed-logical]: group `and`, `or`, and `??` explicitly when mixing them\n  /task/main.xsh:130:24\n      let offset_valid = offset_hour < 14 and offset_minute <= 59 or (offset_hour == 14 and offset_minute == 0)\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add parentheses around the intended operand\nhelp: add parentheses -> (offset_hour < 14 and offset_minute <= 59)\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:88:16\n      let year = fields[1] as Int\n                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:89:17\n      let month = fields[2] as Int\n                  ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:90:15\n      let day = fields[3] as Int\n                ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:91:16\n      let hour = fields[4] as Int\n                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:92:18\n      let minute = fields[5] as Int\n                   ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:104:16\n      let year = fields[1] as Int\n                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:105:17\n      let month = fields[2] as Int\n                  ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:106:15\n      let day = fields[3] as Int\n                ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:107:16\n      let hour = fields[4] as Int\n                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\n[60 more lines]",
+  "next": [
+   "rejected",
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-log-rate_xsh-luna7_1",
+  "cell": "pre3-log-rate/xsh-luna7/1",
+  "task": "pre3-log-rate",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-log-rate/xsh-luna7-1",
+  "feedback": "err[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:43:13\n  for line in log_text.lines()? {\n              ^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\n\nerr[check.result-fallback]: `??` requires a Result or Optional value\n  /task/main.xsh:47:25\n        let minute_text = utc_minute(\n                          ^^^^^^^^^^^ `??` requires a Result or Optional value\n\nerr[check.result-fallback]: `??` requires a Result or Optional value\n  /task/main.xsh:67:29\n            let minute_text = utc_minute(\n                              ^^^^^^^^^^^ `??` requires a Result or Optional value\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "rejected",
+   "rejected"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-log-rate_xsh-luna7_2",
+  "cell": "pre3-log-rate/xsh-luna7/2",
+  "task": "pre3-log-rate",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-log-rate/xsh-luna7-2",
+  "feedback": "err[check.redundant-parens]: parentheses do not change how this expression parses\n  /task/main.xsh:142:18\n          offset = (parts[9] as Int) * 60 + (parts[10] as Int)\n                   ^^^^^^^^^^^^^^^^^ remove these parentheses\nhelp: remove the parentheses -> parts[9] as Int\n\nerr[check.redundant-parens]: parentheses do not change how this expression parses\n  /task/main.xsh:142:43\n          offset = (parts[9] as Int) * 60 + (parts[10] as Int)\n                                            ^^^^^^^^^^^^^^^^^^ remove these parentheses\nhelp: remove the parentheses -> parts[10] as Int\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:30:16\n      let year = parts[1] as Int\n                 ^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:31:17\n      let month = parts[2] as Int\n                  ^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:32:15\n      let day = parts[3] as Int\n                ^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:33:16\n      let hour = parts[4] as Int\n                 ^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:34:18\n      let minute = parts[5] as Int\n                   ^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "rejected",
+   "rejected"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-metric-backfill_xsh-luna7_0",
+  "cell": "pre3-metric-backfill/xsh-luna7/0",
+  "task": "pre3-metric-backfill",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-metric-backfill/xsh-luna7-0",
+  "feedback": "err[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:29:18\n        let year = year_text as Int\n                   ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:30:19\n        let month = month_text as Int\n                    ^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:31:17\n        let day = day_text as Int\n                  ^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:38:14\n    let year = text[0..4] as Int\n               ^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:39:15\n    let month = text[5..7] as Int\n                ^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:40:13\n    let day = text[8..10] as Int\n              ^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-metric-backfill_xsh-luna7_2",
+  "cell": "pre3-metric-backfill/xsh-luna7/2",
+  "task": "pre3-metric-backfill",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-metric-backfill/xsh-luna7-2",
+  "feedback": "err[parse.expected-token]: expected `]` after list type\n  /task/main.xsh:114:29\n  var fillable: List[svc.Point> = []\n                              ^ expected `]` after list type\n\nerr[parse.expected-token]: expected `=` in binding\n  /task/main.xsh:114:29\n  var fillable: List[svc.Point> = []\n                              ^ expected `=` in binding\n\nerr[parse.expected-expression]: expected expression\n  /task/main.xsh:114:29\n  var fillable: List[svc.Point> = []\n                              ^ expected expression\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "rejected",
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-rate-card-sync_xsh-luna7_1",
+  "cell": "pre3-rate-card-sync/xsh-luna7/1",
+  "task": "pre3-rate-card-sync",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-rate-card-sync/xsh-luna7-1",
+  "feedback": "err[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:118:3\n    \"updated\": updated,\n    ^^^^^^^^^ write the label bare\nnote: write `updated: updated`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:119:3\n    \"skipped\": skipped,\n    ^^^^^^^^^ write the label bare\nnote: write `skipped: skipped`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:120:3\n    \"batches\": successful_batches,\n    ^^^^^^^^^ write the label bare\nnote: write `batches: successful_batches`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:121:3\n    \"version\": version,\n    ^^^^^^^^^ write the label bare\nnote: write `version: version`\n\nerr[parse.quoted-field-label]: a field label that is an identifier is written without quotes\n  /task/main.xsh:122:3\n    \"failed\": failed\n    ^^^^^^^^ write the label bare\nnote: write `failed: failed`\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-ticket-dedupe_xsh-luna7_0",
+  "cell": "pre3-ticket-dedupe/xsh-luna7/0",
+  "task": "pre3-ticket-dedupe",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-ticket-dedupe/xsh-luna7-0",
+  "feedback": "err[lex.invalid-escape]: invalid escape sequence\n  /task/main.xsh:22:49\n    const punctuation = \"\"\"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~\"\"\"\n                                                  ^^ unsupported escape sequence\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)",
+  "next": [
+   "rejected",
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-tool-versions_xsh-luna7_0",
+  "cell": "pre3-tool-versions/xsh-luna7/0",
+  "task": "pre3-tool-versions",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-tool-versions/xsh-luna7-0",
+  "feedback": "err[check.conversion]: no conversion from Str to Duration\n  /task/main.xsh:42:15\n    let limit = f\"{tool.timeout_ms}ms\" as Duration\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `as` does not convert Str to Duration\n\nerr[check.try-result]: `?` can be applied only to Result values\n  /task/main.xsh:58:14\n            if older(reported, tool.min)? {\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-tool-versions_xsh-luna7_1",
+  "cell": "pre3-tool-versions/xsh-luna7/1",
+  "task": "pre3-tool-versions",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-tool-versions/xsh-luna7-1",
+  "feedback": "err[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:10:38\n      let left = if i < actual.len() { actual[i] as Int } else { 0 }\n                                       ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:11:41\n      let right = if i < required.len() { required[i] as Int } else { 0 }\n                                          ^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\nnote: `as` fails the enclosing function when the conversion fails, as `?` does\nxsht check: 1 file in 0.03s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-tool-versions_xsh-luna7_2",
+  "cell": "pre3-tool-versions/xsh-luna7/2",
+  "task": "pre3-tool-versions",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-tool-versions/xsh-luna7-2",
+  "feedback": "err[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:9:39\n      let actual = if i < parts.len() { parts[i].parse_int()? } else { 0 }\n                                        ^^^^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\n\nerr[check.try-context]: `?` requires a Result-returning context\n  /task/main.xsh:10:42\n      let required = if i < limits.len() { limits[i].parse_int()? } else { 0 }\n                                           ^^^^^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context\n\nerr[check.conversion]: no conversion from Str to Duration\n  /task/main.xsh:28:15\n    let limit = f\"{tool.timeout_ms}ms\" as Duration\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `as` does not convert Str to Duration\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-tsv-pivot_xsh-luna7_0",
+  "cell": "pre3-tsv-pivot/xsh-luna7/0",
+  "task": "pre3-tsv-pivot",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-tsv-pivot/xsh-luna7-0",
+  "feedback": "err[check.bare-print-ident]: bare identifiers in print are ambiguous; use `$ident` to dereference or `\"text\"` for a literal\n  /task/main.xsh:72:12\n      eprint message\n             ^^^^^^^ bare identifiers in print are ambiguous; use `$ident` to dereference or `\"text\"` for a literal\nhelp: use `$` shorthand -> $message\nxsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-tsv-pivot_xsh-luna7_2",
+  "cell": "pre3-tsv-pivot/xsh-luna7/2",
+  "task": "pre3-tsv-pivot",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-tsv-pivot/xsh-luna7-2",
+  "feedback": "err[check.bare-print-ident]: bare identifiers in print are ambiguous; use `$ident` to dereference or `\"text\"` for a literal\n  /task/main.xsh:78:12\n      eprint message\n             ^^^^^^^ bare identifiers in print are ambiguous; use `$ident` to dereference or `\"text\"` for a literal\nhelp: use `$` shorthand -> $message\nxsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ },
+ {
+  "id": "pre3-version-bump_xsh-luna7_1",
+  "cell": "pre3-version-bump/xsh-luna7/1",
+  "task": "pre3-version-bump",
+  "dir": "/Volumes/CodemodeRuns/runs/luna-pre3/trials/pre3-version-bump/xsh-luna7-1",
+  "feedback": "err[check.assign-let]: cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment\n  /task/main.xsh:140:3\n    changelog_text = before + heading + \"\\n\\n\" + after\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment\n\nerr[check.assign-let]: cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment\n  /task/main.xsh:144:5\n      changelog_text = heading + \"\\n\\n\"\n      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment\n\nerr[check.assign-let]: cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment\n  /task/main.xsh:146:5\n      changelog_text = before + \"\\n\" + heading + \"\\n\\n\"\n      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment\nxsht check: 1 file in 0.03s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)",
+  "next": [
+   "correct"
+  ],
+  "split": "pre3"
+ }
+]

@@ -1,0 +1,7 @@
+err[lex.invalid-escape]: invalid escape sequence
+  /task/main.xsh:22:49
+    const punctuation = """!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"""
+                                                  ^^ unsupported escape sequence
+note: a backslash in a string, triple-quoted ones included, starts an escape; the accepted escapes are `\\` `\"` `\$` `\n` `\r` `\t` `\0` `\xHH` `\u{...}`, and `\]` is not one
+help: for a literal backslash write `\\`: `const punctuation = """!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"""`; if no backslash is wanted, drop it: `...@[]^_...`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

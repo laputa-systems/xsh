@@ -61,6 +61,7 @@ export type Inputs = {
   arch: config.Arch,
   harness: List[pyjson.Member],
   registration: Registration?,
+  route: config.AuthorRoute,
 }
 
 ## A preregistration's frozen aid.
@@ -155,6 +156,46 @@ export pure plan_xsh(split: Split, requested: prompts.ConditionName, registratio
     fail "only an exploratory plan may use another XSH guide"
   }
   Ok(requested)
+}
+
+## The author route a plan uses: preregistered and development plans keep Luna, only an exploratory plan may pick another.
+export pure plan_route(split: Split, route: config.AuthorRoute) -> Result[config.AuthorRoute, Error] {
+  guard route == .Luna or split == .Explore else {
+    fail f"the {split} split runs the luna route; --route {route} is only for --split explore"
+  }
+  Ok(route)
+}
+
+## The author route a stored plan records; a plan without a route key is a Luna plan.
+export pure stored_route(text: Str) -> Result[config.AuthorRoute, Error] {
+  let found = json.get(json.decode(text)?, ["route"], null)
+  if found == null { Ok(.Luna) } else { found.require(Str)?.require(config.AuthorRoute) }
+}
+
+pure route_members(route: config.AuthorRoute) -> Result[List[pyjson.Member], Error] {
+  match route {
+    config.Luna => Ok([
+      pyjson.Member(key: "provider", value: text(config.LUNA_PROVIDER)?),
+      pyjson.Member(key: "model", value: text(config.LUNA_MODEL)?),
+      pyjson.Member(key: "reasoning", value: text(config.LUNA_REASONING)?),
+    ])
+    config.MuseEmber => Ok([
+      pyjson.Member(key: "provider", value: text(config.MUSE_PROVIDER)?),
+      pyjson.Member(key: "model", value: text(config.MUSE_MODEL)?),
+      pyjson.Member(key: "reasoning", value: text(config.MUSE_REASONING)?),
+    ])
+  }
+}
+
+pure route_identity(route: config.AuthorRoute) -> Result[List[pyjson.Member], Error] {
+  match route {
+    config.Luna => Ok([pyjson.Member(key: "isolation", value: pyjson.array([text(flag)? for flag in config.PI_ISOLATION]))])
+    config.MuseEmber => Ok([
+      pyjson.Member(key: "route", value: text(f"{route}")?),
+      pyjson.Member(key: "isolation", value: pyjson.array([text(flag)? for flag in config.MUSE_ISOLATION])),
+      pyjson.Member(key: "system_setting", value: text(config.MUSE_SYSTEM_PROMPT_KEY)?),
+    ])
+  }
 }
 
 pure without_prefix(file: Str) -> Str {
@@ -257,11 +298,7 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
     fail "a Luna plan needs at least one task"
   }
   let pins = config.toolchain_sha256(inputs.arch)
-  let route = members([
-    pyjson.Member(key: "provider", value: text(config.LUNA_PROVIDER)?),
-    pyjson.Member(key: "model", value: text(config.LUNA_MODEL)?),
-    pyjson.Member(key: "reasoning", value: text(config.LUNA_REASONING)?),
-  ])?
+  let route = members(route_members(plan_route(inputs.split, inputs.route)?)?)?
   let budget = members([
     pyjson.Member(key: "programs", value: f"{config.MAX_PROGRAMS}"),
     pyjson.Member(key: "cpus", value: text(config.CONTAINER_CPUS)?),
@@ -280,7 +317,7 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
     pyjson.Member(key: "requested", value: route),
     pyjson.Member(key: "required_evidence", value: text("provider-response")?),
     pyjson.Member(key: "system", value: text(config.SYSTEM_PROMPT)?),
-    pyjson.Member(key: "isolation", value: pyjson.array([text(flag)? for flag in config.PI_ISOLATION])),
+    @route_identity(inputs.route)?,
     pyjson.Member(key: "budget", value: budget),
     pyjson.Member(key: "extraction_rule", value: text(prompts.EXTRACTION_RULE)?),
     pyjson.Member(key: "arch", value: text(f"{inputs.arch}")?),
@@ -369,7 +406,8 @@ export proc luna_tasks(tasks_root: Path, split: Split, only: List[Str]) [fs, err
 }
 
 ## The plan's inputs, read from the checkout: task and context digests, this port's file digests and the preregistration.
-export proc read_inputs(paths: config.Paths, split: Split, only: List[Str], samples: Int, jobs: Int, requested: prompts.ConditionName) [env, fs, error] -> Result[Inputs, Error] {
+export proc read_inputs(paths: config.Paths, split: Split, only: List[Str], samples: Int, jobs: Int, requested: prompts.ConditionName, route: config.AuthorRoute) [env, fs, error] -> Result[Inputs, Error] {
+  let _ = plan_route(split, route)?
   let registration: Registration? = if preregistered(split) { read_registration(paths.bench, split)? } else { null }
   let xsh = plan_xsh(split, requested, registration)?
   let contexts_root = fp"{paths.bench}/contexts"
@@ -387,7 +425,7 @@ export proc read_inputs(paths: config.Paths, split: Split, only: List[Str], samp
   let selected = luna_tasks(fp"{paths.bench}/tasks", split, only)?
   let pinned = [Pinned(task:, digest: tasks.digest(task)?) for task in selected]
   let harness = [pyjson.Member(key: name, value: json.encode(hash.sha256(fp"{paths.bench}/{name}")?.hex())?) for name in HARNESS_FILES]
-  Ok(Inputs(split:, tasks: pinned, contexts:, samples:, jobs:, arch: config.native_arch()?, harness:, registration:))
+  Ok(Inputs(split:, tasks: pinned, contexts:, samples:, jobs:, arch: config.native_arch()?, harness:, registration:, route:))
 }
 
 ## The XSH condition a plan built from these inputs uses.

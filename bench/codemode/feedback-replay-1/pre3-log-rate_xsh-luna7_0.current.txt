@@ -1,0 +1,61 @@
+err[check.mixed-logical]: group `and`, `or`, and `??` explicitly when mixing them
+  /task/main.xsh:130:24
+      let offset_valid = offset_hour < 14 and offset_minute <= 59 or (offset_hour == 14 and offset_minute == 0)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add parentheses around the intended operand
+help: add parentheses -> (offset_hour < 14 and offset_minute <= 59)
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:88:16
+      let year = fields[1] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:89:17
+      let month = fields[2] as Int
+                  ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:90:15
+      let day = fields[3] as Int
+                ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:91:16
+      let hour = fields[4] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:92:18
+      let minute = fields[5] as Int
+                   ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:104:16
+      let year = fields[1] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:105:17
+      let month = fields[2] as Int
+                  ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:106:15
+      let day = fields[3] as Int
+                ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:107:16
+      let hour = fields[4] as Int
+                 ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+[60 more lines]

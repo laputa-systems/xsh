@@ -1,0 +1,35 @@
+err[parse.expected-pattern]: expected pattern, found reserved word `run`
+  /task/main.xsh:70:12
+          Ok(run) => {
+             ^^^ `run` is reserved and cannot be used as a name; rename it, for example `run_value`
+
+err[parse.expected-pattern]: expected pattern, found reserved word `let`
+  /task/main.xsh:71:11
+            let finished = svc.jobs_wait(run.run_id)
+            ^^^ `let` is reserved and cannot be used as a name; rename it, for example `let_value`
+
+err[parse.expected-pattern]: expected pattern, found reserved word `match`
+  /task/main.xsh:72:11
+            match finished {
+            ^^^^^ `match` is reserved and cannot be used as a name; rename it, for example `match_value`
+
+err[parse.expected-terminator]: expected statement terminator
+  /task/main.xsh:83:16
+          Err(_) => status = "failed"
+                 ^^ expected statement terminator
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:83:16
+          Err(_) => status = "failed"
+                 ^^ expected expression
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:93:3
+    }
+    ^ expected expression
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:96:1
+  }
+  ^ expected expression
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s)

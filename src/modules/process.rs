@@ -1493,7 +1493,7 @@ fn linux_boot_time_ms(span: Span) -> Result<i64, RuntimeError> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_stats_impl(pid: i64, _span: Span) -> Result<ProcessStatsRecord, RuntimeError> {
+fn process_stats_impl(pid: i64, span: Span) -> Result<ProcessStatsRecord, RuntimeError> {
     use std::ffi::c_void;
 
     const PROC_PIDTASKINFO: i32 = 4;
@@ -1509,6 +1509,14 @@ fn process_stats_impl(pid: i64, _span: Span) -> Result<ProcessStatsRecord, Runti
         )
     };
     if returned != size {
+        let missing = rustix::process::Pid::from_raw(pid as i32).is_some_and(|target| {
+            rustix::process::test_kill_process(target) == Err(rustix::io::Errno::SRCH)
+        });
+        if missing {
+            return Err(RuntimeError::new("process-missing", "process does not exist")
+                .with_host_facet(&std::io::Error::from_raw_os_error(libc::ESRCH))
+                .with_span(span));
+        }
         return Ok(empty_process_stats());
     }
     Ok(ProcessStatsRecord {

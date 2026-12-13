@@ -1,0 +1,34 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:44:13
+  let today = date_ns(args[0])?
+              ^^^^^^^^^^^^^^^^^ this call has type Int, not Result
+note: `date_ns` is declared `proc date_ns(date: Str) -> Int` at line 9; a proc's failures propagate to its caller on their own, so a call to it has type Int
+help: drop the `?`: `let today = date_ns(args[0])`
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:60:16
+    let raised = date_ns(alert.raised)?
+                 ^^^^^^^^^^^^^^^^^^^^^^ this call has type Int, not Result
+note: `date_ns` is declared `proc date_ns(date: Str) -> Int` at line 9; the call has type Int
+help: drop the `?`: `let raised = date_ns(alert.raised)`
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:73:5
+      perform(task)?
+      ^^^^^^^^^^^^^^ this call has type Outcome, not Result
+note: `perform` is declared `proc perform(task: Task) -> Outcome` at line 28; a proc's failures propagate on their own, so the call has type Outcome
+help: drop the `?`: `perform(task)`
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:86:52
+        escalated += [EscRow(id: outcome.id, ticket: outcome.ticket ?? "")]
+                                                     ^^^^^^^^^^^^^^ `??` requires a Result or Optional value
+note: follows from the error at 73:5: `outcomes` takes its element type from that par-map block, which did not check, so `outcome.ticket` has no known type here
+note: once line 73 is fixed, `outcome` is `Outcome` (line 4), whose `ticket` is `Str?`, and this line checks unchanged
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:89:70
+      failed += [FailRow(id: outcome.id, action: outcome.action, kind: outcome.kind ?? "Failed")]
+                                                                       ^^^^^^^^^^^^ `??` requires a Result or Optional value
+note: follows from the error at 73:5; once that is fixed, `outcome.kind` is `Str?` (line 4) and this line checks unchanged
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

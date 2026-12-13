@@ -1,0 +1,15 @@
+err[parse.expected-token]: expected `]` after list type
+  /task/main.xsh:114:29
+  var fillable: List[svc.Point> = []
+                              ^ expected `]` after list type
+
+err[parse.expected-token]: expected `=` in binding
+  /task/main.xsh:114:29
+  var fillable: List[svc.Point> = []
+                              ^ expected `=` in binding
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:114:29
+  var fillable: List[svc.Point> = []
+                              ^ expected expression
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

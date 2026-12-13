@@ -1,0 +1,42 @@
+err[check.redundant-parens]: parentheses do not change how this expression parses
+  /task/main.xsh:142:18
+          offset = (parts[9] as Int) * 60 + (parts[10] as Int)
+                   ^^^^^^^^^^^^^^^^^ remove these parentheses
+help: remove the parentheses -> parts[9] as Int
+
+err[check.redundant-parens]: parentheses do not change how this expression parses
+  /task/main.xsh:142:43
+          offset = (parts[9] as Int) * 60 + (parts[10] as Int)
+                                            ^^^^^^^^^^^^^^^^^^ remove these parentheses
+help: remove the parentheses -> parts[10] as Int
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:30:16
+      let year = parts[1] as Int
+                 ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:31:17
+      let month = parts[2] as Int
+                  ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:32:15
+      let day = parts[3] as Int
+                ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:33:16
+      let hour = parts[4] as Int
+                 ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:34:18
+      let minute = parts[5] as Int
+                   ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

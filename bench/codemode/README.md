@@ -179,6 +179,49 @@ the registered guide when it rebuilt the plan; the fix also lets preregistered
 plans run cells concurrently (`luna-pre2-aborted-resume`). The scored run started
 fresh on the fixed harness, with no change to tasks, aids or analysis.
 
+### Third preregistered result (2026-12-13)
+
+The `pre3` matrix ran 144 cells on toolchain `e5f24f65` with `luna-7.md` and
+`typescript-sx.md` frozen by `preregistration-3.json` (run `luna-pre3`, plan written
+by the XSH harness at `efbbdf1c`). All 72 pairs completed; none was excluded.
+
+| Measure | XSH − TS [95% CI] | Margin | Reading |
+|---|---|---|---|
+| First program correct (primary) | −37.5% [−50.0, −25.0] | −10% | worse |
+| Correct within three | −2.8% [−13.9, +9.7] | −5% | inconclusive |
+| Tokens per solved task, XSH over TS | 3.37× [2.75, 4.28] | 1.25× | not established |
+| Primary without the ten sensitivity tasks | −38.1% [−52.4, −23.8] | −10% | worse |
+
+XSH solved 51% of first programs (native 36%, shared 67%) and 90% within three; TypeScript
+89% and 93%. The checker rejected 38 of 108 XSH programs and 2 of 75 TypeScript ones; 28
+rejected XSH programs were repaired to correct. By the codes in the rejected programs,
+Result and Optional operators applied where they do not fit dominate: `?` on a value
+that is not a `Result` (14 programs), `?` in a function declared `-> T` (7) and `??` on
+a plain value (4). The remaining rejections spread over parse errors (`else` on its own
+line, quoted record labels, reserved words in patterns). TypeScript failed every sample of
+`pre3-empty-dir-prune`, which XSH solved after repair. The XSH and Python report outputs
+were not compared: the Python reporter refuses a plan the XSH harness wrote.
+
+### Checker feedback replay (2026-12-13)
+
+Does better checker feedback repair more XSH programs? `harness/feedback_replay.py` took the
+30 pre3 trials whose first XSH program the checker rejected and sent Luna each trial's first
+prompt, program and feedback in the standard repair prompt, twice per case: once with the
+checker's output as recorded (`current`), once with a rewrite of the same diagnostics that
+adds only what a checker knows: the offending value's type and the declaration it comes
+from, the rule in one sentence, and a concrete edit (`improved`, written by a separate model
+pass that verified each fix with `xsht check`). Programs and both feedback texts are in
+[feedback-replay-1](feedback-replay-1/); the run is `feedback-replay-1`.
+
+| Feedback | Next program correct | Rejected again | Tokens |
+|---|---|---|---|
+| current | 44/60 (73%) | 15 | 488,053 |
+| improved | 52/60 (87%) | 7 | 492,151 |
+
+Improved minus current: +13.3 points, 95% bootstrap over cases [+3.3, +23.3]; 9 cases
+improved, 1 regressed. Feedback cannot change first-shot correctness, the primary measure;
+it shortens repairs.
+
 ## Setup
 
 ```sh
@@ -256,6 +299,13 @@ stayed unavailable past the backoff budget; the manifest is kept for a later res
 still run `harness/codemode.py`. `codemode-py` runs the Python harness for every command; it stays the
 reference until its owner retires it. A plan written by one harness pins that harness's files, so
 resume a Python-written Luna run with `codemode-py luna-trials --resume`.
+
+`luna-plan` and `luna-trials` take `--route muse-ember` with `--split explore` only: each author call
+then runs `muse exec` with `muse-ember-1.1` at `medium` effort, the empty preset and the harness
+system prompt (`-c run.system_prompt`), and the plan records the route for resume and `luna-report`.
+muse cannot cap output tokens, so the 8192-token cap is checked after each call, as on the Luna route;
+it reports no reasoning effort, so that effort is requested but not attested; and it adds its own
+run context, about 12.5k input tokens on an empty prompt, which the route cannot remove.
 
 ## Sessions
 

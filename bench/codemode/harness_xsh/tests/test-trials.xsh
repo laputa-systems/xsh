@@ -18,7 +18,7 @@ pure reply(output: Int?, wall: Float, stop: Str?, error: Str?, interrupted: Bool
 }
 
 pure status(found: model.Reply, source: model.Source, synthetic: Bool) -> Str {
-  f"{model.luna_attestation(found, source, synthetic).status}"
+  f"{model.attestation(.Luna, found, source, synthetic).status}"
 }
 
 test the_dev_schedule_is_the_shuffle_python_draws {

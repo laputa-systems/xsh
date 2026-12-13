@@ -1,0 +1,76 @@
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:75:5
+      else if name == "feb" { 2 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: the `if` on line 74 ended at its `}`, so this line starts a new statement, and a statement cannot begin with `else`; each `else` in the chain on lines 75-86 has the same problem
+help: put `else` right after the previous `}`: `if name == "jan" { 1 } else if name == "feb" { 2 } else if ...` (the whole chain on one line), or break inside the braces instead:
+      if name == "jan" {
+        1
+      } else if name == "feb" {
+        2
+      } else if ...
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:76:5
+      else if name == "mar" { 3 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 75
+help: move `else if name == "mar" { 3 }` up onto the end of line 75, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:77:5
+      else if name == "apr" { 4 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 76
+help: move `else if name == "apr" { 4 }` up onto the end of line 76, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:78:5
+      else if name == "may" { 5 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 77
+help: move `else if name == "may" { 5 }` up onto the end of line 77, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:79:5
+      else if name == "jun" { 6 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 78
+help: move `else if name == "jun" { 6 }` up onto the end of line 78, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:80:5
+      else if name == "jul" { 7 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 79
+help: move `else if name == "jul" { 7 }` up onto the end of line 79, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:81:5
+      else if name == "aug" { 8 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 80
+help: move `else if name == "aug" { 8 }` up onto the end of line 80, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:82:5
+      else if name == "sep" { 9 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 81
+help: move `else if name == "sep" { 9 }` up onto the end of line 81, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:83:5
+      else if name == "oct" { 10 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 82
+help: move `else if name == "oct" { 10 }` up onto the end of line 82, or use the `} else if ... {` layout shown at 75:5
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:84:5
+      else if name == "nov" { 11 }
+      ^^^^ a newline before `else` ends the `if` statement
+note: same as 75:5; the `}` this `else` belongs to is at the end of line 83
+help: move `else if name == "nov" { 11 }` up onto the end of line 83, or use the `} else if ... {` layout shown at 75:5
+
+[54 more lines]

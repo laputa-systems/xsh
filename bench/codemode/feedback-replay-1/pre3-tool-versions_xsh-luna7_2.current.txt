@@ -1,0 +1,15 @@
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:9:39
+      let actual = if i < parts.len() { parts[i].parse_int()? } else { 0 }
+                                        ^^^^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:10:42
+      let required = if i < limits.len() { limits[i].parse_int()? } else { 0 }
+                                           ^^^^^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+
+err[check.conversion]: no conversion from Str to Duration
+  /task/main.xsh:28:15
+    let limit = f"{tool.timeout_ms}ms" as Duration
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `as` does not convert Str to Duration
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)
