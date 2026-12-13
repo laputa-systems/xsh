@@ -399,7 +399,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; contention during nonblocking acquisition returns Err(is WouldBlock) and keeps the host errno. Path open and other failures do not acquire this facet.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((

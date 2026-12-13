@@ -1003,6 +1003,24 @@ test test_fs_lock_identity_matches_open_directory { |ctx|
   test.error_kind(fs.lock_identity(alias), "fs-lock", message: "lock handle is not active")
 }
 
+test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-contention")?
+  let path = fp"{dir}/held"
+  let held = fs.lock(path)?
+  let busy = fs.lock(path, nonblocking: true)
+  assert busy is Err(is WouldBlock)
+  if let Err(error) = busy {
+    assert error is HostIo
+    assert error.errno != null
+  }
+  let missing = fs.lock(fp"{dir}/missing/lock", nonblocking: true)
+  assert missing is Err(is NotFound)
+  assert ! (missing is Err(is WouldBlock))
+  fs.unlock(held)
+  let again = fs.lock(path, nonblocking: true)?
+  fs.unlock(again)
+}
+
 test test_fs_lock_directory_contends_on_the_directory { |ctx|
   let dir = test.temp_dir(ctx, name: "lock-directory")?
   let exclusive = fs.lock(dir)?

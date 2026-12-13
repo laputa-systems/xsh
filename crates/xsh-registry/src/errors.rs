@@ -25,6 +25,7 @@ pub enum ErrorFacet {
     MissingExport,
     MismatchedExport,
     UnexpectedExport,
+    WouldBlock,
 }
 
 impl ErrorFacet {
@@ -42,6 +43,7 @@ impl ErrorFacet {
         Self::MissingExport,
         Self::MismatchedExport,
         Self::UnexpectedExport,
+        Self::WouldBlock,
     ];
 
     /// The source spelling in `is Facet` patterns and `error` declarations.
@@ -60,6 +62,7 @@ impl ErrorFacet {
             Self::MissingExport => "MissingExport",
             Self::MismatchedExport => "MismatchedExport",
             Self::UnexpectedExport => "UnexpectedExport",
+            Self::WouldBlock => "WouldBlock",
         }
     }
 
@@ -87,6 +90,7 @@ impl ErrorFacet {
                 "A module export has another kind or signature than its contract declares."
             }
             Self::UnexpectedExport => "A module has an export its exact contract does not list.",
+            Self::WouldBlock => "A nonblocking operation could not proceed immediately.",
         }
     }
 
@@ -103,6 +107,15 @@ impl ErrorFacet {
             Self::UnexpectedExport => Some(
                 "a failed `.require(Contract)` on a module with an export outside an `exact module` contract",
             ),
+            _ => None,
+        }
+    }
+
+    /// A host operation that adds a facet at its source, without mapping the
+    /// same OS error kind globally.
+    pub const fn host_operation_source(self) -> Option<&'static str> {
+        match self {
+            Self::WouldBlock => Some("a nonblocking `fs.lock` acquisition that finds the lock held"),
             _ => None,
         }
     }
@@ -589,7 +602,7 @@ mod tests {
             // family variant, so its facets name that check as their source.
             let by_contract_check = facet.contract_check_source().is_some();
             assert!(
-                by_variant || by_host || by_contract_check,
+                by_variant || by_host || by_contract_check || facet.host_operation_source().is_some(),
                 "{} has no built-in source",
                 facet.name()
             );

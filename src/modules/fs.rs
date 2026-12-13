@@ -13,6 +13,7 @@ use rustix::fs::{
 };
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, LazyLock};
+use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
 static K_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name"));
@@ -3043,7 +3044,11 @@ pub(crate) fn lock_path(
         (false, false) => FlockOperation::LockExclusive,
     };
     if let Err(error) = rfs::flock(&file, operation) {
-        Err(RuntimeError::host("fs-lock", &error).with_span(span))
+        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
+        if nonblocking && std::io::Error::from(error).kind() == std::io::ErrorKind::WouldBlock {
+            failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+        }
+        Err(failure)
     } else {
         Ok(file)
     }

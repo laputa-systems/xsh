@@ -350,6 +350,9 @@ fn facet_doc(facet: ErrorFacet) -> ReferenceDoc {
     if let Some(source) = facet.contract_check_source() {
         sources.push(source.to_string());
     }
+    if let Some(source) = facet.host_operation_source() {
+        sources.push(source.to_string());
+    }
     let name = facet.name();
     reference_doc_full(
         facet.summary(),
