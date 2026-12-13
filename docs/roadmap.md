@@ -251,8 +251,9 @@ passed startup and SQLite as PID 1 on LLVM, recovered mixed Forge and
 native Forge core/alloc Asterinas kernels in QEMU TCG, including all
 missing-init controls. This qualifies the explicit alternate pair, not
 the lost historical candidate or the separate native qualification.
-Continue with named XSH process and filesystem witnesses; no build or
-runtime defaults change.
+The [process and temporary-filesystem witness](https://github.com/laputa-systems/asterinas/blob/33e4b115ed8d559781b3253581250d080bca27aa/docs/forge-pvh-xsh-step4.md#matching-musl-control) also passed with
+both exact runtimes on all three kernels, including wrong-status controls.
+Continue with real disk-backed readback; no build or runtime defaults change.
 
 ## Sequence
 
