@@ -27,6 +27,7 @@ export enum ConditionName: Str {
   XshLuna5 = "xsh-luna5",
   XshLuna6 = "xsh-luna6",
   XshLuna7 = "xsh-luna7",
+  XshLuna8 = "xsh-luna8",
   Ts = "ts",
 }
 
@@ -35,7 +36,7 @@ export type Condition = {name: ConditionName, arm: luna.Arm, context: Str?}
 
 ## Whether an exploratory plan may use this XSH guide, prompts.EXPLORE_XSH.
 export pure explore_xsh(name: ConditionName) -> Bool {
-  let allowed: List[ConditionName] = [.XshLuna, .XshLuna2, .XshLuna3, .XshLuna4, .XshLuna5, .XshLuna6, .XshLuna7]
+  let allowed: List[ConditionName] = [.XshLuna, .XshLuna2, .XshLuna3, .XshLuna4, .XshLuna5, .XshLuna6, .XshLuna7, .XshLuna8]
   name in allowed
 }
 
@@ -56,6 +57,7 @@ export pure condition(name: ConditionName) -> Condition {
     XshLuna5 => Condition(name:, arm: .Xsh, context: "luna-5.md")
     XshLuna6 => Condition(name:, arm: .Xsh, context: "luna-6.md")
     XshLuna7 => Condition(name:, arm: .Xsh, context: "luna-7.md")
+    XshLuna8 => Condition(name:, arm: .Xsh, context: "luna-8.md")
     Ts => Condition(name:, arm: .Ts, context: null)
   }
 }
@@ -65,7 +67,7 @@ export pure conditions() -> List[Condition] {
   [
     condition(.XshBaseline), condition(.XshCandidate), condition(.XshRevised), condition(.XshSelected),
     condition(.XshLuna), condition(.XshLuna2), condition(.XshLuna3), condition(.XshLuna4), condition(.XshLuna5),
-    condition(.XshLuna6), condition(.XshLuna7), condition(.Ts),
+    condition(.XshLuna6), condition(.XshLuna7), condition(.XshLuna8), condition(.Ts),
   ]
 }
 
