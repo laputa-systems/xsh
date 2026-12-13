@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 445
+Next: 446
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -139,6 +139,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `tests/xsh/stdlib/unix_daemon.xsh::test_daemon_start_forwards_startup_signals_the_worker_receives_after_setup` fails on macOS arm64 with a debug `xsh` and passes with a verification one. A worker that sends HUP and TERM to itself while both are blocked (inherited from `daemon_start`) and then calls `unix.signal_setup` sees none of them with a debug build and both with a verification build (reproduction: `main.xsh` calling `unix.daemon_start` on a worker that does `process.kill(process.current_pid()?, signal: "HUP")`, sleeps, then drains `unix.take_signals()`). Debug builds run the script on a worker thread while the main thread blocks every signal; XNU keeps a signal pending on one thread when every thread blocks it, so it stays pending on the main thread and the worker's later unblock never receives it. Linux keeps a process-wide pending set, so it is not affected.
 - **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
 - **Effort:** M
+
+### XSH-445 · P3 · Four core tests assume Linux file, terminal and atime behavior
+
+- **Area:** Tests, macOS
+- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`, `core/tests/test-tui-terminal.xsh::test_tui_terminal_enter_and_leave_restore_the_saved_attributes`
+- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) these four still fail: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file; `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well; the restored terminal attributes differ from the saved ones only in `lflag` bit `0x20000000` (`PENDIN`), which the macOS tty driver sets on its own.
+- **Recommendation:** Decide per test whether the applet is wrong on macOS (touch and `test -N` atime handling) or the test assumes Linux (case-sensitive names, `PENDIN`), then fix the applet or skip the case on hosts without the property, naming it in the skip reason.
+- **Effort:** S
 
 ### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
 
