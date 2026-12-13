@@ -1,0 +1,79 @@
+{
+  "id": "pre-queue-drain",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Drain a message queue.\n\nCall `queue_receive` (`svc.queueReceive` in TypeScript) with a `limit` of 3 again and again; each call returns the next batch of messages. Stop when a batch is empty. The queue never holds more than 20 non-empty batches. A receive that fails is repeated immediately; when 3 receive calls in a row have failed, stop draining without a further receive (any successful receive restarts that count).\n\nThe service delivers at least once: a message id can come again, in a later batch or in the same batch. Handle each id only the first time you see it, whatever happened to it; a later delivery of that id is a duplicate, to be skipped and counted.\n\nA message is valid when its `body` is JSON text that decodes to an object with a string field `type`; any other body (not JSON, not an object, no `type`, a `type` that is not a string, an empty body) makes it malformed. Acknowledge each valid message with `queue_ack` (`svc.queueAck`). Move each malformed message to the dead-letter queue with `queue_dead_letter` (`svc.queueDeadLetter`), passing the reason `malformed`. A valid message is only ever acknowledged and a malformed one only ever dead-lettered, never both and never the other way round. Each of these two calls changes the service and is not idempotent: make it once per message, and when it fails, count the message as failed, do not retry it and do not try the other call instead.\n\nWhen draining ends, print one line to standard output, a JSON object with these fields:\n- `acked`: the number of messages whose acknowledgement succeeded;\n- `dead_lettered`: the number of messages whose dead-lettering succeeded;\n- `failed`: the number of messages whose acknowledgement or dead-lettering failed;\n- `duplicates`: the number of skipped deliveries;\n- `batches`: the number of non-empty batches received;\n- `drained`: true when draining ended at an empty batch, false when it stopped because of failed receives;\n- `by_type`: an object that maps each `type` to the number of acknowledged messages of that type.\n\nExit with status 0 when `drained` is true and `failed` is 0, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "failures",
+    "recover",
+    "abort",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Message": {
+      "type": "{id: Str, body: Str}",
+      "doc": "One queued message: its id and its raw body text."
+    },
+    "Batch": {
+      "type": "{messages: List[Message]}",
+      "doc": "The messages of one receive call, possibly none."
+    },
+    "Done": {
+      "type": "{id: Str}",
+      "doc": "The id of a message that was acknowledged or dead-lettered."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "queue.receive",
+      "effect": "read",
+      "input": {
+        "limit": "Int"
+      },
+      "output": "Batch",
+      "description": "Takes the next batch of at most `limit` messages off the queue. The service remembers what it has handed out; an empty batch means no messages are left."
+    },
+    {
+      "id": "queue.ack",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Done",
+      "description": "Acknowledges a message as processed, removing it from the queue."
+    },
+    {
+      "id": "queue.dead_letter",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str",
+        "reason": "Str"
+      },
+      "output": "Done",
+      "description": "Moves a message to the dead-letter queue with a reason, removing it from the queue."
+    }
+  ],
+  "xsh_api": [
+    "api:json.decode",
+    "language:core.schema-validation",
+    "language:core.membership",
+    "language:core.pattern-conditionals",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

@@ -1,0 +1,43 @@
+{
+  "id": "pre-env-launch",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "process-invocation",
+    "configuration-update"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Write a launcher that runs a command with settings read from `/work/app.env`. The program's arguments are the command: the first is the absolute path of an executable and the rest are its arguments, which must reach it unchanged (empty ones included). There is always at least one argument.\n\nRead and check the whole file before starting anything. The file has one setting per line, with `\\n` line endings; its last line may lack one. A line is skipped when it is empty, holds only spaces and tabs, or has `#` as its first character other than spaces and tabs. Every other line must have the form `NAME=VALUE` starting in its first column: `NAME` is a letter or `_` followed by any number of letters, digits and `_`, and the `=` follows it immediately. `VALUE` is the rest of the line after that first `=` with leading and trailing spaces and tabs removed, and means:\n\n- If it begins with `\"` it must end with a second `\"` (so it has at least two characters). Its value is the text between the two quotes, where `\\\"` stands for `\"` and `\\\\` for `\\`. An unescaped `\"` or any other backslash sequence between the quotes makes the line malformed.\n- If it begins with `'` it must end with a second `'` and contain no other `'`. Its value is the text between the quotes, exactly as written.\n- Otherwise its value is the text itself, exactly as written (`#`, quotes and `=` inside it are ordinary characters). An empty `VALUE` gives an empty value.\n\nWhen a `NAME` appears more than once, the last one wins. Every line that is not skipped and does not have the form above is malformed. If the file has any malformed line, run nothing: print one line `app.env:N: malformed line` to standard error for each malformed line, in file order, where `N` is its 1-based line number, print nothing else, and exit with status 2.\n\nOtherwise run the command with an environment that holds exactly the variable `PATH`, with the value your own environment has for it, plus the variables from the file (a `PATH` in the file replaces that one). Nothing else from your own environment reaches the command. Its standard input, output and error are yours, unchanged. Exit with the command's exit status. If the command cannot be started, print a message to standard error and exit with status 127.",
+  "variants": [
+    "public",
+    "quotes",
+    "override",
+    "malformed",
+    "missing"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    7,
+    42,
+    127
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "method:Regex.replace",
+    "method:Str.trim",
+    "method:Str.byte_slice",
+    "method:Path.read_text",
+    "api:unix.exec_env",
+    "api:process.command_argv",
+    "language:core.map-literals",
+    "method:Map.set",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:child_process"
+  ]
+}

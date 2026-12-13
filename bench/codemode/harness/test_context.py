@@ -82,6 +82,128 @@ class ContextCommandTests(unittest.TestCase):
         self.assertIn("differs from the baseline", output)
 
 
+class PreregisteredPlanTests(unittest.TestCase):
+    @staticmethod
+    def task(index: int, track: str) -> tasks.Task:
+        return tasks.Task(f"pre-{index:02d}", Path("."), {"split": "pre", "track": track}, None)
+
+    def contexts(self) -> dict:
+        registration = manifest.preregistration()["aids"]
+        return {
+            "xsh-luna": {"file": "luna.md", "sha256": registration["xsh"]["sha256"]},
+            "ts": {"file": "typescript-sx.md", "sha256": registration["ts"]["sha256"]},
+        }
+
+    def test_arm_order_alternates_by_task_and_sample(self):
+        selected = [self.task(i, "native") for i in range(4)]
+        cells = manifest.alternating_schedule(selected, ["xsh-luna", "ts"], 3)
+        self.assertEqual([c["order"] for c in cells], list(range(24)))
+        firsts = [(c["task"], c["sample"], c["condition"]) for c in cells[::2]]
+        for task_id, sample, condition in firsts:
+            index = int(task_id.removeprefix("pre-"))
+            self.assertEqual(condition, "xsh-luna" if (index + sample) % 2 == 0 else "ts")
+        pairs = list(zip(cells[::2], cells[1::2]))
+        self.assertTrue(all((a["task"], a["sample"]) == (b["task"], b["sample"]) for a, b in pairs))
+        self.assertTrue(all(a["condition"] != b["condition"] for a, b in pairs))
+
+    def test_design_refuses_wrong_track_counts_and_changed_aids(self):
+        balanced = [self.task(i, "native") for i in range(12)] + [self.task(i, "shared") for i in range(12, 24)]
+        design = manifest.preregistered_design(balanced, self.contexts())
+        self.assertEqual(design["samples"], 3)
+        self.assertEqual(len(design["schedule"]), 24 * 2 * 3)
+        with self.assertRaises(ValueError):
+            manifest.preregistered_design(balanced[:-1], self.contexts())
+        changed = self.contexts()
+        changed["xsh-luna"]["sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            manifest.preregistered_design(balanced, changed)
+
+    def test_margin_readings(self):
+        self.assertEqual(report.margin_reading((-0.05, 0.02), 0.10), "comparable")
+        self.assertEqual(report.margin_reading((-0.30, -0.12), 0.10), "worse")
+        self.assertEqual(report.margin_reading((-0.20, 0.0), 0.10), "inconclusive")
+        self.assertEqual(report.margin_reading((1.1, 1.2), 1.25, ratio=True), "comparable")
+        self.assertEqual(report.margin_reading((1.1, 1.4), 1.25, ratio=True), "not established")
+
+    def test_too_many_excluded_pairs_invalidate_the_decision(self):
+        rows = report.decision_rows([], "xsh-luna", manifest.preregistration(), 8, 72)
+        self.assertIn("The run is invalid", rows[-1])
+
+
+class PreregisteredRunTests(unittest.TestCase):
+    def setUp(self):
+        scratch = RUNS / "tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name) / "run"
+        self.script: dict[str, list[str]] = {}
+        self.calls: list[str] = []
+        vault = subprocess.CompletedProcess([], 0, "CODEX_API_KEY\n", "")
+        patches = [
+            patch.object(codemode.subprocess, "run", return_value=vault),
+            patch.object(manifest, "verify_toolchain"),
+            patch.object(manifest, "verify_images"),
+            patch.object(model, "luna_agent_dir", side_effect=lambda path: path),
+            patch.object(trial, "run_trial", side_effect=self.fake_trial),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.plan = manifest.luna_plan(tasks.load("pre"), "pre")
+
+    def fake_trial(self, task, condition, sample, out, backoff, context, **_):
+        cell = f"{task.id}/{condition.name}/{sample}"
+        self.calls.append(cell)
+        state = self.script.get(cell, ["done"]).pop(0) if self.script.get(cell) else "done"
+        directory = trial.trial_directory(out, task.id, condition.name, sample)
+        directory.mkdir(parents=True, exist_ok=True)
+        status = "attestation-unavailable" if state == "unscored" else "correct"
+        attempt = trial.Attempt(0, "", 0, {}, "", {}, [], "", None, None, status, "", None, 0.0, 0.0)
+        record = trial.TrialRecord("s", cell, task.id, "", task.data["track"], condition.name, condition.arm, context,
+                                   sample, "m", "medium", state, [attempt])
+        trial.save(record, directory / "trial.json")
+        return record
+
+    def trials(self, **options):
+        args = argparse.Namespace(**{"out": str(self.out), "split": "pre", "task": None, "limit": None,
+                                     "resume": False, "retry_infra": False, "samples": 1, "jobs": 1, "xsh": "xsh-luna", **options})
+        with redirect_stdout(io.StringIO()):
+            return codemode.run_luna(args)
+
+    def cells(self, count: int) -> list[str]:
+        return [item["cell"] for item in self.plan["schedule"][:count]]
+
+    def test_an_unscored_cell_is_rerun_once_then_excluded_and_resume_skips_it(self):
+        first, second, *_ = self.cells(4)
+        self.script = {first: ["unscored", "unscored"], second: ["unscored", "done"]}
+        self.assertEqual(self.trials(limit=4), 0)
+        self.assertEqual(self.calls.count(first), 2)
+        self.assertEqual(self.calls.count(second), 2)
+        events = [json.loads(line) for line in (self.out / "events.jsonl").read_text().splitlines()]
+        self.assertEqual([e["cell"] for e in events if e["event"] == "luna-exclude"], [first])
+        self.calls.clear()
+        self.assertEqual(self.trials(resume=True, limit=1), 0)
+        self.assertNotIn(first, self.calls)
+
+    def test_explore_runs_every_cell_concurrently_and_reruns_unscored_once(self):
+        chosen = ["dev-config-set", "held-migrate"]
+        plan = manifest.luna_plan(codemode.luna_tasks("explore", chosen), "explore", samples=2, jobs=4)
+        first = plan["schedule"][0]["cell"]
+        self.script = {first: ["unscored", "done"]}
+        self.assertEqual(self.trials(split="explore", task=chosen, samples=2, jobs=4), 0)
+        self.assertEqual(sorted(set(self.calls)), sorted(item["cell"] for item in plan["schedule"]))
+        self.assertEqual(len(self.calls), len(plan["schedule"]) + 1)
+        stored, expected = codemode.stored_plan(self.out)
+        self.assertEqual(stored, expected)
+        self.assertEqual(stored["jobs"], 4)
+
+    def test_three_exclusions_in_a_row_stop_the_run(self):
+        self.script = {cell: ["unscored", "unscored"] for cell in self.cells(3)}
+        self.assertEqual(self.trials(), 3)
+        self.assertEqual(len(self.calls), 6)
+
+
 class LunaSmokeTests(unittest.TestCase):
     def setUp(self):
         scratch = RUNS / "tmp"
@@ -220,8 +342,8 @@ class LunaSmokeTests(unittest.TestCase):
         self.assertEqual(self.plan["budget"]["programs"], 3)
         for switch in ("--no-session", "--no-tools", "--no-skills", "--no-context-files", "--no-mcp"):
             self.assertIn(switch, self.plan["isolation"])
-        summary, scored = report.render_luna(self.out, self.plan)
-        self.assertEqual(scored, 0)
+        summary, complete = report.render_luna(self.out, self.plan)
+        self.assertFalse(complete)
         self.assertIn("0 complete pairs of 3 planned", summary)
         self.assertEqual(summary.count(": synthetic"), 6)
         self.assertIn("No scored language results.", summary)

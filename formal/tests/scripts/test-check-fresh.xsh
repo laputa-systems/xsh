@@ -186,11 +186,14 @@ test test_real_sandbox_preserves_read_only_sources_and_hides_home { |ctx|
   let workspace = test.temp_dir(ctx)?
   let source = fp"{workspace}/source"
   source.write("proof\n")
+  let home = fp"{workspace}/home"
+  home.mkdir()
+  fp"{home}/sandbox-marker".write("visible before masking\n")
   let probe = "IFS= read -r contents < \"$1\"\ntest \"$contents\" = proof\ntest ! -e \"$2\"\ntest -d /run/user\ntest \"$LEAN_NUM_THREADS\" = 3\ntest \"$LEAN_STACK_SIZE_KB\" = 32768\nif (: >> \"$1\") 2>/dev/null; then\n  echo \"sandbox source opened for writing\" >&2\n  exit 1\nfi\n"
   let args = [
-    "--ro-bind", "/", "/", "--tmpfs", "/home", "--tmpfs", "/root", "--tmpfs", "/run/user", "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc",
+    "--ro-bind", "/", "/", "--ro-bind", home.display(), "/home", "--tmpfs", "/home", "--tmpfs", "/root", "--tmpfs", "/run/user", "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc",
     "--clearenv", "--ro-bind", workspace.display(), workspace.display(), "--unshare-all", "--die-with-parent", "--chdir", workspace.display(), "--",
-    "/bin/sh", "-eu", "-c", probe, "sandbox-check", source.display(), f"{root}/AGENTS.md",
+    "/bin/sh", "-eu", "-c", probe, "sandbox-check", source.display(), "/home/sandbox-marker",
   ]
   let result = run.capture --text --timeout=10s /usr/bin/env -i $ctx.xsh_bin fp"{root}/formal/scripts/check-sandbox.xsh" -- $bwrap 3 32768 @args
   assert result.status.ok, result.stderr

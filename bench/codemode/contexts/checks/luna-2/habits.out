@@ -1,0 +1,8 @@
+has dot
+a.b_c
+3
+grouped
+hi
+cap
+failed: /nonexistent/x: No such file or directory (os error 2)
+end

@@ -248,36 +248,46 @@ pub(crate) fn squeeze_text(text: &str, chars: &str) -> String {
 
 pub(crate) fn parse_int_text(text: &str, span: Span) -> Result<i64, RuntimeError> {
     let trimmed = text.trim();
-    let (negative, digits) = trimmed
-        .strip_prefix('-')
-        .map_or((false, trimmed), |rest| (true, rest));
-    let digits = digits.trim_prefix('+');
-    let (base, digits) = if let Some(rest) = digits
+    // One optional sign, read with the digits so `Int`'s least value parses.
+    let (negative, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, trimmed.strip_prefix('+').unwrap_or(trimmed))
+    };
+    let (base, digits) = if let Some(rest) = unsigned
         .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
+        .or_else(|| unsigned.strip_prefix("0X"))
     {
         (16, rest)
-    } else if let Some(rest) = digits
+    } else if let Some(rest) = unsigned
         .strip_prefix("0o")
-        .or_else(|| digits.strip_prefix("0O"))
+        .or_else(|| unsigned.strip_prefix("0O"))
     {
         (8, rest)
-    } else if let Some(rest) = digits
+    } else if let Some(rest) = unsigned
         .strip_prefix("0b")
-        .or_else(|| digits.strip_prefix("0B"))
+        .or_else(|| unsigned.strip_prefix("0B"))
     {
         (2, rest)
     } else {
-        (10, digits)
+        (10, unsigned)
     };
     let digits = digits.replace('_', "");
     if digits.is_empty() {
         return Err(RuntimeError::new("parse-int", "expected integer").with_span(span));
     }
-    let unsigned = i64::from_str_radix(&digits, base).map_err(|_| {
-        RuntimeError::new("parse-int", format!("invalid integer `{text}`")).with_span(span)
-    })?;
-    Ok(if negative { -unsigned } else { unsigned })
+    let invalid =
+        || RuntimeError::new("parse-int", format!("invalid integer `{text}`")).with_span(span);
+    // `from_str_radix` reads a sign of its own; a second sign is not an integer.
+    if digits.starts_with(['+', '-']) {
+        return Err(invalid());
+    }
+    let magnitude = u64::from_str_radix(&digits, base).map_err(|_| invalid())?;
+    if negative {
+        0i64.checked_sub_unsigned(magnitude).ok_or_else(invalid)
+    } else {
+        i64::try_from(magnitude).map_err(|_| invalid())
+    }
 }
 
 pub(crate) fn parse_int_decimal_text(text: &str, span: Span) -> Result<i64, RuntimeError> {

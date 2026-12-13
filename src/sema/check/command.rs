@@ -135,6 +135,10 @@ impl Checker {
             }
             Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, name, span),
+            receiver @ Type::Result(_, _) => {
+                self.report_field_access_on_result(&receiver, None, span);
+                Type::Unknown
+            }
             _ => {
                 self.error(
                     span,

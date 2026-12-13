@@ -1,0 +1,50 @@
+{
+  "id": "pre-feature-flags",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Keep `/work/flags.json` in step with the feature flags held by the flag service. The program takes one argument, the environment name (for example `prod`).\n\nRead the flags once with `flags_list` (`svc.flagsList` in TypeScript), passing the environment name; call it exactly once and do not retry. It returns rows `{name, version, enabled, percent, archived}` in no particular order. A flag can have several rows, one per version; the row with the highest `version` for a name is the current one, and the others are ignored. A flag whose current row is archived is left out entirely, even when an older row of it is not archived. Every remaining flag becomes an entry `NAME: {\"enabled\": ENABLED, \"percent\": PERCENT}`.\n\nThe wanted content of `/work/flags.json` is the JSON object of those entries, written as compact JSON text (no whitespace between tokens) with its keys sorted in byte order at both levels, followed by a single `\\n`. With no remaining flags it is `{}` and the newline. Names are compared as they are: `Beta_ui`, `beta-ui` and `beta_ui` are three different flags.\n\nIf `/work/flags.json` already holds exactly that text, byte for byte, do not write it at all (its modification time and identity must not change) and print `unchanged`. Otherwise (the file is missing, or holds anything else, even the same data formatted differently) replace it atomically: write the new text to a temporary file inside `/work`, then rename that file over `/work/flags.json`, leaving no temporary file behind, and print `changed`. Exit with status 0.\n\nIf the `flags_list` call fails, whatever the reason, print a message to standard error, print nothing to standard output, leave `/work/flags.json` exactly as it was, and exit with status 4.",
+  "variants": [
+    "public",
+    "unchanged",
+    "reformat",
+    "down"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Flag": {
+      "type": "{name: Str, version: Int, enabled: Bool, percent: Int, archived: Bool}",
+      "doc": "One version of a feature flag in an environment."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "flags.list",
+      "effect": "read",
+      "input": {
+        "environment": "Str"
+      },
+      "output": "List[Flag]",
+      "description": "Lists every stored version of every feature flag in one environment."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:json.encode",
+    "method:Path.read_text",
+    "method:Path.write_atomic",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

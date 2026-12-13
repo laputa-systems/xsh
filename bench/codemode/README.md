@@ -91,13 +91,56 @@ the rerun below. `selected.md` stays frozen
 with its historical evidence. On this Mac (native arm64), on the rebaselined
 toolchain: `verify-guide luna.md` held 55 of 55 checks and `selected.md` 50 of
 50; all 40 references passed; all 86 wrong programs were rejected; isolation
-held; and `luna-smoke` held 46 of 46 controls. The six dev pairs were then rerun with the
+held; and `luna-smoke` held 46 of 46 controls. The pinned arm64 binaries come from two
+clean-target builds that are bit-identical. The x86_64 pins come from one clean
+emulated build. An incremental build over an older target keeps stale build
+clocks, so always build from a clean target. The six dev pairs were then rerun with the
 first two lines in place. All six pairs were attested. XSH was correct first shot
 on 4 of 6 and TypeScript on 5 of 6; both arms were correct within three on 6 of 6.
 The XSH misses were `stream` bound as a name, which gave the third line, and `+=` on a
 `let`, which the guide already covers. TypeScript's miss was implicit `any`.
-Tokens per solve were 2.05 times TypeScript's. `luna.md` is now frozen by digest in
+Tokens per solve were 2.05 times TypeScript's. That rerun used an incremental build of
+the same revision, whose binary differs from the pin only in stale build clocks. `luna.md` is now frozen by digest in
 the preregistration.
+
+The fresh `pre` split holds the preregistered 24 tasks (12 native, 12 shared). Four
+authors wrote them without reading either aid; an independent review found no
+unfair task, and its three wording and timing fixes landed before any scored call.
+Two authors hit the same internal verifier error on valid XSH, a top-level `var`
+string that is reassigned and then compared. `0aedae48` fixes it (reviewed sound)
+and is now the pinned toolchain. On it: both guides hold (55/55, 50/50); all 88
+references across dev, held and pre pass; every wrong program is rejected
+(177 in pre); isolation held; and `luna-smoke` holds 46/46 on dev and
+273/273 on pre.
+
+```sh
+bench/codemode/codemode luna-trials --split pre --out <runs>/luna-pre
+bench/codemode/codemode luna-report --out <runs>/luna-pre
+```
+
+### Preregistered result (2026-12-13)
+
+The `pre` matrix ran 144 cells on toolchain `0aedae48` with the frozen aids. All 72
+pairs were attested and none was excluded. It was scored by `luna-report` from the
+harness the plan pinned (commit `0db1ddc0`):
+
+| Measure | XSH − TS [95% CI] | Margin | Reading |
+|---|---|---|---|
+| First-program correct (primary) | −63.9% [−76.4, −51.4] | −10% | worse |
+| Correct within three | −11.1% [−19.4, −2.8] | −5% | inconclusive |
+| Tokens per solved task, ratio | 4.67 [4.07, 5.40] | 1.25 | not established |
+| Primary without the four hidden-file tasks | −61.7% [−75.0, −48.3] | −10% | worse |
+
+XSH was correct first shot on 27.8% and within three on 84.7%. TypeScript scored
+91.7% and 95.8%. Static rejection ended 77 of XSH's 149 programs. Classes:
+
+- 16 were `try`/`retry` syntax or pattern alternations split across lines.
+- About 12 used a Result without unwrapping it.
+- 7 were internal verifier errors on valid programs (`compact.indexed-build`).
+- The rest were single habits: mixed `and`/`or`, module-name shadowing, labels.
+
+An exploratory run (`--split explore`, 20 dev and held tasks, five samples, 200
+cells) agreed: 40.0% against 90.0% first shot.
 
 [preregistration.json](preregistration.json) fixes the next matrix before its tasks exist:
 12 native and 12 shared-capability fresh tasks, three samples per arm with
@@ -111,10 +154,10 @@ Interactive sessions and discovery remain a separate study.
 ```sh
 image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
 docker pull "$image"
-git worktree add .work/wt/codemode-base 468300e4eeb566c6d20983449b180cd80e13882a
+git worktree add .work/wt/codemode-base 0aedae4899d2849c7e2e330898ae340ef5efb6b1
 (cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
 docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
-  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797117849 -w /src "$image" \
+  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797126484 -w /src "$image" \
   cargo build --offline --locked --profile verification -p xsh --bin xsh -p xsht --bin xsht
 mkdir -p .work/codemode-runs/toolchain
 cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/verification/xsht \
@@ -122,7 +165,7 @@ cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/
 docker build -t xsh-codemode-ts:local bench/codemode/ts
 ```
 
-The toolchain is `TOOLCHAIN_REVISION` built statically for musl inside the pinned image, so it
+The toolchain is the revision `TOOLCHAIN_REVISION` names in `harness/config.py`, built statically for musl inside the pinned image, so it
 does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
 paths and the build clock, which `SOURCE_DATE_EPOCH` (that revision's commit time)
 fixes; keep all three to reproduce the pinned SHA-256. Build natively on each

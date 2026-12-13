@@ -873,7 +873,7 @@ def annotate {world : World Declaration Identity Source} (text : String) : Value
   | .exec (.failed (.runtime error) last) => .exec (.failed (.runtime (withContext text error)) last)
   | other => other
 
-/-- `env.PATH` (SPEC 13.6): the `PATH` value the overlay or the host gives,
+/-- `env.PATH` (SPEC 10.5): the `PATH` value the overlay or the host gives,
 empty when it is unset, split at every `:` as Rust's `split_paths` does on
 Unix, so an empty value is one empty entry. -/
 def environmentPaths {world : World Declaration Identity Source} (machine : Machine world) (overlay : Overlay) :
@@ -2562,6 +2562,10 @@ inductive EnvFunction where
   | regexCompile
   /-- `fs.cwd()`. -/
   | cwd
+  /-- `time.millis(count)` (SPEC 4.3). -/
+  | timeMillis
+  /-- `time.seconds(count)` (SPEC 4.3). -/
+  | timeSeconds
 
 /-- `env.name(...)` when `env` is not shadowed by a local or a binding. -/
 def envFunction {world : World Declaration Identity Source} (machine : Machine world) (frame : Frame world)
@@ -2572,6 +2576,12 @@ def envFunction {world : World Declaration Identity Source} (machine : Machine w
         (frame.locals.lookup module).isNone ∧ (frame.environment.cellOf module).isOk = false then some .regexCompile
     else if machine.context.spelling module = "fs" ∧ machine.context.spelling method = "cwd" ∧
         (frame.locals.lookup module).isNone ∧ (frame.environment.cellOf module).isOk = false then some .cwd
+    else if machine.context.spelling module = "time" ∧ (frame.locals.lookup module).isNone ∧
+        (frame.environment.cellOf module).isOk = false then
+      match machine.context.spelling method with
+      | "millis" => some .timeMillis
+      | "seconds" => some .timeSeconds
+      | _ => none
     else if machine.context.spelling module = "env" ∧ (frame.locals.lookup module).isNone ∧
         (frame.environment.cellOf module).isOk = false then
       match machine.context.spelling method with
@@ -2628,6 +2638,13 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
     (directory : NativePath) (function : EnvFunction) (supplied : List (Supplied Declaration Identity Source)) :
     Result Declaration Identity Source (Value Declaration Identity Source) :=
   match function, envArguments supplied with
+  | .timeMillis, _ | .timeSeconds, _ =>
+    -- A computed count becomes a Duration by clamping a negative count to
+    -- zero and saturating (`DurationOps.timeMillis`, `timeSeconds`).
+    match function, supplied with
+    | .timeMillis, [.positional (.scalar (.integer count))] => .value (.scalar (.duration (DurationOps.timeMillis count.val)))
+    | .timeSeconds, [.positional (.scalar (.integer count))] => .value (.scalar (.duration (DurationOps.timeSeconds count.val)))
+    | _, _ => .unsupported
   | .entries, _ =>
     if !supplied.isEmpty then .unsupported else
       .value (.ok (.list ((environmentMap (overlay ++ machine.hostVariables)).toList.map fun (name, value) =>
@@ -2703,17 +2720,16 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
 
 def asciiDigits (chars : List Char) : Bool := chars.all fun char => '0' ≤ char ∧ char ≤ '9'
 
-/-- `Str.parse_int()`: trimmed, one leading `-` then one `+` removed, an
-optional `0x`, `0o` or `0b` base prefix in either case, and every `_` removed,
-then Rust's `i64::from_str_radix`. -/
+/-- `Str.parse_int()`: trimmed, one optional `-` or `+`, an optional `0x`, `0o`
+or `0b` base prefix in either case, then digits of that base with every `_`
+removed. The sign is read with the digits, so `Int`'s least value is read, and
+a second sign is not a digit. -/
 def parseIntText (text : String) : Except String Int :=
   let trimmed := trimWhitespace text.toList
-  let (negative, signed) := match trimmed with
+  let (negative, unsigned) := match trimmed with
     | '-' :: rest => (true, rest)
+    | '+' :: rest => (false, rest)
     | rest => (false, rest)
-  let unsigned := match signed with
-    | '+' :: rest => rest
-    | rest => rest
   let (base, digits) := match unsigned with
     | '0' :: 'x' :: rest | '0' :: 'X' :: rest => (16, rest)
     | '0' :: 'o' :: rest | '0' :: 'O' :: rest => (8, rest)
@@ -2722,11 +2738,11 @@ def parseIntText (text : String) : Except String Int :=
   let cleaned := digits.filter (· != '_')
   if cleaned.isEmpty then .error "expected integer"
   else
-    match int64FromRadix base cleaned with
+    match digitsValue base cleaned with
     | some value =>
-      if negative then
-        if -9223372036854775808 ≤ -value then .ok (-value) else .error s!"invalid integer `{text}`"
-      else .ok value
+      let signed : Int := if negative then -(value : Int) else value
+      if -9223372036854775808 ≤ signed ∧ signed ≤ 9223372036854775807 then .ok signed
+      else .error s!"invalid integer `{text}`"
     | none => .error s!"invalid integer `{text}`"
 
 /-- Each run of one repeated character that `squeezed` admits collapsed to one. -/
