@@ -1,0 +1,104 @@
+{
+  "schema": "codemode-luna-preregistration/1",
+  "registered_before": "any Luna call on a pre2 task is made; the tasks exist and their references and judges qualified on the pinned toolchain without any model call",
+  "route": {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "reasoning": "medium"
+  },
+  "aids": {
+    "xsh": {
+      "file": "contexts/luna-5.md",
+      "sha256": "1691feeb0ccb674fdda4b95e216457cec258aa382f502e7d5cc13b21b97e9b9c"
+    },
+    "ts": {
+      "file": "contexts/typescript-sx.md",
+      "sha256": "debbecd44799ac1462290ca745413903f7a2d4ef234c3c83c40674947152bd12"
+    },
+    "frozen": "no aid edit after this registration; a run whose aid digests differ is not this study"
+  },
+  "tasks": {
+    "split": "pre2",
+    "native": 12,
+    "shared_capability": 12,
+    "coverage": [
+      "paths",
+      "process boundaries",
+      "filtering",
+      "JSON",
+      "input failures",
+      "persistent effects"
+    ],
+    "qualification": "before any scored call: both references correct on every variant, every judge rejects its wrong programs, luna-smoke holds on every task",
+    "historical": "dev, held and pre tasks stay for historical comparison and are not pooled with pre2"
+  },
+  "design": {
+    "samples_per_arm": 3,
+    "order": "within each task and sample the arm that runs first alternates: xsh first when (task index + sample) is even, in task-id order",
+    "author": "a fresh stateless author per call; at most three programs per cell; budgets as in the Luna plan",
+    "unscored": "an unscored cell (attestation, provider, author budget) is rerun once; still unscored, its pair is excluded and listed; more than 10% of pairs excluded makes the run invalid",
+    "max_excluded_fraction": 0.1
+  },
+  "analysis": {
+    "unit": "task-clustered: samples averaged within a task, then tasks averaged; 95% percentile bootstrap over tasks, matched pairs, 4000 rounds, seed 7",
+    "tracks": [
+      "all",
+      "native",
+      "shared"
+    ],
+    "primary": {
+      "measure": "first-program correct rate, xsh minus ts",
+      "margin": 0.1,
+      "reading": {
+        "comparable": "the interval's lower bound is above -0.10",
+        "worse": "the interval's upper bound is below -0.10",
+        "inconclusive": "otherwise"
+      },
+      "decides": "the all-tasks track; native and shared are reported, not separately decided",
+      "key": "first"
+    },
+    "secondary": [
+      {
+        "measure": "correct-within-three rate, xsh minus ts",
+        "margin": 0.05,
+        "reading": "comparable when the lower bound is above -0.05",
+        "key": "final"
+      },
+      {
+        "measure": "total tokens per solved task, xsh over ts (failed cells' tokens included)",
+        "margin": 1.25,
+        "reading": "comparable when the upper bound is below 1.25",
+        "key": "tokens_ratio"
+      },
+      {
+        "measure": "repairs per solved task, per arm",
+        "reading": "reported with intervals; no margin",
+        "key": "repairs"
+      }
+    ],
+    "per_task": "every task's per-arm first-shot and within-three rates are reported",
+    "no_claim": "TypeScript parity is never claimed from within-three alone",
+    "sensitivity": {
+      "measure": "the primary measure without the nine tasks an independent fairness review tied to a dev, held or pre twin that the guide was tuned on",
+      "exclude_tasks": [
+        "pre2-backup-rotate",
+        "pre2-csv-join",
+        "pre2-disk-usage",
+        "pre2-ini-merge",
+        "pre2-lease-renew",
+        "pre2-metrics-export",
+        "pre2-ticket-escalate",
+        "pre2-timeout-run",
+        "pre2-tree-diff"
+      ],
+      "reading": "reported with its interval beside the primary; it does not change the decision"
+    }
+  },
+  "separate": "interactive sessions and discovery are a separate study",
+  "limitations": [
+    "The XSH arm receives xsht api entries chosen from its reference; the TypeScript arm receives only module names. Some entries name the operation the task needs, which favours XSH. In pre2 this is most pointed in pre2-access-log-stats, where the facts name the invalid-UTF-8 error the task tests.",
+    "The XSH guide (luna-5) was tuned on the 20 dev and held tasks over five guide revisions, and pre2 was written after the first preregistered matrix, whose per-task outcomes were known while authoring. Nine pre2 tasks lean on a guide line or example written for a near-identical dev or held task (the sensitivity set); the three closest clones of pre tasks were replaced before registration.",
+    "pre2-disk-usage and pre2-tree-diff seed .gitignore and hidden files that only XSH's fs.walk defaults skip; both descriptions warn about them and the guide states the needed arguments.",
+    "The toolchain (0d432a80) includes checker diagnostics added after failures seen in the explore runs that tuned the guide."
+  ]
+}
