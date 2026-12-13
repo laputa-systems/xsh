@@ -1,0 +1,75 @@
+{
+  "id": "pre2-inventory-transfer",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "compensation"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Move stock between warehouses. `/work/transfers.json` is a JSON array of transfers, each `{\"id\": STRING, \"from\": WAREHOUSE, \"to\": WAREHOUSE, \"sku\": STRING, \"quantity\": INTEGER}`; ids are unique, quantities are positive, and `from` and `to` differ.\n\nHandle the transfers one at a time, in file order, finishing each before starting the next. For each transfer:\n\n1. Read the source's stock with `stock_level` (`svc.stockLevel` in TypeScript), passing `from` as the warehouse and the transfer's `sku`. Do this for every transfer, even when an earlier transfer used the same source and SKU, because the stock changes. If the call fails, the transfer's outcome is `failed`, with the failure's kind, and nothing else is done for it. If the source's `on_hand` is less than the `quantity`, the outcome is `insufficient` (a stock exactly equal to the quantity is enough) and nothing else is done.\n2. Take the units out with `stock_withdraw` (`svc.stockWithdraw`), passing `from`, the `sku` and the `quantity`. If it fails, the outcome is `failed`, with the failure's kind, and nothing else is done: nothing was taken out.\n3. Put them in with `stock_deposit` (`svc.stockDeposit`), passing `to`, the `sku` and the `quantity`. If it succeeds, the outcome is `done`.\n4. If the deposit fails, the units are now in neither warehouse, so make exactly one compensating call: `stock_deposit` of the same `sku` and `quantity` back into the source warehouse `from`. If that succeeds, the outcome is `rolled-back`, with the kind of the failed deposit of step 3. If it fails too, the outcome is `stuck`, with the kind of the failed compensating deposit.\n\n`stock_withdraw` and `stock_deposit` are not idempotent: never repeat a call that has failed or succeeded, and never make a call that is not described above. A failed transfer does not stop the later transfers.\n\nPrint one JSON object per line to standard output, one per transfer in file order: `{\"id\": ID, \"outcome\": OUTCOME, \"kind\": KIND}`, where `OUTCOME` is `done`, `insufficient`, `failed`, `rolled-back` or `stuck`, and `KIND` is the failure kind as described above (such as `Unavailable`), or `null` for `done` and `insufficient`. Exit with status 0 when every transfer is `done` (also when there are no transfers), and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "clean",
+    "chain",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Level": {
+      "type": "{warehouse: Str, sku: Str, on_hand: Int}",
+      "doc": "One SKU's stock in a warehouse."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "stock.level",
+      "effect": "read",
+      "input": {
+        "warehouse": "Str",
+        "sku": "Str"
+      },
+      "output": "Level",
+      "description": "Reads the stock of one SKU in a warehouse."
+    },
+    {
+      "id": "stock.withdraw",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "warehouse": "Str",
+        "sku": "Str",
+        "quantity": "Int"
+      },
+      "output": "Level",
+      "description": "Takes units of one SKU out of a warehouse and returns the stock that is left."
+    },
+    {
+      "id": "stock.deposit",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "warehouse": "Str",
+        "sku": "Str",
+        "quantity": "Int"
+      },
+      "output": "Level",
+      "description": "Puts units of one SKU into a warehouse and returns the new stock."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "language:core.results",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
