@@ -202,6 +202,55 @@ line, quoted record labels, reserved words in patterns). TypeScript failed every
 `pre3-empty-dir-prune`, which XSH solved after repair. The XSH and Python report outputs
 were not compared: the Python reporter refuses a plan the XSH harness wrote.
 
+### Conventional-syntax branch (2026-12-13)
+
+The `lang/conventional` branch, which is never merged to master, accepts the habits behind
+most XSH rejections:
+
+- `?`, `??`, `?.` and `Ok`/`Err` patterns on plain values, `?` in any function,
+  and a field or method of a `Result` unwrapping it;
+- `List<T>`, `else` on the next line, quoted record labels, `//` comments, `try expr`,
+  `_ =>`, keywords as names, `and` before `or`, and redundant parentheses as a lint;
+- module and built-in type names as bindings and types, `print x`, `map .method`,
+  optional conversions and `for (k, v) in m`.
+
+Its toolchain is `361926b9` (aarch64 pins only, branch commit `f058046c`). `luna-8.md` is
+`luna-7.md` without the lines the branch makes unnecessary; its 72 checks hold.
+
+| Run | XSH first shot | XSH within three | XSH − TS first shot | XSH static rejections |
+|---|---|---|---|---|
+| explore, branch + `luna-8` (`luna-explore-9-branch`) | 77% | 90% | −11% [−21, −2] | 17/118 |
+| explore, master `e5f24f65` + `luna-7` (`luna-explore-9-master`, concurrent) | 73% | 87% | −16% [−29, −4] | 16/122 |
+| pre3, branch + registered `luna-7` (`luna-pre3-branch-1`, exploratory) | 75% | 97% | −13.9% [−26.4, −1.4] | 16/90 |
+| pre3, `e5f24f65` (`luna-pre3`, the registered result) | 51% | — | −37.5% [−50.0, −25.0] | 38/108 |
+
+TypeScript scored 88–89% first shot in all four runs. Explore rarely exercises the Result
+and Optional class, and the branch changed little there. On pre3, where that class caused 25
+of the 38 rejections, XSH first shot rose by 24 points and the gap shrank to 13.9 points.
+The pre3 runs were not concurrent, and the branch run read pre3 after its result was
+known, so it is exploratory.
+
+The branch's remaining rejections on both splits are led by:
+
+- `List[T>`, which the branch diagnoses but does not accept;
+- non-exhaustive value `match` on an error;
+- `exit N if cond`;
+- `Ok(_) => ()`;
+- printing a `Str?`;
+- a function named after a module.
+
+One branch run hit a `compact.indexed-build` verifier error on a valid-looking program.
+
+### muse-ember on explore (2026-12-13)
+
+`muse-explore-1` ran the explore split through `--route muse-ember` on `e5f24f65` with
+`luna-7.md`: 97 of 100 pairs scored. XSH first shot was 79% [65, 91], TypeScript 95.5%;
+XSH − TS −16.5% [−30.5, −3.5]; XSH static rejections were 14/113. Three XSH cells on
+held-log-rotate exceeded the 8192 output-token cap, which muse cannot enforce. Each call
+took 162 s on average and used about 28k tokens per solved XSH task, of which roughly
+12.5k is muse's own run context. muse scored higher than Luna on TypeScript but not on
+XSH; the run was not concurrent with a Luna run.
+
 ### Checker feedback replay (2026-12-13)
 
 Does better checker feedback repair more XSH programs? `harness/feedback_replay.py` took the
