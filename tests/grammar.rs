@@ -573,6 +573,15 @@ fn empty_parentheses_are_unit() {
     }
 }
 
+#[test]
+fn an_optional_var_may_omit_its_value() {
+    for source in ["var x: Int?\n", "var xs: List[Str]?\nxs = []\n", "var p: Pair<Int, Str>?\n"] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    for source in ["var x: Int\n", "let x: Int?\n", "const x: Int?\n", "var x\n"] {
+        assert_parser_and_grammar_agree(source, false);
+    }
+}
 
 #[test]
 fn try_takes_any_expression() {

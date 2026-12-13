@@ -19,7 +19,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
 - `let` is immutable, `var` reassignable, `const` fixed at check time. Types are
   inferred; annotate parameters, empty collections and optionals:
   `var seen: List[Str] = []`, `var counts: Map[Int] = {}` (keys are `Str`),
-  `var cursor: Str? = null`.
+  `var cursor: Str? = null`, or `var cursor: Str?`, which starts as `null`; any other
+  binding needs its value.
 - Types: `Str Int Float Bool Duration Path Bytes List[T] Map[V] T?` and records
   `{name: Str, size: Int}`. Name a record type with `type Row = {...}` before putting it
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records

@@ -1187,6 +1187,10 @@ impl<'a> Parser<'a> {
             .expect("parser index always points at EOF token")
     }
 
+    pub(in crate::syntax::parser) fn previous_span_is_question(&self) -> bool {
+        self.index > 0 && self.token_table.tag_at(self.index - 1) == Some(TokenTag::Question)
+    }
+
     pub(in crate::syntax::parser) fn previous_span(&self) -> Span {
         self.span_at(self.index.saturating_sub(1))
             .expect("previous parser index points at a token")

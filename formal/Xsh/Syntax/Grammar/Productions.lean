@@ -304,13 +304,28 @@ def «binding» : Rule where
   section_ := .declarations
   name := "binding"
   body :=
-    .seq [
-      .alt [
-        .term ⟨.keyword .«let», false⟩,
-        .term ⟨.keyword .«const», false⟩,
-        .term ⟨.keyword .«var», false⟩
+    .alt [
+      .seq [
+        .alt [
+          .term ⟨.keyword .«let», false⟩,
+          .term ⟨.keyword .«const», false⟩,
+          .term ⟨.keyword .«var», false⟩
+        ],
+        .rule "binding_rest"
       ],
-      .rule "binding_rest"
+      .rule "var_without_value"
+    ]
+
+/-- A `var` of an Optional type may omit its value and starts as `null`: `var found: Path?`. -/
+def «var_without_value» : Rule where
+  section_ := .declarations
+  name := "var_without_value"
+  body :=
+    .seq [
+      .term ⟨.keyword .«var», false⟩,
+      .rule "binding_name",
+      .term ⟨.tag .colon, false⟩,
+      .rule "optional_type"
     ]
 
 def «binding_rest» : Rule where
@@ -3910,6 +3925,31 @@ def «named_type» : Rule where
         ])
     ]
 
+/-- A type written with a trailing `?`. -/
+def «optional_type» : Rule where
+  section_ := .types
+  name := "optional_type"
+  body :=
+    .seq [
+      .alt [
+        .seq [
+          .alt [
+            .rule "declared_builtin_type",
+            .rule "named_type"
+          ],
+          .opt (
+            .rule "declared_type_arguments")
+        ],
+        .rule "declared_angle_builtin_type",
+        .seq [
+          .rule "named_type",
+          .rule "declared_angle_arguments"
+        ]
+      ],
+      .term ⟨.tag .question, false⟩
+    ]
+
+/-- The close of type arguments opened with `[`: `]`, or `>` with the same meaning (`List[Int>`), which inside the brackets cannot be a comparison. -/
 def «type_arguments» : Rule where
   section_ := .types
   name := "type_arguments"
@@ -4853,7 +4893,7 @@ end Production
 def productions : List Rule := [
   Production.«program», Production.«statements», Production.«separator», Production.«block»,
   Production.«block_parameters», Production.«top_level_declaration», Production.«compound_statement», Production.«simple_statement»,
-  Production.«use_statement», Production.«binding», Production.«binding_rest», Production.«binding_target»,
+  Production.«use_statement», Production.«binding», Production.«var_without_value», Production.«binding_rest», Production.«binding_target»,
   Production.«destructure_field», Production.«type_declaration», Production.«int_bounds», Production.«int_bound»,
   Production.«nominal_type_declaration», Production.«record_schema», Production.«schema_field», Production.«module_contract»,
   Production.«contract_entry», Production.«enum_declaration», Production.«error_declaration», Production.«error_variant»,
@@ -4887,7 +4927,7 @@ def productions : List Rule := [
   Production.«typed_pattern», Production.«primary_pattern», Production.«list_pattern», Production.«list_rest»,
   Production.«record_pattern», Production.«record_pattern_field», Production.«condition_primary_pattern», Production.«condition_payload»,
   Production.«condition_test_pattern», Production.«type_expr», Production.«callable_type», Production.«builtin_type»,
-  Production.«named_type», Production.«type_arguments», Production.«angle_builtin_type», Production.«angle_arguments», Production.«angle_close_two», Production.«square_close», Production.«declared_type_expr», Production.«declared_builtin_type», Production.«declared_type_arguments», Production.«declared_angle_builtin_type», Production.«declared_angle_arguments», Production.«declared_angle_close_two», Production.«conversion_type», Production.«conversion_callable_type», Production.«run_statement», Production.«named_command»,
+  Production.«named_type», Production.«optional_type», Production.«type_arguments», Production.«angle_builtin_type», Production.«angle_arguments», Production.«angle_close_two», Production.«square_close», Production.«declared_type_expr», Production.«declared_builtin_type», Production.«declared_type_arguments», Production.«declared_angle_builtin_type», Production.«declared_angle_arguments», Production.«declared_angle_close_two», Production.«conversion_type», Production.«conversion_callable_type», Production.«run_statement», Production.«named_command»,
   Production.«print_statement», Production.«env_assignment», Production.«command_argument», Production.«call_argument_chain»,
   Production.«codec_schema_argument», Production.«glued_postfix», Production.«word», Production.«dollar_name»,
   Production.«dollar_suffix», Production.«run_form», Production.«run_end», Production.«run_segment»,

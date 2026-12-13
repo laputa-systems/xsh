@@ -1035,8 +1035,25 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.expect(TokenKindMatch::Equals, "expected `=` in binding");
-        let initializer = self.parse_expr_or_run_arena_only(arena)?;
+        // `var x: T?` without `=` starts as `null`. Without definite
+        // assignment analysis no other binding may omit its value.
+        let optional = ty.is_some() && self.previous_span_is_question();
+        let initializer = if !immutable && !constant && optional && self.at_terminator() {
+            let question = self.previous_span();
+            ArenaExprOrRun::Expr(arena.push_null_expr(question))
+        } else {
+            if ty.is_some() && self.at_terminator() {
+                let message = if immutable || constant {
+                    "expected `=` in binding: a `let` or `const` binding needs its value"
+                } else {
+                    "expected `=` in binding: only a `var` of an Optional type (`T?`) may omit its value, and starts as `null`"
+                };
+                self.diagnostic_here(message, DiagnosticCode::ParseExpectedToken);
+                return None;
+            }
+            self.expect(TokenKindMatch::Equals, "expected `=` in binding");
+            self.parse_expr_or_run_arena_only(arena)?
+        };
         let end = self.expect_terminator();
         if constant {
             arena.push_const_binding_parts(target, ty, initializer, self.span(start, end));

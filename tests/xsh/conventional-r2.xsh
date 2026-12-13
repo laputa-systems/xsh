@@ -86,3 +86,26 @@ print ${done == ()}
   assert ran.stdout == "no\n1\ntrue\n", ran.stdout
   check_clean(ctx, "unit_value", source)
 }
+
+test test_an_optional_var_may_omit_its_value { |ctx|
+  let source = r"""var found: Str?
+print ${found == null}
+for name in ["a", "bb", "c"] {
+  found = name when name.byte_len() == 2
+}
+print ${found ?? "none"}
+var rows: List[Int]?
+rows = [1, 2]
+print ${rows?.len() ?? 0}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "true\nbb\n2\n", ran.stdout
+  check_clean(ctx, "optional_var", source)
+  # Without definite-assignment analysis, any other binding needs its value.
+  let plain = test.run_script(ctx, "var count: Int\ncount = 1\n")?
+  assert ! plain.success, plain.stderr
+  assert "only a `var` of an Optional type (`T?`) may omit its value" in plain.stderr, plain.stderr
+  let fixed = test.run_script(ctx, "let name: Str?\n")?
+  assert ! fixed.success, fixed.stderr
+  assert "a `let` or `const` binding needs its value" in fixed.stderr, fixed.stderr
+}
