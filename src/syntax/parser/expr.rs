@@ -1310,6 +1310,9 @@ impl<'a> Parser<'a> {
                 bare_ident: None,
             });
         }
+        if self.at_keyword(Keyword::Not) {
+            return self.parse_not_prefix_arena_only(arena);
+        }
         if self.consume(TokenKindMatch::Minus).is_some() {
             let expr = self.parse_precedence_arena_only(grammar::PREFIX_OPERAND, arena)?;
             let span = self.span(start, expr.span.end());
@@ -1321,6 +1324,34 @@ impl<'a> Parser<'a> {
             });
         }
         self.parse_primary_arena_only(arena)
+    }
+
+    fn parse_not_prefix_arena_only(
+        &mut self,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<ArenaOnlyExpr> {
+        let start = self.current_start();
+        let keyword = self.bump();
+        let expr = self.parse_precedence_arena_only(grammar::PREFIX_OPERAND, arena)?;
+        let span = self.span(start, expr.span.end());
+        let operand = self.source[expr.span.range()].trim();
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "`not` is not a prefix operator; negate with `!{operand}`"
+            ))
+            .with_code(DiagnosticCode::ParseNotPrefix)
+            .with_label(Label::primary(
+                keyword,
+                "XSH negates with `!`; `not` only appears in `not in`",
+            ))
+            .with_fix_hint(FixHint::new(format!("write `!{operand}`"))),
+        );
+        let id = arena.push_unary_expr(UnaryOp::Not, expr.id, span);
+        Some(ArenaOnlyExpr {
+            id,
+            span,
+            bare_ident: None,
+        })
     }
 
     fn brace_starts_parameter_block(&self) -> bool {

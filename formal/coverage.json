@@ -2420,7 +2420,8 @@
         "SqliteClose",
         "SqliteCloseIfOpen",
         "TextPercentDecode",
-        "FsLockIdentity"
+        "FsLockIdentity",
+        "NetDownloadAt"
       ]
     },
     "types.callable_contract": {

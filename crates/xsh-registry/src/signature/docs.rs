@@ -542,6 +542,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
         )),
+        ("net", "download_at") => Some((
+            "Streams an atomic download to a relative file in an open FsRoot.",
+            "The destination parent must exist. Request options match net.download. Pass dest as the relative path argument. Atomic publication is required. Completion waits for publication or cleanup.",
+            &["net", "http", "download", "root"],
+        )),
         ("net", "request_many" | "download_many") => Some((
             "Executes a bounded batch of network operations with ordered results.",
             "Batch ordering is preserved even though transport work is concurrent.",

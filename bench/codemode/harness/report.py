@@ -487,7 +487,7 @@ def render_luna(out: Path, plan: dict) -> tuple[str, int]:
     lines += ["", "First-shot correctness is primary. Rates and intervals resample matched tasks.", ""]
     for track, title in ((None, "All tasks"), ("shared", "Shared capabilities"), ("native", "Native scripting")):
         lines += [f"## {title}", "", *condition_rows(cells, conditions, track, strict=True), "",
-                  *paired_rows(cells, [("xsh-selected", "ts")], track, strict=True), ""]
+                  *paired_rows(cells, [(c, "ts") for c in conditions if c != "ts"], track, strict=True), ""]
     lines += ["## Per task", "", *task_rows(cells, conditions), "", "## Repairs", "",
               *repair_rows(cells, conditions), "", "## Accounting", "", *accounting_rows(cells, conditions), "",
               "Tokens per solve include failed cells in complete pairs. Missing token fields make that estimate unavailable.", ""]

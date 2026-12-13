@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import codemode
+from config import RUNS
 import contexts
 import boundary
 import manifest
@@ -83,7 +84,7 @@ class ContextCommandTests(unittest.TestCase):
 
 class LunaSmokeTests(unittest.TestCase):
     def setUp(self):
-        scratch = contexts.ROOT / ".work/tmp"
+        scratch = RUNS / "tmp"
         scratch.mkdir(parents=True, exist_ok=True)
         directory = tempfile.TemporaryDirectory(dir=scratch)
         self.addCleanup(directory.cleanup)
@@ -214,8 +215,8 @@ class LunaSmokeTests(unittest.TestCase):
             if len(calls) == 2:
                 self.assertIn("The public checker needs a repair.", calls[1])
         for task in self.tasks:
-            self.assertEqual(first[task, "xsh-selected"], first[task, "ts"])
-        self.assertEqual(service_notes["xsh-selected"], service_notes["ts"])
+            self.assertEqual(first[task, "xsh-luna"], first[task, "ts"])
+        self.assertEqual(service_notes["xsh-luna"], service_notes["ts"])
         self.assertEqual(self.plan["budget"]["programs"], 3)
         for switch in ("--no-session", "--no-tools", "--no-skills", "--no-context-files", "--no-mcp"):
             self.assertIn(switch, self.plan["isolation"])
@@ -262,7 +263,7 @@ class LunaSmokeTests(unittest.TestCase):
         for index, (options, expected) in enumerate(controls):
             with self.subTest(options=options), patch.object(boundary, "check_xsh") as checker:
                 record, calls = self.author_trial(
-                    "dev-file-inventory", "xsh-selected", ["good"], out=self.out / str(index), **options,
+                    "dev-file-inventory", "xsh-luna", ["good"], out=self.out / str(index), **options,
                 )
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(record.state, "unscored")
@@ -274,7 +275,7 @@ class LunaSmokeTests(unittest.TestCase):
         for name, options in (("wall", {"wall": 200}), ("tokens", {"output": 9000})):
             with self.subTest(options=options), patch.object(boundary, "check_xsh") as checker:
                 record, calls = self.author_trial(
-                    "dev-file-inventory", "xsh-selected", ["good"], out=self.out / name, **options,
+                    "dev-file-inventory", "xsh-luna", ["good"], out=self.out / name, **options,
                 )
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(record.state, "unscored")
@@ -285,7 +286,7 @@ class LunaSmokeTests(unittest.TestCase):
     def test_live_reply_without_output_tokens_cannot_attest(self):
         with patch.object(boundary, "check_xsh") as checker:
             record, calls = self.author_trial(
-                "dev-file-inventory", "xsh-selected", ["good"], out=self.out / "no-tokens",
+                "dev-file-inventory", "xsh-luna", ["good"], out=self.out / "no-tokens",
                 source="provider-response", synthetic=False, output=None,
             )
             self.assertEqual(len(calls), 1)

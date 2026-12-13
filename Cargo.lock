@@ -2728,6 +2728,8 @@ dependencies = [
  "rustls-pemfile",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "tempfile",
+ "xsh-root",
 ]
 
 [[package]]

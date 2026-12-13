@@ -7011,7 +7011,8 @@ impl Evaluator {
             callable; RuntimeOp::NetRequest if values.len() == 1 => return self.eval_lowered_net_request_values(values, span),
             callable; RuntimeOp::NetRequestMany if values.len() == 1 => return self.eval_lowered_net_request_many_values(values, span),
             callable; RuntimeOp::NetDownloadMany if values.len() == 1 => return self.eval_lowered_net_download_many_values(values, span),
-            callable; RuntimeOp::NetDownload if values.len() == 1 => return self.eval_lowered_net_download_values(values, span),
+            callable; RuntimeOp::NetDownload if values.len() == 1 => return self.eval_lowered_net_download_values(values, false, span),
+            callable; RuntimeOp::NetDownloadAt if values.len() == 3 => return self.eval_lowered_net_download_values(values, true, span),
             callable; RuntimeOp::NetUpload if values.len() == 1 => return self.eval_lowered_net_upload_values(values, span),
             callable; RuntimeOp::PathAbsolute if values.len() == 1 => {
                 let LoweredValue::Path(path) = values.pop().expect("checked value length") else {
