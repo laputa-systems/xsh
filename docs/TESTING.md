@@ -382,13 +382,13 @@ A native test file is an XSH file under a test root. Its tests are
 `assert`, and `ctx` carries its name, file and temporary root.
 
 `docs/snippets/api/native-tests.xsh` is a small test file, and
-`xsht api language:core.native-tests` shows it.
+`xsht api --details full language:core.native-tests` shows it.
 
 The rules live in code, and `xsht api` prints them:
 
 - `xsht api language:core.native-tests`: what a test file may contain and how
   a test declaration checks.
-- `xsht api module:test`: how each test runs (fresh evaluator, captured
+- `xsht api --details full module:test`: how each test runs (fresh evaluator, captured
   output, temporary root, pass, fail and skip), and the `test` module:
   assertions, temporary paths, mocks for `dns` and `net`, `test.timeout`,
   `test.expect` and the `test.run_*` runners.
