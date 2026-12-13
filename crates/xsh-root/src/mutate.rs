@@ -1,5 +1,5 @@
 use crate::Root;
-use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
+use rustix::fd::{AsFd, BorrowedFd};
 use rustix::fs::{
     AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Uid, chmodat, chownat, fchmod, linkat, mkdirat,
     openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
@@ -356,21 +356,10 @@ impl Root {
             } else {
                 self.open_dir_strict(path)?.open_readable_dir(".")?
             };
-            Dir::new(OwnedFd::from(directory))?
+            Dir::new(rustix::fd::OwnedFd::from(directory))?
         };
-        // A macOS root holds a readable descriptor, so a strictly opened
-        // subdirectory is already a fresh description to enumerate; reopening
-        // it through "." would need search permission the directory may deny.
         #[cfg(target_os = "macos")]
-        let mut dir = if path.as_os_str() == "." {
-            let directory = OwnedFd::from(self.open_readable_dir(".")?);
-            match Dir::read_from(&directory) {
-                Err(rustix::io::Errno::ACCESS) => Dir::new(crate::macos::reopen_unsearchable_dir(directory.as_fd())?)?,
-                opened => opened?,
-            }
-        } else {
-            Dir::new(self.open_dir_strict(path)?.fd)?
-        };
+        let mut dir = Dir::new(self.open_readable_dir_with(path, crate::Resolve::NoSymlinks)?)?;
         let mut entries = Vec::new();
         while let Some(entry) = dir.read() {
             let entry = entry?;
