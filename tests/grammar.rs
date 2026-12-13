@@ -540,6 +540,17 @@ fn try_takes_any_expression() {
 }
 
 #[test]
+fn double_slash_after_a_blank_starts_a_comment() {
+    for source in [
+        "// note\nlet x = 6 / 2 // half\n",
+        "run curl https://example.com/a\n",
+        "let xs = [\n  1, // one\n  2,\n]\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn typed_codec_calls_require_ordered_values_and_a_trailing_type() {
     for source in [
         "let value = codec.decode_as(\"ini\", \"value=1\", ValueField[Union[Int, Float]])\n",

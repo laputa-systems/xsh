@@ -146,3 +146,26 @@ print ${link is Err(_)}
   assert ran.stdout == "odd\n4\n9\n12 8 true\ntrue\ntrue\n", ran.stdout
   check_clean(ctx, "try_expression", source)
 }
+
+test test_double_slash_starts_a_line_comment_after_a_blank { |ctx|
+  let source = r"""// a line comment
+let half = 6 / 2 // a trailing comment
+let url = "https://example.com/a//b"
+let share = p"//srv/share"
+print $half $url ${share.display()}
+run echo https://example.com/c
+let items = [
+  1, // first
+  2,
+]
+print ${items.len()}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "3 https://example.com/a//b //srv/share\nhttps://example.com/c\n2\n", ran.stdout
+  check_clean(ctx, "line_comments", source)
+  # The formatter writes a `//` comment as a `#` comment.
+  let file = test.temp_file(ctx, name: "line_comments_fmt.xsh", contents: bytes.from_text("// note\nlet x = 1 // one\n"))?
+  run "xsht" fmt $file
+  let formatted = file.read_text()?
+  assert formatted == "# note\nlet x = 1 # one\n", formatted
+}

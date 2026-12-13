@@ -32,6 +32,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
+- Comments start with `#`, or with `//` at the start of a line or after a space
+  (`https://x` glued to a word stays a word); `xsht fmt` writes them as `#`.
 - Parentheses that change nothing are a lint warning (`check.redundant-parens`): prefer
   `x += a + "\n"` and `if ok and id not in seen` to `(a + "\n")` or `(id not in seen)`.
   `and` binds tighter than `or`; `xsht lint` suggests `(a and b) or c` for `a and b or c`.
