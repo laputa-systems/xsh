@@ -514,3 +514,29 @@ fn a_driver_optional_read_after_an_early_exit_step_needs_the_guard_to_test_its_s
     forged.store.extra[op + 1] = other;
     assert!(FullVerifier::verify(&forged).is_err());
 }
+
+const DRIVER_EARLY_EXIT_THEN_BLOCK_READ: &str = "var label: Str? = \"kept\"\n\
+if label == null {\n  exit 2\n}\n\
+let held = {\n  let shown = label.upper()\n  label = \"again\"\n  shown\n}\n\
+assert held == \"KEPT\"\n";
+
+#[test]
+fn a_driver_optional_read_after_a_writer_in_its_root_block_loses_the_early_exit_narrowing() {
+    let program = checked_program("driver-early-exit-block-writer.xsh", DRIVER_EARLY_EXIT_THEN_BLOCK_READ);
+    FullVerifier::verify(&program).unwrap();
+    let write = program.store.tags.iter().position(|tag| format!("{tag:?}").starts_with("StmtAssign")).expect("the block rewrites the var");
+    let block = program.store.blocks.iter().find(|block| {
+        let Some(words) = block.instructions.bounds(program.store.extra.len()) else { return false };
+        block.flags & BLOCK_STATEMENTS != 0 && program.store.extra[words.start + 1..words.end].contains(&(write as u32))
+    }).expect("the writer sits in a statement block");
+    let words = block.instructions.bounds(program.store.extra.len()).unwrap();
+    let position = |instruction: usize| (words.start + 1..words.end).find(|&at| program.store.extra[at] == instruction as u32).expect("the statement is in the block");
+    let read = (words.start + 1..words.end).find(|&at| program.store.extra[at] != write as u32).expect("the block reads the var before writing it");
+    assert!(read < position(write));
+    let mut forged = program.clone();
+    forged.store.extra.swap(read, position(write));
+    assert_eq!(
+        FullVerifier::verify(&forged).unwrap_err().message,
+        "checked optional field receiver has no non-null branch proof",
+    );
+}

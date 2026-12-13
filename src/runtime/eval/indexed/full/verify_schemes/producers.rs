@@ -636,10 +636,21 @@ impl ProducerPrefixContext<'_> {
             }
             let mut root = instruction;
             while let Some(parent) = decoder.instruction_parent_of(root)? { charge(1)?; root = parent; }
-            if root != instruction
-                && (decoder.checked_path_crosses_overwriting_loop_through(instruction, root, target, charge)?
-                    || !decoder.checked_anchored_prefix_preserves_binding_path(root, Vec::new(), instruction, target, charge)?)
-            { return Ok(false); }
+            if root != instruction {
+                let mut prefix_roots = Vec::new();
+                for roots in decoder.checked_statement_blocks(root, charge)? {
+                    charge(1)?;
+                    if !roots.is_empty()
+                        && let Some(prefix) = decoder.checked_block_prefix_roots(&roots, instruction, charge)?
+                    {
+                        charge(prefix.len())?;
+                        prefix_roots.extend(prefix);
+                    }
+                }
+                if decoder.checked_path_crosses_overwriting_loop_through(instruction, root, target, charge)?
+                    || !decoder.checked_anchored_prefix_preserves_binding_path(root, prefix_roots, instruction, target, charge)?
+                { return Ok(false); }
+            }
         }
         for step_index in (lower..current).rev() {
             charge(1)?;

@@ -507,3 +507,53 @@ print $home
   )?
   assert "compact.indexed-build" not in output.stderr, output.stderr
 }
+
+test test_top_level_early_exit_narrowing_does_not_survive_a_defer_that_clears_the_str_var_before_the_read { |ctx|
+  let source = r"""var s: Str? = "kept"
+if s == null { exit 2 }
+let t = {
+  {
+    defer { s = null }
+    print "in"
+  }
+  s.upper()
+}
+print $t
+"""
+  let output = test.run_script(ctx, source)?
+  assert ! output.success, source
+  assert "value violates" not in output.stderr, output.stderr
+  assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_narrowing_does_not_survive_a_defer_that_clears_the_path_var_before_the_read { |ctx|
+  let source = r"""var s: Path? = p"/a"
+if s == null { exit 2 }
+let t = {
+  {
+    defer { s = null }
+    print "in"
+  }
+  s.display()
+}
+print $t
+"""
+  let output = test.run_script(ctx, source)?
+  assert ! output.success, source
+  assert "value violates" not in output.stderr, output.stderr
+  assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_narrowing_does_not_survive_a_signal_hook_that_clears_the_var { |ctx|
+  let source = r"""var s: Path? = p"/a"
+on USR1 [process] {
+  s = null
+}
+if s == null { exit 2 }
+print s.display()
+"""
+  let output = test.run_script(ctx, source)?
+  assert ! output.success, source
+  assert "value violates" not in output.stderr, output.stderr
+  assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
+}
