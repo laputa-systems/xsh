@@ -411,6 +411,8 @@ mod public_result;
 #[path = "check/resource.rs"]
 mod resource;
 #[cfg(test)]
+mod application_provenance_tests;
+#[cfg(test)]
 mod guard_control_tests;
 #[cfg(test)]
 mod ordinary_invocation_tests;

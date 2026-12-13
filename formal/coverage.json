@@ -15963,6 +15963,51 @@
       "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
     },
     {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.identity_instances_are_independent",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.identity_instances_are_independent",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The inferred pure identity scheme specializes independently at two client types.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.alias_keeps_application_site",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.alias_keeps_application_site",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An immutable alias of a callback result retains the application's site.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.discarded_application_leaves_formal_provenance",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.discarded_application_leaves_formal_provenance",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Discarding a callback result retains the invocation requirement while the formal remains the return source.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.agreeing_branches_retain_both_sites",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.agreeing_branches_retain_both_sites",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An agreeing pair of callback branches retains both application sites.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.same_result_type_completes_by_origin",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.same_result_type_completes_by_origin",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A proc wraps a formal Result as data and preserves the same Result type when it came from a selected callback.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
       "id": "fragment.Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
       "module": "Xsh.Calls.OrdinaryInvocation",
       "declaration": "Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
