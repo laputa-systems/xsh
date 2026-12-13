@@ -9,6 +9,9 @@ publish = false
 path = "lib.rs"
 doctest = false
 
+[features]
+product-probe = []
+
 [lints]
 rust.unexpected_cfgs = { level = "warn", check-cfg = ["cfg(bun_asan)", "cfg(bun_debug)", "cfg(bun_hardened)", "cfg(bun_locked_environment)"] }
 

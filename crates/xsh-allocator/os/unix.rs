@@ -129,6 +129,26 @@ pub(crate) fn page_size() -> usize {
     PAGE_SIZE.get()
 }
 
+/// The current soft virtual address-space limit, if finite.
+#[cfg(all(target_os = "linux", not(miri)))]
+pub(crate) fn address_space_limit() -> Option<usize> {
+    let mut limit = MaybeUninit::<[u64; 2]>::uninit();
+    // SAFETY: Linux prlimit64 writes two u64 values to old_limit. Passing a
+    // null new_limit only reads the current process's limit.
+    if unsafe {
+        system_call(
+            libc::SYS_prlimit64,
+            [0, libc::RLIMIT_AS as usize, 0, limit.as_mut_ptr().expose_provenance()],
+        )
+    } != 0
+    {
+        return None;
+    }
+    // SAFETY: the successful syscall filled old_limit.
+    let [current, _] = unsafe { limit.assume_init() };
+    (current != u64::MAX).then(|| usize::try_from(current).ok())?
+}
+
 /// Whether writable memory that is never touched counts against no limit.
 pub(crate) fn has_overcommit() -> bool {
     static ANSWER: AtomicU8 = AtomicU8::new(u8::MAX);

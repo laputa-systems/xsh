@@ -69,9 +69,10 @@ path = "src/lib.rs"
 doctest = false
 
 [features]
-default = ["allocator-mimalloc", "native-tests", "net", "ssh", "tools"]
+default = ["allocator-mimalloc", "native-tests", "net", "ssh", "tools", "allocator-product-probe"]
 allocator-bun = ["dep:xsh-allocator"]
 allocator-mimalloc = ["dep:libmimalloc-sys", "dep:mimalloc"]
+allocator-product-probe = ["dep:xsh-allocator", "xsh-allocator/product-probe"]
 benchmark = []
 native-tests = ["xsh-registry/native-tests"]
 net = [
@@ -152,6 +153,13 @@ mimalloc = { version = "0.1.52", optional = true }
 [[bin]]
 name = "xsh"
 path = "src/entrypoints/xsh_main.rs"
+test = false
+
+[[bin]]
+# Private diagnostic only. It uses the normal xsh application and the candidate global.
+name = "xsh-allocator-probe"
+path = "src/entrypoints/xsh_allocator_probe.rs"
+required-features = ["allocator-product-probe"]
 test = false
 
 [[bin]]

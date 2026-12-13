@@ -380,7 +380,13 @@ impl Arena {
             0 => ((2 << 40) + os::random() as usize % (4 << 40)) & !(GROUP / 2 - 1),
             next => next,
         };
-        let start = large.or_else(|| os::reserve(hint, size, is_committed))?;
+        let mapping = large.or_else(|| os::reserve(hint, size, is_committed));
+        #[cfg(all(target_os = "linux", feature = "product-probe"))]
+        crate::product_probe::record(
+            if is_committed { crate::product_probe::RESERVE_EAGER } else { crate::product_probe::RESERVE_LAZY },
+            mapping.is_some(),
+        );
+        let start = mapping?;
         let traits = Traits {
             is_committed,
             is_pinned: large.is_some(),
@@ -396,7 +402,13 @@ impl Arena {
         if set_aside != 0 {
             let start = start + size - set_aside;
             // SAFETY: the range is the end of the mapping that was just made.
-            let is_committed = is_committed || unsafe { os::commit(start, set_aside, false) };
+            let is_committed = is_committed || {
+                // SAFETY: the range is the end of the mapping that was just made.
+                let ok = unsafe { os::commit(start, set_aside, false) };
+                #[cfg(all(target_os = "linux", feature = "product-probe"))]
+                crate::product_probe::record(crate::product_probe::COMMIT_EMERGENCY, ok);
+                ok
+            };
             let traits = Traits {
                 is_committed,
                 // There a purge would decommit it.
@@ -789,13 +801,22 @@ fn large_page_size() -> Option<usize> {
 // Prefetching adjacent slices is an optimization. If the larger commit fails,
 // retry only the slices the allocation needs and account for that smaller range.
 fn commit_with_ahead(required: usize, ahead: usize, mut commit: impl FnMut(usize) -> bool) -> usize {
-    if commit(required + ahead) {
-        required + ahead
-    } else if ahead != 0 && commit(required) {
-        required
-    } else {
-        0
+    let initial = commit(required + ahead);
+    #[cfg(all(target_os = "linux", feature = "product-probe"))]
+    crate::product_probe::record(
+        if ahead == 0 { crate::product_probe::COMMIT_REQUIRED } else { crate::product_probe::COMMIT_SPECULATIVE },
+        initial,
+    );
+    if initial {
+        return required + ahead;
     }
+    if ahead == 0 {
+        return 0;
+    }
+    let retry = commit(required);
+    #[cfg(all(target_os = "linux", feature = "product-probe"))]
+    crate::product_probe::record(crate::product_probe::COMMIT_RETRY, retry);
+    if retry { required } else { 0 }
 }
 
 type Taken = (&'static Arena, (usize, usize));
@@ -830,11 +851,31 @@ fn search_again_or_grow(only: Option<&'static Arena>, slices: usize) -> Option<T
     // Arenas are never unmapped, so the step has to overtake a buffer that keeps growing.
     let step = (step << (all().count() / 8).min(9)).min(step.max(LARGEST_STEP));
     let size = step.max(needed);
-    let arena = Arena::reserve(size, large_page_size()).or_else(|| {
-        let is_worth_trying = (needed..size).contains(&FALLBACK_SIZE);
-        is_worth_trying.then(|| Arena::reserve(FALLBACK_SIZE, None))?
-    })?;
+    #[cfg(all(target_os = "linux", not(miri)))]
+    let size = budgeted_arena_size(size, needed, os::address_space_limit());
+    let arena = reserve_with_fallback(size, needed, large_page_size(), Arena::reserve)?;
     Some((arena, arena.take(slices, slices, Want::Any)?))
+}
+
+// Keep most of a finite address-space budget available for the process's
+// stacks, allocator metadata, and other mappings. A single request can still
+// use a larger arena. Leave room for the emergency group taken by Arena::reserve.
+#[cfg(any(test, all(target_os = "linux", not(miri))))]
+fn budgeted_arena_size(size: usize, needed: usize, limit: Option<usize>) -> usize {
+    let Some(limit) = limit else { return size };
+    let share = limit / 4 / GROUP * GROUP;
+    size.min(share.max(SMALLEST_STEP).max(needed.saturating_add(GROUP)))
+}
+
+fn reserve_with_fallback<T>(
+    size: usize,
+    needed: usize,
+    page_size: Option<usize>,
+    reserve: impl Fn(usize, Option<usize>) -> Option<T>,
+) -> Option<T> {
+    reserve(size, page_size).or_else(|| {
+        (needed..size).contains(&FALLBACK_SIZE).then(|| reserve(FALLBACK_SIZE, None))?
+    })
 }
 
 /// From `least` to `most` slices. A page that `may_stay_empty` leaves resident slices to those that will fill them.
@@ -903,7 +944,13 @@ fn map(slices: usize, align: usize) -> Option<Claim> {
     if Opt::DisallowOsAlloc.is_on() {
         return None;
     }
-    let start = os::reserve_aligned(slices * SLICE, align)?;
+    let mapping = os::reserve_aligned(slices * SLICE, align);
+    #[cfg(all(target_os = "linux", feature = "product-probe"))]
+    crate::product_probe::record(
+        if align > SLICE { crate::product_probe::DIRECT_ALIGNED } else { crate::product_probe::DIRECT_NORMAL },
+        mapping.is_some(),
+    );
+    let start = mapping?;
     stats::did_map(slices * SLICE);
     stats::COMMITTED.add(slices * SLICE);
     Some(Claim::untouched(Span { start, slices }))
