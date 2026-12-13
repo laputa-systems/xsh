@@ -447,6 +447,111 @@ print $next
       fix: "",
     },
     {
+      name: "result_compared_with_null",
+      source: r"""let parsed = "4".parse_int()
+if parsed == null { print missing }
+""",
+      code: "check.type-mismatch",
+      cause: "`parsed` is a Result[Int, Error], not an optional",
+      fix: "unwrap it with `parsed?`",
+    },
+    {
+      name: "result_not_equal_null",
+      source: r"""let parsed = "4".parse_int()
+let present = parsed != null
+print ${present}
+""",
+      code: "check.type-mismatch",
+      cause: "a Result is never null",
+      fix: "`parsed ?? 0` (recover)",
+    },
+    {
+      name: "null_compared_with_result",
+      source: r"""let parsed = "4".parse_int()
+let missing = null == parsed
+print ${missing}
+""",
+      code: "check.type-mismatch",
+      cause: "not an optional",
+      fix: "or `match`",
+    },
+    {
+      name: "result_ordered_against_int",
+      source: r"""let parsed = "4".parse_int()
+let negative = parsed < 0
+print ${negative}
+""",
+      code: "check.type-mismatch",
+      cause: "`parsed` is a Result[Int, Error], not a plain Int",
+      fix: "unwrap it with `parsed?`",
+    },
+    {
+      name: "result_as_right_arithmetic_operand",
+      source: r"""let parsed = "4".parse_int()
+let next = 1 + parsed
+print ${next}
+""",
+      code: "check.type-mismatch",
+      cause: "this is a Result, not its value",
+      fix: "`parsed ?? 0` (recover)",
+    },
+    {
+      name: "result_field_of_captured_command",
+      source: r"""let out = try run.capture --text echo hi
+let status = out.status
+print ${status}
+""",
+      code: "check.field-access",
+      cause: "`out` is a Result[",
+      fix: "unwrap it with `out?` (propagate)",
+    },
+    {
+      name: "result_field_of_record_call",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let rec = get()
+let name = rec.name
+print ${name}
+""",
+      code: "check.field-access",
+      cause: "`rec` is a Result[Record, Error], not a record",
+      fix: "`rec ?? fallback` (recover)",
+    },
+    {
+      name: "result_in_env_overlay",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let job = get()
+env (job) { print hi }
+""",
+      code: "check.context-scope-input",
+      cause: "environment overlay requires a Record",
+      fix: "unwrap it with `job?` (propagate)",
+    },
+    {
+      name: "result_where_payload_expected",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let rec = get()
+let copy: Rec = rec
+print ${copy.name}
+""",
+      code: "check.type-mismatch",
+      cause: "found Result[Record, Error]",
+      fix: "unwrap it with `?` (propagate), `?? fallback` (recover), or `match`",
+    },
+    {
+      name: "result_record_compared_with_null",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let previous = get()
+if previous == null { print missing }
+""",
+      code: "check.type-mismatch",
+      cause: "`previous` is a Result[Record, Error], not an optional",
+      fix: "unwrap it with `previous?` (propagate)",
+    },
+    {
       name: "value_if_without_else",
       source: r"""let flag = true
 let value = if flag { 1 }
@@ -569,6 +674,26 @@ count == 1
       fix: "insert `assert`",
     },
     {
+      name: "not_prefix_condition",
+      source: r"""let done = false
+if not done { print "x" }
+""",
+      code: "parse.not-prefix",
+      cause: "`not` is not a prefix operator; negate with `!done`",
+      fix: "write `!done`",
+    },
+    {
+      name: "not_prefix_call_in_conjunction",
+      source: r"""proc f() -> Bool { true }
+proc g() -> Bool { false }
+let ok = not f() and g()
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!f()`",
+      fix: "write `!f()`",
+    },
+    {
       name: "dollar_in_expression",
       source: r"""let count = 1
 let next = $count + 1
@@ -675,4 +800,19 @@ print $size
   ] {
     assert_one_diagnostic(ctx, mistake)
   }
+}
+
+test test_result_compared_with_null_names_the_result_once_per_comparison { |ctx|
+  let file = test.temp_file(ctx, name: "result_guard.xsh", contents: bytes.from_text("let parsed = \"4\".parse_int()\nif parsed == null or parsed < 0 { print bad }\n"))?
+  let checked = run.capture --text "xsht" check $file
+  let report = checked.stderr
+  assert ! checked.status.exited_with(0), report
+  let headers = [line for line in report.lines() if line.starts_with("err[") or line.starts_with("warn[")]
+  assert headers.len() == 2, report
+  let typed = [line for line in headers if line.starts_with("err[check.type-mismatch]: `parsed` is a Result[Int, Error], not ")]
+  assert typed.len() == 2, report
+  assert "check.operator-type" not in report, report
+  assert "expected Result[Int, Error], found" not in report, report
+  let hints = [line for line in report.lines() if line.starts_with("help: unwrap it with `parsed?` (propagate), `parsed ?? 0` (recover), or `match`")]
+  assert hints.len() == 2, report
 }

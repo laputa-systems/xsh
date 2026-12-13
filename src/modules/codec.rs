@@ -1,3 +1,5 @@
+mod compose;
+pub(crate) use compose::yaml_compose;
 pub(crate) mod sequence;
 pub(crate) mod config;
 pub(crate) mod json_fast;
@@ -46,9 +48,13 @@ impl Format {
     }
 }
 
+fn decode_limits() -> deser::de::Limits {
+    deser::de::Limits::builder().max_depth(128)
+        .max_len(16 * 1024 * 1024).max_items(1_000_000).max_events(4_000_000).build()
+}
+
 pub(crate) fn decode_context(format: Format) -> deser::Context {
-    let mut context = deser::Context::with(deser::de::Limits::builder().max_depth(128)
-        .max_len(16 * 1024 * 1024).max_items(1_000_000).max_events(4_000_000).build());
+    let mut context = deser::Context::with(decode_limits());
     context.set(format);
     context.set(deser::de::DuplicateKeys::Error);
     context

@@ -1,0 +1,37 @@
+{
+  "id": "pre-dir-mirror",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "file-inventory",
+    "persistent-effects",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Make the directory `/work/dst` mirror the directory `/work/src`. Both exist. Neither tree contains symbolic links or other special entries, only regular files and directories. Hidden files (names starting with `.`) and files that a `.gitignore` file would exclude are ordinary files and take part like any other. The program takes at most one argument, `--dry-run`. Any other argument is a usage error: print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nCompare the two trees by path relative to each root, written with `/` separators. The plan is the following set of actions:\n\n- `mkdir REL`: `REL` is a directory in `src` and there is no directory at `REL` in `dst`.\n- `add REL`: `REL` is a file in `src` and there is no file at `REL` in `dst`.\n- `update REL`: `REL` is a file in both trees and the two files do not hold exactly the same bytes. Decide this by content only: modification times and sizes say nothing about it.\n- `delete REL`: `REL` is a file in `dst` and there is no file at `REL` in `src`.\n- `rmdir REL`: `REL` is a directory in `dst` and there is no directory at `REL` in `src`.\n\nEvery path gets its own line: the contents of a directory that is removed are listed too, each file as `delete` and each directory as `rmdir`. A path can be a file in one tree and a directory in the other; then the entry in `dst` is removed (with everything below it) and replaced by the entry from `src`, which gives a removal line for that path followed by an `add` or `mkdir` line.\n\nPrint the plan to standard output, one action per line as shown, sorted by `REL` in byte order of its UTF-8 text. When one path has two lines, the removal line comes first. Print the same lines whether or not `--dry-run` is given. Without `--dry-run`, then carry out the plan, so that `dst` holds exactly the files and directories of `src`, every file with the same bytes (empty directories included). With `--dry-run`, change nothing at all. Files that already hold the same bytes in both trees are left untouched: their modification time and identity (inode) must not change. `src` is never modified. Exit with status 0.",
+  "variants": [
+    "public",
+    "dryrun",
+    "swap",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:fs.walk",
+    "method:Path.relative_to",
+    "method:Path.read_bytes",
+    "method:Path.copy",
+    "method:Path.mkdir",
+    "method:Path.remove",
+    "language:stream.sort-by",
+    "language:core.membership"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

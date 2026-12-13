@@ -270,6 +270,7 @@ diagnostic_codes! {
         ParseWithHandler = "parse.with-handler", error, "Reject the removed `with ... { } else { |error| ... }` handler; capture the initializers with `try` and `match` the failure";
         ParseForIndex = "parse.for-index", error, "Reject a destructured index in `for INDEX, ITEM in SOURCE`";
         ParseNestingDepth = "parse.nesting-depth", error, "Reject a construct nested more deeply than the limit every later pass is sized for";
+        ParseNotPrefix = "parse.not-prefix", error, "Reject `not` as a prefix operator; negate with `!`";
         ParseTextPatternHole = "parse.text-pattern-hole", error, "Reject a hole of an f-string pattern that is not a name, `_`, or a name with a spec";
     }
     Check {

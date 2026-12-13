@@ -292,6 +292,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("yaml", "compose") => Some((
+            "Compose a YAML 1.2 stream into one list of positioned YamlNode records per document.",
+            "Index zero is the root. Aliases reuse the original index and span. Mapping entries retain order, duplicate and complex keys and merge keys. Scalar text precedes type resolution. Block scalar spans start at the indicator. CodecError carries the problem message, line and column.",
+            &["yaml", "text", "order"],
+        )),
         ("json", "declared_keys") => Some((
             "List the decoded member names of a JSON object in source order.",
             "Validates the whole document. The optional path contains literal object keys and defaults to the root. A missing key or non-object yields CodecError.Schema.",
@@ -387,9 +392,14 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
         )),
+        ("fs", "lock_identity") => Some((
+            "Reads the device and inode of a live lock's file or directory.",
+            "dev and ino come from the locked descriptor and can be compared with FsRoot.stat. A released lock or a lock from another evaluator fails with fs-lock.",
+            &["filesystem", "locking", "ownership"],
+        )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
@@ -541,6 +551,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts an owned HTTP request and returns its NetJob handle.",
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
+        )),
+        ("net", "download_at") => Some((
+            "Streams an atomic download to a relative file in an open FsRoot.",
+            "The destination parent must exist. Request options match net.download. Pass dest as the relative path argument. Atomic publication is required. Completion waits for publication or cleanup.",
+            &["net", "http", "download", "root"],
         )),
         ("net", "request_many" | "download_many") => Some((
             "Executes a bounded batch of network operations with ordered results.",

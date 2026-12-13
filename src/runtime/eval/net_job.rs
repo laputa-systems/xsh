@@ -513,7 +513,11 @@ impl Evaluator {
                     .and_then(|()| self.blocking_wait_abort(method_span))
             {
                 let _ = operation.cancel();
-                let _ = operation.try_receive(Duration::from_millis(25));
+                if operation.waits_for_finalization() {
+                    while let Ok(None) = operation.try_receive(Duration::from_millis(25)) {}
+                } else {
+                    let _ = operation.try_receive(Duration::from_millis(25));
+                }
                 return Err(error);
             }
             match operation

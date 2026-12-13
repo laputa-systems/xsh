@@ -37,6 +37,22 @@ its tests read from it, and a Cargo test fails when that data drifts.
 Rust lexer implements them by hand, the lexer corpus compares the two on every
 source of the repository and on mutated copies and edge cases, and a recorded
 digest of the Rust code makes a Cargo test fail when that code changes.
+`Literal.lean` defines what a quoted literal stands for: the text, bytes,
+environment name or f-string parts and the diagnostics; the lexer corpus
+compares it with the Rust parser on the same sources, under its own digest.
+`NumberLiteral.lean` defines what a number, duration or size literal stands
+for, reusing `Values/IntegerOps`, `Values/DurationOps` and
+`Values/FloatLiterals`, and how an f-string part's width spec is read; the
+lexer corpus compares it with the Rust parser on the same sources, under its
+own digest.
+`DocBlocks.lean` defines the `##!` and `##` documentation blocks, what they
+document and their diagnostics; the lexer corpus compares it with the Rust
+parser and checker, under its own digest.
+[`Xsh/Syntax/Diagnostic/Render.lean`](Xsh/Syntax/Diagnostic/Render.lean)
+defines the lines and columns of spans and the human rendering of a
+diagnostic with its source excerpts, and proves that an excerpt line and its
+marker line fit in 160 scalar values; the diagnostic corpus compares it with
+the Rust renderer, under its own digest.
 `Tokens.lean` is generated from the lexer's token kinds; do not edit it. `Lookahead.lean` defines
 the lookaheads; the Rust grammar implements them by hand, the corpus checks
 the two at every position, and a recorded digest of the Rust code makes a
@@ -45,9 +61,32 @@ defines the sentences, `Recognizer.lean` proves its recognizer sound
 (`recognize_sound`), and `WellFormed.lean` proves that the grammar is closed and
 reachable and states the operator table's precedence facts.
 `docs/TESTING.md` (Grammar proofs) has the commands that write the Rust data,
-regenerate the token module, compare the recognizer with the parser and
-compare the Lean lexer with the Rust lexer.
+regenerate the token module, compare the recognizer with the parser,
+compare the Lean lexer with the Rust lexer and compare the Lean diagnostic
+rendering with the Rust renderer.
 [`SPEC-PLAN.md`](SPEC-PLAN.md) orders the rest of the reference.
+
+## Assignability
+
+[`Xsh/Typing/Assignability.lean`](Xsh/Typing/Assignability.lean) defines which
+type a value may stand where another is expected (`fits`, with `stored`,
+`invariant`, the callable rules and the module contract rules), transcribed
+from the checker in `src/sema/types.rs`. The checker implements it by hand.
+[`corpus/typing.json`](corpus/typing.json) holds the checker's verdict on
+every pair of types it compares while it checks the repository's sources and
+on every pair of a set of generated types; the encoding is described in
+`src/sema/types/typing_corpus.rs`. Build and run the check from the
+repository root:
+
+```sh
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+.work/formal-build/bin/typing-corpus formal/corpus/typing.json
+```
+
+It exits 0 when every verdict agrees. The Cargo test
+`typing_corpus_is_current` fails when the checker answers a committed pair
+differently; `XSH_WRITE_TYPING_CORPUS=1 cargo test -p xsh --lib
+typing_corpus_is_current` rewrites the corpus.
 
 ### Checking a candidate arithmetic translation
 
@@ -1584,7 +1623,7 @@ it. `threadStep` is `CoreEval.step` with the frame threaded and the same
 `binary`, `unary`, `indexAt` and `fieldOf`: operands, list elements, record
 fields, branch tests, call arguments, assignment selectors and omitted
 defaults evaluate left to right, each in the frame the one before it left
-(SPEC 1: "Evaluation order is source order"). A value block nested in an
+(docs/DESIGN.md, Purpose: "Evaluation order is source order"). A value block nested in an
 expression runs as a block in the current frame, so `[{ x = 2; 1 }]` writes a
 cell that existed before it. Every call that runs a body goes through
 `callBlock`, which returns through `returnTo`, so a captured mutable cell
@@ -2323,8 +2362,8 @@ Restricted-call permission keeps its separate known-bound rule.
 The proof covers the shared effect domain, not source admission or Rust
 conformance. It closes no universal obligation.
 
-[`check-inventory.py`](scripts/check-inventory.py) and its
-[tests](tests/inventory/test_check_inventory.py) validate inventory structure,
+[`check-inventory.xsh`](scripts/check-inventory.xsh) and its
+[tests](tests/scripts/test-check-inventory.xsh) validate inventory structure,
 owner coverage, root reachability, and evidence records. They do not test Lean
 theorem behavior or Rust conformance. [`xsh-lean.md`](../xsh-lean.md) is the
 owner-managed plan and is parsed by the inventory checker; preserve its
@@ -2469,8 +2508,8 @@ Use the pinned toolchain on `PATH`. From the repository root, check the
 inventory:
 
 ```sh
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 ```
 
 Each `scripts/*Cases.lean` prints a corpus that a `production_matches_lean_*`
@@ -2708,8 +2747,8 @@ Host verification with Lean 4.35.0 used these commands from the repository root:
 export TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache"
 mkdir -p "$TMPDIR" "$LAKE_CACHE_DIR"
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipCases.lean > "$TMPDIR/membership-cases.txt"
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipPreparedCases.lean > "$TMPDIR/membership-prepared-cases.txt"
 wc -l "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
@@ -2755,14 +2794,16 @@ the 216-row prepared corpus has SHA-256
 `05e19b43625c88be161c19eb4acc85982f0c475e5cbb978e183e76149256d50e`.
 
 From `formal/`, run the [project axiom audit](scripts/audit-axioms.sh), its
-self-test, and the [fresh paranoid check](scripts/check-fresh.py):
+self-test, and the [fresh paranoid check](scripts/check-fresh.xsh):
 
 ```sh
 /bin/bash scripts/audit-axioms.sh
 /bin/bash scripts/audit-axioms.sh --self-test
-python3 scripts/check-fresh.py
-python3 -B tests/test_check_fresh.py
+xsh scripts/check-fresh.xsh
 ```
+
+The fresh check's [tests](tests/scripts/test-check-fresh.xsh) run from the
+repository root with `xsht test formal/tests/scripts/test-check-fresh.xsh`.
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
 `sorry`; its permitted dependency list is defined in the linked script. The
@@ -2854,8 +2895,8 @@ The model and inventory checks run with:
 
 ```sh
 (cd formal && lake build)
-python3 formal/scripts/check-inventory.py
-python3 formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 (cd formal && /bin/bash scripts/audit-axioms.sh)
 ```
 
@@ -2897,8 +2938,8 @@ The model and inventory checks run with:
 ```sh
 lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build
 (cd formal && bash scripts/audit-axioms.sh)
-python3 formal/scripts/check-inventory.py
-python3 -m unittest formal/tests/inventory/test_check_inventory.py
+xsh formal/scripts/check-inventory.xsh
+xsht test formal/tests/scripts/test-check-inventory.xsh
 ```
 
 ### Cleanup order and precedence composition

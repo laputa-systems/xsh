@@ -1,0 +1,37 @@
+{
+  "id": "pre-rename-batch",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "small-reusable-script",
+    "file-inventory",
+    "paths",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Normalize the names of the files in `/work/inbox`, renaming them in place.\n\nOnly the regular files directly inside `/work/inbox` are renamed; directories, symbolic links, and everything inside subdirectories are never renamed or changed. Hidden names are included.\n\nThe normalized form of a file name is built from its stem and its extension. The extension is the text from the last `.` to the end of the name, when that dot is neither the first nor the last character of the name; the stem is everything before it (the whole name when there is no extension). The normalized stem is the stem with every ASCII uppercase letter `A` to `Z` lowercased (all other characters, non-ASCII letters included, are kept), then every maximal run of spaces, underscores and hyphens replaced by one `-`, then any `-` at the very start or very end removed. The extension is lowercased in the same ASCII way. The normalized name is the normalized stem followed by the extension. When the normalized stem would be empty, the name is already as normalized as it gets: keep it. A file whose name equals its normalized name is not renamed.\n\nThe batch is refused when two or more files would be renamed to the same name, or when a file's new name is already the name of any entry in `/work/inbox` (a file, directory or symbolic link, dangling or not). When the batch is refused, rename nothing, print a message to standard error, print nothing to standard output, and exit with status 2.\n\nOtherwise rename every file whose name changes to its normalized name, by renaming it (the file keeps its content and identity, it is not copied), print one line `OLD -> NEW` per renamed file to standard output, in byte order of `OLD`, and exit with status 0. When nothing needs renaming, print nothing and exit with status 0.",
+  "variants": [
+    "public",
+    "collide",
+    "occupied",
+    "edges"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.rename",
+    "method:Str.translate",
+    "method:Str.split",
+    "method:Str.byte_slice",
+    "method:Regex.replace",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:path"
+  ]
+}

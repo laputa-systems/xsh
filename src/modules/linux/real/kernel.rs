@@ -24,8 +24,13 @@ pub(crate) fn meminfo(span: Span) -> Result<Value, RuntimeError> {
 }
 
 pub(crate) fn modules(span: Span) -> Result<Value, RuntimeError> {
-    let text = match fs::read_to_string(PROC_MODULES) {
+    modules_from_path(PROC_MODULES.as_ref(), span)
+}
+
+fn modules_from_path(path: &std::path::Path, span: Span) -> Result<Value, RuntimeError> {
+    let text = match fs::read_to_string(path) {
         Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Ok(io_error("linux-modules", error, span)),
     };
     Ok(Value::ok(Value::stream(StreamValue::from_live(
@@ -315,8 +320,8 @@ fn strip_syslog_prefix(line: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_meminfo, parse_meminfo_line, parse_module_line, read_kmsg_records};
-    use crate::runtime::value::Value;
+    use super::{modules_from_path, parse_meminfo, parse_meminfo_line, parse_module_line, read_kmsg_records};
+    use crate::runtime::value::{ResultValue, Value};
     use crate::source::{SourceId, Span};
     use std::collections::VecDeque;
     use std::io::{self, Read};
@@ -419,6 +424,31 @@ mod tests {
                 assert_eq!(value, number.saturating_mul(1024), "{spelling:?}");
             }
         }
+    }
+
+    #[test]
+    fn missing_module_listing_is_empty_and_other_read_errors_are_reported() {
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let listing = dir.path().join("modules");
+        let value = modules_from_path(&listing, span()).expect("module listing result");
+        let Value::Result(ResultValue::Ok(value)) = value else {
+            panic!("expected a successful missing listing")
+        };
+        let Value::Stream(stream) = *value else {
+            panic!("expected a module stream")
+        };
+        assert_eq!(stream.next_live(span()).expect("read stream"), None);
+
+        std::fs::create_dir(&listing).expect("directory in place of listing");
+        let value = modules_from_path(&listing, span()).expect("module listing result");
+        let Value::Result(ResultValue::Err(value)) = value else {
+            panic!("expected a module listing error")
+        };
+        let Value::Error(error) = *value else {
+            panic!("expected a host error")
+        };
+        assert_eq!(error.kind, "linux-modules");
+        assert_eq!(error.errno(), Some(i64::from(libc::EISDIR)));
     }
 
     #[test]

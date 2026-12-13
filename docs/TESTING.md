@@ -250,8 +250,8 @@ No row has a cited cause, so every row remains unexplained.
 | 8 | annotated → inferred | 0.3427 [0.3347, 0.3585] | 0.2616 [0.2571, 0.2679] | 0.763 | 1.063 |
 
 In the stage pair, uninstrumented process wall medians were 0.5392 s for the
-builtin and 0.8017 s for the helper. The result supports keeping SPEC 13.6's
-advice for this cheap string operation; it does not establish the cause or
+builtin and 0.8017 s for the helper. The result supports keeping the
+[stream advice](DESIGN.md#using-streams-well) for this cheap string operation; it does not establish the cause or
 cover other stages and operations.
 
 On 2026-11-16 the owner approved the recommendation to count the passing
@@ -333,8 +333,8 @@ Util-linux `resources --check` passed on `ad9bb05a4` against a release
 baseline prepared from the base commit. Existing commands stayed within
 1.4 MiB of the baseline product's peak RSS. New cohort commands peaked at
 33–100 MiB against 11–16 MiB for the C reference under the same fixtures;
-these are reported, not limited. See
-[util-linux acceptance](../dev/util-linux/README.md) for the commands.
+these are reported, not limited. The resource check was removed after it
+passed; see [util-linux acceptance](../dev/util-linux/README.md#acceptance).
 
 ## Historical P0 loop measurements
 
@@ -367,7 +367,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, and `showcase/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
@@ -414,13 +414,15 @@ the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
 builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
-runs the axiom audit and its self-test, and then runs the inventory check and
-its tests on the full history, because the check requires the frozen source
+runs the axiom audit and its self-test, and then runs the inventory check
+(`formal/scripts/check-inventory.xsh`, through the pinned XSH bootstrap) on the
+full history, because the check requires the frozen source
 commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
 `formal/lean-toolchain` must update that job's version and checksum. Files under
-`.github/workflows/` select `verification/workflows`, which parses each workflow
-and checks that every `cargo dev` command, Makefile target, script and unittest
-module it names exists (`python3 dev/check_workflows.py` runs the same check).
+`.github/workflows/`, `.github/forge.env` and `.github/tools.lock.json` select
+`dev/tests/test-check-workflows.xsh`, which decodes each workflow and checks that
+every `cargo dev` command, Makefile target, script and unittest module it names
+exists (`xsh dev/check_workflows.xsh` runs the same check).
 
 Every workspace library and test harness that lists tests has a Change case, and
 `dev/tests/test-gates.xsh` checks the manifests against the catalogue. A Cargo
@@ -629,7 +631,7 @@ container gets no added capability and no device, and `/proc` stays masked and i
 paths stay read-only. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
 namespace, or credential transitions that depend on one), so they are declared outside every
 lane. The private `lsipc` and `lslocks` cases run through
-`dev/util-linux/check.py parity`, which sets up their IPC, mount and PID namespaces.
+`dev/util-linux/check.xsh parity`, which sets up their IPC, mount and PID namespaces.
 A native file whose every test is declared outside the unprivileged lane is a reported gap
 that names these scenarios, not a case. A single native file with only some tests outside the
 lane is incomplete, exit 2, whether it is requested by path or by `--case native-FILE`: planning
@@ -881,6 +883,18 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 core archive. Use its `--help` for archive and output paths. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
+The release workflow starts each hosted test lane with
+`cargo dev release test-runner linux|darwin --target TRIPLE`. Linux lifts
+`kernel.apparmor_restrict_unprivileged_userns` when the kernel has it. Darwin
+links Homebrew's `gtimeout` as `timeout` in a scratch directory under
+`.work/tmp` (installing coreutils first when needed) and sets `TMPDIR` to the
+resolved `.work/tmp`. Both then run `cargo dev test ... --ci`. After the
+per-product assets are validated, `cargo dev release archive` builds
+`dist/xsh-TAG-TRIPLE.tar.xz` for each release target and writes
+`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`,
+`xshi` and `xsht` with mode 0755, owner 0 and modification time 0, so the same
+inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
+
 ## Remove a Docker-backed worktree
 
 Before removing a Docker-backed worktree, check every directory as the user
@@ -938,11 +952,22 @@ renders the Rust grammar data back to Lean and fails when it differs from
 `src/syntax/grammar.rs` implement them by hand. `Lexer.lean` defines the lexer
 and the token stream the grammar reads, and `src/syntax/lexer.rs`,
 `src/syntax/literal.rs` and `grammar_tokens` implement them by hand.
+`Literal.lean` defines what a quoted literal stands for, and
+`src/syntax/literal.rs` and `src/syntax/parser/literals.rs` implement it by
+hand. `NumberLiteral.lean` defines what a number, duration or size literal
+stands for and how an f-string part's width spec is read, and
+`src/syntax/node.rs`, `src/syntax/parser/literals.rs` and the literal arms of
+`src/sema/check/expr.rs` implement it by hand. `DocBlocks.lean` defines the
+documentation blocks, and `src/syntax/arena.rs` and `src/sema/check.rs`
+implement them by hand. `formal/Xsh/Syntax/Diagnostic/Render.lean` defines the
+lines, columns and source excerpts of diagnostics, and `src/diagnostic.rs` and
+`src/source.rs` implement them by hand.
 `Tokens.lean` is generated from the lexer's token kinds, and other
 `syntax::grammar::lean::` tests fail when it is stale or when the Rust
-lookahead or lexer code has changed. After a change to the token kinds,
-regenerate the token module; after a lookahead or lexer change, change
-`Lookahead.lean` or `Lexer.lean` to match, record the new digest the test
+lookahead, lexer, literal, number, documentation-block or renderer code has
+changed. After a change to the token kinds, regenerate the token module; after
+any other change, change `Lookahead.lean`, `Lexer.lean`, `Literal.lean`,
+`NumberLiteral.lean`, `DocBlocks.lean` or `Render.lean` to match, record the new digest the test
 prints and rerun the matching corpus below:
 
 ```sh
@@ -987,7 +1012,11 @@ the lexer's representative token spellings written together, hand-written
 edge cases and interpolations nested around the nesting limit, each with the
 Rust lexer's tokens and spans, line continuations, diagnostic codes and
 spans, whether an interpolation scan was refused, and the grammar's token
-stream:
+stream, the value and diagnostics the Rust parser reads from each quoted
+literal in it, the value it gives each number token, what follows the
+expression of each f-string part (nothing, or a width spec), and the parser's
+top-level statements with the documentation that Rust attaches to them and
+the diagnostics of checking it:
 
 ```sh
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_lexer_corpus -- --ignored --exact
@@ -996,14 +1025,66 @@ lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build lexer-corpus
 ```
 
 It prints the number of sources, how many agree and differ and how many were
-refused at the nesting limit, and exits 1 when any differs. It takes about 20
-seconds for 37,372 sources.
+refused at the nesting limit, with counts of the literals, numbers, width
+specs and statements it compared, and exits 1 when any differs. A float whose
+exponent has more than six digits is skipped, because its exact value is too
+large to compute. Writing the corpus takes about a minute and checking it
+about 50 seconds for 37,457 sources, 283,372 literals, 107,619 numbers, 457
+width specs and 97,883 statements; the file is about 240 MB.
+
+The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
+every `.xsh` file of the repository, four mutated windows of each and
+hand-written sources with long, wide, multibyte and tab-indented lines, each
+with its lexer, parser and documentation diagnostics. The repository files
+also carry labels drawn from every token and line, and the hand-written
+sources labels at every offset. For each diagnostic it records what the Rust
+renderer prints without color and the line and column of each label's ends,
+and for each source whether the colored rendering shows the same text:
+
+```sh
+cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_diagnostic_corpus -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build diagnostic-corpus
+.work/formal-build/bin/diagnostic-corpus .work/diagnostic-corpus.jsonl
+```
+
+It prints the number of sources, diagnostics and labels and how many sources
+agree and differ, and exits 1 when any differs. Writing the corpus takes about
+2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
+diagnostics and 1,157,964 labels; the file is about 225 MB.
 
 CI runs both checks on every change: the Rust half of the Linux test job writes
 the two corpora, and the `lean-corpora` job builds the two checkers and runs
 them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
 tests are committed under `formal/corpora` and checked by the formal job (see
 the [formal README](../formal/README.md), Build and check).
+
+## Host trace corpus
+
+The host trace corpus checks what the runtime does at its boundary with the
+host against the Lean definitions of SPEC sections 10 to 14
+(`formal/Xsh/Host/`). Each case is a script in
+`formal/corpus/host/cases/SET/` whose first line states its section and model,
+as in `# host-trace {"section": "12.3", "model": {"ending": "script", "status": 7}}`.
+`formal/corpus/host/record.xsh` runs each case in an empty directory, records
+its exit status, stdout, stderr, diagnostic codes and the host events of
+`xsht trace --raw --trace-format jsonl`, and writes one line per case to
+`formal/corpus/host/SET.jsonl`. The case's directory reads as `<case>` and the
+`xsh` executable as `xsh`. The corpus is recorded on Linux, so its signal
+numbers are Linux's:
+
+```sh
+xsh formal/corpus/host/record.xsh --xsh target/verification/xsh --xsht target/verification/xsht
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
+.work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
+```
+
+The checker decodes each line and runs the checker of the case's section from
+`formal/scripts/HostTrace/`. It prints the number of cases and every case that
+differs, and exits 1 when any differs; the formal CI job runs it. The native
+test `tests/xsh/host-trace-corpus.xsh` runs `record.xsh --check` and fails
+when a recorded file is stale. To add a section, add its cases, a checker in
+`scripts/HostTrace/` and its line in the `checkers` list of
+`scripts/HostTraceCorpus.lean`, then record again.
 
 ## Soundness fuzzing
 
@@ -1018,7 +1099,7 @@ for checker, lowering, runtime and syntax changes, and
 
 ## Route differential
 
-`dev/route_differential.py` generates loop programs from a seed and compares the
+`dev/route_differential.xsh` generates loop programs from a seed and compares the
 default execution route with `XSH_INTERNAL_TEST_FORCE_FRAMES=1`. The programs
 mix rows the statement driver runs in place, statements it hands to frames
 (`print`, `defer`, `eprint`) and assigned procedure calls (`Call` rows that are
@@ -1027,17 +1108,20 @@ pure, effectful or failing). Stdout, stderr and exit status must match; with
 too.
 
 ```sh
-python3 dev/route_differential.py --xsh target/verification/xsh \
+target/verification/xsh dev/route_differential.xsh --xsh target/verification/xsh \
   --xsht target/verification/xsht --seed 0 --count 8 --coverage --keep .work/tmp/route-diff
 ```
 
 Program `N` is fixed by its seed `N` and cycles through four kinds (mixed or
 frames-heavy, in a proc or at top level), so a count of 4 or more covers each.
 The default seed 0 and count 8 take under a minute. A failing run prints each
-differing seed with a diff and writes its program to `--keep`. The Rust test
-`generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
-in `crates/xsht/tests/cli.rs` runs seeds 0 to 7 with coverage; the unit tests
-are `python3 -m unittest dev.test_route_differential`.
+differing seed with a diff and writes its program to `--keep`. The native test
+`test_generated_loop_programs_agree_between_the_default_route_and_forced_frames_under_coverage`
+in `dev/tests/test-route-differential.xsh` runs seeds 0 to 7 with coverage and
+`cargo dev gate dev/route_differential.xsh` selects that file; the rest of the
+file covers the generator and the runner with fake binaries. A generated
+program that does not check is a failure on its own, because both routes would
+otherwise agree on the same check error.
 
 ## Linux
 
@@ -1172,9 +1256,11 @@ as a limit.
 renderer and limiter files are pure native tests. `test-syslog-service.xsh`
 starts the real service the way a supervisor does (a readiness descriptor, one
 append-only log for stdout and stderr, signals to stop it) with the socket under
-a test directory, so it needs no namespace. Its senders are XSH and
-`core/tests/support/syslog_sender.py` (`python3`), which passes descriptors and
-floods. `test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
+a test directory, so it needs no namespace. Its senders are XSH, including
+`core/tests/support/syslog_sender.xsh` for floods and numbered or piped
+datagrams, and `core/tests/support/syslog_sender.py` (`python3`), which passes
+descriptors because XSH cannot send ancillary data yet (XSH-406).
+`test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
 the image's `clang-23` (`CC` overrides) and runs it against the service inside
 new user and mount namespaces whose `/dev` is a private tmpfs, because
 `syslog(3)` hard-codes `/dev/log` and the host already has one. The test

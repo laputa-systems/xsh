@@ -37,13 +37,22 @@ CONDITIONS = {
     "xsh-candidate": Condition("xsh-candidate", "xsh", "candidate.md"),
     "xsh-revised": Condition("xsh-revised", "xsh", "revised.md"),
     "xsh-selected": Condition("xsh-selected", "xsh", "selected.md"),
+    "xsh-luna": Condition("xsh-luna", "xsh", "luna.md"),
+    "xsh-luna2": Condition("xsh-luna2", "xsh", "luna-2.md"),
     "ts": Condition("ts", "ts", None),
 }
 
-LUNA_CONDITIONS = {
-    "xsh-selected": CONDITIONS["xsh-selected"],
-    "ts": Condition("ts", "ts", "typescript-sx.md"),
-}
+LUNA_TS = Condition("ts", "ts", "typescript-sx.md")
+LUNA_CONDITIONS = {"xsh-luna": CONDITIONS["xsh-luna"], "ts": LUNA_TS}
+EXPLORE_XSH = ("xsh-luna", "xsh-luna2")
+
+
+def luna_conditions(xsh: str) -> dict[str, Condition]:
+    return {xsh: CONDITIONS[xsh], "ts": LUNA_TS}
+
+
+def luna_condition(name: str) -> Condition:
+    return LUNA_TS if name == "ts" else CONDITIONS[name]
 
 
 def context_text(condition: Condition) -> str | None:
