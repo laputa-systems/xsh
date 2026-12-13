@@ -65,6 +65,8 @@ test extraction_prefers_the_arm_tag_then_any_fence_then_the_reply {
   assert prompts.extract("\x60\x60\x60Python\nb\n\x60\x60\x60", .Xsh) == prompts.Extracted(code: "b", rule: "first-fence:python")
   assert prompts.extract("  plain  ", .Ts) == prompts.Extracted(code: "plain", rule: "whole-reply")
   assert prompts.extract("\x60\x60\x60TypeScript x\nt\n\x60\x60\x60", .Ts) == prompts.Extracted(code: "t", rule: "fence:typescript")
+  let inner = "\x60\x60\x60xsh\nconst F = \"\x60\x60\x60\"\nprint F\n\x60\x60\x60\n"
+  assert prompts.extract(inner, .Xsh) == prompts.Extracted(code: "const F = \"\x60\x60\x60\"\nprint F", rule: "fence:xsh")
   assert trial.fenced(.Xsh, "print 1  \n\n") == "\x60\x60\x60xsh\nprint 1\n\x60\x60\x60\n"
 }
 

@@ -8,7 +8,8 @@ import boundary
 from config import CONTEXTS
 from tasks import Task
 
-FENCE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
+# A block closes only at a fence that starts a line, as in CommonMark, so a program may hold ``` in a string.
+FENCE = re.compile(r"```([^\n`]*)\n(.*?)^ {0,3}```", re.DOTALL | re.MULTILINE)
 TAGS = {"xsh": ("xsh",), "ts": ("ts", "typescript", "mts")}
 REPLY = {
     "xsh": "Reply with one XSH program in a ```xsh code block, and nothing else.",

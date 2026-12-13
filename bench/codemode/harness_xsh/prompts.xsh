@@ -7,7 +7,8 @@ use luna
 use pytext
 use tasks
 
-const FENCE = rx"(?s)```([^\n`]*)\n(.*?)```"
+# A block closes only at a fence that starts a line, as in CommonMark, so a program may hold ``` in a string.
+const FENCE = rx"(?sm)```([^\n`]*)\n(.*?)^ {0,3}```"
 const API_TIMEOUT = 60s
 
 ## prompts.EXTRACTION_RULE.

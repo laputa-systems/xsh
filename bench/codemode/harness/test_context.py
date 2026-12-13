@@ -561,5 +561,11 @@ class LunaSmokeTests(unittest.TestCase):
                 model.luna_attestation(reply, source, synthetic=False)["status"], "author-budget-error")
 
 
+class ExtractTests(unittest.TestCase):
+    def test_a_fence_inside_a_program_line_does_not_close_the_block(self) -> None:
+        reply = 'text\n```ts\nconst F = "```";\nconsole.log(F);\n```\n'
+        self.assertEqual(prompts.extract(reply, "ts"), ('const F = "```";\nconsole.log(F);', "fence:ts"))
+
+
 if __name__ == "__main__":
     unittest.main()
