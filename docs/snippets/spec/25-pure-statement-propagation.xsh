@@ -3,6 +3,7 @@ pure parse(text: Str) -> Result[Unit] {
 }
 
 pure length(text: Str) -> Int {
-  parse(text) # error: check.try-context
+  # A failed parse fails the call, as in a proc.
+  parse(text)
   text.byte_len()
 }
