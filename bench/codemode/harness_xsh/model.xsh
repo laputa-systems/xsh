@@ -541,30 +541,37 @@ pure budget_hours(seconds: Int) -> Str {
   f"{tenths / 10}.{tenths % 10}"
 }
 
-## Backoff.interrupted: schedules the next delay, or fails once the budget would be exceeded.
-export proc interrupted(shared: Backoff, reason: Str) [fs, time, error] {
-  let lock = fs.lock(fp"{shared.state}.lock")?
-  let state = read_state(shared)?
-  let delay = BACKOFF_SCHEDULE_S[if state.streak < BACKOFF_SCHEDULE_S.len() { state.streak } else { BACKOFF_SCHEDULE_S.len() - 1 }]
-  if state.waited_s + delay > shared.budget_s {
-    shared.state.write_atomic(json.encode(BackoffState(until_ns: state.until_ns, waited_s: state.waited_s, streak: state.streak + 1, log: state.log))?)
+## Backoff.interrupted: schedules the next delay and returns it in seconds, or fails once the budget would be exceeded.
+export proc interrupted(shared: Backoff, reason: Str) [fs, time, error] -> Result[Int, Error] {
+  # The lock is released however the body ends: a cell that exhausts the budget must not leave it held for the others.
+  let scheduled: Int? = with held = fs.lock(fp"{shared.state}.lock")? {
+    let state = read_state(shared)?
+    let delay = BACKOFF_SCHEDULE_S[if state.streak < BACKOFF_SCHEDULE_S.len() { state.streak } else { BACKOFF_SCHEDULE_S.len() - 1 }]
+    if state.waited_s + delay > shared.budget_s {
+      shared.state.write_atomic(json.encode(BackoffState(until_ns: state.until_ns, waited_s: state.waited_s, streak: state.streak + 1, log: state.log))?)
+      null
+    } else {
+      let resume_at = time.monotonic()? + delay * 1000000000
+      let entry = BackoffEntry(time.now().float() / 1000.0, delay, if reason.count_chars() > REASON_LIMIT { reason[..REASON_LIMIT] } else { reason })
+      shared.state.write_atomic(json.encode(BackoffState(
+        until_ns: if resume_at > state.until_ns { resume_at } else { state.until_ns }, waited_s: state.waited_s + delay, streak: state.streak + 1,
+        log: [@state.log, entry],
+      ))?)
+      delay
+    }
+  }?
+  guard let delay = scheduled else {
     return Err(AuthorError.ProviderUnavailable(f"the provider stayed unavailable past {budget_hours(shared.budget_s)} h of backoff: {reason}"))
   }
-  let resume_at = time.monotonic()? + delay * 1000000000
-  let entry = BackoffEntry(time.now().float() / 1000.0, delay, if reason.count_chars() > REASON_LIMIT { reason[..REASON_LIMIT] } else { reason })
-  shared.state.write_atomic(json.encode(BackoffState(
-    until_ns: if resume_at > state.until_ns { resume_at } else { state.until_ns }, waited_s: state.waited_s + delay, streak: state.streak + 1,
-    log: [@state.log, entry],
-  ))?)
-  fs.unlock(lock)
+  Ok(delay)
 }
 
 ## Backoff.succeeded.
 export proc succeeded(shared: Backoff) [fs, error] {
-  let lock = fs.lock(fp"{shared.state}.lock")?
-  let state = read_state(shared)?
-  shared.state.write_atomic(json.encode(BackoffState(until_ns: state.until_ns, waited_s: state.waited_s, streak: 0, log: state.log))?)
-  fs.unlock(lock)
+  with held = fs.lock(fp"{shared.state}.lock")? {
+    let state = read_state(shared)?
+    shared.state.write_atomic(json.encode(BackoffState(until_ns: state.until_ns, waited_s: state.waited_s, streak: 0, log: state.log))?)
+  }?
 }
 
 ## The backoff log as events.jsonl records it.
@@ -577,8 +584,9 @@ export proc backoff_log(shared: Backoff) [fs, error] -> Result[Str, Error] {
   ])? for entry in entries]))
 }
 
-## model.ask_luna_with_backoff for any caller: a provider-unavailable reply backs off and asks again.
-export proc ask_with_backoff(caller: Caller, prompt: Str, room: Path, events: Path, shared: Backoff) [fs, process, time, error] -> Result[Authored, Error] {
+## model.ask_luna_with_backoff for any caller: a provider-unavailable reply backs off and asks again. Each backoff is
+## printed, since a run that waits for the provider writes no cells meanwhile and must not read as finished.
+export proc ask_with_backoff(caller: Caller, prompt: Str, room: Path, events: Path, shared: Backoff) [fs, io, process, time, error] -> Result[Authored, Error] {
   while true {
     wait_turn(shared)
     let authored = ask(caller, prompt, room, events)?
@@ -586,7 +594,10 @@ export proc ask_with_backoff(caller: Caller, prompt: Str, room: Path, events: Pa
       succeeded(shared)
       return Ok(authored)
     }
-    interrupted(shared, authored.reply.error ?? "unknown")
+    let reason = authored.reply.error ?? "unknown"
+    let delay = interrupted(shared, reason)?
+    print f"    {events.parent().name()}: provider unavailable, backing off {delay} s before asking again: {tail(reason, ERROR_TAIL)}"
+    io.flush_stdout()
   }
   fail "unreachable"
 }

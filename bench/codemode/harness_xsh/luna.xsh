@@ -897,6 +897,14 @@ export pure render(plan: Plan, found: List[Found], registration: Registration?) 
     lines += [f"- {entry.item.cell}: {state_text(entry.state)}{usage}"]
   }
   let missing = excluded |> any { |entry| entry.state == Missing }
+  if missing and registration == null {
+    let absent = excluded |> where { |entry| entry.state == Missing } |> len()
+    lines += [
+      "",
+      f"{absent} cells have no trial record yet: luna-trials has not reached them, or is still running or backing off. "
+        + "A run is over once its events.jsonl ends with luna-finish or luna-stop; luna-trials --resume runs the rest.",
+    ]
+  }
   if cells.is_empty() {
     return Ok(Rendered([@lines, "", "No scored language results.", ""].join("\n"), false))
   }
