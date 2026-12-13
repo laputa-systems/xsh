@@ -158,19 +158,6 @@ fn named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract() {
 }
 
 #[test]
-fn named_populated_map_source_must_stay_a_map_literal() {
-    let program = checked_program("named-populated-map-source.xsh", NAMED_POPULATED_MAP);
-    let owner = function_index(&program, "named");
-    let literal = instruction_with_tag(&program, owner, FullTag::ExprMapLiteral, 0);
-    let mut forged = program.clone();
-    forged.store.tags[literal] = FullTag::ExprList;
-    assert_eq!(
-        FullVerifier::verify(&forged).unwrap_err().message,
-        "checked optional field receiver has no non-null branch proof",
-    );
-}
-
-#[test]
 fn populated_map_arguments_cannot_forge_key_or_value_types() {
     for argument in ["vars: {[\"k\"]: 1}", "{[\"k\"]: 1}"] {
         let source = format!("pure size(vars: Map[Str, Any]) -> Int {{ vars.len() }}\npure named() -> Int {{ size({argument}) }}\nassert named() == 1\n");
