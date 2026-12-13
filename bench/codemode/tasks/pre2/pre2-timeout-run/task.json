@@ -1,0 +1,38 @@
+{
+  "id": "pre2-timeout-run",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "process-invocation",
+    "json"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "`/work/jobs.json` is a JSON array of jobs, each an object `{\"name\": NAME, \"argv\": [PROGRAM, ARG, ...], \"timeout_ms\": MS, \"after\": [NAME, ...]}`. The file is valid when it is a JSON array and, for every job: `name` is a non-empty string that no earlier job has; `argv` is a non-empty array of strings; `timeout_ms` is a positive integer; `after` is an array of the names of jobs that come earlier in the array. If the file is not valid, print a message to standard error, print nothing to standard output, run nothing, and exit with status 2.\n\nGo through the jobs one at a time, in file order, and finish one before starting the next. A job is `skipped`, and not started, when any job named in its `after` ended with a status other than `ok` (a skipped job's status is `skipped`). Any other job is started directly, as the program and arguments of its `argv`, never through a shell, so that every item reaches the program unchanged, empty ones included. The job's standard input is empty, and its standard output and standard error are discarded: they must not appear in this program's output. A job that is still running `MS` milliseconds after it was started is stopped, and its status is `timeout`.\n\nThe status of a job that was started is `ok` when it exits on its own with code 0, `timeout` when it was stopped for running too long, and `failed` in every other case: it exits on its own with another code, a signal it was not sent by this program ends it, or its program cannot be started at all. The `exit` of a job is its exit code when it exited on its own, and `null` in every other case (stopped, ended by a signal, not startable, skipped).\n\nFor every job, in file order, print one line to standard output: the JSON object `{\"name\": NAME, \"status\": STATUS, \"exit\": EXIT}`, with these three fields only. Exit with status 4 when any job has a status other than `ok`, and with status 0 otherwise (an empty array included).",
+  "variants": [
+    "public",
+    "clean",
+    "tangle",
+    "invalid"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "language:run.capture---text",
+    "language:facet.Timeout",
+    "method:Status.exit_code",
+    "language:stream.any",
+    "language:stream.all",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:child_process"
+  ]
+}
