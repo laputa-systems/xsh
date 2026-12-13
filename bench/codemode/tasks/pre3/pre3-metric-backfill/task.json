@@ -1,0 +1,74 @@
+{
+  "id": "pre3-metric-backfill",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "batching",
+    "dates"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Fill the holes of a daily metric series from a local file.\n\nThe command line is `METRIC FROM TO BATCH`: a metric name, two days written `YYYY-MM-DD` that are real calendar days, and `BATCH`, a batch size written with decimal digits only and at least 1. `FROM` must not be later than `TO`. Anything else (another number of arguments, a day of another form or that does not exist, `FROM` after `TO`, a bad `BATCH`) is a usage error: print a message to standard error, print nothing to standard output, call the service not at all, and exit with status 2.\n\n`/work/fill.csv` is text with `\\n` line endings and no quoting: a header line `day,value`, then one line per day holding a date `YYYY-MM-DD`, a comma, and a whole number (such as `12` or `-3`). A day appears at most once and can lie outside the range.\n\nRead the series once with `series_points` (`svc.seriesPoints` in TypeScript), passing the metric as `metric`, `FROM` as `from_day` and `TO` as `to_day`; it returns the points that exist in that range, one per day. A gap is a calendar day from `FROM` to `TO`, both included, that has no point. A gap whose day has a line in `fill.csv` is fillable. A line for a day that already has a point is ignored: an existing point is never overwritten.\n\nWrite the fillable days in ascending order, in batches of at most `BATCH` points: the first `BATCH` days form the first batch, the next `BATCH` the second, and so on. Write each batch with `series_backfill` (`svc.seriesBackfill`), passing `metric` and `points`, a list of `{day, value}` in ascending day order with the number from the file as `value`. Write the batches one at a time, in order. A batch that fails is not repeated, and does not stop the later batches; its days are failed. When nothing is fillable, make no write call.\n\nPrint one line to standard output: a JSON object with `gaps`, the number of gap days; `filled`, the days of the batches that succeeded; `unfilled`, the gap days without a line in the file; and `failed`, the days of the batches that failed. Each list is in ascending day order. Exit with status 0 when no batch failed, and with status 4 when any did.",
+  "variants": [
+    "public",
+    "leap",
+    "failing",
+    "complete",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Point": {
+      "type": "{day: Str, value: Int}",
+      "doc": "The value of a metric on one day. `day` is written YYYY-MM-DD."
+    },
+    "Written": {
+      "type": "{written: Int}",
+      "doc": "The number of points a backfill stored."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "series.points",
+      "effect": "read",
+      "input": {
+        "metric": "Str",
+        "from_day": "Str",
+        "to_day": "Str"
+      },
+      "output": "List[Point]",
+      "description": "Lists the points of a metric that exist from one day to another, both included."
+    },
+    {
+      "id": "series.backfill",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "metric": "Str",
+        "points": "List[Point]"
+      },
+      "output": "Written",
+      "description": "Stores the given points of a metric; each of their days must have no point yet."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "method:Regex.captures",
+    "api:time.from_calendar",
+    "api:time.format",
+    "api:csv.read",
+    "language:core.schema-validation",
+    "method:Map.set",
+    "language:core.slicing",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
