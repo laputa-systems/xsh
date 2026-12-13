@@ -993,22 +993,17 @@ fn uid_name(uid: u32) -> String {
 
 #[cfg(target_os = "linux")]
 fn process_stats_impl(pid: i64, span: Span) -> Result<ProcessStatsRecord, RuntimeError> {
-    let process_dir = format!("/proc/{pid}");
-    let statm = std::fs::read_to_string(format!("{process_dir}/statm")).map_err(|error| {
-        // An absent statm alone does not establish that the PID is missing.
-        let missing = error.raw_os_error() == Some(libc::ESRCH)
-            || (error.kind() == std::io::ErrorKind::NotFound
-                && std::fs::metadata(&process_dir)
-                    .is_err_and(|error| linux_process_vanished(&error))
-                && std::fs::metadata("/proc/self").is_ok());
-        if missing {
-            RuntimeError::new("process-missing", "process does not exist")
+    let proc_root = std::path::Path::new("/proc");
+    let process_dir = proc_root.join(pid.to_string());
+    let statm = match std::fs::read_to_string(process_dir.join("statm")) {
+        Ok(statm) => statm,
+        Err(error) if linux_missing_process(proc_root, pid, &error) => {
+            return Err(RuntimeError::new("process-missing", "process does not exist")
                 .with_host_facet(&error)
-                .with_span(span)
-        } else {
-            RuntimeError::host("process-stats", &error).with_span(span)
+                .with_span(span));
         }
-    })?;
+        Err(_) => return Ok(empty_process_stats()),
+    };
     let fields = statm.split_whitespace().collect::<Vec<_>>();
     if fields.len() < 2 {
         return Ok(empty_process_stats());
@@ -1027,6 +1022,18 @@ fn process_stats_impl(pid: i64, span: Span) -> Result<ProcessStatsRecord, Runtim
         rss_kb: resident.saturating_mul(page_kb),
         vsz_kb: pages.saturating_mul(page_kb),
     })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_missing_process(
+    proc_root: &std::path::Path,
+    pid: i64,
+    statm_error: &std::io::Error,
+) -> bool {
+    statm_error.kind() == std::io::ErrorKind::NotFound
+        && std::fs::metadata(proc_root.join("self")).is_ok()
+        && std::fs::metadata(proc_root.join(pid.to_string()))
+            .is_err_and(|error| linux_process_vanished(&error))
 }
 
 #[cfg(target_os = "linux")]
@@ -2340,7 +2347,9 @@ fn port_processes_impl(
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_sample_process_tests {
-    use super::{linux_process_vanished, linux_stat_text, sample_processes};
+    use super::{
+        linux_missing_process, linux_process_vanished, linux_stat_text, sample_processes,
+    };
     use crate::runtime::value::Value;
     use crate::source::{SourceId, Span};
     use std::fs::{self, File};
@@ -2430,6 +2439,26 @@ mod linux_sample_process_tests {
         assert!(linux_process_vanished(&std::io::Error::from_raw_os_error(libc::ESRCH)));
         assert!(!linux_process_vanished(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
         assert!(!linux_process_vanished(&std::io::Error::from_raw_os_error(libc::EIO)));
+    }
+
+    #[test]
+    fn process_stats_only_classifies_confirmed_absent_pid_as_missing() {
+        let root = tempfile::tempdir().expect("create proc fixture");
+        fs::create_dir(root.path().join("self")).expect("create proc self");
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(linux_missing_process(root.path(), 12345, &missing));
+
+        let existing = root.path().join("12345");
+        fs::create_dir(&existing).expect("create existing process directory");
+        assert!(!linux_missing_process(root.path(), 12345, &missing));
+        assert!(!linux_missing_process(
+            root.path(),
+            12345,
+            &std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        ));
+
+        let no_procfs = tempfile::tempdir().expect("create unavailable proc fixture");
+        assert!(!linux_missing_process(no_procfs.path(), 12345, &missing));
     }
 
     #[test]
