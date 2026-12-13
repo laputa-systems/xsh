@@ -3747,6 +3747,15 @@ impl<'a> ProducerProof<'a> {
 
     fn declared_type_evidence(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<(Option<Arc<Type>>, Option<DeclaredParamBinding>), IrVerifyError> {
         self.budget.charge(1)?;
+        if matches!(self.declared_types.get(decoder.owner, instruction), Some(ProducerTypeDerivation::Pending))
+            && self.store.tags.get(instruction) == Some(&FullTag::ExprParam)
+        {
+            // A read that is deriving its own slot's type, while that slot's writers are typed
+            // under the slot's inductive hypothesis, reads the hypothesis.
+            let schema::ExprView::Param(slot) = *decoder.expression_view_ref(instruction)? else { unreachable!("parameter tag has another expression view") };
+            let binding = self.binding(decoder.owner, instruction, slot)?;
+            if let Some(Some(hypothesis)) = self.binding_types.get(&(decoder.owner, binding, slot)) { return Ok((Some(Arc::clone(hypothesis)), None)); }
+        }
         if let Some(derivation) = self.declared_types.get(decoder.owner, instruction) {
             return match derivation {
                 ProducerTypeDerivation::Pending => Err(IrVerifyError::new("ground producer type derivation is cyclic")),
@@ -3782,6 +3791,10 @@ impl<'a> ProducerProof<'a> {
         let Some(writers) = self.index.owners[&decoder.owner].writers.get(&binding) else { return Ok(None) };
         self.budget.charge(writers.len())?;
         let writers = writers.clone();
+        // Inductive hypothesis: the slot holds its initializer's type while its writers are
+        // typed. The Slot obligation below proves every writer against that type; a failed
+        // derivation returns None and the caller overwrites this entry with it.
+        self.binding_types.insert((decoder.owner, binding, slot), Some(Arc::clone(&initial)));
         let mut initialized = false;
         for writer in writers {
             self.budget.charge(1)?;
@@ -3803,7 +3816,13 @@ impl<'a> ProducerProof<'a> {
             }
             let schema::StmtView::Assign { slot: written, value, op: super::super::AssignOp::Set, check: None, .. } = statement else { return Ok(None) };
             if written != slot { return Ok(None); }
-            let schema::ExprView::Slice { base, .. } = decoder.expression_view(value.raw() as usize)? else { return Ok(None) };
+            let schema::ExprView::Slice { base, .. } = decoder.expression_view(value.raw() as usize)? else {
+                // Any other unchecked write must derive the initializer's type. A write that
+                // reads the slot derives its type from the hypothesis seeded above.
+                let Some(written_type) = self.declared_type(decoder, value.raw() as usize)? else { return Ok(None) };
+                if *written_type != *initial { return Ok(None); }
+                continue;
+            };
             let schema::ExprView::Param(read) = decoder.expression_view(base.raw() as usize)? else { return Ok(None) };
             if read != slot || self.binding(decoder.owner, base.raw() as usize, read)? != binding { return Ok(None); }
         }
