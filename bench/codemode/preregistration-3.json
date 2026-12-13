@@ -1,0 +1,107 @@
+{
+  "schema": "codemode-luna-preregistration/1",
+  "registered_before": "any Luna call on a pre3 task is made; the tasks exist and their references and judges qualified on the pinned toolchain without any model call",
+  "route": {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "reasoning": "medium"
+  },
+  "aids": {
+    "xsh": {
+      "file": "contexts/luna-7.md",
+      "sha256": "e606005288cb5d9412b3081b9aaf25b111ab2de186e479d609f071a8c7ebbc85"
+    },
+    "ts": {
+      "file": "contexts/typescript-sx.md",
+      "sha256": "debbecd44799ac1462290ca745413903f7a2d4ef234c3c83c40674947152bd12"
+    },
+    "frozen": "no aid edit after this registration; a run whose aid digests differ is not this study"
+  },
+  "tasks": {
+    "split": "pre3",
+    "native": 12,
+    "shared_capability": 12,
+    "coverage": [
+      "paths",
+      "process boundaries",
+      "filtering",
+      "JSON",
+      "input failures",
+      "persistent effects"
+    ],
+    "qualification": "before any scored call: both references correct on every variant, every judge rejects its wrong programs, luna-smoke holds on every task",
+    "historical": "dev, held, pre and pre2 tasks stay for historical comparison and are not pooled with pre3"
+  },
+  "design": {
+    "samples_per_arm": 3,
+    "order": "within each task and sample the arm that runs first alternates: xsh first when (task index + sample) is even, in task-id order",
+    "author": "a fresh stateless author per call; at most three programs per cell; budgets as in the Luna plan",
+    "unscored": "an unscored cell (attestation, provider, author budget) is rerun once; still unscored, its pair is excluded and listed; more than 10% of pairs excluded makes the run invalid",
+    "max_excluded_fraction": 0.1
+  },
+  "analysis": {
+    "unit": "task-clustered: samples averaged within a task, then tasks averaged; 95% percentile bootstrap over tasks, matched pairs, 4000 rounds, seed 7",
+    "tracks": [
+      "all",
+      "native",
+      "shared"
+    ],
+    "primary": {
+      "measure": "first-program correct rate, xsh minus ts",
+      "margin": 0.1,
+      "reading": {
+        "comparable": "the interval's lower bound is above -0.10",
+        "worse": "the interval's upper bound is below -0.10",
+        "inconclusive": "otherwise"
+      },
+      "decides": "the all-tasks track; native and shared are reported, not separately decided",
+      "key": "first"
+    },
+    "secondary": [
+      {
+        "measure": "correct-within-three rate, xsh minus ts",
+        "margin": 0.05,
+        "reading": "comparable when the lower bound is above -0.05",
+        "key": "final"
+      },
+      {
+        "measure": "total tokens per solved task, xsh over ts (failed cells' tokens included)",
+        "margin": 1.25,
+        "reading": "comparable when the upper bound is below 1.25",
+        "key": "tokens_ratio"
+      },
+      {
+        "measure": "repairs per solved task, per arm",
+        "reading": "reported with intervals; no margin",
+        "key": "repairs"
+      }
+    ],
+    "per_task": "every task's per-arm first-shot and within-three rates are reported",
+    "no_claim": "TypeScript parity is never claimed from within-three alone",
+    "sensitivity": {
+      "measure": "the primary measure without the ten tasks an independent fairness review tied to a dev or held twin that the guide was tuned on",
+      "exclude_tasks": [
+        "pre3-alert-ack",
+        "pre3-archive-manifest",
+        "pre3-chunk-upload",
+        "pre3-empty-dir-prune",
+        "pre3-invoice-reconcile",
+        "pre3-license-audit",
+        "pre3-markdown-toc",
+        "pre3-rate-card-sync",
+        "pre3-tool-versions",
+        "pre3-tsv-pivot"
+      ],
+      "reading": "reported with its interval beside the primary; it does not change the decision"
+    }
+  },
+  "separate": "interactive sessions and discovery are a separate study",
+  "limitations": [
+    "The XSH arm receives xsht api entries chosen from its reference; the TypeScript arm receives only module names. Some entries name the operation that decides the task: Path.resolve (pre3-path-dedupe), the process timeout facet and Status.exit_code (pre3-tool-versions), par-map (pre3-alert-ack, pre3-license-audit).",
+    "The XSH guide (luna-7) descends from luna-5, which was tuned on the 20 dev and held tasks, and adds lines drawn from the pre2 matrix and explore-run failures. pre3 was written with the pre and pre2 outcomes known. Ten pre3 tasks lean on a dev or held twin the guide was tuned on (the sensitivity set); log-rate, env-diff and job-dag resemble pre or pre2 tasks without a guide line for them.",
+    "To report a failure kind's name, TypeScript reads error.kind while XSH matches over every svc.ServiceError variant. Nine shared pre3 tasks print a kind name; the bindings are unchanged from pre2.",
+    "Three pre3 traps hit XSH only: Path.is_dir does not follow links (pre3-path-dedupe), Map iterates in key order (pre3-cart-checkout), and sort-by on a record compares fields in field-name order (pre3-port-conflicts). TypeScript has its own: Date accepts impossible days (pre3-metric-backfill), localeCompare is not byte order, and Number(\"\") is 0. Each description states the required behaviour.",
+    "The fairness review changed pre3-port-conflicts so every port item carries protocol (null meaning tcp), because an absent key failed XSH's require on an optional field (XSH-433), and found luna-5's claim that strings slice by byte offset false; luna-7 corrects it.",
+    "The toolchain (e5f24f65) includes the module-shadow rule and nested-scope diagnostic merged after the pre2 matrix, prompted by its failures."
+  ]
+}

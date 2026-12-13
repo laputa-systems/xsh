@@ -1,4 +1,4 @@
-##! harness/manifest.py's luna_plan: the offline Luna plan for the dev, pre, pre2 and explore splits, its
+##! harness/manifest.py's luna_plan: the offline Luna plan for the dev, pre, pre2, pre3 and explore splits, its
 ##! schedules, and the digests it pins, written as Python writes luna-plan.json. The harness map pins this
 ##! port's files instead of harness/*.py.
 
@@ -40,7 +40,7 @@ export const HARNESS_FILES = [
 ]
 
 ## A Luna plan's split, manifest.LUNA_SPLITS.
-export enum Split: Str { Dev = "dev", Pre = "pre", Pre2 = "pre2", Explore = "explore" }
+export enum Split: Str { Dev = "dev", Pre = "pre", Pre2 = "pre2", Pre3 = "pre3", Explore = "explore" }
 
 ## One scheduled cell.
 export type Cell = {cell: Str, task: Str, condition: prompts.ConditionName, sample: Int, order: Int}
@@ -81,7 +81,7 @@ type Draft = {task: Str, condition: prompts.ConditionName, sample: Int}
 
 ## Whether the split is one of manifest.PREREGISTERED_SPLITS.
 export pure preregistered(split: Split) -> Bool {
-  split == .Pre or split == .Pre2
+  split == .Pre or split == .Pre2 or split == .Pre3
 }
 
 pure numbered(drafts: List[Draft]) -> List[Cell] {
@@ -120,6 +120,7 @@ export proc registration_file(bench: Path, split: Split) [fs, error] -> Result[P
   match split {
     Pre => Ok(fp"{bench}/preregistration.json")
     Pre2 => Ok(fp"{bench}/preregistration-2.json")
+    Pre3 => Ok(fp"{bench}/preregistration-3.json")
     else => fail f"the {split} split has no preregistration"
   }
 }
@@ -363,6 +364,7 @@ export proc luna_tasks(tasks_root: Path, split: Split, only: List[Str]) [fs, err
     }
     Pre => tasks.load(tasks_root, .Pre, only)
     Pre2 => tasks.load(tasks_root, .Pre2, only)
+    Pre3 => tasks.load(tasks_root, .Pre3, only)
   }
 }
 
