@@ -11,6 +11,7 @@ use docs as documentation
 use gates
 use images
 use install as installations
+use prose
 use internal as container_internal
 use release as releases
 use stage as stages
@@ -118,7 +119,7 @@ commands:
   gate [PATH...] [--tier edit|change] [--case ID] [--plan [--json]]
   gate [PATH...] [--case ID] --status
   gate --full
-  docs [check]
+  docs [check|prose]  prose: only the prose guard, without building the release tools
   lint --fix
   test [xsh|linux|macos] [--ci]
   coverage [--backend native|docker]
@@ -238,8 +239,9 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       return gates.execute(ctx, args)
     }
     "docs" => {
+      return prose.check(ctx.root) when args == ["prose"]
       let tools = documentation.release_tools(ctx)
-      return Err(usage("docs accepts only the optional check action")) unless args == [] or args == ["check"]
+      return Err(usage("docs accepts only the optional check or prose action")) unless args == [] or args == ["check"]
 
       documentation.build_release(ctx)
       return documentation.check_repository(ctx.root, tools) when args == ["check"]
