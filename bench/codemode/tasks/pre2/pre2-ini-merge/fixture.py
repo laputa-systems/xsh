@@ -64,14 +64,17 @@ c = 3
 [second]
 n = 1
 [fourth]
+q = 1
+r =
 [fifth]
 k = v=w
 """
 
 BAD_BASE = """# top
-stray = 1
 [a]
 k = 1
+[unclosed
+m = 2
 """
 
 BAD_BASE_OVERRIDE = """[a]
@@ -89,14 +92,14 @@ BAD_OVERRIDE = """# changes
 [a]
 k = 5
 
-k = 6
-[c]
+[ ]
+z = 1
 """
 
 PLANS = {
     "public": (PUBLIC_BASE, PUBLIC_OVERRIDE, "OLD merged text\n"),
     "tricky": (TRICKY_BASE, TRICKY_OVERRIDE, None),
-    "empty": ("", "[a]\nk = 1\n[b]\n", None),
+    "empty": ("", "", None),
     "bad-base": (BAD_BASE, BAD_BASE_OVERRIDE, "OLD merged text\n"),
     "bad-override": (GOOD_BASE, BAD_OVERRIDE, "OLD merged text\n"),
 }
@@ -110,35 +113,20 @@ def classify(line: str) -> tuple:
         return ("comment",)
     if text.startswith("[") and text.endswith("]"):
         name = text[1:-1].strip(" \t")
-        if name and "[" not in name and "]" not in name:
-            return ("header", name)
-        return ("bad",)
+        return ("header", name) if name else ("bad",)
     if "=" in line:
         key, value = line.split("=", 1)
         key = key.strip(" \t")
-        if key and not key.startswith("["):
+        if key:
             return ("setting", key, value.strip(" \t"))
     return ("bad",)
 
 
 def parse(name: str, text: str) -> tuple[list[tuple], tuple[str, int] | None]:
-    lines = text.split("\n")[:-1]
-    kinds = [classify(line) for line in lines]
-    sections: list[str] = []
-    keys: set[str] = set()
-    current = None
+    kinds = [classify(line) for line in text.split("\n")[:-1]]
     for number, kind in enumerate(kinds, start=1):
         if kind[0] == "bad":
             return kinds, (name, number)
-        if kind[0] == "header":
-            if kind[1] in sections:
-                return kinds, (name, number)
-            sections.append(kind[1])
-            current, keys = kind[1], set()
-        elif kind[0] == "setting":
-            if current is None or kind[1] in keys:
-                return kinds, (name, number)
-            keys.add(kind[1])
     return kinds, None
 
 
@@ -161,8 +149,7 @@ def merge(base: str, override: str) -> tuple[str, str] | tuple[str, int]:
         if kind[0] == "header":
             current = kind[1]
             if current not in {k[1] for _, k in lines if k[0] == "header"}:
-                if lines:
-                    lines.append(("", ("blank",)))
+                lines.append(("", ("blank",)))
                 lines.append((f"[{current}]", ("header", current)))
                 appended += 1
         elif kind[0] == "setting":

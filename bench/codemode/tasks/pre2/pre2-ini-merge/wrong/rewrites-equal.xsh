@@ -16,7 +16,7 @@ pure classify(text: Str) -> Line {
 
   if t.starts_with("[") and t.ends_with("]") {
     let inner = t.byte_slice(1, t.byte_len() - 2).trim()
-    if ! inner.is_empty() and "[" not in inner and "]" not in inner {
+    if ! inner.is_empty() {
       return Line(kind: "header", name: inner, value: "", text: text)
     }
 
@@ -26,7 +26,7 @@ pure classify(text: Str) -> Line {
   let sides = text.split("=", 1)
   if sides.len() == 2 {
     let key = sides[0].trim()
-    if ! key.is_empty() and ! key.starts_with("[") {
+    if ! key.is_empty() {
       return Line(kind: "setting", name: key, value: sides[1].trim(), text: text)
     }
   }
@@ -39,29 +39,9 @@ pure parse(text: Str) -> List[Line] {
 }
 
 pure first_problem(lines: List[Line]) -> Int? {
-  var sections: List[Str] = []
-  var keys: List[Str] = []
-  var current: Str? = null
   for i in range(lines.len()) {
-    let line = lines[i]
-    if line.kind == "bad" {
+    if lines[i].kind == "bad" {
       return i + 1
-    }
-
-    if line.kind == "header" {
-      if line.name in sections {
-        return i + 1
-      }
-
-      sections += [line.name]
-      keys = []
-      current = line.name
-    } else if line.kind == "setting" {
-      if current == null or line.name in keys {
-        return i + 1
-      }
-
-      keys += [line.name]
     }
   }
 
@@ -134,10 +114,7 @@ for line in override {
   if line.kind == "header" {
     current = line.name
     if ! has_section(merged, current) {
-      if ! merged.is_empty() {
-        merged += [Line(kind: "blank", name: "", value: "", text: "")]
-      }
-
+      merged += [Line(kind: "blank", name: "", value: "", text: "")]
       merged += [Line(kind: "header", name: current, value: "", text: f"[{current}]")]
       appended += 1
     }

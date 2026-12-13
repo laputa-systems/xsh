@@ -11,12 +11,12 @@ function classify(text: string): Line {
   if (t.startsWith("#") || t.startsWith(";")) return line("comment");
   if (t.startsWith("[") && t.endsWith("]")) {
     const inner = trim(t.slice(1, -1));
-    return inner !== "" && !inner.includes("[") && !inner.includes("]") ? line("header", inner) : line("bad");
+    return inner !== "" ? line("header", inner) : line("bad");
   }
   const eq = text.indexOf("=");
   if (eq >= 0) {
     const key = trim(text.slice(0, eq));
-    if (key !== "" && !key.startsWith("[")) return line("setting", key, trim(text.slice(eq + 1)));
+    if (key !== "") return line("setting", key, trim(text.slice(eq + 1)));
   }
   return line("bad");
 }
@@ -24,24 +24,10 @@ function classify(text: string): Line {
 function parse(file: string): Line[] {
   const text = readFileSync(`/work/${file}`, "utf8");
   const lines = (text === "" ? [] : text.slice(0, -1).split("\n")).map(classify);
-  const sections = new Set<string>();
-  let keys = new Set<string>();
-  let current: string | null = null;
-  for (const [index, line] of lines.entries()) {
-    let ok = line.kind !== "bad";
-    if (line.kind === "header") {
-      ok = !sections.has(line.name);
-      sections.add(line.name);
-      keys = new Set();
-      current = line.name;
-    } else if (line.kind === "setting") {
-      ok = current !== null && !keys.has(line.name);
-      keys.add(line.name);
-    }
-    if (!ok) {
-      console.error(`${file}:${index + 1}: malformed line`);
-      process.exit(2);
-    }
+  const bad = lines.findIndex((line) => line.kind === "bad");
+  if (bad >= 0) {
+    console.error(`${file}:${bad + 1}: malformed line`);
+    process.exit(2);
   }
   return lines;
 }
@@ -61,7 +47,7 @@ for (const line of override) {
   if (line.kind === "header") {
     current = line.name;
     if (!merged.some((l) => l.kind === "header" && l.name === current)) {
-      if (merged.length > 0) merged.push({ kind: "blank", name: "", value: "", text: "" });
+      merged.push({ kind: "blank", name: "", value: "", text: "" });
       merged.push({ kind: "header", name: current, value: "", text: `[${current}]` });
       appended += 1;
     }
