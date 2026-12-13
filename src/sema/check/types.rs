@@ -74,6 +74,26 @@ impl Checker {
                     .is_some_and(|pending| pending.kind() == crate::sema::types::CallableKind::Proc)
     }
 
+    /// A value that is neither a `Result` nor an `Optional` (nor dynamic,
+    /// null, or still unresolved). `?` on one is the value itself, `??` on
+    /// one is the value with an unreachable fallback, and `?.` on one is an
+    /// ordinary field read.
+    pub(super) fn plain_postfix_operand(&self, ty: &Type) -> bool {
+        let resolved;
+        let ty = if ty.contains_inference() {
+            match self.type_constraints.resolve(ty) {
+                Ok(ty) => { resolved = ty; &resolved }
+                Err(_) => return false,
+            }
+        } else { ty };
+        !ty.contains_inference()
+            && !ty.contains_recovery()
+            && !matches!(
+                ty.unvalidated(),
+                Type::Result(..) | Type::Optional(_) | Type::Null | Type::Any | Type::Unknown | Type::Invalid | Type::Inference(_)
+            )
+    }
+
     pub(super) fn check_propagation(&mut self, ty: &Type, span: Span) -> Type {
         self.check_propagation_by(ty, span, "`?`")
     }
@@ -153,23 +173,15 @@ impl Checker {
             }
         }
         self.propagating_error_spans.insert(span);
-        let allowed = self.propagation_effect_is_permitted()
-            || self
-                .boundary.current_return
-                .as_ref()
-                .is_none_or(super::ReturnContext::accepts_failure);
         let inferring = self.inferred_returns.is_some()
             && self.boundary.current_return == Some(super::ReturnContext::Function(Type::Unknown));
         if inferring {
             self.inferred_propagations.push((err.clone(), span));
         }
-        if !allowed && !inferring {
-            self.error(
-                span,
-                &format!("{construct} requires a Result-returning context"),
-                DiagnosticCode::CheckTryContext,
-            );
-        }
+        // Any context may propagate. Outside a `Result`-returning function
+        // the failure leaves the function the way a proc declared `-> T`
+        // fails, a pure function included; the function's signature is
+        // unchanged. A declared effect clause without `error` still rejects it.
         if let Some(super::ReturnContext::Function(returned @ Type::Result(_, return_err))) =
             &self.boundary.current_return
             && !err.matches_expected(return_err)
@@ -296,7 +308,6 @@ impl Checker {
         &mut self,
         error: &Type,
         span: Span,
-        message: &'static str,
     ) {
         if self.boundary.current_yield.is_some() {
             return;
@@ -305,12 +316,6 @@ impl Checker {
             && self.boundary.current_return == Some(super::ReturnContext::Function(Type::Unknown))
         {
             self.inferred_propagations.push((error.clone(), span));
-        } else if self.boundary.in_pure && self
-            .boundary.current_return
-            .as_ref()
-            .is_some_and(|context| !context.accepts_failure())
-        {
-            self.error(span, message, DiagnosticCode::CheckTryContext);
         }
     }
 
@@ -319,7 +324,6 @@ impl Checker {
             ty,
             span,
             "statement failure propagation",
-            "a statement-position `Result[Unit]` propagates its failure, which requires a Result-returning context",
         );
     }
 
@@ -331,7 +335,6 @@ impl Checker {
             &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
             span,
             subject,
-            "a run form's process failure propagates, which requires a Result-returning context",
         );
     }
 
@@ -342,7 +345,6 @@ impl Checker {
             ty,
             span,
             "condition failure propagation",
-            "a `Result[Bool]` condition propagates its failure, which requires a Result-returning context",
         );
     }
 
@@ -353,14 +355,13 @@ impl Checker {
         ty: &Type,
         span: Span,
         subject: &str,
-        pure_context: &'static str,
     ) {
         let Type::Result(_, error) = ty else {
             return;
         };
         self.require_effect(Effect::Error, span, subject);
         if self.boundary.retry_attempt_depth == 0 {
-            self.record_statement_propagation_context(error, span, pure_context);
+            self.record_statement_propagation_context(error, span);
             return;
         }
         if let Some(errors) = self.boundary.error_boundary_errors.last_mut() {

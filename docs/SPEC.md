@@ -1556,6 +1556,7 @@ implement only the facets below (`xsht api language:facet`);
 | `Signal` | A process was terminated by a signal. | Implemented by `ProcessError.Signal`. |
 | `Timeout` | The operation exceeded its time limit. | Implemented by `ProcessError.Timeout`, `NetError.ConnectTimeout`, `NetError.Timeout`, `ArchiveError.Open`, `ArchiveError.Io`, `SshError.Timeout`, `SshError.Local`, host OS errors of kind `TimedOut`. |
 | `UnexpectedExport` | A module has an export its exact contract does not list. | Implemented by a failed `.require(Contract)` on a module with an export outside an `exact module` contract. |
+| `WouldBlock` | A nonblocking operation could not proceed immediately. | Implemented by a nonblocking `fs.lock` acquisition that finds the lock held. |
 
 ```xsh
 match process.run(command) {
@@ -2624,8 +2625,11 @@ a `Result[T?]` receiver needs both: `(find()?)?.trim()`. With one hop the
 optional it held is unguarded, and that is an error named after the access:
 `find()?.trim()` is `check.optional-method`, `find()?.name` is
 `check.null-safe-field`, and `find()?[0]` or `find()?[a..b]` is
-`check.null-safe-index`. On any other
-receiver `?.` is `check.null-safe-field`. An
+`check.null-safe-index`. On a receiver that is neither a `Result` nor
+optional, `?.` is the ordinary access: `record?.name` is `record.name`. A
+field read on a `Result`, and a call of a method that `Result` does not
+define, propagate first in the same way: `load().trim()` is
+`(load()?).trim()`. An
 optional method that returns a `Result` produces `Result[T, E]?`; handle the
 layers separately, as in `(text?.parse_int() ?? Ok(0))?`.
 
@@ -2842,7 +2846,7 @@ Patterns appear in `match` arms, `if let`, `while let`, `is` tests, and
 | `name` | anything, binding it (or a payload-free variant of that name); a capitalized name that is no known variant is an error (`check.pattern-capitalized-binding`) rather than a binding |
 | literal | an equal value |
 | `f"text {name} {n:d}"` | a `Str` with that literal text, binding each hole (below) |
-| `Ok(p)`, `Err(p)`, `Variant(p, ...)` | constructors |
+| `Ok(p)`, `Err(p)`, `Variant(p, ...)` | constructors; a subject that is neither a `Result`, optional, nor dynamic is matched as `Ok(subject)` |
 | `Family.Variant { field, .. }` | an error variant, binding payload fields |
 | `.Variant`, `.Variant(p, ...)`, `.Variant { field, .. }` | the variant of the matched value's enum or error family (5.5); not at the head of a `match` arm |
 | `is Facet` | any error implementing a facet |
@@ -3011,13 +3015,13 @@ let rounded = ratio.round()?
 
 A failed conversion propagates as `?` on its operation would (8.3): it
 leaves the nearest propagation boundary with the operation's error, a `try`
-captures it, it needs the `error` effect in a restricted proc, and in a pure
-function whose return type is not a `Result` it is `check.try-context`. To
+captures it, and it needs the `error` effect in a restricted proc. To
 keep the failure as a value, call the operation: `text.parse_int() ?? 0`.
 
 ```xsh
 pure width(field: Str) -> Int {
-  let columns = field as Int  # error: check.try-context
+  # A failed conversion fails the call, as in a proc.
+  let columns = field as Int
   columns * 2
 }
 
@@ -3132,12 +3136,12 @@ propagation boundary:
 | inside `try { ... }` | the `try` produces `Err(e)` |
 | inside a `retry` attempt | that attempt fails |
 | a function returning `Result[T, F]` | the function returns `Err(e)` |
-| a proc returning a non-`Result` type | the call itself fails; the failure keeps unwinding through callers until a `try`, `retry`, or the top level captures it |
+| a proc or pure function returning a non-`Result` type | the call itself fails; the failure keeps unwinding through callers until a `try`, `retry`, or the top level captures it |
 | top level | the script prints a traceback and exits `3` |
 
-A statement-position `Result[Unit]` cannot propagate in a pure function
-whose return type is not a `Result`, unless a `try` or `retry` captures it
-(`check.try-context`). Error handler blocks, `if`, `match`, loops, and bare
+A pure function propagates as a proc does; its type does not change. On a
+value that is neither a `Result`, optional, nor dynamic, `?` is the value
+itself and `??` never evaluates its fallback. Error handler blocks, `if`, `match`, loops, and bare
 blocks are not boundaries.
 
 `expr?.name`, `expr?.method(...)`, and `expr?[i]` on a `Result` are this
@@ -3221,8 +3225,7 @@ A `Result[Bool]` in a control position evaluates exactly as it would under
 `?`. `Ok(b)` gives `b`, and `Err(e)` leaves the nearest propagation boundary
 of the table above; `and` and `or` still skip the operand they do not need,
 and an operand that is skipped does not fail. Like a statement, it requires
-the `error` effect in a restricted proc, and in a pure function whose return
-type is not a `Result` it is `check.try-context` outside a `try` or `retry`.
+the `error` effect in a restricted proc.
 A `Result` of any other type is still not a condition (`check.if-condition`).
 `lint.redundant-propagation` removes the `?` from a `Result[Bool]` in a
 control position, as it does from a statement.
@@ -5273,8 +5276,7 @@ call and never searches `PATH`.
 
 A capturing form, which is every form but plain `run` and `run.status`,
 fails the enclosing function on a failed command, exactly as the same form
-followed by `?` does: the function must be able to fail (`check.try-context`),
-the propagation needs the `error` effect, and the error is the
+followed by `?` does: the propagation needs the `error` effect, and the error is the
 `ProcessError`.
 
 ```xsh

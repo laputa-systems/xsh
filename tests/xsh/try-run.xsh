@@ -66,7 +66,6 @@ test test_a_bare_capturing_run_form_needs_a_function_that_can_fail { |ctx|
     status: 2,
     stderr: [
       "err[check.effect-violation]: `?` requires the `error` effect",
-      "err[check.try-context]: `?` requires a Result-returning context",
       "note: a capturing run form propagates a failed command as `?` does; write `try run...` to keep the failure as a value",
     ],
   )?

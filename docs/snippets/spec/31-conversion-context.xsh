@@ -1,6 +1,7 @@
 # begin example
 pure width(field: Str) -> Int {
-  let columns = field as Int  # error: check.try-context
+  # A failed conversion fails the call, as in a proc.
+  let columns = field as Int
   columns * 2
 }
 

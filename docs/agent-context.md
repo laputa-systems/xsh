@@ -57,7 +57,11 @@ the caller; at top level a failure stops the script. `expr ?? fallback` recovers
 `match r { Ok(v) => ..., Err(e) => ... }` (the catch-all arm is `else =>`, never `_ =>`),
 test it with `r is Err(_)`, or bind it with
 `guard let v = r else { continue }`. A `Result[Unit]` call in statement position fails
-its function when it fails. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
+its function when it fails. `?` works in any function or block, `pure` ones included;
+without a `Result` return the failure fails the function as such a statement does. A
+field or method of a `Result` unwraps it as `?` would: `let out = cd (dir) { run.capture
+--text ls }` then `out.stdout`. On a value that cannot fail, `v?` is `v`, `v?.f` is `v.f`,
+`v ?? d` is `v`, and `match v { Ok(x) => ..., Err(e) => ... }` takes the `Ok` arm. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
 
 Declare failures as a family, `error FetchError = Busy | Gone(url: Str)`; construct
 `FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. An
