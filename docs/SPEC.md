@@ -97,8 +97,8 @@ defines which line breaks reach the grammar: a line that begins with a token
 that `continuesLine` accepts joins the line before it, and any other run of
 line breaks and comments is one `NEWLINE`. The
 [Lean grammar](../formal/Xsh/Syntax/Grammar/Productions.lean) defines where a
-`NEWLINE` or `;` may stand. An `else` that starts a line is
-`parse.detached-else`.
+`NEWLINE` or `;` may stand. An `else` that starts a line continues the `if`
+whose block closed on an earlier line, unless it heads an `else =>` arm.
 
 ```xsh
 let files = fs.files(p"src")?
@@ -2338,10 +2338,11 @@ intended meaning at a glance:
 
 - ordering or membership mixed with equality or `is`: write
   `(a < b) == expected`;
-- `and` mixed with `or`, or `??` mixed with `and` or `or`
-  (`check.mixed-logical`): write `(a and b) or c` or
+- `??` mixed with `and` or `or` (`check.mixed-logical`): write
   `(flag ?? false) and ready`. Chains of one operator, such as
-  `a and b and c`, need no grouping;
+  `a and b and c`, need no grouping. `and` mixed with `or` parses with `and`
+  binding tighter, so `a and b or c` is `(a and b) or c`; `xsht lint` warns
+  (`check.mixed-logical`) and its fix writes the parentheses;
 - an `if` or `match` expression held by an operator, a prefix, `is`, a
   suffix, `?`, `|>`, or a `spawn`/`wait` target (`check.ambiguous-grouping`):
   write `(if a { 1 } else { 2 }) + 3` or `(match x { ... }).name`. A whole
@@ -2359,9 +2360,10 @@ stage's expression, and a later `|>` adds a stage.
 The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
 (`xsht lint --only <code> --fix`).
 
-Parentheses are legal only where removing them would change the parse or break
-one of these grouping rules (`check.redundant-parens`, whose fix removes
-them). Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
+Parentheses are needed only where removing them would change the parse or
+break one of these grouping rules; `xsht lint` warns about any others
+(`check.redundant-parens`, whose fix removes them), and `xsht check` and
+running a script accept them. Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
 `(x?).name` (otherwise `?.`), `(-x).abs()`, `-(text as Int)` and
 `(text as Int).float()` (a conversion is looser than a prefix and takes no
 suffix), a command form followed by more of
@@ -2475,10 +2477,10 @@ let merged = {...defaults, ...overrides}
   Results and streams must be unwrapped or collected before splicing.
   Elements evaluate once in order, and a failure stops construction.
 - **Records.** Fields may be labeled, quoted, punned (`{name}`), or spread from
-  a statically known record. A quoted label is for a key that is not an
-  identifier, such as one containing a dot, which is one key; a key that is an
-  identifier is written bare, and `{"type": v}` is `parse.quoted-field-label`
-  with the `type: v` field to write.
+  a statically known record. A quoted label may be any string, such as one
+  containing a dot, which is one key; a quoted label that spells an
+  identifier or keyword names the same field as the bare label, so
+  `{"type": v}` is `{type: v}`, also where the literal is a `Map[V]`.
   Later spreads replace earlier fields, and explicit fields after a spread
   replace earlier fields. Every entry evaluates once in source order. An
   explicit field repeated before any spread is an error. A spread operand's
@@ -2741,9 +2743,9 @@ match level {
 ```
 
 Inside a pattern the wildcard is still `_` (6.10): `Fault(_) =>`, `[_, ..] =>`.
-An arm whose whole unguarded pattern is `_` means exactly what `else` means, so
-it is `parse.match-wildcard-arm`: write `else => ...`. A guarded `_ if cond =>`
-arm, and a `_` inside a pattern, stay.
+An arm whose whole unguarded pattern is `_` means exactly what `else` means:
+`_ => ...` is the catch-all arm too. A guarded `_ if cond =>` arm, and a `_`
+inside a pattern, stay.
 
 ### 6.9 Blocks
 
@@ -3058,7 +3060,7 @@ A statement that begins with a name or a `.name` chain followed by a word is
 a command (10.1), except where the word continues an expression: an operator,
 `is`, or `as`. `count as UInt` alone on a line is therefore a conversion and
 never runs a command named `count`, and the grouping `(count as UInt)` is
-redundant there as it is anywhere else (`check.redundant-parens`). A command
+redundant there as it is anywhere else (a `check.redundant-parens` warning). A command
 that takes the text `as` as its first argument quotes it or uses `run`:
 `run label "as" draft`.
 
@@ -3765,7 +3767,10 @@ fail needs a `Result` annotation for its success type.
 `try` directly before a run form captures that one form: `try run.text cmd`
 is the form's `Result` as a value (11.1). A run form inside a `try` block
 fails into the block like any other failure, so `try { run.text cmd }` is a
-`Result[Str]` and not a nested one.
+`Result[Str]` and not a nested one. `try` before any other expression is
+`try { expr? }`, so `try op()` is `op()`'s `Result` with the failures of a `?`
+inside it captured too, except that `try value as T` is `try { value as T }`;
+an expression that is not a `Result` there is `check.try-result`.
 
 `retry [delays] { ... }` re-runs a block on failure:
 

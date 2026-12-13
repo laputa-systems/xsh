@@ -86,6 +86,9 @@ pub(crate) fn interpolation_end(source: &str, start: usize) -> InterpolationEnd 
         match lexer.peek_byte() {
             None => return InterpolationEnd::Unclosed,
             Some(b'#') => return InterpolationEnd::Comment(token_start),
+            Some(b'/') if literal::line_comment_at(source.as_bytes(), token_start) => {
+                return InterpolationEnd::Comment(token_start);
+            }
             _ => {}
         }
         lexer.lex_token();
@@ -193,6 +196,9 @@ impl<'a> Lexer<'a> {
                     self.push(TokenKind::Newline, start, self.offset);
                 }
                 Some(b'#') => self.lex_comment(),
+                Some(b'/') if literal::line_comment_at(self.source.as_bytes(), start) => {
+                    self.lex_comment();
+                }
                 Some(_) if let Some(form) = quoted => {
                     self.offset += form.prefix.len();
                     match form.kind {

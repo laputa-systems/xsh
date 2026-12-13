@@ -91,6 +91,15 @@ pub struct Parser<'a> {
     /// The lexer reads a continuation as whitespace wherever it is written;
     /// the ones left here when parsing ends were written outside a command.
     stray_line_continuations: Vec<u32>,
+    /// Angle-bracket type arguments: how many `>` of a `>>` token the
+    /// enclosing type arguments still have to take as their close.
+    pending_type_close: u8,
+    /// How many type expressions enclose the one being parsed.
+    type_depth: u32,
+    /// The next type read is a conversion tail: the type after `as`, or the
+    /// return type of a callable type that is one. A named type there takes
+    /// no angle-bracket arguments because `<` is the comparison.
+    conversion_type: bool,
 }
 
 /// The binary operator a token spells (with the keyword after it, for
@@ -222,6 +231,9 @@ impl<'a> Parser<'a> {
             parenthesized_expr_depth: 0,
             spine_height: 0,
             nesting_exceeded: false,
+            pending_type_close: 0,
+            type_depth: 0,
+            conversion_type: false,
             diagnostics: Vec::new(),
         }
     }
@@ -646,6 +658,18 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
+        self.assignment_op_at(offset)
+    }
+
+    /// Whether `name = value` or `name OP= value` starts at the cursor with a
+    /// contextual keyword as the name.
+    pub(in crate::syntax::parser) fn at_contextual_name_assignment(&self) -> bool {
+        self.current_keyword()
+            .is_some_and(|keyword| grammar::CONTEXTUAL_NAMES.contains(&keyword))
+            && self.assignment_op_at(1)
+    }
+
+    fn assignment_op_at(&self, offset: usize) -> bool {
         match self.peek_tag(offset) {
             Some(TokenTag::Equals) => true,
             Some(
@@ -864,6 +888,62 @@ impl<'a> Parser<'a> {
         if matches!(self.current_tag(), TokenTag::Comma | TokenTag::Newline) {
             self.bump();
         }
+    }
+
+    /// A binding name: an identifier, or a keyword of
+    /// `grammar::CONTEXTUAL_NAMES` spelled as one.
+    pub(in crate::syntax::parser) fn expect_binding_name(&mut self, message: &str) -> Option<Name> {
+        if let Some(keyword) = self
+            .current_keyword()
+            .filter(|keyword| grammar::CONTEXTUAL_NAMES.contains(keyword))
+        {
+            self.bump();
+            return Some(Name::intern(keyword.as_str()));
+        }
+        self.expect_ident(message)
+    }
+
+    /// Whether the current token is a keyword of `grammar::CONTEXTUAL_NAMES`
+    /// read as the name it spells. Line breaks and comments before a line
+    /// that continues the expression are read past, as the grammar's token
+    /// stream joins that line.
+    pub(in crate::syntax::parser) fn at_contextual_name_use(&self) -> bool {
+        let Some(keyword) = self
+            .current_keyword()
+            .filter(|keyword| grammar::CONTEXTUAL_NAMES.contains(keyword))
+        else {
+            return false;
+        };
+        let mut offset = 1;
+        let Some(mut next) = self.grammar_token(offset) else {
+            return false;
+        };
+        if matches!(next.tag, TokenTag::Newline | TokenTag::Comment) {
+            let mut line_break = false;
+            while let Some(tag @ (TokenTag::Newline | TokenTag::Comment)) = self.peek_tag(offset) {
+                line_break |= tag == TokenTag::Newline;
+                offset += 1;
+            }
+            let Some(first) = self.grammar_token(offset) else {
+                return line_break;
+            };
+            if first.tag == TokenTag::Eof {
+                return line_break;
+            }
+            if grammar::line_continuation(
+                first.tag,
+                first.keyword,
+                self.peek_tag(offset + 1),
+                self.peek_keyword(offset + 1),
+            )
+            .is_none()
+            {
+                return true;
+            }
+            next = grammar::GrammarToken { glued: true, ..first };
+        }
+        let after = self.grammar_token(offset + 1);
+        grammar::contextual_name_follows(keyword, &next, after.as_ref())
     }
 
     pub(in crate::syntax::parser) fn expect_ident(&mut self, message: &str) -> Option<Name> {

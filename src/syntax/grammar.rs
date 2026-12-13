@@ -310,6 +310,58 @@ pub const EXPORTABLE_KEYWORDS: [Keyword; 7] = [
     Keyword::Type,
 ];
 
+/// Keywords that are also names: a binding, parameter, block parameter or
+/// pattern variable may be spelled with one, and in an expression one is
+/// that name when the token after it cannot continue the form the keyword
+/// begins (`contextual_name_follows`).
+pub const CONTEXTUAL_NAMES: [Keyword; 7] = [
+    Keyword::Run,
+    Keyword::Stream,
+    Keyword::Type,
+    Keyword::Match,
+    Keyword::Retry,
+    Keyword::Loop,
+    Keyword::Spawn,
+];
+
+/// The members after `run.` that begin a run form rather than read a field.
+pub const RUN_MEMBERS: [&str; 5] = ["status", "text", "bytes", "capture", "stream"];
+
+/// Whether `next`, the token after the contextual name `keyword` (with
+/// `after` the one after it), ends that name's use as a value: a closing
+/// bracket, a separator, a line break, `?`, `|>`, `and`, `or`, a comparison
+/// or `+`, `*`, `%`, a glued `.` that is not the `run.text` of a run form,
+/// or, except after `run` and `retry`, a glued `[`.
+pub fn contextual_name_follows(keyword: Keyword, next: &GrammarToken<'_>, after: Option<&GrammarToken<'_>>) -> bool {
+    match next.tag {
+        TokenTag::RParen
+        | TokenTag::RBracket
+        | TokenTag::RBrace
+        | TokenTag::Comma
+        | TokenTag::Semicolon
+        | TokenTag::Newline
+        | TokenTag::EqEq
+        | TokenTag::BangEq
+        | TokenTag::QuestionQuestion
+        | TokenTag::Question
+        | TokenTag::PipeGt
+        | TokenTag::Plus
+        | TokenTag::Star
+        | TokenTag::Percent
+        | TokenTag::Lt
+        | TokenTag::Gt
+        | TokenTag::Le
+        | TokenTag::Ge => true,
+        TokenTag::Keyword => matches!(next.keyword, Some(Keyword::And | Keyword::Or)),
+        TokenTag::Dot if next.glued => {
+            keyword != Keyword::Run
+                || !after.is_some_and(|member| member.glued && RUN_MEMBERS.contains(&member.text))
+        }
+        TokenTag::LBracket if next.glued => !matches!(keyword, Keyword::Run | Keyword::Retry),
+        _ => false,
+    }
+}
+
 /// Keywords that begin a primary expression.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimaryForm {
@@ -701,7 +753,8 @@ pub enum Class {
     Label,
     /// A member name after `.`: a label or a hyphenated identifier.
     Member,
-    /// A quoted record key that is not an identifier or keyword.
+    /// A quoted record key: any string literal. One that spells an
+    /// identifier or keyword names the same field as the bare label.
     QuotedKey,
     /// A token that can be part of a bare command word.
     WordPart(bool),
@@ -726,14 +779,7 @@ impl Class {
                 token.tag,
                 TokenTag::Ident | TokenTag::ProcIdent | TokenTag::Keyword
             ),
-            Self::QuotedKey => {
-                let text = token.text.trim_prefix('r');
-                let body = ["\"\"\"", "\""]
-                    .into_iter()
-                    .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote));
-                token.tag == TokenTag::String
-                    && !body.is_some_and(crate::syntax::literal::is_label_text)
-            }
+            Self::QuotedKey => token.tag == TokenTag::String,
             Self::WordPart(grouped) => is_word_part(token.tag, grouped),
             Self::GroupedEnd(grouped) => grouped && token.tag == TokenTag::RParen,
         }

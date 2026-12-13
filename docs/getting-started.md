@@ -89,7 +89,7 @@ plain strings keep {braces}
 - A binding cannot reuse a standard module's name: `path`, `map`, `set`,
   `time`, `user`, `group`, `json`, `fs` and the other modules
   `xsht api summary` lists are taken.
-- Parentheses that change nothing are a check error
+- Parentheses that change nothing are a lint warning
   (`check.redundant-parens`): write `total += size + 1`, not
   `total += (size + 1)`.
 - `Str` has `byte_len()` and `count_chars()`; lists have `len()`. Count with

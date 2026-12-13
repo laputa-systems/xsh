@@ -259,6 +259,17 @@ impl Drop for InterpolationScan {
     }
 }
 
+/// Whether a `//` line comment starts at `offset`: the two slashes begin the
+/// source or follow a space, tab or line break, so the `//` of `https://`
+/// glued to a word stays part of it.
+pub(crate) fn line_comment_at(bytes: &[u8], offset: usize) -> bool {
+    bytes.get(offset..offset + 2) == Some(b"//")
+        && offset
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+}
+
 pub(crate) fn interpolation_close(source: &str, start: usize) -> Option<usize> {
     let _scan = InterpolationScan::open()?;
     let bytes = source.as_bytes();
@@ -270,7 +281,7 @@ pub(crate) fn interpolation_close(source: &str, start: usize) -> Option<usize> {
             continue;
         }
         match bytes[offset] {
-            b'#' => {
+            b'#' | b'/' if bytes[offset] == b'#' || line_comment_at(bytes, offset) => {
                 while offset < bytes.len() && !matches!(bytes[offset], b'\r' | b'\n') {
                     offset += 1;
                 }
@@ -1211,12 +1222,3 @@ mod fmt_chunk_tests {
     }
 }
 
-pub(crate) fn is_label_text(text: &str) -> bool {
-    let lexed = crate::syntax::lexer::Lexer::new(crate::source::SourceId::new(0), text).lex_compact();
-    lexed.diagnostics.is_empty()
-        && lexed
-            .token_table
-            .label_text_at(0)
-            .is_some_and(|label| label.as_ref() == text)
-        && lexed.token_table.tag_at(1) == Some(crate::syntax::token::TokenTag::Eof)
-}

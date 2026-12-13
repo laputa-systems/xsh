@@ -258,6 +258,7 @@ fn generated_sentences_parse(depths: &[u32], seeds: u64, targeted_depth: u32, ta
                 let start = match target {
                     "collect_expression"
                     | "codec_schema_call"
+                    | "contextual_name_use"
                     | "run_end" => "expression_statement",
                     _ => Grammar::START,
                 };
@@ -421,15 +422,14 @@ fn grammar_recognizes_every_parsed_repository_source() {
 }
 
 /// Sources the parser rejects.
-const PARSER_REJECTED: [&str; 22] = [
+const PARSER_REJECTED: [&str; 21] = [
     "let = 1\n",
     "if ready { } else\n",
     "proc build { }\n",
     "let x = 1 +\n",
-    "run\n",
+    "run )\n",
     "match x { 1 => f() 2 => g() }\n",
     "cd /tmp\n",
-    "if ready { }\nelse { }\n",
     "test inner { test nested { } }\n",
     "export var x = 1\n",
     "run ls | echo\n",
@@ -475,18 +475,121 @@ fn assert_parser_and_grammar_agree(source: &str, accepted: bool) {
 }
 
 #[test]
-fn quoted_record_labels_are_only_for_keys_that_are_not_identifiers() {
+fn quoted_record_labels_may_spell_any_key() {
     for source in [
         "let row = {\"a.b\": 1, \"x-y\": 2, \"\": 3}\n",
         "let row = {type: 1, r\"two words\": 2}\n",
-    ] {
-        assert_parser_and_grammar_agree(source, true);
-    }
-    for source in [
         "let row = {\"type\": 1}\n",
         "let row = {r\"in\": 2}\n",
         "let row = {\"\"\"size\"\"\": 2}\n",
     ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn else_may_follow_line_breaks_after_the_if_block() {
+    for source in [
+        "if ready { }\nelse { }\n",
+        "if ready { }\n\nelse if done { }\n# note\nelse { }\n",
+        "let x = if ready { 1 }\nelse { 2 }\n",
+        "match x {\n1 => if ready { }\nelse => f()\n}\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn an_unguarded_wildcard_arm_is_a_catch_all() {
+    for source in [
+        "match x {\n1 => f()\n_ => g()\n}\n",
+        "let y = match x { 1 => 2, _ => 3 }\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn angle_brackets_write_type_arguments() {
+    for source in [
+        "let xs: List<Int> = []\n",
+        "let m: Map<Str, List<Int>> = {}\n",
+        "let deep: List<List<List<Int>>> = []\n",
+        "let deeper: List<List<List<List<Int>>>> = []\n",
+        "type Pair<A, B> = {first: A, second: B}\nlet p: Pair<Int, List<Str>>? = null\n",
+        "proc f(r: Result<Int>) -> Result<List<Int>> { Ok([r?]) }\n",
+        "let ok = x is List<Int>\n",
+        "let below = n as Int < 4\n",
+        "let below = f as pure () -> Int < g\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    assert_parser_and_grammar_agree("let xs: List[Int> = []\n", false);
+}
+
+#[test]
+fn try_takes_any_expression() {
+    for source in [
+        "let r = try read_page(n)\n",
+        "let r = try child.path.readlink() ?? fallback\n",
+        "let r = try \"8\" as Int\n",
+        "let r = try { f() }\n",
+        "let r = try run.text ls\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn double_slash_after_a_blank_starts_a_comment() {
+    for source in [
+        "// note\nlet x = 6 / 2 // half\n",
+        "run curl https://example.com/a\n",
+        "let xs = [\n  1, // one\n  2,\n]\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn contextual_keywords_are_names_where_no_form_follows() {
+    for source in [
+        "let run = 1\n",
+        "let x = run.run_id\n",
+        "let x = run\n",
+        "print ${run.run_id}\n",
+        "f(run, match)\n",
+        "let n = loop + 1\n",
+        "let s = stream[0]\n",
+        "x = match == type\n",
+        "pure f(run: Int, type: Str) -> Int { run * 2 }\n",
+        "for match in xs { }\n",
+        "let y = xs |> map { |spawn| spawn + 1 }\n",
+        "match r {\nOk(run) => 1\nelse => 2\n}\n",
+        "run.run_id\n",
+        "type + 1\n",
+        "let out = run.text ls\n",
+        "let job = spawn f()\n",
+        "var run = 1\nrun = 2\n",
+        "var loop = 1\nloop += 2\n",
+        "x = type\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn guarded_values_and_atomically_heads_end_where_the_parser_ends_them() {
+    for source in [
+        "yield run ls? when ok\n",
+        "return run ls\n",
+        "yield run\n",
+        "atomically replace retry [1] on (_) as e { p\"x\" } as tmp { }\n",
+        "atomically replace retry backoff 1s..2s within 5s { p\"x\" } as tmp { }\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    for source in ["yield run ls? + 1\n", "return run ls? not in xs\n"] {
         assert_parser_and_grammar_agree(source, false);
     }
 }

@@ -70,7 +70,7 @@ test test_prefix_not_names_bang_and_infix_not_in_parses { |ctx|
 }
 
 test test_integer_division_spellings_point_at_slash { |ctx|
-  for source in ["let quotient = 7 // 2\n", "let quotient = 7 div 2\n"] {
+  for source in ["let quotient = 7//2\n", "let quotient = 7 div 2\n"] {
     let stderr = rejection(ctx, source)?
     assert "err[parse.unsupported-integer-division]" in stderr, stderr
     assert "use `/` on Int operands" in stderr, stderr
@@ -78,6 +78,8 @@ test test_integer_division_spellings_point_at_slash { |ctx|
   }
 
   test.expect(ctx, "let quotient = 7 / 2\nprint \$quotient\n", status: 0, stdout: ["3"])?
+  # After a blank, `//` starts a line comment, so this divides nothing.
+  test.expect(ctx, "let quotient = 7 // 2\nprint \$quotient\n", status: 0, stdout: ["7"])?
 }
 
 test test_signal_hook_requires_effects_and_a_duration_option { |ctx|
@@ -220,15 +222,17 @@ test test_keyword_field_labels_cannot_be_puns_or_binding_names { |ctx|
     expect_rejected(ctx, source, "parse.keyword-label-binding")
   }
 
-  for source in ["let type = 1\n", "pure value(match: Int) -> Int { 1 }\n", "use fs as type\n"] {
-    expect_rejected(ctx, source, "parse.expected-ident")
-  }
+  expect_rejected(ctx, "use fs as type\n", "parse.expected-ident")
+  test.expect(ctx, r"""let type = 1
+pure value(match: Int) -> Int { match + type }
+print ${value(2)}
+""", status: 0, stdout: ["3"])?
 }
 
 test test_reserved_word_where_a_name_belongs_is_named_and_a_rename_is_offered { |ctx|
   for case in [
-    {source: "let match = 1\n", word: "match", code: "parse.expected-ident"},
-    {source: "let r = Ok(1)\nmatch r {\n  Ok(run) => print here\n  else => print none\n}\n", word: "run", code: "parse.expected-pattern"},
+    {source: "let if = 1\n", word: "if", code: "parse.expected-ident"},
+    {source: "let r = Ok(1)\nmatch r {\n  Ok(for) => print here\n  else => print none\n}\n", word: "for", code: "parse.expected-pattern"},
   ] {
     let stderr = rejection(ctx, case.source)?
     assert f"err[{case.code}]" in stderr, stderr

@@ -493,9 +493,11 @@ impl Formatter {
             .comment_trivia()
             .map(|(id, comment)| PendingComment {
                 span: comment.span,
+                // A `//` comment is written as the `#` comment it is.
                 text: cst
                     .trivia_text(id)
                     .strip_prefix('#')
+                    .or_else(|| cst.trivia_text(id).strip_prefix("//"))
                     .unwrap_or(cst.trivia_text(id))
                     .to_string(),
             })

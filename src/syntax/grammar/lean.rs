@@ -1042,7 +1042,7 @@ mod tests {
 
         /// Hand-written sources for the lexer decisions that the
         /// repository rarely or never makes.
-        pub const EDGES: [&str; 40] = [
+        pub const EDGES: [&str; 43] = [
             "",
             "\"unterminated",
             "\"a\\",
@@ -1083,6 +1083,9 @@ mod tests {
             "a-b-c a- -a",
             "x\n# c\n\n  |> f\n.y\n. 1\nand z\nnot in w\n- v",
             "\"\"\"\"\"\"\" \"\"\"a\"\"\"\"",
+            "// c\nx // c\r\ny//z a/ /b\t// c\n//",
+            "run curl https://h/a //c\nrun ls //srv/x",
+            "\"${ // }\n }\" f\"{x // c\n}\" \"${a//b}\"",
         ];
 
         /// Hand-written sources for how the parser reads quoted literals:

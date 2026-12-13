@@ -76,10 +76,10 @@ see that pattern everywhere: anything that can fail says so in its type.
 `"8080" as Int` is the same parse with the failure propagated, for the usual
 case where bad input should stop the function.
 
-Parentheses that do not change parsing are a check error
-(`check.redundant-parens`). Write `total += size + 1`. The checker rejects
-`total += (size + 1)` and accepts grouping that changes precedence, such as
-`total += (size + 1) * 2`.
+Parentheses that do not change parsing are a lint warning
+(`check.redundant-parens`). Write `total += size + 1`. `xsht lint` warns
+about `total += (size + 1)` and accepts grouping that changes precedence, such
+as `total += (size + 1) * 2`.
 
 ## Commands and argv
 

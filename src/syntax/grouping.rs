@@ -1362,6 +1362,17 @@ pub fn statement_may_continue(kind: &ArenaStmtKind) -> bool {
     )
 }
 
+/// Whether a grouping diagnostic is a style finding: a redundant parenthesis
+/// or an ungrouped mix of `and` and `or`. Both are warnings that `xsht lint`
+/// reports and fixes; `xsht check` and running a script accept the source.
+pub fn is_style_finding(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == crate::diagnostic::Severity::Warning
+        && matches!(
+            diagnostic.code,
+            Some(DiagnosticCode::CheckRedundantParens | DiagnosticCode::CheckMixedLogical)
+        )
+}
+
 /// `check.redundant-parens`, `check.mixed-logical`, and
 /// `check.ambiguous-grouping` for the root source.
 pub fn grouping_diagnostics(program: &ArenaProgram, source: &str) -> Vec<Diagnostic> {
@@ -1476,7 +1487,7 @@ pub fn grouping_diagnostics_in_range(
         if let ArenaExprKind::Binary { op, left, right } = expr.kind {
             for operand in [left, right] {
                 if !grouped.contains_key(&operand) && mixes_logical(op, &arena.expr(operand).kind) {
-                    diagnostics.push(mixed_logical(arena, operand, source));
+                    diagnostics.push(mixed_logical(op, arena, operand, source));
                 }
             }
         }
@@ -1798,7 +1809,7 @@ fn redundant_parens(span: Span, source: &str) -> Diagnostic {
     } else {
         FixHint::replacement(span, "remove the parentheses", inner)
     };
-    Diagnostic::error("parentheses do not change how this expression parses")
+    Diagnostic::warning("parentheses do not change how this expression parses")
         .with_code(DiagnosticCode::CheckRedundantParens)
         .with_label(Label::primary(span, "remove these parentheses"))
         .with_fix_hint(fix)
@@ -1839,10 +1850,21 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
         ))
 }
 
-fn mixed_logical(arena: &AstArena, operand: ExprId, source: &str) -> Diagnostic {
+/// `and` binds tighter than `or`, so an ungrouped mix of the two has one
+/// parse and is only a warning; a mix with `??`, which shares the loosest
+/// level with `or`, stays an error.
+fn mixed_logical(parent: BinaryOp, arena: &AstArena, operand: ExprId, source: &str) -> Diagnostic {
     let span = arena.expr(operand).span;
     let text = &source[span.range()];
-    Diagnostic::error("group `and`, `or`, and `??` explicitly when mixing them")
+    let and_or = |op: BinaryOp| matches!(op, BinaryOp::And | BinaryOp::Or);
+    let only_and_or = and_or(parent)
+        && matches!(arena.expr(operand).kind, ArenaExprKind::Binary { op, .. } if and_or(op));
+    let message = "group `and`, `or`, and `??` explicitly when mixing them";
+    if only_and_or {
+        Diagnostic::warning(message)
+    } else {
+        Diagnostic::error(message)
+    }
         .with_code(DiagnosticCode::CheckMixedLogical)
         .with_label(Label::primary(
             span,

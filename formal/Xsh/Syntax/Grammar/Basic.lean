@@ -51,7 +51,8 @@ inductive Class where
   | label
   /-- A member name after `.`: a label or a hyphenated identifier. -/
   | member
-  /-- A quoted record key that is not an identifier or keyword. -/
+  /-- A quoted record key: any string literal. One that spells an identifier
+  or keyword names the same field as the bare label. -/
   | quotedKey
   /-- A token that can be part of a bare command word. -/
   | wordPart (grouped : Bool)
@@ -186,26 +187,6 @@ def isWordPart (tag : TokenTag) (grouped : Bool) : Bool :=
       .pipeGt, .amp, .lParen, .string, .dollarIdent, .dollarLBrace].contains tag) &&
     !(grouped && tag == .rParen)
 
-/-- Text that the lexer reads as exactly one identifier or keyword: an ASCII
-letter or `_`, then ASCII letters, digits and `_`. -/
-def isLabelText (text : List Char) : Bool :=
-  match text with
-  | [] => false
-  | first :: rest =>
-    (first.isAlpha || first == '_') && rest.all fun c => c.isAlphanum || c == '_'
-
-/-- The body of a quoted record key: the text inside `"..."` or `"""..."""`,
-after one leading `r`. -/
-def quotedBody? (text : String) : Option (List Char) :=
-  let chars := text.toList
-  let chars := match chars with
-    | 'r' :: rest => rest
-    | _ => chars
-  [['"', '"', '"'], ['"']].findSome? fun quote =>
-    if quote.isPrefixOf chars && quote.isSuffixOf chars && chars.length ≥ 2 * quote.length then
-      some ((chars.drop quote.length).take (chars.length - 2 * quote.length))
-    else none
-
 def Class.matches : Class → Tok → Bool
   | .tag expected, tok => tok.tag == expected
   | .keyword expected, tok => tok.keyword == some expected
@@ -213,8 +194,7 @@ def Class.matches : Class → Tok → Bool
   | .name, tok => [TokenTag.ident, .procIdent].contains tok.tag
   | .label, tok => [TokenTag.ident, .keyword].contains tok.tag
   | .member, tok => [TokenTag.ident, .procIdent, .keyword].contains tok.tag
-  | .quotedKey, tok =>
-    tok.tag == .string && !((quotedBody? tok.text).map isLabelText == some true)
+  | .quotedKey, tok => tok.tag == .string
   | .wordPart inGroup, tok => isWordPart tok.tag inGroup
   | .groupedEnd inGroup, tok => inGroup && tok.tag == .rParen
 

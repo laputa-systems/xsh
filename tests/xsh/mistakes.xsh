@@ -22,35 +22,6 @@ proc assert_one_diagnostic(ctx: TestContext, mistake: Mistake) [fs, process, err
 test test_known_diagnostic_gaps_report_one_precise_cause { |ctx|
   for mistake in [
     {
-      name: "detached_else",
-      source: r"""let x = 1
-if x > 0 {
-  print yes
-}
-else {
-  print no
-}
-""",
-      code: "parse.detached-else",
-      cause: "on the same line as the `}`",
-      fix: "join `else`",
-    },
-    {
-      name: "detached_value_else",
-      source: r"""let x = 1
-let label = if x > 0 {
-  "yes"
-}
-else {
-  "no"
-}
-print $label
-""",
-      code: "parse.detached-else",
-      cause: "on the same line as the `}`",
-      fix: "join `else`",
-    },
-    {
       name: "unit_displayed",
       source: r"""proc greet() [io] { print hi }
 let greeted = greet()?
@@ -143,54 +114,17 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
       fix: "join `{` to the `retry` header",
     },
     {
-      name: "try_expression_without_block",
-      source: r"""let r = try put("k", value: "v")
-""",
-      code: "parse.expected-token",
-      cause: "`try` takes a block or a run form, not the expression `put(\"k\", value: \"v\")`",
-      fix: "a call that can fail already returns its `Result`: drop `try` (`let r = put(\"k\", value: \"v\")`) to keep the `Result`, or write `try { put(\"k\", value: \"v\")? }` to capture failures inside a larger block",
-    },
-    {
-      name: "try_method_call_without_block",
-      source: r"""let n = try "12".parse_int()
+      name: "try_before_a_value_that_is_not_a_result",
+      source: r"""let n = try "abc".byte_len()
 print (n ?? 0)
 """,
-      code: "parse.expected-token",
-      cause: "`try` takes a block or a run form, not the expression `\"12\".parse_int()`",
-      fix: "drop `try` (`let r = \"12\".parse_int()`) to keep the `Result`",
-    },
-    {
-      name: "try_before_cd_scope",
-      source: r"""let r = try cd (p"/") {
-  run.capture --text ls
-}
-""",
-      code: "parse.expected-token",
-      cause: "`try` takes a block or a run form, not the expression `cd (p\"/\") { ...`",
-      fix: "the scope block already yields a `Result` when used as a value: drop `try`",
-    },
-    {
-      name: "try_before_env_scope",
-      source: r"""let r = try env ({A: "1"}) {
-  run.capture --text ls
-}
-""",
-      code: "parse.expected-token",
-      cause: "`try` takes a block or a run form, not the expression `env ({A: \"1\"}) { ...`",
-      fix: "the scope block already yields a `Result` when used as a value: drop `try`",
+      code: "check.try-result",
+      cause: "`try` before an expression takes one that returns a `Result`, and this one yields `Int`",
+      fix: "write `try { \"abc\".byte_len() }` to capture a failure it raises",
     },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }
-}
-
-test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
-  let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
-  let rejected = run.capture --text "xsht" check $wrapped
-  assert ! rejected.status.exited_with(0), rejected.stderr
-  assert "err[parse.expected-token]" in rejected.stderr, rejected.stderr
-  test.expect(ctx, "let n = \"12\".parse_int()\nprint (n ?? 0)\n", status: 0, stdout: ["12"])?
-  test.expect(ctx, "let listing = cd (p\"/\") { run.capture --text ls }\nprint (listing is Ok(_))\n", status: 0, stdout: ["true"])?
 }
 
 test test_shell_habits_name_the_xsh_spelling { |ctx|

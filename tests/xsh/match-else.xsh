@@ -160,8 +160,8 @@ match Fault("disk") {
   assert "parse." in output.stderr, output.stderr
 }
 
-test test_unguarded_wildcard_arm_is_rejected_with_the_else_arm { |ctx|
-  let output = test.run_script(
+test test_unguarded_wildcard_arm_is_the_catch_all_arm { |ctx|
+  let output = test.expect(
     ctx,
     """enum Level { Info, Warn, Fault(Str) }
 const level: Level = Warn
@@ -170,15 +170,13 @@ match level {
   _ => print "wildcard"
 }
 let label = match level { Info => "info", _ => "other" }
+let same = match level { Info => "info", else => "other" }
+assert label == same
 print \$label
 """,
+    status: 0,
   )?
-  assert output.status != 0
-  assert output.stdout == ""
-  assert output.stderr.split("parse.match-wildcard-arm").len() == 3, output.stderr
-  assert "write `else => print \"wildcard\"`" in output.stderr, output.stderr
-  assert "write `let label = match level { Info => \"info\", else => \"other\" }`" in output.stderr, output.stderr
-  assert ":5:" in output.stderr, output.stderr
+  assert output.stdout == "wildcard\nother\n", output.stdout
 }
 
 test test_guarded_and_nested_wildcards_stay_legal { |ctx|

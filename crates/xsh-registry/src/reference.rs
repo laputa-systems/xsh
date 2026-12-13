@@ -852,7 +852,7 @@ fn core_doc(item: &str) -> ReferenceDoc {
         ),
         "parentheses" => (
             "Groups expressions where parentheses change how the program parses.",
-            "Write `total += size + 1`. The checker rejects `total += (size + 1)` with `check.redundant-parens` and accepts `total += (size + 1) * 2` because the parentheses change precedence.",
+            "Write `total += size + 1`. `xsht lint` warns about `total += (size + 1)` with `check.redundant-parens` and accepts `total += (size + 1) * 2` because the parentheses change precedence.",
         ),
         "compatibility-vocabulary" => (
             "Exposes one canonical spelling for exact compatibility aliases.",

@@ -172,7 +172,7 @@ def «block_parameters» : Rule where
     .seq [
       .term ⟨.tag .pipe, false⟩,
       .list true true (
-        .term ⟨.tag .ident, false⟩),
+        .rule "binding_name"),
       .term ⟨.tag .pipe, false⟩
     ]
 
@@ -333,7 +333,7 @@ def «binding_target» : Rule where
   name := "binding_target"
   body :=
     .alt [
-      .term ⟨.tag .ident, false⟩,
+      .rule "binding_name",
       .seq [
         .term ⟨.tag .lBrace, false⟩,
         .list true false (
@@ -369,15 +369,27 @@ def «type_declaration» : Rule where
       .term ⟨.keyword .«type», false⟩,
       .term ⟨.tag .ident, false⟩,
       .opt (
-        .seq [
-          .term ⟨.tag .lBracket, false⟩,
-          .term ⟨.tag .ident, false⟩,
-          .star (
-            .seq [
-              .term ⟨.tag .comma, false⟩,
-              .term ⟨.tag .ident, false⟩
-            ]),
-          .term ⟨.tag .rBracket, false⟩
+        .alt [
+          .seq [
+            .term ⟨.tag .lBracket, false⟩,
+            .term ⟨.tag .ident, false⟩,
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .term ⟨.tag .ident, false⟩
+              ]),
+            .term ⟨.tag .rBracket, false⟩
+          ],
+          .seq [
+            .term ⟨.tag .lt, false⟩,
+            .term ⟨.tag .ident, false⟩,
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .term ⟨.tag .ident, false⟩
+              ]),
+            .term ⟨.tag .gt, false⟩
+          ]
         ]),
       .term ⟨.tag .equals, false⟩,
       .alt [
@@ -756,7 +768,7 @@ def «inferred_parameters» : Rule where
               .term ⟨.tag .dot, true⟩,
               .term ⟨.tag .dot, true⟩
             ]),
-          .term ⟨.tag .ident, false⟩,
+          .rule "binding_name",
           .peek [[⟨.tag .comma, false⟩], [⟨.tag .rParen, false⟩]]
         ]
       ])
@@ -774,7 +786,7 @@ def «parameter» : Rule where
   body :=
     .alt [
       .seq [
-        .term ⟨.tag .ident, false⟩,
+        .rule "binding_name",
         .seq [
           .term ⟨.tag .colon, false⟩,
           .rule "type_expr"
@@ -786,7 +798,7 @@ def «parameter» : Rule where
           ])
       ],
       .seq [
-        .term ⟨.tag .ident, false⟩,
+        .rule "binding_name",
         .term ⟨.tag .equals, false⟩,
         .rule "expression"
       ],
@@ -796,7 +808,7 @@ def «parameter» : Rule where
           .term ⟨.tag .dot, true⟩,
           .term ⟨.tag .dot, true⟩
         ],
-        .term ⟨.tag .ident, false⟩,
+        .rule "binding_name",
         .seq [
           .term ⟨.tag .colon, false⟩,
           .rule "type_expr"
@@ -882,6 +894,23 @@ def «assignment» : Rule where
         .rule "guarded_value"
       ],
       .seq [
+        .rule "contextual_name",
+        .alt [
+          .term ⟨.tag .equals, false⟩,
+          .seq [
+            .alt [
+              .term ⟨.tag .plus, false⟩,
+              .term ⟨.tag .minus, false⟩,
+              .term ⟨.tag .star, false⟩,
+              .term ⟨.tag .slash, false⟩,
+              .term ⟨.tag .percent, false⟩
+            ],
+            .term ⟨.tag .equals, true⟩
+          ]
+        ],
+        .rule "guarded_value"
+      ],
+      .seq [
         .term ⟨.tag .envString, false⟩,
         .term ⟨.tag .equals, false⟩,
         .rule "guarded_value"
@@ -906,7 +935,7 @@ def «guarded_value» : Rule where
   body :=
     .alt [
       .seq [
-        .rule "expression_item",
+        .rule "expression_value",
         .opt (
           .rule "postfix_guard")
       ],
@@ -1068,7 +1097,13 @@ def «expression_statement» : Rule where
   name := "expression_statement"
   body :=
     .seq [
-      .not [[⟨.keyword .«let», false⟩], [⟨.keyword .«const», false⟩], [⟨.keyword .«var», false⟩], [⟨.keyword .«assert», false⟩], [⟨.keyword .«if», false⟩], [⟨.keyword .«while», false⟩], [⟨.keyword .«for», false⟩], [⟨.keyword .«loop», false⟩], [⟨.keyword .«return», false⟩], [⟨.keyword .«yield», false⟩], [⟨.keyword .«defer», false⟩], [⟨.keyword .«errdefer», false⟩], [⟨.keyword .«break», false⟩], [⟨.keyword .«continue», false⟩], [⟨.keyword .«match», false⟩], [⟨.keyword .«proc», false⟩], [⟨.keyword .«pure», false⟩], [⟨.keyword .«stream», false⟩], [⟨.keyword .«use», false⟩], [⟨.keyword .«guard», false⟩], [⟨.keyword .«with», false⟩], [⟨.keyword .«enum», false⟩], [⟨.keyword .«type», false⟩], [⟨.keyword .«export», false⟩], [⟨.keyword .«run», false⟩], [⟨.word "test", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.tag .int, false⟩], [⟨.word "cli", false⟩, ⟨.tag .ident, false⟩, ⟨.tag .lParen, false⟩], [⟨.word "error", false⟩, ⟨.name, false⟩, ⟨.tag .equals, false⟩], [⟨.word "nominal", false⟩, ⟨.keyword .«type», false⟩], [⟨.word "exit", false⟩, ⟨.tag .question, false⟩], [⟨.word "fail", false⟩, ⟨.tag .question, false⟩]],
+      .alt [
+        .seq [
+          .not [[⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "status", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "text", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "bytes", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "capture", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.keyword .«stream», true⟩]],
+          .peek [[⟨.keyword .«run», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«run», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«run», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«stream», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«stream», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«type», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«type», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«type», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«match», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«match», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«match», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«retry», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«retry», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«loop», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«loop», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«spawn», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .lBracket, true⟩]]
+        ],
+        .not [[⟨.keyword .«let», false⟩], [⟨.keyword .«const», false⟩], [⟨.keyword .«var», false⟩], [⟨.keyword .«assert», false⟩], [⟨.keyword .«if», false⟩], [⟨.keyword .«while», false⟩], [⟨.keyword .«for», false⟩], [⟨.keyword .«loop», false⟩], [⟨.keyword .«return», false⟩], [⟨.keyword .«yield», false⟩], [⟨.keyword .«defer», false⟩], [⟨.keyword .«errdefer», false⟩], [⟨.keyword .«break», false⟩], [⟨.keyword .«continue», false⟩], [⟨.keyword .«match», false⟩], [⟨.keyword .«proc», false⟩], [⟨.keyword .«pure», false⟩], [⟨.keyword .«stream», false⟩], [⟨.keyword .«use», false⟩], [⟨.keyword .«guard», false⟩], [⟨.keyword .«with», false⟩], [⟨.keyword .«enum», false⟩], [⟨.keyword .«type», false⟩], [⟨.keyword .«export», false⟩], [⟨.keyword .«run», false⟩], [⟨.word "test", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.tag .int, false⟩], [⟨.word "cli", false⟩, ⟨.tag .ident, false⟩, ⟨.tag .lParen, false⟩], [⟨.word "error", false⟩, ⟨.name, false⟩, ⟨.tag .equals, false⟩], [⟨.word "nominal", false⟩, ⟨.keyword .«type», false⟩], [⟨.word "exit", false⟩, ⟨.tag .question, false⟩], [⟨.word "fail", false⟩, ⟨.tag .question, false⟩]]
+      ],
       .nameStatement .expression,
       .rule "expression",
       .opt (
@@ -1080,7 +1115,13 @@ def «guarded_expression_statement» : Rule where
   name := "guarded_expression_statement"
   body :=
     .seq [
-      .not [[⟨.keyword .«let», false⟩], [⟨.keyword .«const», false⟩], [⟨.keyword .«var», false⟩], [⟨.keyword .«assert», false⟩], [⟨.keyword .«if», false⟩], [⟨.keyword .«while», false⟩], [⟨.keyword .«for», false⟩], [⟨.keyword .«loop», false⟩], [⟨.keyword .«return», false⟩], [⟨.keyword .«yield», false⟩], [⟨.keyword .«defer», false⟩], [⟨.keyword .«errdefer», false⟩], [⟨.keyword .«break», false⟩], [⟨.keyword .«continue», false⟩], [⟨.keyword .«match», false⟩], [⟨.keyword .«proc», false⟩], [⟨.keyword .«pure», false⟩], [⟨.keyword .«stream», false⟩], [⟨.keyword .«use», false⟩], [⟨.keyword .«guard», false⟩], [⟨.keyword .«with», false⟩], [⟨.keyword .«enum», false⟩], [⟨.keyword .«type», false⟩], [⟨.keyword .«export», false⟩], [⟨.keyword .«run», false⟩], [⟨.word "test", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.tag .int, false⟩], [⟨.word "cli", false⟩, ⟨.tag .ident, false⟩, ⟨.tag .lParen, false⟩], [⟨.word "error", false⟩, ⟨.name, false⟩, ⟨.tag .equals, false⟩], [⟨.word "nominal", false⟩, ⟨.keyword .«type», false⟩], [⟨.word "exit", false⟩, ⟨.tag .question, false⟩], [⟨.word "fail", false⟩, ⟨.tag .question, false⟩], [⟨.name, false⟩, ⟨.keyword .«when», false⟩], [⟨.name, false⟩, ⟨.keyword .«unless», false⟩], [⟨.keyword .«within», false⟩], [⟨.word "tempdir", false⟩, ⟨.tag .ident, false⟩, ⟨.tag .lBrace, false⟩]],
+      .alt [
+        .seq [
+          .not [[⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "status", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "text", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "bytes", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "capture", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.keyword .«stream», true⟩]],
+          .peek [[⟨.keyword .«run», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«run», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«run», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«stream», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«stream», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«type», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«type», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«type», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«match», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«match», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«match», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«retry», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«retry», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«loop», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«loop», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«spawn», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .lBracket, true⟩]]
+        ],
+        .not [[⟨.keyword .«let», false⟩], [⟨.keyword .«const», false⟩], [⟨.keyword .«var», false⟩], [⟨.keyword .«assert», false⟩], [⟨.keyword .«if», false⟩], [⟨.keyword .«while», false⟩], [⟨.keyword .«for», false⟩], [⟨.keyword .«loop», false⟩], [⟨.keyword .«return», false⟩], [⟨.keyword .«yield», false⟩], [⟨.keyword .«defer», false⟩], [⟨.keyword .«errdefer», false⟩], [⟨.keyword .«break», false⟩], [⟨.keyword .«continue», false⟩], [⟨.keyword .«match», false⟩], [⟨.keyword .«proc», false⟩], [⟨.keyword .«pure», false⟩], [⟨.keyword .«stream», false⟩], [⟨.keyword .«use», false⟩], [⟨.keyword .«guard», false⟩], [⟨.keyword .«with», false⟩], [⟨.keyword .«enum», false⟩], [⟨.keyword .«type», false⟩], [⟨.keyword .«export», false⟩], [⟨.keyword .«run», false⟩], [⟨.word "test", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.name, false⟩], [⟨.word "on", false⟩, ⟨.tag .int, false⟩], [⟨.word "cli", false⟩, ⟨.tag .ident, false⟩, ⟨.tag .lParen, false⟩], [⟨.word "error", false⟩, ⟨.name, false⟩, ⟨.tag .equals, false⟩], [⟨.word "nominal", false⟩, ⟨.keyword .«type», false⟩], [⟨.word "exit", false⟩, ⟨.tag .question, false⟩], [⟨.word "fail", false⟩, ⟨.tag .question, false⟩], [⟨.name, false⟩, ⟨.keyword .«when», false⟩], [⟨.name, false⟩, ⟨.keyword .«unless», false⟩], [⟨.keyword .«within», false⟩], [⟨.word "tempdir", false⟩, ⟨.tag .ident, false⟩, ⟨.tag .lBrace, false⟩]]
+      ],
       .nameStatement .expression,
       .rule "expression",
       .rule "postfix_guard"
@@ -1096,6 +1137,8 @@ def «if_statement» : Rule where
       .rule "block",
       .star (
         .seq [
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .term ⟨.keyword .«else», false⟩,
           .term ⟨.keyword .«if», false⟩,
           .rule "condition",
@@ -1103,6 +1146,8 @@ def «if_statement» : Rule where
         ]),
       .opt (
         .seq [
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .term ⟨.keyword .«else», false⟩,
           .rule "block"
         ])
@@ -1270,7 +1315,6 @@ def «arm_head» : Rule where
   body :=
     .seq [
       .not [[⟨.tag .dot, false⟩, ⟨.tag .ident, false⟩]],
-      .not [[⟨.word "_", false⟩, ⟨.tag .fatArrow, false⟩]],
       .rule "pattern",
       .opt (
         .seq [
@@ -1376,15 +1420,27 @@ def «guard_condition» : Rule where
       .rule "expression"
     ]
 
+def «expression_value» : Rule where
+  section_ := .expressions
+  name := "expression_value"
+  body :=
+    .seq [
+      .alt [
+        .seq [
+          .not [[⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "status", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "text", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "bytes", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "capture", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.keyword .«stream», true⟩]],
+          .peek [[⟨.keyword .«run», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«run», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«run», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«stream», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«stream», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«stream», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«type», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«type», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«type», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«type», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«match», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«match», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«match», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«match», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«retry», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«retry», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«retry», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«loop», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«loop», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«loop», false⟩, ⟨.tag .lBracket, true⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rParen, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rBracket, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .rBrace, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .comma, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .semicolon, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .newline, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .eqEq, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .bangEq, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .questionQuestion, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .question, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .pipeGt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .plus, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .star, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .percent, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .lt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .gt, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .le, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .ge, false⟩], [⟨.keyword .«spawn», false⟩, ⟨.keyword .«and», false⟩], [⟨.keyword .«spawn», false⟩, ⟨.keyword .«or», false⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .dot, true⟩], [⟨.keyword .«spawn», false⟩, ⟨.tag .lBracket, true⟩]]
+        ],
+        .not [[⟨.keyword .«run», false⟩]]
+      ],
+      .rule "expression_item"
+    ]
+
 def «expression_or_run» : Rule where
   section_ := .expressions
   name := "expression_or_run"
   body :=
     .alt [
-      .seq [
-        .not [[⟨.keyword .«run», false⟩]],
-        .rule "expression_item"
-      ],
+      .rule "expression_value",
       .seq [
         .rule "run_form",
         .opt (
@@ -1834,7 +1890,7 @@ def «conversion_tail» : Rule where
     .star (
       .seq [
         .term ⟨.word "as", false⟩,
-        .rule "type_expr"
+        .rule "conversion_type"
       ])
 
 def «unary» : Rule where
@@ -1842,6 +1898,11 @@ def «unary» : Rule where
   name := "unary"
   body :=
     .alt [
+      .seq [
+        .term ⟨.keyword .«try», false⟩,
+        .not [[⟨.tag .lBrace, false⟩], [⟨.keyword .«run», false⟩]],
+        .rule "unary"
+      ],
       .seq [
         .alt [
           .term ⟨.tag .bang, false⟩,
@@ -2061,7 +2122,7 @@ def «primary» : Rule where
             .rule "run_end"
           ],
           .seq [
-            .not [[⟨.keyword .«run», false⟩]],
+            .not [[⟨.keyword .«run», false⟩], [⟨.tag .dot, true⟩], [⟨.tag .lBracket, true⟩]],
             .rule "operand"
           ]
         ]
@@ -2080,7 +2141,60 @@ def «primary» : Rule where
       .rule "tempdir_scope",
       .rule "within_scope",
       .rule "resource_scope",
-      .rule "item_expression"
+      .rule "item_expression",
+      .rule "contextual_name_use"
+    ]
+
+/-- A keyword that is also a name (`CONTEXTUAL_NAMES`). -/
+def «contextual_name» : Rule where
+  section_ := .expressions
+  name := "contextual_name"
+  body :=
+    .alt [
+      .term ⟨.keyword .«run», false⟩,
+      .term ⟨.keyword .«stream», false⟩,
+      .term ⟨.keyword .«type», false⟩,
+      .term ⟨.keyword .«match», false⟩,
+      .term ⟨.keyword .«retry», false⟩,
+      .term ⟨.keyword .«loop», false⟩,
+      .term ⟨.keyword .«spawn», false⟩
+    ]
+
+/-- A binding, parameter or block parameter name: an identifier or a contextual name. -/
+def «binding_name» : Rule where
+  section_ := .expressions
+  name := "binding_name"
+  body :=
+    .alt [
+      .term ⟨.tag .ident, false⟩,
+      .rule "contextual_name"
+    ]
+
+/-- A contextual name read as a value: the token after it cannot continue the form its keyword begins (`contextual_name_follows`). -/
+def «contextual_name_use» : Rule where
+  section_ := .expressions
+  name := "contextual_name_use"
+  body :=
+    .alt [
+      .seq [
+        .not [[⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "status", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "text", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "bytes", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.word "capture", true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .dot, true⟩, ⟨.keyword .«stream», true⟩]],
+        .term ⟨.keyword .«run», false⟩,
+        .peek [[⟨.tag .rParen, false⟩], [⟨.tag .rBracket, false⟩], [⟨.tag .rBrace, false⟩], [⟨.tag .comma, false⟩], [⟨.tag .semicolon, false⟩], [⟨.tag .newline, false⟩], [⟨.tag .eqEq, false⟩], [⟨.tag .bangEq, false⟩], [⟨.tag .questionQuestion, false⟩], [⟨.tag .question, false⟩], [⟨.tag .pipeGt, false⟩], [⟨.tag .plus, false⟩], [⟨.tag .star, false⟩], [⟨.tag .percent, false⟩], [⟨.tag .lt, false⟩], [⟨.tag .gt, false⟩], [⟨.tag .le, false⟩], [⟨.tag .ge, false⟩], [⟨.keyword .«and», false⟩], [⟨.keyword .«or», false⟩], [⟨.tag .dot, true⟩]]
+      ],
+      .seq [
+        .term ⟨.keyword .«retry», false⟩,
+        .peek [[⟨.tag .rParen, false⟩], [⟨.tag .rBracket, false⟩], [⟨.tag .rBrace, false⟩], [⟨.tag .comma, false⟩], [⟨.tag .semicolon, false⟩], [⟨.tag .newline, false⟩], [⟨.tag .eqEq, false⟩], [⟨.tag .bangEq, false⟩], [⟨.tag .questionQuestion, false⟩], [⟨.tag .question, false⟩], [⟨.tag .pipeGt, false⟩], [⟨.tag .plus, false⟩], [⟨.tag .star, false⟩], [⟨.tag .percent, false⟩], [⟨.tag .lt, false⟩], [⟨.tag .gt, false⟩], [⟨.tag .le, false⟩], [⟨.tag .ge, false⟩], [⟨.keyword .«and», false⟩], [⟨.keyword .«or», false⟩], [⟨.tag .dot, true⟩]]
+      ],
+      .seq [
+        .alt [
+          .term ⟨.keyword .«stream», false⟩,
+          .term ⟨.keyword .«type», false⟩,
+          .term ⟨.keyword .«match», false⟩,
+          .term ⟨.keyword .«loop», false⟩,
+          .term ⟨.keyword .«spawn», false⟩
+        ],
+        .peek [[⟨.tag .rParen, false⟩], [⟨.tag .rBracket, false⟩], [⟨.tag .rBrace, false⟩], [⟨.tag .comma, false⟩], [⟨.tag .semicolon, false⟩], [⟨.tag .newline, false⟩], [⟨.tag .eqEq, false⟩], [⟨.tag .bangEq, false⟩], [⟨.tag .questionQuestion, false⟩], [⟨.tag .question, false⟩], [⟨.tag .pipeGt, false⟩], [⟨.tag .plus, false⟩], [⟨.tag .star, false⟩], [⟨.tag .percent, false⟩], [⟨.tag .lt, false⟩], [⟨.tag .gt, false⟩], [⟨.tag .le, false⟩], [⟨.tag .ge, false⟩], [⟨.keyword .«and», false⟩], [⟨.keyword .«or», false⟩], [⟨.tag .dot, true⟩], [⟨.tag .lBracket, true⟩]]
+      ]
     ]
 
 def «codec_schema_call» : Rule where
@@ -2357,11 +2471,15 @@ def «if_expression» : Rule where
       .rule "block",
       .star (
         .seq [
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .term ⟨.keyword .«else», false⟩,
           .term ⟨.keyword .«if», false⟩,
           .rule "condition",
           .rule "block"
         ]),
+      .star (
+        .term ⟨.tag .newline, false⟩),
       .term ⟨.keyword .«else», false⟩,
       .rule "block"
     ]
@@ -2372,6 +2490,7 @@ def «match_expression» : Rule where
   body :=
     .seq [
       .term ⟨.keyword .«match», false⟩,
+      .not [[⟨.tag .dot, true⟩], [⟨.tag .lBracket, true⟩]],
       .rule "condition_expression",
       .term ⟨.tag .lBrace, false⟩,
       .star (
@@ -3066,6 +3185,11 @@ def «test_pattern» : Rule where
           .term ⟨.tag .question, false⟩)
       ],
       .seq [
+        .rule "angle_builtin_type",
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
         .rule "named_type",
         .alt [
           .seq [
@@ -3244,6 +3368,10 @@ def «primary_pattern» : Rule where
       .seq [
         .not [[⟨.word "is", false⟩], [⟨.word "_", false⟩]],
         .term ⟨.name, false⟩,
+        .not [[⟨.word "is", false⟩]]
+      ],
+      .seq [
+        .rule "contextual_name",
         .not [[⟨.word "is", false⟩]]
       ],
       .term ⟨.keyword .«null», false⟩,
@@ -3523,6 +3651,11 @@ def «condition_test_pattern» : Rule where
           .term ⟨.tag .question, false⟩)
       ],
       .seq [
+        .rule "angle_builtin_type",
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
         .rule "named_type",
         .alt [
           .seq [
@@ -3570,6 +3703,17 @@ def «type_expr» : Rule where
         ],
         .opt (
           .rule "type_arguments"),
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
+        .alt [
+          .rule "angle_builtin_type",
+          .seq [
+            .rule "named_type",
+            .rule "angle_arguments"
+          ]
+        ],
         .opt (
           .term ⟨.tag .question, false⟩)
       ]
@@ -3710,11 +3854,89 @@ def «type_arguments» : Rule where
       .term ⟨.tag .rBracket, false⟩
     ]
 
+/-- A built-in generic type with its arguments in angle brackets, `List<Int>`: the same arguments as in square brackets. A `>>` token closes an argument and this type together (`angle_close_two`). -/
+def «angle_builtin_type» : Rule where
+  section_ := .types
+  name := "angle_builtin_type"
+  body :=
+    .alt [
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .comma, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .comma, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .star (.seq [.rule "type_expr", .term ⟨.tag .comma, false⟩]), .rule "angle_close_two"],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"]
+      ]
+
+/-- Type arguments of a named type in angle brackets, `Pair<Int, Str>`. -/
+def «angle_arguments» : Rule where
+  section_ := .types
+  name := "angle_arguments"
+  body :=
+    .alt [
+        .seq [.term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.tag .lt, false⟩, .star (.seq [.rule "type_expr", .term ⟨.tag .comma, false⟩]), .rule "angle_close_two"]
+      ]
+
+/-- A type in angle-bracket form whose closing `>` is written together with the enclosing type's as one `>>` token: the `List<Int>>` of `List<List<Int>>`. -/
+def «angle_close_two» : Rule where
+  section_ := .types
+  name := "angle_close_two"
+  body :=
+    .alt [
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.rule "named_type", .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩]
+      ]
+
+/-- The type after `as`: a named type takes no angle-bracket arguments there, so `n as Int < limit` stays a comparison. -/
+def «conversion_type» : Rule where
+  section_ := .types
+  name := "conversion_type"
+  body :=
+    .alt [
+        .rule "conversion_callable_type",
+        .seq [.alt [
+        .rule "builtin_type",
+        .rule "named_type"
+      ], .opt (.rule "type_arguments"), .opt (.term ⟨.tag .question, false⟩)],
+        .seq [.rule "angle_builtin_type", .opt (.term ⟨.tag .question, false⟩)]
+      ]
+
+/-- A callable type after `as`: its return type ends the conversion, so it is a `conversion_type` too. -/
+def «conversion_callable_type» : Rule where
+  section_ := .types
+  name := "conversion_callable_type"
+  body :=
+    .alt [
+        .seq [.term ⟨.keyword .«proc», false⟩, .seq [.term ⟨.tag .lParen, false⟩, .rule "parameters", .term ⟨.tag .rParen, false⟩], .opt (.rule "effects"), .seq [.term ⟨.tag .arrow, false⟩, .rule "conversion_type"]],
+        .seq [.term ⟨.keyword .«pure», false⟩, .seq [.term ⟨.tag .lParen, false⟩, .rule "parameters", .term ⟨.tag .rParen, false⟩], .seq [.term ⟨.tag .arrow, false⟩, .rule "conversion_type"]]
+      ]
+
 def «run_statement» : Rule where
   section_ := .commands
   name := "run_statement"
   body :=
     .seq [
+      .not [[⟨.keyword .«run», false⟩, ⟨.tag .equals, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .plus, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .minus, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .star, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .slash, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .percent, false⟩, ⟨.tag .equals, true⟩]],
       .rule "run_form",
       .opt (
         .term ⟨.tag .question, false⟩),
@@ -4103,7 +4325,10 @@ def «run_segment» : Rule where
           .term ⟨.tag .dot, true⟩,
           .rule "run_member"
         ],
-        .not [[⟨.tag .dot, true⟩]]
+        .seq [
+          .not [[⟨.tag .dot, true⟩]],
+          .not [[⟨.tag .rParen, false⟩], [⟨.tag .rBracket, false⟩], [⟨.tag .rBrace, false⟩], [⟨.tag .comma, false⟩], [⟨.tag .semicolon, false⟩], [⟨.tag .newline, false⟩], [⟨.tag .eqEq, false⟩], [⟨.tag .bangEq, false⟩], [⟨.tag .questionQuestion, false⟩], [⟨.tag .question, false⟩], [⟨.tag .pipeGt, false⟩], [⟨.tag .plus, false⟩], [⟨.tag .star, false⟩], [⟨.tag .percent, false⟩], [⟨.tag .lt, false⟩], [⟨.tag .gt, false⟩], [⟨.tag .le, false⟩], [⟨.tag .ge, false⟩], [⟨.keyword .«and», false⟩], [⟨.keyword .«or», false⟩]]
+        ]
       ],
       .opt (
         .rule "run_options"),
@@ -4379,14 +4604,14 @@ def productions : List Rule := [
   Production.«loop_target»,
   Production.«loop_statement», Production.«without_statement», Production.«atomically_statement», Production.«match_statement»,
   Production.«arm_head», Production.«else_arm_head», Production.«arm_body», Production.«arm_statement»,
-  Production.«guard_statement», Production.«guard_condition», Production.«expression_or_run», Production.«expression»,
+  Production.«guard_statement», Production.«guard_condition», Production.«expression_value», Production.«expression_or_run», Production.«expression»,
   Production.«logical», Production.«conjunction», Production.«equality», Production.«pipe_stage»,
   Production.«value_stage», Production.«stage_expression», Production.«stream_stage», Production.«equality_tail»,
   Production.«conjunction_tail», Production.«logical_tail», Production.«equality_operand», Production.«ordering»,
   Production.«membership», Production.«additive», Production.«multiplicative», Production.«conversion»,
   Production.«conversion_tail», Production.«unary», Production.«postfix», Production.«member_access»,
   Production.«index», Production.«call_arguments», Production.«argument», Production.«expression_item»,
-  Production.«primary», Production.«codec_schema_call», Production.«literal», Production.«list_literal»,
+  Production.«primary», Production.«contextual_name», Production.«binding_name», Production.«contextual_name_use», Production.«codec_schema_call», Production.«literal», Production.«list_literal»,
   Production.«comprehension», Production.«record_literal», Production.«record_field», Production.«map_comprehension»,
   Production.«if_expression», Production.«match_expression», Production.«match_expression_arm», Production.«arm_value»,
   Production.«record_expression», Production.«retry_expression», Production.«operand», Production.«context_scope»,
@@ -4399,7 +4624,7 @@ def productions : List Rule := [
   Production.«typed_pattern», Production.«primary_pattern», Production.«list_pattern», Production.«list_rest»,
   Production.«record_pattern», Production.«record_pattern_field», Production.«condition_primary_pattern», Production.«condition_payload»,
   Production.«condition_test_pattern», Production.«type_expr», Production.«callable_type», Production.«builtin_type»,
-  Production.«named_type», Production.«type_arguments», Production.«run_statement», Production.«named_command»,
+  Production.«named_type», Production.«type_arguments», Production.«angle_builtin_type», Production.«angle_arguments», Production.«angle_close_two», Production.«conversion_type», Production.«conversion_callable_type», Production.«run_statement», Production.«named_command»,
   Production.«print_statement», Production.«env_assignment», Production.«command_argument», Production.«call_argument_chain»,
   Production.«codec_schema_argument», Production.«glued_postfix», Production.«word», Production.«dollar_name»,
   Production.«dollar_suffix», Production.«run_form», Production.«run_end», Production.«run_segment»,

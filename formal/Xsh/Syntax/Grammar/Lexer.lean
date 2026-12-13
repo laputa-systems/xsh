@@ -37,7 +37,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lexer text that implements this module. -/
 def lexerRustDigest : String :=
-  "77657cc7c74d8afbffc8ca8cd25836c17273dec001935c810c01e96b488ac1b0"
+  "e326aea7ca6b32b56b7c9e16510deb6d69d8a057ff727a66d7ae3a1662b3d93d"
 
 /-- How many interpolation scans may be open at once (`MAX_NESTING_DEPTH`). -/
 def maxNestingDepth : Nat := 128
@@ -51,6 +51,14 @@ def byte (c : Char) : UInt8 := c.toNat.toUInt8
 def at? (s : Source) (i : Nat) : Option UInt8 := s[i]?
 
 def isByte (s : Source) (i : Nat) (c : Char) : Bool := at? s i == some (byte c)
+
+/-- A `//` line comment starts at `i`: the two slashes begin the source or
+follow a space, tab or line break, so the `//` of `https://` glued to a
+word stays part of it (`line_comment_at`). -/
+def lineCommentAt (s : Source) (i : Nat) : Bool :=
+  isByte s i '/' && isByte s (i + 1) '/' &&
+    (i == 0 || isByte s (i - 1) ' ' || isByte s (i - 1) '\t' || at? s (i - 1) == some 10 ||
+      at? s (i - 1) == some 13)
 
 /-- `s` holds the bytes of `text` at `i`. -/
 private def startsAt (s : Source) (i : Nat) (text : String) : Bool :=
@@ -438,7 +446,7 @@ def interpolationCloseLoop (s : Source) (rem : Nat) (i depth : Nat) (fuel : Nat)
         match ← scanQuoted s rem i false with
         | some (.terminated literal) => interpolationCloseLoop s rem literal.stop depth fuel
         | _ => pure none
-      else if b == byte '#' then
+      else if b == byte '#' || lineCommentAt s i then
         interpolationCloseLoop s rem (skipWhile s (fun b => b != 10 && b != 13) i) depth fuel
       else if b == byte '(' || b == byte '[' || b == byte '{' then
         interpolationCloseLoop s rem (i + 1) (depth + 1) fuel
@@ -464,7 +472,7 @@ def interpolationEndLoop (s : Source) (rem : Nat) (i depth : Nat) (fuel : Nat) :
     match at? s tokenStart with
     | none => pure .unclosed
     | some b =>
-      if b == byte '#' then pure (.comment tokenStart)
+      if b == byte '#' || lineCommentAt s tokenStart then pure (.comment tokenStart)
       else do
         let step ← lexToken s rem tokenStart
         let next := if step.next == tokenStart then tokenStart + 1 else step.next
@@ -536,7 +544,7 @@ def lexToken (s : Source) (rem : Nat) (start : Nat) : Scan Step :=
       else pure (unexpected (start + 1))
     else if b == 13 && is '\n' then pure (tokenStep .newline start (start + 2))
     else if b == 10 then pure (tokenStep .newline start (start + 1))
-    else if b == byte '#' then
+    else if b == byte '#' || lineCommentAt s start then
       pure (tokenStep .comment start (skipWhile s (fun b => b != 10 && b != 13) (start + 1)))
     else match quotedLiteralAt s start with
     | some form => lexQuoted s rem form start

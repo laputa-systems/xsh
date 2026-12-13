@@ -53,6 +53,12 @@ impl<'a> Parser<'a> {
         if self.lookahead_is_atomically() {
             return self.parse_atomically_arena_only(start, arena);
         }
+        if self.at_contextual_name_assignment() {
+            return self.parse_assignment_arena_only(start, arena);
+        }
+        if self.at_contextual_name_use() {
+            return self.parse_expr_statement_arena_only(start, arena);
+        }
         if let Some(form) = self.current_keyword().and_then(grammar::statement_form) {
             return match form {
                 StatementForm::Binding => {
@@ -346,15 +352,23 @@ impl<'a> Parser<'a> {
         self.bump();
         let name = self.expect_ident("expected type name")?;
         let mut parameters = Vec::new();
-        if self.consume(TokenKindMatch::LBracket).is_some() {
+        // `type Pair[A, B]` or `type Pair<A, B>`.
+        let angle = self.at(TokenKindMatch::Lt);
+        if self.consume(TokenKindMatch::LBracket).is_some()
+            || self.consume(TokenKindMatch::Lt).is_some()
+        {
             parameters.push(self.expect_ident("expected record type parameter")?);
             while self.consume(TokenKindMatch::Comma).is_some() {
                 parameters.push(self.expect_ident("expected record type parameter")?);
             }
-            self.expect(
-                TokenKindMatch::RBracket,
-                "expected `]` after record type parameters",
-            );
+            if angle {
+                self.expect(TokenKindMatch::Gt, "expected `>` after record type parameters");
+            } else {
+                self.expect(
+                    TokenKindMatch::RBracket,
+                    "expected `]` after record type parameters",
+                );
+            }
         }
         self.expect(TokenKindMatch::Equals, "expected `=` in type definition");
         let body_start = self.index;
@@ -1036,7 +1050,7 @@ impl<'a> Parser<'a> {
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<ArenaExprOrRun> {
-        if self.at_keyword(Keyword::Run) {
+        if self.at_keyword(Keyword::Run) && !self.at_contextual_name_use() {
             let (run_id, span) = self.parse_run_form_arena_only(arena)?;
             if self.at_run_pipeline() {
                 return Some(ArenaExprOrRun::Expr(
@@ -1080,7 +1094,7 @@ impl<'a> Parser<'a> {
             let name = self.env_string_name(span);
             return Some(arena.push_assign_target_env(name));
         }
-        let name = self.expect_ident("expected assignment target")?;
+        let name = self.expect_binding_name("expected assignment target")?;
         let mut target_id = arena.push_assign_target_name(name);
         loop {
             if self.at(TokenKindMatch::Dot) && self.peek_tag(1) != Some(TokenTag::Dot) {
@@ -1140,7 +1154,7 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKindMatch::RParen) && !self.at(TokenKindMatch::Eof) {
             let start = self.current_start();
             let rest = self.consume_rest_marker();
-            let Some(name) = self.expect_ident("expected parameter name") else {
+            let Some(name) = self.expect_binding_name("expected parameter name") else {
                 break;
             };
             let (annotation, default_id, end) =
@@ -1803,11 +1817,11 @@ impl<'a> Parser<'a> {
 
     /// Consume the `else` that continues an `if`, returning whether it also
     /// stands for `if` (a misspelled `elif`). A statement never starts with
-    /// `else`, so an `else` on the line after the closing `}` can only belong
-    /// to this `if`: it is reported with a fix that joins the lines, and the
-    /// parse continues as if it were written there. `else =>` is the one
-    /// exception: it heads the catch-all arm of the match this `if` is an arm
-    /// body of, and never continues the `if`.
+    /// `else`, so an `else` after line breaks and comments that follow the
+    /// closing `}` can only belong to this `if`, and continues it as if it
+    /// were written on the same line. `else =>` is the one exception: it
+    /// heads the catch-all arm of the match this `if` is an arm body of, and
+    /// never continues the `if`.
     pub(super) fn consume_else(&mut self) -> Option<bool> {
         let mut offset = 0;
         while matches!(
@@ -1830,28 +1844,8 @@ impl<'a> Parser<'a> {
         if !is_else && !is_elif {
             return None;
         }
-        if offset > 0 {
-            let gap = self.span(self.previous_end(), self.peek_start(offset)?);
-            let keyword = self.span(self.peek_start(offset)?, self.peek_end(offset)?);
-            let mut diagnostic = Diagnostic::error(
-                "`else` must be on the same line as the `}` that closes the `if` block",
-            )
-            .with_code(DiagnosticCode::ParseDetachedElse)
-            .with_label(Label::primary(
-                keyword,
-                "a newline before `else` ends the `if` statement",
-            ));
-            if self.source[gap.range()].trim().is_empty() {
-                diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
-                    gap,
-                    "join `else` to the closing `}`",
-                    " ",
-                ));
-            }
-            self.diagnostics.push(diagnostic);
-            for _ in 0..offset {
-                self.bump();
-            }
+        for _ in 0..offset {
+            self.bump();
         }
         if is_elif {
             let span = self.current_span();
@@ -1878,7 +1872,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKindMatch::LBrace) {
             return self.nested(arena, Self::parse_destructure_target_arena_only);
         }
-        let name = self.expect_ident(message)?;
+        let name = self.expect_binding_name(message)?;
         Some(arena.push_binding_target_name(name))
     }
 
@@ -2432,7 +2426,7 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
         while !self.at(TokenKindMatch::Pipe) && !self.at(TokenKindMatch::Eof) {
             let start = self.current_start();
-            let Some(name) = self.expect_ident("expected block parameter name") else {
+            let Some(name) = self.expect_binding_name("expected block parameter name") else {
                 break;
             };
             params.push(BlockParam {

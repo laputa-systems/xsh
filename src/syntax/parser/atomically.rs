@@ -42,18 +42,33 @@ impl Parser<'_> {
     /// A pattern test may end in `as NAME` too (`x is Shape as s`), but never
     /// with a `{` after the name, so outside brackets that shape is always
     /// the end of the head. Inside brackets `as` names the pattern as usual.
+    /// A `retry` form in the head names its error with `as NAME` before its
+    /// own block, so until that block opens its `as NAME {` is not the end.
     fn head_as_index(&self) -> Option<usize> {
         let mut depth = 0usize;
+        let mut open_retries = 0usize;
         let mut offset = 0;
         loop {
             match self.peek_tag(offset)? {
                 TokenTag::Ident
                     if depth == 0
+                        && open_retries == 0
                         && self.peek_name(offset).is_some_and(|name| name == AS_WORD)
                         && self.peek_tag(offset + 1) == Some(TokenTag::Ident)
                         && self.peek_tag(offset + 2) == Some(TokenTag::LBrace) =>
                 {
                     return Some(self.index + offset);
+                }
+                _ if depth == 0
+                    && self.peek_keyword(offset) == Some(Keyword::Retry)
+                    && (self.peek_tag(offset + 1) == Some(TokenTag::LBracket)
+                        || self.peek_keyword(offset + 1) == Some(Keyword::Backoff)) =>
+                {
+                    open_retries += 1;
+                }
+                TokenTag::LBrace if depth == 0 && open_retries > 0 => {
+                    open_retries -= 1;
+                    depth += 1;
                 }
                 TokenTag::LParen
                 | TokenTag::LBracket

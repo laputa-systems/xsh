@@ -1097,7 +1097,7 @@ mod tests {
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
             let checked = Checker::check_arena_with_options(&parsed.arena, &source, CheckOptions::for_execution());
             assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-                && diagnostic.severity == crate::diagnostic::Severity::Error));
+                && diagnostic.severity == crate::diagnostic::Severity::Warning));
             let declaration = checked.checked_declarations.functions.values().find(|declaration| declaration.name == "positives").unwrap();
             assert_eq!(declaration.signature.is_some(), published, "{source}: {:?}", checked.diagnostics);
             if let Some(signature) = &declaration.signature {

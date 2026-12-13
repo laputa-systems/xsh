@@ -21,6 +21,7 @@ use xsh::frontend::check::{
     AnnotationFact, AnnotationFactKind, CheckOptions, CheckOutput, CheckSession, Checker,
 };
 use xsh::frontend::load as loader;
+use xsh::frontend::syntax::grouping;
 use xsh::frontend::source::{SourceId, SourceMap};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -455,6 +456,8 @@ fn check_entry(
     checked.diagnostics.extend(view.program().symbol_owner().with_current(|| {
         Checker::check_public_module_docs_for(view.program(), view.root_statements())
     }));
+    // Style findings are `xsht lint`'s to report.
+    checked.diagnostics.retain(|diagnostic| !grouping::is_style_finding(diagnostic));
     if !checked.diagnostics.is_empty() {
         return report.failed(2, EntryOutput::Diagnostics(checked.diagnostics));
     }
@@ -758,7 +761,8 @@ fn validate_annotation_candidate(
     let sources = Arc::new(sources);
     let session = CheckSession::new(Arc::clone(&arena), Arc::clone(&sources));
     let view = session.view_for_root(statements, source_id);
-    let checked = session.check_view(&view, CheckOptions::for_check_cli());
+    let mut checked = session.check_view(&view, CheckOptions::for_check_cli());
+    checked.diagnostics.retain(|diagnostic| !grouping::is_style_finding(diagnostic));
     if !checked.diagnostics.is_empty() {
         return Err(DiagnosticRenderer::new().render(&checked.diagnostics, &sources));
     }
