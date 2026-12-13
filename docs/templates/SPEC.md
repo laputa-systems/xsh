@@ -4547,9 +4547,12 @@ the signal. When several segments fail, the error names the first that was not
 killed by `SIGPIPE`. In value position plain `run` and `run.status` yield the
 `Status` as data, for a pipeline too: `status.success` is false when any
 segment failed under the same rule, and `status.segments` holds each segment.
-A status form with `--timeout` or a redirection fails instead when the timeout
-expires or the redirection cannot open its file or descriptor, in value and
-statement position alike; that propagation needs the `error` effect.
+A status form with `--accept`, `--timeout` or a redirection instead fails
+with any `ProcessError` from running it, such as a rejected `--accept` exit, an expired
+timeout, or a file or descriptor it cannot open, in value and statement
+position alike; that propagation needs the `error` effect. Every redirection
+counts, `< b"..."` input and duplicating a standard descriptor too: `>&2`
+fails when xsh started with that descriptor closed.
 A pipeline whose first segment is `run.status` discards the status in
 statement position. `run.text`, `run.bytes`, and
 `run.stream` fail on an unsuccessful exit. `run.capture` yields its record

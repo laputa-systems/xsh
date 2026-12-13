@@ -770,11 +770,7 @@ impl Checker {
                 .map(|option| (arena.arena.expr_span(option.value), "a status form's process timeout"));
             let redirects = redirections().map(|redirection| (arena.arena.span(redirection.span), "a status form's redirection"));
             for (span, reason) in timeouts.chain(redirects) {
-                self.require_effect(Effect::Error, span, reason);
-                self.record_statement_error(
-                    &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
-                    span,
-                );
+                self.record_run_completion_error(span, reason);
             }
         }
         match segments[0].kind {
@@ -927,15 +923,7 @@ impl Checker {
                 let actual = self.check_expr_arena(arena, source, expression, Some(&expected));
                 let span = arena.arena.expr_span(expression);
                 self.expect_type(&expected, &actual, span);
-                self.require_effect(
-                    Effect::Error,
-                    span,
-                    "explicit process completion validation",
-                );
-                self.record_statement_error(
-                    &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
-                    span,
-                );
+                self.record_run_completion_error(span, "explicit process completion validation");
                 self.check_static_accepted_exit_codes(arena, expression);
             }
         }

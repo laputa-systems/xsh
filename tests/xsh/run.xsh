@@ -1193,12 +1193,39 @@ print "after"
     "proc f() [process] -> Bool {\n  let r = run true | run cat > /dev/null\n  r.success\n}\n",
     "proc f() [process] {\n  run.status true > /dev/null\n}\n",
   ] {
-    test.expect(
+    let rejected = test.expect(
       ctx,
       source,
       status: 2,
       stderr: ["err[check.effect-violation]", "a status form's redirection requires the `error` effect"],
     )?
+    assert rejected.stderr.split("err[").len() == 2, rejected.stderr
+  }
+}
+
+test test_descriptor_duplication_is_a_fallible_redirection { |ctx|
+  # Duplicating a standard descriptor fails when xsh started with it closed.
+  let script = test.temp_file(
+    ctx,
+    name: "dup.xsh",
+    contents: b"let r = try run.status true >&2\nif let Err(e) = r { print \"Err\" } else { print \"Ok\" }\n",
+  )?
+  let open = run.text ${ctx.xsh_bin} $script
+  assert open == "Ok\n", open
+  let closed = run.text sh -c "exec \"$0\" \"$1\" 2>&-" ${ctx.xsh_bin} $script
+  assert closed == "Err\n", closed
+
+  for source in [
+    "proc f() [process] -> Bool {\n  let r = run true >&2\n  r.success\n}\n",
+    "proc f() [process] -> Bool {\n  let r = run true >&9\n  r.success\n}\n",
+  ] {
+    let rejected = test.expect(
+      ctx,
+      source,
+      status: 2,
+      stderr: ["a status form's redirection requires the `error` effect"],
+    )?
+    assert rejected.stderr.split("err[").len() == 2, rejected.stderr
   }
 }
 

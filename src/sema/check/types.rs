@@ -320,6 +320,18 @@ impl Checker {
         );
     }
 
+    /// A run form's failure on its completion policy or a redirection: it
+    /// propagates under the rules of a statement-position `Result[Unit]`,
+    /// and `subject` names the cause in the one diagnostic it reports.
+    pub(super) fn record_run_completion_error(&mut self, span: Span, subject: &str) {
+        self.record_control_error(
+            &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
+            span,
+            subject,
+            "a run form's process failure propagates, which requires a Result-returning context",
+        );
+    }
+
     /// A `Result[Bool]` in a control position of a condition propagates its
     /// failure under the rules of a statement-position `Result[Unit]`.
     pub(super) fn record_condition_error(&mut self, ty: &Type, span: Span) {
