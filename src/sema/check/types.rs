@@ -9,7 +9,10 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::records::standard_record_type;
 use crate::sema::wrapper_operation::{WrapperErrorContribution, WrapperRequirementKind};
 use crate::symbol::{Name, Symbol};
-use crate::syntax::arena::{ArenaProgram, ArenaTypeExprTag, TypeExprId};
+use crate::syntax::arena::{
+    ArenaExprKind, ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, BlockId, ContextScopeKind, ExprId,
+    TypeExprId,
+};
 use xsh_registry::types::BuiltinTypeName;
 
 /// The `.require(T)` spelling of a target type a dynamic-boundary fix can
@@ -680,7 +683,47 @@ impl Checker {
         format!("unwrap it with `{propagate}` (propagate), `{recover}` (recover), or `match`")
     }
 
-    pub(super) fn report_field_access_on_result(&mut self, receiver: &Type, subject: Option<&str>, span: Span) {
+    pub(super) fn nested_result_tail_read(&self, arena: &ArenaProgram, read: ExprId) -> Option<NestedResultTail> {
+        if !matches!(arena.arena.expr_kind(read), ArenaExprKind::Ident(_)) {
+            return None;
+        }
+        let binding = self.resolved_bindings.expressions.get(&read)?;
+        self.nested_result_tails.get(binding).cloned()
+    }
+
+    pub(super) fn record_nested_result_tail(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        target: crate::syntax::arena::BindingTargetId,
+        initializer: ExprId,
+    ) {
+        if let Some(tail) = NestedResultTail::of_initializer(arena, source, initializer)
+            && let Some(binding) = self.resolved_bindings.target(target)
+        {
+            self.nested_result_tails.insert(binding, tail);
+        }
+    }
+
+    fn with_result_unwrap_help(
+        diagnostic: Diagnostic,
+        nested: Option<&NestedResultTail>,
+        subject: Option<&str>,
+        ok: &Type,
+    ) -> Diagnostic {
+        match nested {
+            Some(nested) => nested.attach(diagnostic),
+            None => diagnostic.with_fix_hint(FixHint::new(Self::result_unwrap_help(subject, ok))),
+        }
+    }
+
+    pub(super) fn report_field_access_on_result(
+        &mut self,
+        receiver: &Type,
+        subject: Option<&str>,
+        nested: Option<&NestedResultTail>,
+        span: Span,
+    ) {
         let Type::Result(ok, _) = receiver else {
             return;
         };
@@ -688,23 +731,22 @@ impl Checker {
             Some(subject) => format!("`{subject}` is a {receiver}, not a record"),
             None => format!("this value is a {receiver}, not a record"),
         };
-        self.diagnostics.push(
-            Diagnostic::error("field access requires a record-like value")
-                .with_code(DiagnosticCode::CheckFieldAccess)
-                .with_label(Label::primary(span, label))
-                .with_fix_hint(FixHint::new(Self::result_unwrap_help(subject, ok))),
-        );
+        let diagnostic = Diagnostic::error("field access requires a record-like value")
+            .with_code(DiagnosticCode::CheckFieldAccess)
+            .with_label(Label::primary(span, label));
+        self.diagnostics.push(Self::with_result_unwrap_help(diagnostic, nested, subject, ok));
     }
 
     pub(super) fn report_result_operand_misuse(
         &mut self,
+        arena: &ArenaProgram,
         source: &str,
-        left: (&Type, Span),
-        right: (&Type, Span),
+        left: (&Type, Span, ExprId),
+        right: (&Type, Span, ExprId),
     ) -> bool {
-        let ((result_ty, span), other) = match (left.0, right.0) {
-            (Type::Result(..), other) if !other.is_result() => ((left.0, left.1), other),
-            (other, Type::Result(..)) if !other.is_result() => ((right.0, right.1), other),
+        let ((result_ty, span, operand), other) = match (left.0, right.0) {
+            (Type::Result(..), other) if !other.is_result() => ((left.0, left.1, left.2), other),
+            (other, Type::Result(..)) if !other.is_result() => ((right.0, right.1, right.2), other),
             _ => return false,
         };
         let Type::Result(ok, _) = result_ty else {
@@ -730,12 +772,11 @@ impl Checker {
                 "this is a Result, not its value",
             )
         };
-        self.diagnostics.push(
-            Diagnostic::error(header)
-                .with_code(DiagnosticCode::CheckTypeMismatch)
-                .with_label(Label::primary(span, label))
-                .with_fix_hint(FixHint::new(Self::result_unwrap_help(text, ok))),
-        );
+        let nested = self.nested_result_tail_read(arena, operand);
+        let diagnostic = Diagnostic::error(header)
+            .with_code(DiagnosticCode::CheckTypeMismatch)
+            .with_label(Label::primary(span, label));
+        self.diagnostics.push(Self::with_result_unwrap_help(diagnostic, nested.as_ref(), text, ok));
         true
     }
 
@@ -1388,5 +1429,112 @@ mod identical_expectation_tests {
             checker.expect_type(&Type::Int, &Type::Str, span);
             assert_eq!(checker.diagnostics.len(), 2, "{:?}", checker.diagnostics);
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScopeForm {
+    Cd,
+    Env,
+    Within,
+    TempDir,
+    With,
+    Try,
+}
+
+impl ScopeForm {
+    fn of(kind: &ArenaExprKind) -> Option<(Self, BlockId)> {
+        let form = match kind {
+            ArenaExprKind::ContextScope { kind: ContextScopeKind::Cwd, block, .. } => (Self::Cd, *block),
+            ArenaExprKind::ContextScope { kind: ContextScopeKind::Env, block, .. } => (Self::Env, *block),
+            ArenaExprKind::ContextScope { kind: ContextScopeKind::Within, block, .. } => (Self::Within, *block),
+            ArenaExprKind::TempDirScope { block, .. } => (Self::TempDir, *block),
+            ArenaExprKind::ResourceScope { block, .. } => (Self::With, *block),
+            ArenaExprKind::Capture(block) => (Self::Try, *block),
+            _ => return None,
+        };
+        Some(form)
+    }
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Cd => "cd",
+            Self::Env => "env",
+            Self::Within => "within",
+            Self::TempDir => "tempdir",
+            Self::With => "with",
+            Self::Try => "try",
+        }
+    }
+
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Try => "block",
+            _ => "scope",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum NestedTailExpr {
+    Scope(ScopeForm),
+    Written(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct NestedResultTail {
+    outer: ScopeForm,
+    inner: NestedTailExpr,
+    tail_end: Span,
+}
+
+impl NestedResultTail {
+    const LONGEST_WRITTEN_TAIL: usize = 40;
+
+    fn of_initializer(arena: &ArenaProgram, source: &str, initializer: ExprId) -> Option<Self> {
+        let ArenaExprKind::Try(scope) = arena.arena.expr_kind(initializer) else {
+            return None;
+        };
+        let (outer, body) = ScopeForm::of(&arena.arena.expr_kind(scope))?;
+        let last = arena.arena.stmt_ids(arena.arena.block(body).statements).last()?;
+        let ArenaStmtKind::Expr(tail) = arena.arena.stmt_kind(arena.arena.core_stmt_id(last)) else {
+            return None;
+        };
+        let span = arena.arena.expr_span(tail);
+        if span.is_empty() {
+            return None;
+        }
+        let inner = match ScopeForm::of(&arena.arena.expr_kind(tail)) {
+            Some((form, _)) => NestedTailExpr::Scope(form),
+            None => {
+                let written = source.get(span.range())?.trim();
+                if written.is_empty() || written.contains('\n') || written.len() > Self::LONGEST_WRITTEN_TAIL {
+                    return None;
+                }
+                NestedTailExpr::Written(written.to_owned())
+            }
+        };
+        Some(Self { outer, inner, tail_end: Span::new(span.source_id, span.end() - 1, span.end()) })
+    }
+
+    fn help(&self) -> String {
+        let outer = self.outer.word();
+        match &self.inner {
+            NestedTailExpr::Scope(inner) => format!(
+                "the `{}` {} is the tail of the `{outer}` body, so its Result is the body's value; add `?` after its `}}`",
+                inner.word(),
+                inner.noun(),
+            ),
+            NestedTailExpr::Written(written) => format!(
+                "`{written}` is the tail of the `{outer}` body, so its Result is the body's value; add `?` after it"
+            ),
+        }
+    }
+
+    pub(super) fn attach(&self, diagnostic: Diagnostic) -> Diagnostic {
+        let insertion = Span::at(self.tail_end.source_id, self.tail_end.end());
+        diagnostic
+            .with_label(Label::secondary(self.tail_end, "add `?` here"))
+            .with_fix_hint(FixHint::replacement(insertion, self.help(), "?"))
     }
 }
