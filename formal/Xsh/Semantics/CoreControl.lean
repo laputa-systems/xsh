@@ -873,7 +873,7 @@ def annotate {world : World Declaration Identity Source} (text : String) : Value
   | .exec (.failed (.runtime error) last) => .exec (.failed (.runtime (withContext text error)) last)
   | other => other
 
-/-- `env.PATH` (SPEC 13.6): the `PATH` value the overlay or the host gives,
+/-- `env.PATH` (SPEC 10.5): the `PATH` value the overlay or the host gives,
 empty when it is unset, split at every `:` as Rust's `split_paths` does on
 Unix, so an empty value is one empty entry. -/
 def environmentPaths {world : World Declaration Identity Source} (machine : Machine world) (overlay : Overlay) :

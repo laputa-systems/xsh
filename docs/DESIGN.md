@@ -1,7 +1,10 @@
 # XSH design notes
 
-[`SPEC.md`](SPEC.md) owns the language contract. This page records design principles
-and the reasons behind syntax choices. When this page disagrees with the SPEC, follow the SPEC.
+The Lean definitions under `formal/Xsh/` and the code own the language contract;
+[`SPEC.md`](SPEC.md) holds the rules that have not moved there yet
+([plan](../formal/SPEC-PLAN.md)). This page records design principles and the
+reasons behind syntax choices. It defines nothing: when it disagrees with the
+Lean, the code or the SPEC, they win.
 
 ## Purpose
 
@@ -16,6 +19,54 @@ host observations should not become text merely to pass between XSH components.
 Keep presentation at command boundaries and reuse the underlying typed operations
 in scripts, services and interactive tools. External programs remain legitimate
 interoperability boundaries, not failures of the design.
+
+XSH is a language for system glue: scripts that orchestrate processes, files,
+paths, byte streams, structured data and host state. It keeps the shell's
+composition model and replaces its semantics. Each principle below names where
+the rule it motivates is defined.
+
+- **Explicit boundaries.** Nothing should cross into a subprocess, the
+  filesystem or the environment without a visible form, so a reader can find
+  every host interaction by looking. `run` starts a process, `@xs` splices a
+  list into argv, `${expr}` interpolates one value into one command word, and
+  `?` propagates an error; command words are never split, globbed or expanded.
+  Argv expansion is `formal/Xsh/Semantics/Argv.lean`; the lexer is
+  `formal/Xsh/Syntax/Grammar/Lexer.lean` and `src/syntax/lexer.rs`.
+- **Types without ceremony.** Every value has a type, but writing types should
+  pay for itself. Locals infer their types; annotations belong at module,
+  function and data boundaries, where they document an interface. The checker
+  is `src/sema/`, its judgments are under `formal/Xsh/Typing/`, and the
+  inference contract is [Inference evidence](PERFORMANCE-INFERENCE.md).
+- **Results, not exceptions.** Fallibility belongs in a signature, and a
+  failure should leave a function only through a form visible at the site:
+  `?`, `assert`, `fail`, a failing `run`, a failing `value as T`, or a `Result`
+  in a control position. A `Result` anywhere else is data. Propagation is
+  `formal/Xsh/Results/Propagation.lean`; statements and conditions are
+  `formal/Xsh/Semantics/CoreControl.lean`.
+- **Effects are tracked.** A pure function cannot touch the host, and a proc's
+  host effects are inferred, so a declared clause is a checked upper bound
+  rather than a promise. The effect lattice and solver are under
+  `formal/Xsh/Effects/` (`Lattice.lean`, `Solver.lean`, `Bounds.lean`); the
+  checker side is `src/sema/effects.rs`.
+- **Predictable execution.** Evaluation order is source order, and the only
+  concurrency units are host processes and bounded stream stages: no futures,
+  asynchronous callbacks, event loops or green threads. Argument order is
+  `formal/Xsh/Calls/ArgumentOrder.lean`, store threading through expressions is
+  `formal/Xsh/Proofs/Core/Threading.lean`, and stream stages are
+  lowered in `src/runtime/eval/lower/pipeline.rs`.
+- **Methods first.** Operations on a value are methods (`xs.len()`,
+  `p.read_text()`), so completion and search start from the value. Module
+  functions exist where there is no natural receiver, such as `map.empty()` or
+  `regex.compile(...)`. The API data is `crates/xsh-registry` (`xsht api`).
+- **Greppable.** No sigil changes meaning by context and nothing converts
+  implicitly, so a call to `f` is found by searching for `f(`. The tokens and
+  productions are `formal/Xsh/Syntax/Grammar/Tokens.lean` and
+  `formal/Xsh/Syntax/Grammar/Productions.lean`; see also
+  [Make syntax searchable](#make-syntax-searchable).
+- **Traceable.** Every run can produce a structured trace of processes, scopes,
+  calls and failures anchored to source spans, so a failure is explained by
+  data rather than by rerunning with prints. The trace is `src/trace.rs`; the
+  host boundary it records is `formal/Xsh/Semantics/BaseHostTrace.lean`.
 
 ## Keep three responsibility layers
 
@@ -235,3 +286,53 @@ keyword.
 A new form ships with a lint for the old shape. Add an autofix when the rewrite
 provably preserves behavior. Otherwise, have the lint explain the manual
 rewrite.
+
+## Using streams well
+
+This is advice for fast and predictable pipelines, not a rule; stages are
+lowered in `src/runtime/eval/lower/pipeline.rs` and run under
+`src/runtime/eval/lowered_run/indexed_run/`, and `xsht api` lists them.
+Measurements behind it are in [`dev/performance/`](../dev/performance/README.md).
+
+- Recursive walks follow filesystem order, which is not sorted. Add
+  `|> sort-by .path` when order matters, including before `take` or `first`.
+- For per-key counts or sums, use `reduce-by` or `count { key }`. `group-by`
+  keeps every item.
+- `par-map` pays for coordination; use it for heavy independent items such as
+  hashing or running processes. Plain `map` is faster for cheap work.
+- Binding a pipeline with `let` materializes it. Laziness and early stopping
+  apply only when the pipeline is consumed in place by `for` or a terminal.
+- Put `take` before `par-map` when a producer must stop early.
+- When finishing one item decides what starts next, as in a dependency graph,
+  push ready items to a queue and loop over `queue |> par-map`: a work list
+  refills a worker as soon as it is free, where repeated list `par-map`
+  batches wait for their slowest item.
+- Prefer builtin methods inside stage blocks to small helper functions; each
+  user call has a cost per item.
+
+## Leave these out
+
+These are deliberately absent, and a proposal to add one needs to overturn the
+reason it was left out:
+
+- shell-string execution, `eval`, implicit word splitting, implicit globbing,
+  tilde and brace expansion (they defeat explicit boundaries);
+- truthiness and implicit conversions between strings, numbers and Booleans
+  (they defeat greppability and checking);
+- exceptions and `try`/`catch` (failures are `Result` data);
+- futures, `await`, asynchronous callbacks and event loops. A work list
+  (`src/runtime/eval/lowered_run/indexed_run/work_list.rs`) runs callbacks on a
+  bounded pool for one `for` loop and hands each result to its body; nothing
+  runs outside that loop;
+- higher-rank callable contracts and expression-level type arguments.
+  Inferred rank-1 callables support direct calls and checked values with a
+  finite family of actual targets ([Inference evidence](PERFORMANCE-INFERENCE.md));
+- first-class command blocks and script-level job control;
+- tagged JSON.
+
+Spellings borrowed from shells and Python that have an XSH equivalent
+(`elif`, `function`/`def`, `local x=1`, `x++`, `c ? a : b`, `[ -f x ]`,
+`} catch`) are reported as `parse.foreign-syntax` with the XSH form, and `'...'`
+strings and `$(...)` substitutions as `lex.unexpected-character`. The codes are
+in `src/diagnostic/code.rs`, and `tests/xsh/mistakes.xsh` pins each spelling's
+diagnostic and suggested fix.

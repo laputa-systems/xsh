@@ -65,6 +65,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Design, stream guidance and what XSH leaves out** (was 1 Design, 13.6
+  Guidance and 18 Not in XSH). These were rationale, not rules, so they moved
+  to `docs/DESIGN.md` (Purpose, Using streams well, Leave these out) and point
+  at the Lean modules and code that define each rule. The foreign spellings
+  that 18 named are pinned by `tests/xsh/mistakes.xsh`.
 - **Argv conversion and exit statuses** (were 11.4 and 12.3).
   `Xsh/Host/Trace.lean` is the abstract host trace that sections 10 to 14 are
   stated over. `Xsh/Host/Argv.lean` defines how values become argv items and
@@ -119,6 +124,7 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   they document and their diagnostics, over `lex` and the parser's top-level
   statements. The Rust parser and checker implement it by hand; the lexer
   corpus compares the two. Digests of the Rust code make CI flag a change.
+
 - **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
   `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
   `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
@@ -175,7 +181,6 @@ Some sections are guidance, rationale or tool documentation, not rules a proof
 can check. They leave `SPEC.md` too, but they go to the documents that already
 hold that kind of text, not to Lean:
 
-- 1 Design, 13.6 Guidance and 18 Not in XSH go to `docs/DESIGN.md`.
 - 15 Standard modules is already the generated API data (`xsht api`).
 - 16 Runtime errors and traces: the codes become Lean data; their wording is
   not a contract.
