@@ -27,12 +27,12 @@ TS_TREE_SHA256 = {
 }
 TOOLCHAIN_SHA256 = {
     "x86_64": {
-        "xsh": "065f3d000dca799fe9e8044667e24e80dd9ba2300802c6200b15353877d3a17e",
-        "xsht": "f1ae3a2d031c2a6dc3331e11f9e0214379007b77a31ce758136649e182926400",
+        "xsh": "d88aca47690ab90a2290bdd0fd2f458d69fa68681c6b4a9fe25367deeae50a4c",
+        "xsht": "c56c6b529a34922a92fc291cfb6e219ce7530844cfe7f0c9193812e01bf5a20c",
     },
     "aarch64": {
-        "xsh": "5b430cafd22174263663ae83c906b415de8f0af4564de77696aa61e0d7fd674d",
-        "xsht": "f7c294b45a80d0fdf0fe53dc013599a1a915261c591c9b5a73a40297cb71eb32",
+        "xsh": "3e760bdd5d0ddcfa8248b9442535daeb7db7a2698c04b9bb98f665f01224001d",
+        "xsht": "a052fca49ecc44d06ea764de2905f8d41bc3cba2dd1bf73f01e0535aaee6b229",
     },
 }
 LANE_BASE = "ded677340"

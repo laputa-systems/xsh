@@ -91,12 +91,16 @@ the rerun below. `selected.md` stays frozen
 with its historical evidence. On this Mac (native arm64), on the rebaselined
 toolchain: `verify-guide luna.md` held 55 of 55 checks and `selected.md` 50 of
 50; all 40 references passed; all 86 wrong programs were rejected; isolation
-held; and `luna-smoke` held 46 of 46 controls. The six dev pairs were then rerun with the
+held; and `luna-smoke` held 46 of 46 controls. The pinned arm64 binaries come from two
+clean-target builds that are bit-identical. The x86_64 pins come from one clean
+emulated build. An incremental build over an older target keeps stale build
+clocks, so always build from a clean target. The six dev pairs were then rerun with the
 first two lines in place. All six pairs were attested. XSH was correct first shot
 on 4 of 6 and TypeScript on 5 of 6; both arms were correct within three on 6 of 6.
 The XSH misses were `stream` bound as a name, which gave the third line, and `+=` on a
 `let`, which the guide already covers. TypeScript's miss was implicit `any`.
-Tokens per solve were 2.05 times TypeScript's. `luna.md` is now frozen by digest in
+Tokens per solve were 2.05 times TypeScript's. That rerun used an incremental build of
+the same revision, whose binary differs from the pin only in stale build clocks. `luna.md` is now frozen by digest in
 the preregistration.
 
 [preregistration.json](preregistration.json) fixes the next matrix before its tasks exist:
@@ -122,7 +126,7 @@ cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/
 docker build -t xsh-codemode-ts:local bench/codemode/ts
 ```
 
-The toolchain is `TOOLCHAIN_REVISION` built statically for musl inside the pinned image, so it
+The toolchain is the revision `TOOLCHAIN_REVISION` names in `harness/config.py`, built statically for musl inside the pinned image, so it
 does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
 paths and the build clock, which `SOURCE_DATE_EPOCH` (that revision's commit time)
 fixes; keep all three to reproduce the pinned SHA-256. Build natively on each
