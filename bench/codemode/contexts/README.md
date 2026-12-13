@@ -20,6 +20,7 @@ conditions intact. Its XSH arm, `xsh-luna`, reads `luna.md`.
 | `luna-6.md` | `xsh-luna6` | `luna-5.md` plus which calls return a `Result` (`?`, `?.`, `??` and `Ok`/`Err` arms apply only to those; `Path.relative_to` and `-> T` procs do not), print of a bound name, and `]` closing a type argument, from the `pre2` matrix failures; explore split only |
 | `luna-7.md` | `xsh-luna7` | `luna-5.md` with the module-name rule as the checker now has it (a binding may take a module's name when its scope does not read the module) and the `?` a nested scope tail needs, from the `pre2` matrix and explore-7 failures; the `pre3` registration |
 | `luna-8.md` | `xsh-luna8` | `luna-7.md` trimmed for the `lang/conventional` branch toolchain: drops the lines the branch makes unnecessary (module and keyword names, built-in type names, `and`/`or` parentheses, redundant parentheses, bare `print` names, `try` on an expression, `_ =>`, unwrapping `try run.capture`, `for {key, value}` names); exploratory, branch only |
+| `luna-9.md` | `xsh-luna9` | `luna-8.md` for the round 2 branch toolchain: `exit N if` parses, so the line saying it does not is replaced by the form; exploratory, branch only |
 
 `bench/codemode/codemode context` rebuilds `baseline.md` from its rule and fails if the
 committed file differs. It checks `selected.md` against the held-out manifest and
