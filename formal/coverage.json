@@ -16323,6 +16323,42 @@
       "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
     },
     {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.nested_context_order_before_capture",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.nested_context_order_before_capture",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Nested annotation appends the inner label followed by the outer label before try captures the same raised error.",
+      "boundary": "Core equation for already-produced outcomes, with abstract context frames that omit source spans."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.captured_error_data_stays_nested",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.captured_error_data_stays_nested",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Annotation leaves a returned Err value intact, and try wraps that value in Ok.",
+      "boundary": "Core equation for an already-produced Result value."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.retry_uses_unwound_attempt_frame",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.retry_uses_unwound_attempt_frame",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unfiltered retry receives the failed attempt's unwound frame, and exhaustion preserves the same error and frame.",
+      "boundary": "Core equation for one retry decision given an already-unwound attempt. Delay evaluation and timekeeping are outside this equation."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.parsed_scope_observations",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.parsed_scope_observations",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The parser-exported cases have the final attempt error with both labels, and the error returned as data has no labels.",
+      "boundary": "Finite Lean evaluation and native replay over local values, nominal assertion errors, and zero retry delays."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Exits.script_exit",
       "module": "Xsh.Proofs.Core.Exits",
       "declaration": "Xsh.Proofs.Core.Exits.script_exit",

@@ -4,6 +4,7 @@ import Xsh.Conformance.Spec.Case
 import Xsh.Conformance.Spec.Trees.Durations
 import Xsh.Conformance.Spec.Trees.GuardControl
 import Xsh.Conformance.Spec.Trees.OrdinaryIteration
+import Xsh.Conformance.Spec.Trees.OrdinaryScopes
 import Xsh.Conformance.Spec.Trees.ResultControl
 
 namespace Xsh.Conformance.Spec.Trees
@@ -15,6 +16,7 @@ def files : List CaseFile := [
   Trees.Durations.file,
   Trees.GuardControl.file,
   Trees.OrdinaryIteration.file,
+  Trees.OrdinaryScopes.file,
   Trees.ResultControl.file]
 
 end Xsh.Conformance.Spec.Trees

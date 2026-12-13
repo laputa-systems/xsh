@@ -129,6 +129,7 @@ import Xsh.Proofs.Core.Records
 import Xsh.Proofs.Core.Conditions
 import Xsh.Proofs.Core.Requires
 import Xsh.Proofs.Core.Contexts
+import Xsh.Proofs.Core.OrdinaryScopes
 import Xsh.Proofs.Core.Exports
 import Xsh.Proofs.Core.NumericMethods
 import Xsh.Proofs.Core.EnvironmentReads

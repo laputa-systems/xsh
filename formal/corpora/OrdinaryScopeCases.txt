@@ -1,0 +1,13 @@
+# Lean-derived assertions for formal/tests/spec/ordinary_scopes.xsh
+if let Err(failure) = exhausted_scope.outcome {
+  assert "last attempt (ctx: inner) (ctx: outer)" in failure.message
+  assert failure.message.split("(ctx:").len() == 3
+  assert if let AssertionError.Failed {message} = failure { "last attempt" in message } else { false }
+} else { assert false, "expected scope failure" }
+if let Ok(held) = nested_scope.outcome {
+  if let Err(failure) = held {
+    assert "stored failure" in failure.message
+    assert failure.message.split("(ctx:").len() == 1
+    assert if let AssertionError.Failed {message} = failure { "stored failure" in message } else { false }
+  } else { assert false, "expected scope failure" }
+} else { assert false, "expected Result data inside success" }
