@@ -82,8 +82,7 @@ proc case_root(fixtures: Path, name: Str) [fs, error] -> Result[Path, Error] {
   let _ = parts(name)?
   let kind = leases.entry_kind(fixtures, follow: true)?
   let resolved = if kind == "dir" { fixtures.resolve() ?? fixtures } else { fixtures }
-  fail "core fixture parent must be an existing nonsymlink directory"
-    when kind != "dir" or lexical(fixtures) != lexical(resolved)
+  fail "core fixture parent must be an existing nonsymlink directory" when kind != "dir" or lexical(fixtures) != lexical(resolved)
   let root = fp"{lexical(fixtures)}/{name}"
   fail "core fixture root must not be a symlink" when leases.entry_kind(root)? == "symlink"
   root
@@ -238,8 +237,7 @@ export proc prepare_case(name: Str, fixtures: Path, source_root: Path) [fs, erro
 ## holds exactly the generated directories, files and links.
 export proc validate_case(case: Workload, fixtures: Path, source_root: Path) [fs, error] -> Result[Unit, Error] {
   let root = case_root(fixtures, case.name)?
-  fail "core workload descriptor or fixture root changed"
-    when leases.entry_kind(root, follow: true)? != "dir" or case != describe_case(case.name, fixtures:, source_root:)?
+  fail "core workload descriptor or fixture root changed" when leases.entry_kind(root, follow: true)? != "dir" or case != describe_case(case.name, fixtures:, source_root:)?
   let generated = inputs(case.name)?
   var found_directories = []
   var found_files = []
@@ -249,14 +247,12 @@ export proc validate_case(case: Workload, fixtures: Path, source_root: Path) [fs
     continue when relative == "."
     if entry.kind == "symlink" {
       found_links += [relative]
-      fail "core fixture link changed"
-        when relative not in generated.links or entry.path.readlink()?.display() != (generated.links.get(relative) ?? "")
+      fail "core fixture link changed" when relative not in generated.links or entry.path.readlink()?.display() != (generated.links.get(relative) ?? "")
     } else if entry.kind == "dir" {
       found_directories += [relative]
     } else if entry.kind == "file" {
       found_files += [relative]
-      fail "core fixture file changed"
-        when relative not in generated.contents or entry.path.read_bytes()? != (generated.contents.get(relative) ?? b"")
+      fail "core fixture file changed" when relative not in generated.contents or entry.path.read_bytes()? != (generated.contents.get(relative) ?? b"")
     } else {
       fail "unsupported core fixture entry"
     }
