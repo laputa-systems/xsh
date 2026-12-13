@@ -29,8 +29,9 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
-- Parentheses that change nothing are a check error (`check.redundant-parens`): write
-  `x += a + "\n"` and `if ok and id not in seen`, not `(a + "\n")` or `(id not in seen)`.
+- Parentheses that change nothing are a lint warning (`check.redundant-parens`): prefer
+  `x += a + "\n"` and `if ok and id not in seen` to `(a + "\n")` or `(id not in seen)`.
+  `and` binds tighter than `or`; `xsht lint` suggests `(a and b) or c` for `a and b or c`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
   indices with `for i in range(n)`; `0..n` is only a slice bound, as in `xs[1..3]`.
 - A closed choice is an enum written with a leading dot where the parameter's type is

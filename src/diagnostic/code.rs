@@ -366,7 +366,7 @@ diagnostic_codes! {
         CheckMissingModuleDoc = "check.missing-module-doc", error, "Reject an exported module that has no preceding `##!` module doc comment";
         CheckMissingPublicDoc = "check.missing-public-doc", error, "Reject an exported declaration that has no preceding `##` doc comment";
         CheckMissingReturn = "check.missing-return", error, "Reject a function that can fall through without returning its declared type";
-        CheckMixedLogical = "check.mixed-logical", error, fixable, "Group `and` mixed with `or`, or `??` mixed with either, around the tighter operand";
+        CheckMixedLogical = "check.mixed-logical", mixed, fixable, "Group `and` mixed with `or` (a warning), or `??` mixed with either (an error), around the tighter operand";
         CheckModuleCommandSyntax = "check.module-command-syntax", error, "Reject a standard API called in command style; write the expression call";
         CheckModuleContract = "check.module-contract", error, "Reject a `module contract` declaration that lists no exports";
         CheckModuleMember = "check.module-member", error, "Reject use of a standard module as a value or access to a missing or uncalled module function";
@@ -414,7 +414,7 @@ diagnostic_codes! {
         CheckRecordUpdateShape = "check.record-update-shape", error, "Reject a nested record update on a record without a statically known shape";
         CheckRecordUpdateValue = "check.record-update-value", error, "Reject a record update replacement whose field type is not checked";
         CheckRecursiveType = "check.recursive-type", error, "Reject a recursive type alias or recursive generic schema application";
-        CheckRedundantParens = "check.redundant-parens", error, fixable, "Remove parentheses that do not change the parse";
+        CheckRedundantParens = "check.redundant-parens", warning, fixable, "Remove parentheses that do not change the parse";
         CheckRegexLiteral = "check.regex-literal", error, "Reject a regex literal that does not compile";
         CheckRemovedAbort = "check.removed-abort", error, fixable, "Rewrite a call of the removed `abort(STATUS)` as the statement `exit STATUS`";
         CheckRemovedFsFunction = "check.removed-fs-function", error, fixable, "Rewrite a call of a removed `fs` function as the `Path` method of the same name";

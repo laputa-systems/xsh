@@ -1857,10 +1857,11 @@ intended meaning at a glance:
 
 - ordering or membership mixed with equality or `is`: write
   `(a < b) == expected`;
-- `and` mixed with `or`, or `??` mixed with `and` or `or`
-  (`check.mixed-logical`): write `(a and b) or c` or
+- `??` mixed with `and` or `or` (`check.mixed-logical`): write
   `(flag ?? false) and ready`. Chains of one operator, such as
-  `a and b and c`, need no grouping;
+  `a and b and c`, need no grouping. `and` mixed with `or` parses with `and`
+  binding tighter, so `a and b or c` is `(a and b) or c`; `xsht lint` warns
+  (`check.mixed-logical`) and its fix writes the parentheses;
 - an `if` or `match` expression held by an operator, a prefix, `is`, a
   suffix, `?`, `|>`, or a `spawn`/`wait` target (`check.ambiguous-grouping`):
   write `(if a { 1 } else { 2 }) + 3` or `(match x { ... }).name`. A whole
@@ -1878,9 +1879,10 @@ stage's expression, and a later `|>` adds a stage.
 The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
 (`xsht lint --only <code> --fix`).
 
-Parentheses are legal only where removing them would change the parse or break
-one of these grouping rules (`check.redundant-parens`, whose fix removes
-them). Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
+Parentheses are needed only where removing them would change the parse or
+break one of these grouping rules; `xsht lint` warns about any others
+(`check.redundant-parens`, whose fix removes them), and `xsht check` and
+running a script accept them. Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
 `(x?).name` (otherwise `?.`), `(-x).abs()`, `-(text as Int)` and
 `(text as Int).float()` (a conversion is looser than a prefix and takes no
 suffix), a command form followed by more of
@@ -2472,7 +2474,7 @@ A statement that begins with a name or a `.name` chain followed by a word is
 a command (10.1), except where the word continues an expression: an operator,
 `is`, or `as`. `count as UInt` alone on a line is therefore a conversion and
 never runs a command named `count`, and the grouping `(count as UInt)` is
-redundant there as it is anywhere else (`check.redundant-parens`). A command
+redundant there as it is anywhere else (a `check.redundant-parens` warning). A command
 that takes the text `as` as its first argument quotes it or uses `run`:
 `run label "as" draft`.
 
