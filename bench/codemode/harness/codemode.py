@@ -594,7 +594,7 @@ def main() -> int:
         p.add_argument("--out", required=True)
         p.add_argument("--split", choices=manifest.LUNA_SPLITS, default="dev")
         p.add_argument("--samples", type=int, default=1, help="samples per arm; explore split only")
-        p.add_argument("--jobs", type=int, default=1, help="concurrent cells; explore split only")
+        p.add_argument("--jobs", type=int, default=1, help="concurrent cells")
         p.add_argument("--xsh", choices=prompts.EXPLORE_XSH, default="xsh-luna", help="XSH guide; explore split only")
         if subset:
             p.add_argument("--task", action="append")
@@ -644,8 +644,8 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command.startswith("luna-") and args.command != "luna-report":
-        if args.split != "explore" and (args.samples, args.jobs, args.xsh) != (1, 1, "xsh-luna"):
-            parser.error("--samples, --jobs and --xsh apply only to --split explore; dev and pre fix theirs in the plan")
+        if args.split != "explore" and (args.samples, args.xsh) != (1, "xsh-luna"):
+            parser.error("--samples and --xsh apply only to --split explore; the other splits fix theirs in the plan")
         if not 1 <= args.jobs <= LUNA_MAX_JOBS or args.samples < 1:
             parser.error(f"--jobs must be 1 to {LUNA_MAX_JOBS} and --samples at least 1")
     if args.command in ("trials", "sessions") and not args.resume and not args.condition:

@@ -143,6 +143,12 @@ class PreregisteredPlanTests(unittest.TestCase):
                     manifest.preregistered_design(fresh, self.contexts(), "pre2")
                 with self.assertRaises(ValueError):
                     manifest.preregistered_design([self.task(i, "native" if i < 12 else "shared") for i in range(24)], contexts, "pre2")
+                with patch.object(tasks.Task, "digest", return_value="0" * 64):
+                    plan = manifest.luna_plan(fresh, "pre2", jobs=6)
+                    self.assertEqual(plan["jobs"], 6)
+                    self.assertEqual(manifest.luna_plan(fresh, "pre2", jobs=6, xsh="xsh-luna4"), plan)
+                    with self.assertRaises(ValueError):
+                        manifest.luna_plan(fresh, "pre2", xsh="xsh-luna5")
 
     def test_arm_order_alternates_by_task_and_sample(self):
         selected = [self.task(i, "native") for i in range(4)]

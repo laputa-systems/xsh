@@ -231,10 +231,13 @@ def preregistered_design(tasks: list[Task], contexts: dict, split: str) -> dict:
 def luna_plan(
     tasks: list[Task], split: str = "dev", *, samples: int = 1, jobs: int = 1, xsh: str = "xsh-luna",
 ) -> dict:
-    if xsh != "xsh-luna" and split != "explore":
-        raise ValueError("only an exploratory plan may use another XSH guide")
     if split in PREREGISTERED_SPLITS:
-        xsh = registered_xsh(split)
+        registered = registered_xsh(split)
+        if xsh not in ("xsh-luna", registered):
+            raise ValueError(f"the {split} preregistration freezes {registered}")
+        xsh = registered
+    elif xsh != "xsh-luna" and split != "explore":
+        raise ValueError("only an exploratory plan may use another XSH guide")
     conditions = prompts.luna_conditions(xsh)
     contexts = {
         name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
@@ -279,7 +282,7 @@ def luna_plan(
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
         "contexts": contexts,
         "tasks": {task.id: task.digest() for task in tasks},
-        "jobs": jobs if split == "explore" else 1,
+        "jobs": jobs,
         **design,
     }
 
