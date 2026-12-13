@@ -232,6 +232,20 @@ Parked lanes (branches only; each worktree retired):
   route-dependent behavior, or measurement that misreports by more than 10%.
   File anything else in `TODO.md`.
 
+## Crabc-linked XSH on Asterinas
+
+Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
+without changing the normal XSH build or allocator. XSH owns the
+release-shaped consumer recipe, pinned Forge backend, and startup and
+SQLite witnesses. Reuse the existing static Crabc link path and record a
+clean, fallback-free XSH artifact digest. Asterinas uses those exact bytes
+as PID 1 on the control and opt-in Forge-runtime kernels. Keep a
+musl-linked build from the same XSH source and settings for the fixed-kernel
+runtime comparison, and keep the LLVM distribution control. Add XSH corpus
+rows only after the narrow gate passes; route failures to the owning
+component. This neither blocks other XSH work nor promotes a new runtime
+or default.
+
 ## Sequence
 
 The performance execution order below takes priority over the older slice dependencies in this table. Bring IFC and Lean items forward only for a performance change, an affected proof boundary or a concrete correctness problem. The language definition's move into Lean is not in this table; `formal/SPEC-PLAN.md` orders it.
