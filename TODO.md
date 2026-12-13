@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 437
+Next: 438
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -82,6 +82,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `json.declared_keys(text, path:)`
 - **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
 - **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
+- **Effort:** S
+
+### XSH-437 · P3 · A consumer defect test expects a stale rejection message
+
+- **Area:** Runtime verifier tests
+- **Where:** `consumer_defect_tests::named_populated_map_source_must_stay_a_map_literal`
+- **Problem:** The test fails on master: its forged IR is still rejected, but with "full IR instruction belongs to another function" instead of the message the test asserts. A rejection now fires earlier, so the test no longer shows that the map-literal rule itself rejects the forgery. Seen by several lanes on 2026-12-13.
+- **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
