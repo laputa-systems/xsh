@@ -331,7 +331,7 @@ mechanism unproven. See the baseline for the sample ranges and host conditions.
 These verification-profile experiments use synthetic workloads and five interleaved
 pairs on a busy host. CPU and wall figures are busy host: paired ratios. Profile
 counters are measured separately and instrumented worker timings overlap. Run
-`python3 -B -m dev.performance.par_map --repeats 5` with `--xsh` and `--xsht`
+`xsh dev/performance/par_map.xsh -- --repeats 5` with `--xsh` and `--xsht`
 if the verification binaries are elsewhere.
 
 | Hypothesis | Experiment | Measured numbers | Verdict |
@@ -347,8 +347,8 @@ runner exits successfully only after all comparisons produce verdicts.
 
 ## Prepared-cache closure rows
 
-`closure_rows.py` measures a short command over a generated import closure
-under each prepared-cache state. `closure_fixture.py` writes eight leaves,
+`closure_rows.xsh` measures a short command over a generated import closure
+under each prepared-cache state. `closure_fixture.xsh` writes eight leaves,
 sixteen intermediates importing two leaves each, sixteen commands importing two
 intermediates each, a static entry that runs one command and prints one JSON
 record, and a dynamic entry that loads 64 plugins with `module.load`. Each
@@ -363,7 +363,7 @@ status 0 and empty stderr.
 Run, from the XSH checkout:
 
 ```sh
-python3 -B -m dev.performance.closure_rows \
+xsh dev/performance/closure_rows.xsh -- \
   --baseline PATH/xsh@REVISION [--candidate PATH/xsh@REVISION] \
   --profile verification --target x86_64-unknown-linux-musl \
   --repeats 6 --json closure.json
@@ -407,7 +407,7 @@ hashes the whole executable once and stores the digest beside the entry; the
 
 ## Worker graph and pinned launch
 
-`worker_dag.py` runs a generated 16-task graph: leaves `L0`–`L7`, pairs
+`worker_dag.xsh` runs a generated 16-task graph: leaves `L0`–`L7`, pairs
 `P0`–`P3` over two leaves each, quarters `Q0` and `Q1` over two pairs each,
 final `F` over both quarters, and independent `I`. The XSH driver
 `worker_dag/driver.xsh` schedules it with Laputa's `pm/execute.xsh` shape:
@@ -420,9 +420,9 @@ verification build one worker costs about 247M instructions from source, 265M on
 a miss that stores, and 136M on a hit.
 
 ```sh
-python3 -B -m dev.performance.worker_dag --xsh PATH --perf --json .work/tmp/worker-dag.json
-python3 -B -m dev.performance.worker_dag --xsh PATH --part controls
-python3 -B -m dev.performance.pinned_launch --xsh PATH --repeats 5
+xsh dev/performance/worker_dag.xsh -- --xsh PATH --perf --json .work/tmp/worker-dag.json
+xsh dev/performance/worker_dag.xsh -- --xsh PATH --part controls
+xsh dev/performance/pinned_launch.xsh -- --xsh PATH --repeats 5
 ```
 
 Each row runs at jobs 1 and 4. Jobs 1 and 4 launch the same workers and must
@@ -468,7 +468,7 @@ malformed input. `P1`, `Q0` and `F` must not run, `I` and the other tasks must
 match the oracle, and the driver must exit 1 naming `L3`. No worker may outlive
 the driver.
 
-`pinned_launch.py` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
+`pinned_launch.xsh` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
 follows usr's `bootstrap/xsh-run`: it checks a preseeded runtime's length with
 `wc -c` and its SHA-256 with `sha256sum`, then `exec`s the runtime. The sentinel
 times this beside direct execution of the same copy on `print "ok"`, with the
