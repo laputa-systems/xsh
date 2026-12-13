@@ -280,6 +280,13 @@ still run `harness/codemode.py`. `codemode-py` runs the Python harness for every
 reference until its owner retires it. A plan written by one harness pins that harness's files, so
 resume a Python-written Luna run with `codemode-py luna-trials --resume`.
 
+`luna-plan` and `luna-trials` take `--route muse-ember` with `--split explore` only: each author call
+then runs `muse exec` with `muse-ember-1.1` at `medium` effort, the empty preset and the harness
+system prompt (`-c run.system_prompt`), and the plan records the route for resume and `luna-report`.
+muse cannot cap output tokens, so the 8192-token cap is checked after each call, as on the Luna route;
+it reports no reasoning effort, so that effort is requested but not attested; and it adds its own
+run context, about 12.5k input tokens on an empty prompt, which the route cannot remove.
+
 ## Sessions
 
 ```sh
