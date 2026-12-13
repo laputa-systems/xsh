@@ -133,19 +133,26 @@ let row = Entry(type:)
     """let row = {type: 1}
 match row { {type} => { print 1 }, else => { print 2 } }
 """,
-    """let {json: json} = {json: 1}
-""",
-    """let row = {json: 1}
-match row { {json} => { print 1 }, else => { print 2 } }
-""",
   ] {
     let rejected = test.run_script(ctx, source)?
     assert ! rejected.success, source + rejected.stderr
   }
+
+  for source in [
+    """let {json: json} = {json: 1}
+let _ = json.decode("1")
+""",
+    """let row = {json: 1}
+match row { {json} => { let _ = json.decode("1") }, else => {} }
+""",
+  ] {
+    test.expect(ctx, source, status: 2, stderr: ["check.standard-module-shadow"])?
+  }
 }
 
 test test_keyword_field_labels_reject_introducer_bindings_and_puns { |ctx|
-  for label in ["assert", "const", "enum", "test", "try"] {
+  let reserved = ["assert", "const", "enum", "try"]
+  for label in reserved {
     for source in [
       "let " + label + """ = 1
 """,
@@ -164,10 +171,22 @@ match row { {""" + label + """} => {}, else => {} }
       let rejected = test.run_script(ctx, source)?
       assert ! rejected.success, source + rejected.stderr
     }
+  }
 
+  for label in [@reserved, "test"] {
     let argv = test.expect(ctx, "run printf \"%s\\n\" " + label + "\n", status: 0)?
     assert argv.stdout == label + "\n"
   }
+}
+
+test test_contextual_and_module_names_bind_without_module_reads { |ctx|
+  let executed = test.expect(ctx, """let test = 1
+print $test
+let {json: json} = {json: 2}
+print $json
+match {json: 3} { {json} => { print $json }, else => {} }
+""", status: 0)?
+  assert executed.stdout == "1\n2\n3\n"
 }
 
 test test_keyword_field_labels_retain_dynamic_validation_and_duplicate_checks { |ctx|

@@ -9852,6 +9852,17 @@ fn map_literal_takes_contract(tag: FullTag, declared: &Type, expected: &Type) ->
         && matches!(expected.unvalidated(), Type::Map(_, _))
 }
 
+#[test]
+fn map_literal_contract_requires_literal_source_and_map_types() {
+    let map = Type::Map(Box::new(Type::Str), Box::new(Type::Int));
+    let dynamic_map = Type::Map(Box::new(Type::Str), Box::new(Type::Any));
+
+    assert!(map_literal_takes_contract(FullTag::ExprMapLiteral, &map, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprParam, &map, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprMapLiteral, &Type::Int, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprMapLiteral, &map, &Type::Int));
+}
+
 fn optional_aggregate_payload(expected: &Type) -> &Type {
     match expected {
         Type::Optional(payload) if matches!(payload.as_ref(), Type::List(_) | Type::Map(_, _) | Type::Record(_)) => payload,
