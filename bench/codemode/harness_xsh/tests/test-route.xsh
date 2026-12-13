@@ -92,7 +92,7 @@ test the_report_names_the_muse_route {
   let route = luna.Route(provider: "meta", model: "muse-ember-1.1", reasoning: "medium")
   let item = luna.Item(cell: "t/ts/0", task: "t", condition: "ts", sample: 0)
   let stored = luna.Plan(
-    route: .MuseEmber, requested: route, required_evidence: "provider-response", budget: luna.Budget(programs: 3),
+    route: .MuseEmber, requested: route, required_evidence: "provider-response", budget: luna.Budget(3),
     contexts: {}, tasks: {t: "d"}, schedule: [item], conditions: ["xsh-luna", "ts"],
   )
   let rendered = luna.render(stored, [luna.Found(item:, record: null)], null)?

@@ -169,7 +169,7 @@ export pure plan_route(split: Split, route: config.AuthorRoute) -> Result[config
 ## The author route a stored plan records; a plan without a route key is a Luna plan.
 export pure stored_route(text: Str) -> Result[config.AuthorRoute, Error] {
   let found = json.get(json.decode(text)?, ["route"], null)
-  if found == null { Ok(.Luna) } else { found.require(Str)?.require(config.AuthorRoute) }
+  if found == null { Ok(.Luna) } else { found.require(Str)?.require() }
 }
 
 pure route_members(route: config.AuthorRoute) -> Result[List[pyjson.Member], Error] {

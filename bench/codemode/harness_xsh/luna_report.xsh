@@ -42,7 +42,7 @@ proc read_plan(out: Path) -> Result[Stored, Error] {
     fail "a Luna plan compares one XSH condition with ts"
   }
   let named = json.get(raw, ["route"], null)
-  let route: config.AuthorRoute = if named == null { .Luna } else { named.require(Str)?.require(config.AuthorRoute)? }
+  let route: config.AuthorRoute = if named == null { .Luna } else { named.require(Str)?.require()? }
   let digest = json.get(raw, ["preregistration"], null)
   let preregistration: Str? = if digest == null { null } else { digest.require(Str)? }
   Ok(Stored(
