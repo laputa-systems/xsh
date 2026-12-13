@@ -3214,7 +3214,7 @@ test test_laputa_mixed_case_preserves_regular_child_status { |ctx|
   fp"{checkout}/dev/performance/laputa_plan.xsh".write(f"""
 if "--xsh" in args {{
   p"{adapter_called}".write(args.join("\\n"))?
-  exit (p"{adapter_status}".read_text()?.trim() as Int)
+  exit p"{adapter_status}".read_text()?.trim() as Int
 }}
 let result = run.capture --text p"{ctx.xsh_bin}" p"{repository}/dev/performance/laputa_plan.xsh" -- @args
 print result.stdout.trim()
