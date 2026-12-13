@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-type Job = { name: string; argv: string[]; timeout_ms: number; after: string[] };
+type Job = { name: string; command: string[]; timeout_ms: number; after: string[] };
 type Row = { name: string; status: "ok" | "failed" | "timeout" | "skipped"; exit: number | null };
 
 function load(): Job[] {
@@ -19,9 +19,9 @@ function load(): Job[] {
   if (!Array.isArray(data)) return fail("not an array");
   const names: string[] = [];
   for (const job of data as Record<string, unknown>[]) {
-    const { name, argv, timeout_ms: timeout, after } = job;
+    const { name, command, timeout_ms: timeout, after } = job;
     if (typeof name !== "string" || name === "" || names.includes(name)) return fail("bad name");
-    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === "string")) return fail(`bad argv in ${name}`);
+    if (!Array.isArray(command) || command.length === 0 || !command.every((a) => typeof a === "string")) return fail(`bad command in ${name}`);
     if (!Number.isInteger(timeout) || (timeout as number) <= 0) return fail(`bad timeout in ${name}`);
     if (!Array.isArray(after) || !after.every((a) => typeof a === "string" && names.includes(a))) return fail(`bad after in ${name}`);
     names.push(name);
@@ -30,7 +30,7 @@ function load(): Job[] {
 }
 
 function execute(job: Job): Row {
-  const [program, ...args] = job.argv;
+  const [program, ...args] = job.command;
   const run = spawnSync(program, args, { stdio: ["ignore", "inherit", "inherit"], timeout: job.timeout_ms, killSignal: "SIGKILL" });
   if (run.error !== undefined) {
     const stopped = (run.error as NodeJS.ErrnoException).code === "ETIMEDOUT";

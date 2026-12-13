@@ -1,4 +1,4 @@
-type Job = {name: Str, argv: List[Str], timeout_ms: Int, after: List[Str]}
+type Job = {name: Str, command: List[Str], timeout_ms: Int, after: List[Str]}
 
 type Row = {name: Str, status: Str, exit: Int?}
 
@@ -9,8 +9,8 @@ pure problem(jobs: List[Job]) -> Str? {
       return f"job name {job.name} is empty or repeated"
     }
 
-    if job.argv.is_empty() or job.timeout_ms <= 0 {
-      return f"job {job.name} has an empty argv or a timeout that is not positive"
+    if job.command.is_empty() or job.timeout_ms <= 0 {
+      return f"job {job.name} has an empty command or a timeout that is not positive"
     }
 
     if job.after |> any { |dep| dep not in names } {
@@ -24,9 +24,9 @@ pure problem(jobs: List[Job]) -> Str? {
 }
 
 proc execute(job: Job) -> Row {
-  let argv = job.argv
+  let command = job.command
   let limit = job.timeout_ms * 1ms
-  match try run.capture --text --timeout=limit @argv {
+  match try run.capture --text --timeout=limit @command {
     Ok(out) => {
       match out.status.exit_code() {
         Ok(0) => Row(name: job.name, status: "ok", exit: 0)
