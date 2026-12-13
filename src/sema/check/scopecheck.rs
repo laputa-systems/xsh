@@ -55,6 +55,9 @@ pub struct ResolvedBindings {
     pub tails: FxHashMap<StmtId, BindingId>,
     pub value_sites: FxHashMap<(Span, Name), BindingId>,
     pub expression_namespaces: FxHashMap<ExprId, Option<Name>>,
+    /// Each `name.member` that reads a standard module through a binding of
+    /// its name: the binding, the read's span and the member.
+    pub standard_module_reads: FxHashMap<ExprId, (BindingId, Span, Name)>,
     immutable_value_sources: FxHashMap<ExprId, StmtId>,
 }
 
@@ -147,6 +150,7 @@ impl ResolvedBindings {
         merge_binding_map(&mut merged.tails, &other.tails);
         merge_binding_map(&mut merged.value_sites, &other.value_sites);
         merge_binding_map(&mut merged.immutable_value_sources, &other.immutable_value_sources);
+        merge_binding_map(&mut merged.standard_module_reads, &other.standard_module_reads);
         merge_binding_map(
             &mut merged.expression_namespaces,
             &other.expression_namespaces,
@@ -177,6 +181,7 @@ impl ResolvedBindings {
             && self.tails.len() == base.tails.len()
             && self.immutable_value_sources.len() == base.immutable_value_sources.len()
             && self.expression_namespaces.len() == base.expression_namespaces.len()
+            && self.standard_module_reads.len() == base.standard_module_reads.len()
             && self.value_sites.len()
                 == base.value_sites.len()
                     + sites.keys().filter(|key| !base.value_sites.contains_key(key)).count()
@@ -202,6 +207,7 @@ impl ResolvedBindings {
             && same(&self.value_sites, &other.value_sites)
             && same(&self.immutable_value_sources, &other.immutable_value_sources)
             && same(&self.expression_namespaces, &other.expression_namespaces)
+            && same(&self.standard_module_reads, &other.standard_module_reads)
     }
 
     pub(super) fn resolve_owner_module_fields(
@@ -290,6 +296,13 @@ fn resolve_module_field_expressions(
             }
         }
     }
+}
+
+/// Whether `name.member` reads the standard module `name`: a function the
+/// module defines, or any variable of `env`. `error.fail` and
+/// `error.failure` name the module wherever `error` is bound.
+pub(crate) fn reads_standard_module(name: &str, member: &str) -> bool {
+    name != "error" && (name == "env" || super::api_spec().module_overloads(name, member).is_some())
 }
 
 fn merge_binding_map<K, V>(target: &mut FxHashMap<K, V>, source: &FxHashMap<K, V>)
@@ -791,6 +804,14 @@ impl ScopeChecker<'_> {
             && let Some(&id) = self.globals.get(&(Some(owner), name))
         {
             self.facts.expressions.insert(expression, id);
+        }
+        if let ArenaExprKind::Field { base, name: member } = node.kind
+            && let ArenaExprKind::Ident(name) = self.program.arena.expr_kind(base)
+            && let Some(&id) = self.facts.expressions.get(&base)
+            && !matches!(self.facts.declarations[&id].kind, BindingKind::Module(_))
+            && reads_standard_module(&name.as_str(), &member.as_str())
+        {
+            self.facts.standard_module_reads.insert(expression, (id, node.span, member));
         }
     }
 
