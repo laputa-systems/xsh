@@ -239,6 +239,30 @@ and the final verdict. pi's native tool calls are not used: with
 `opencode-go/hy4-flash-free` the provider returned the model's tool calls as raw text
 (`<tool_calls:...>`) in both validation sessions, so no tool ever ran.
 
+## XSH report
+
+`harness_xsh/` is the first slice of the harness port: `luna-report` in XSH. `luna.xsh`
+scores the run, `pyrandom.xsh` reproduces CPython's `random.Random` (MT19937, `random()`,
+`choices()`) for the bootstrap, and `pynum.xsh` reproduces `statistics.mean`, float `sum()`
+and the format specs the tables print. Python stays the reference and the writer of plans and
+trials.
+
+```sh
+xsh bench/codemode/harness_xsh/luna_report.xsh -- --out <runs>/luna-pre
+CODEMODE_RUNS=<runs> xsh bench/codemode/harness_xsh/replay.xsh
+xsht test harness_xsh
+```
+
+The XSH report reads the stored plan as written. It does not rebuild the plan from
+`harness/`, so it does not repeat Python's check that harness, toolchain, task and context
+digests still match the current checkout. It requires `codemode-luna-plan/1` and two
+conditions, one of them `ts`. A preregistered plan must name the digest of a
+`preregistration*.json` beside this file. A plan that fails these checks is blocked with
+exit status 2, as in Python, with different message text. `replay.xsh` reruns every run that
+has a `golden/RUN.txt` and requires byte-identical output and exit status 0. Each golden file
+is Python's `luna-report` output from the harness revision whose `harness/` digests the
+run's plan pins.
+
 ## Tasks
 
 A task is a directory `tasks/SPLIT/ID/` with `task.json`, `fixture.py` (`setup` and
