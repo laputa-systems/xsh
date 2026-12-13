@@ -240,11 +240,13 @@ impl<'a> Parser<'a> {
         if self.consume(TokenKindMatch::Pipe).is_none() {
             return Some((first, first_span));
         }
+        self.skip_line_breaks();
         let start = first_span.start();
         let (second, second_span) = self.parse_alias_pattern_arena_only(arena)?;
         let mut patterns = vec![first, second];
         let mut end = second_span.end();
         while self.consume(TokenKindMatch::Pipe).is_some() {
+            self.skip_line_breaks();
             let (pattern, pattern_span) = self.parse_alias_pattern_arena_only(arena)?;
             patterns.push(pattern);
             end = pattern_span.end();

@@ -353,17 +353,36 @@ impl Evaluator {
     }
 
     pub(super) fn eval_lowered_net_download_values(
-        &mut self, mut values: NativeArgumentValues, span: Span,
+        &mut self, mut values: NativeArgumentValues, rooted: bool, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let value = {
-            let record = lowered_record_arg(values.pop(), "net.download", span)?;
+            let name = if rooted { "net.download_at" } else { "net.download" };
+            let record = lowered_record_arg(values.pop(), name, span)?;
             if let Some(value) =
-                intercept_test_host_call(self, "net.download", record.clone(), span)
+                intercept_test_host_call(self, name, record.clone(), span)
             {
                 lowered_runtime_value(value, span)?
             } else {
                 let options = self.net_call_options(&record, span)?;
-                let download = self.net_download_from_record(record, span)?;
+                let (download, parent) = if rooted {
+                    if record.contains_key("dest") {
+                        return Ok(ControlFlow::Continue(lowered_result_err_value(
+                            RuntimeError::new("net-dest", "pass dest as the relative path argument").with_span(span))));
+                    }
+                    let path = super::lowered_path_arg(values.pop().expect("checked arity"), name, span)?;
+                    let path = super::pathbuf_from_path_value(&path);
+                    let root = values.pop().expect("checked arity");
+                    let target = super::lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                        .and_then(|root| root.open_mutation_parent(&path)
+                            .map_err(|error| RuntimeError::host("net-dest", &error).with_span(span)));
+                    let (parent, leaf) = match target {
+                        Ok(target) => target,
+                        Err(error) => return Ok(ControlFlow::Continue(lowered_result_err_value(error))),
+                    };
+                    (Self::net_download_options(record, leaf.into(), span)?, Some(parent))
+                } else {
+                    (self.net_download_from_record(record, span)?, None)
+                };
                 if let Err(error) = net_module::validate_download(&download, span) {
                     return Ok(ControlFlow::Continue(lowered_result_err_value(error)));
                 }
@@ -373,13 +392,11 @@ impl Evaluator {
                             .net_runtime
                             .as_mut()
                             .expect("net agent initializes runtime");
-                        match net_module::submit_download(
-                            runtime,
-                            agent,
-                            download,
-                            net_module::NetProtocol::Http1,
-                            span,
-                        ) {
+                        let submission = match parent {
+                            Some(parent) => net_module::submit_rooted_download(runtime, agent, download, parent, span),
+                            None => net_module::submit_download(runtime, agent, download, net_module::NetProtocol::Http1, span),
+                        };
+                        match submission {
                             Ok(operation) => match self
                                 .wait_transport_operation(&operation, span, span, true)
                             {

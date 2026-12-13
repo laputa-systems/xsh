@@ -8,7 +8,7 @@ use std::io::{Read, Cursor};
 use std::sync::Arc;
 
 const STREAM_INPUT_LIMIT: usize = 256 * 1024 * 1024;
-const ITEM_LIMIT: usize = 1_000_000;
+pub(super) const ITEM_LIMIT: usize = 1_000_000;
 const FRAME_LOOKAHEAD: usize = 16;
 
 struct TextInput { text: Arc<str>, position: usize }
@@ -222,7 +222,7 @@ impl EmittedBudget {
     }
 }
 
-fn emitted_cost(value: &Value) -> u64 {
+pub(super) fn emitted_cost(value: &Value) -> u64 {
     fn text(value: &str) -> u64 { 9 + value.len() as u64 }
     fn key(key: &MapKey) -> u64 {
         match key {

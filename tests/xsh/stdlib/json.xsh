@@ -615,3 +615,34 @@ test test_json_nested_pretty_output_matches_the_compact_value {
   ]
 }"""
 }
+
+test test_json_declared_keys_follow_object_member_order {
+  let text = r"""{"to\u006fls":{"r\u0067":1,"cpython":2},"empty":{}}"""
+  assert json.declared_keys(text)? == ["tools", "empty"]
+  assert json.declared_keys(text, ["tools"])? == ["rg", "cpython"]
+  assert json.declared_keys(text, ["empty"])? == []
+  let value = json.decode(text)?.require(Map[Map[Int]])?
+  assert value.get("tools")?.keys() == ["cpython", "rg"]
+}
+
+test test_json_declared_keys_validate_the_document_before_selecting_an_object {
+  test.error_kind(json.declared_keys(r"""{"tools":{},"bad":{"x":1,"\u0078":2}}""", ["tools"]), "CodecError.DuplicateKey")
+  test.error_kind(json.declared_keys(r"""{"tools":{},"bad":1e999}""", ["missing"]), "CodecError.Overflow")
+  test.error_kind(json.declared_keys("{} false"), "CodecError.Syntax")
+  for text in ["null", "[]", "0"] {
+    if let Err(.Schema {format, value_path, ..}) = json.declared_keys(text) {
+      assert format == "json"
+      assert value_path == null
+    } else {
+      return test.fail("expected a root schema error")
+    }
+  }
+  let text = r"""{"tools":{"scalar":1,"list":[{}]}}"""
+  for name in ["missing", "scalar", "list"] {
+    if let Err(.Schema {value_path, ..}) = json.declared_keys(text, ["tools", name, "other"]) {
+      assert value_path == f"tools.{name}"
+    } else {
+      return test.fail("expected a path schema error")
+    }
+  }
+}

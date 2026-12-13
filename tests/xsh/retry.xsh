@@ -348,6 +348,56 @@ last
 """
 }
 
+test test_retry_filter_alternation_continues_across_lines_like_one_line { |ctx|
+  let output = test.run_script(
+    ctx,
+    """
+error FetchError = Busy(message: Str) | Timeout(message: Str) | Fatal(message: Str)
+var attempts = 0
+pure describe(result: Result[Str, FetchError]) -> Str {
+  match result {
+    Err(FetchError.Fatal {message}) => message
+    else => "wrong"
+  }
+}
+proc flaky() -> Result[Str, FetchError] {
+  attempts += 1
+  if attempts == 1 { return Err(FetchError.Timeout(message: "first")) }
+  if attempts == 2 { return Err(FetchError.Busy(message: "second")) }
+  Err(FetchError.Fatal(message: "third"))
+}
+let flat = retry [0ms, 0ms, 0ms] on (FetchError.Busy | FetchError.Timeout) { flaky()? }
+print f"{attempts} {describe(flat)}"
+attempts = 0
+let trailing = retry [0ms, 0ms, 0ms] on (
+  FetchError.Busy |
+  FetchError.Timeout
+) { flaky()? }
+print f"{attempts} {describe(trailing)}"
+attempts = 0
+let inline = retry [0ms, 0ms, 0ms] on (FetchError.Busy |
+  FetchError.Timeout) { flaky()? }
+print f"{attempts} {describe(inline)}"
+attempts = 0
+let commented = retry backoff 0ms..0ms within 1s on (
+  FetchError.Timeout | # first
+  # between
+  FetchError.Busy
+) { flaky()? }
+print f"{attempts} {describe(commented)}"
+""",
+  )?
+  {
+    let {success: assertion_condition, stderr: assertion_message, ..} = output
+    assert assertion_condition, assertion_message
+  }
+  let lines = output.stdout.lines()
+  assert lines.len() == 4, output.stdout
+  for line in lines {
+    assert line == lines[0], output.stdout
+  }
+}
+
 test test_retry_filter_trace_records_selection_and_stop_reason { |ctx|
   let output = test.run_xsht_trace(
     ctx,

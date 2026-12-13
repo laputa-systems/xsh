@@ -136,11 +136,25 @@ jobs:
       - name: Check that the axiom audit rejects its negative controls
         run: formal/scripts/audit-axioms.sh --self-test
 
-      # Each scripts/*Cases.lean prints a corpus that a production_matches_lean_
-      # Rust test reads from formal/corpora; this fails when the Lean model and
-      # the committed corpus disagree.
-      - name: Regenerate and compare the committed Lean corpora
+      # Compares Assignability.fits (SPEC 5.2) with the checker's verdicts in the
+      # committed typing corpus, which the Rust test typing_corpus_is_current keeps current.
+      - name: Check assignability against the typing corpus
+        run: |
+          TMPDIR="$PWD/.work/tmp" LAKE_CACHE_DIR="$PWD/.work/lake-cache" \
+            lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build typing-corpus
+          .work/formal-build/bin/typing-corpus formal/corpus/typing.json
+      - name: Check the Lean-generated effect table
+        run: LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportEffects.lean --check
+
+      - name: Check the committed Lean corpora and generated spec tests
         run: formal/scripts/check-corpora.sh
+
+      # The host trace corpus is recorded from the runtime by formal/corpus/host/record.xsh
+      # (a native test fails when it is stale); this checks it against the Lean definitions.
+      - name: Check the host trace corpus against the Lean definitions
+        run: |
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
+          .work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
 
       # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory

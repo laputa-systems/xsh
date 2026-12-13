@@ -1,0 +1,35 @@
+{
+  "id": "pre-symlink-audit",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "file-inventory",
+    "paths"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Audit the symbolic links under `/work/root`. Walk the whole tree below `/work/root`, hidden entries included, without following symbolic links: a link to a directory is examined as a link, and the directory it points to is not entered through it.\n\nExamine every symbolic link found. Resolve it the way the operating system does: follow it and every link met along the way (chained links, links inside the directory part of a target, `.` and `..` components), where a relative target is relative to the directory that contains the link, until a final path is reached. The link has the problem `missing` when the resolution does not reach an existing file or directory (the target does not exist, or the links form a loop). Otherwise it has the problem `outside` when the final path is neither `/work/root` itself nor a path inside `/work/root`; a path such as `/work/root-old/x` is not inside `/work/root`. A link that resolves to an existing path inside `/work/root` has no problem, however its target is spelled.\n\nPrint one line of JSON for each link that has a problem: `{\"path\": PATH, \"problem\": PROBLEM}`, where `PATH` is the link's path relative to `/work/root` (components joined with `/`, no leading `./`) and `PROBLEM` is `missing` or `outside`. Sort the lines by `PATH`, comparing the whole path as a string in byte order. Print nothing when no link has a problem. Change nothing on disk. Exit with status 0 when no link has a problem and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "chains",
+    "order",
+    "clean"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.walk",
+    "method:Path.resolve",
+    "method:Path.strip_prefix",
+    "method:Path.starts_with",
+    "api:json.encode",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:path"
+  ]
+}

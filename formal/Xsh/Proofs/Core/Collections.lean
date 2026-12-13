@@ -638,9 +638,11 @@ theorem parse_witness :
       some (.err "invalid integer `9223372036854775808`"),
       some (.err "invalid unsigned integer `9223372036854775808`"),
       some (.err "invalid positive integer `9223372036854775808`")] ∧
-    parseRow "-9223372036854775808" = [some (.err "invalid integer `-9223372036854775808`"),
+    parseRow "-9223372036854775808" = [some (.ok (-9223372036854775808)),
       some (.err "invalid integer `-9223372036854775808`"), some (.err "expected unsigned integer"),
       some (.err "invalid positive integer `-9223372036854775808`")] ∧
+    parseRow "--5" = [some (.err "invalid integer `--5`"), some (.err "invalid integer `--5`"),
+      some (.err "expected unsigned integer"), some (.err "invalid positive integer `--5`")] ∧
     parseRow "007" = [some (.ok 7), some (.err "invalid integer `007`"), some (.ok 7), some (.ok 7)] ∧
     parseRow "x" = [some (.err "invalid integer `x`"), some (.err "invalid integer `x`"),
       some (.err "invalid unsigned integer `x`"), some (.err "invalid positive integer `x`")] ∧
@@ -650,12 +652,15 @@ theorem parse_witness :
       some (.err "invalid positive integer `-0`")] := by
   decide +kernel
 
-/-- A `parse_int` that parsed the sign with the digits would accept
-`-9223372036854775808`; XSH parses the magnitude first, so it is invalid. -/
-theorem signed_magnitude_rejected :
-    int64FromRadix 10 "-9223372036854775808".toList = some (-9223372036854775808) ∧
-      parsed (textMethod collectionMachine.context.errors .parseInt "-9223372036854775808" []) =
-        some (.err "invalid integer `-9223372036854775808`") := by
+/-- `parse_int` reads one sign together with the digits, so `Int`'s least
+value is read, and a sign after the sign or the base prefix is not a digit. -/
+theorem parse_int_reads_one_sign :
+    parsed (textMethod collectionMachine.context.errors .parseInt "-9223372036854775808" []) =
+        some (.ok (-9223372036854775808)) ∧
+      parsed (textMethod collectionMachine.context.errors .parseInt "+-5" []) =
+        some (.err "invalid integer `+-5`") ∧
+      parsed (textMethod collectionMachine.context.errors .parseInt "-0x-5" []) =
+        some (.err "invalid integer `-0x-5`") := by
   decide +kernel
 
 def bytesOf (text : String) : List UInt8 := text.toUTF8.toList

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 428
+Next: 429
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -95,7 +95,7 @@ match total() {
 
 - **Area:** Runtime, performance
 - **Where:** `scalar_fast_path_ready` in `src/runtime/eval.rs`; its call, expression and integer-pipeline routes in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `serial_pipeline.rs`
-- **Problem:** The gate excludes deadlines, retained process handles, live process streams and network jobs, as well as observers and pending cancellation. The registered-signal-hook exclusion is gone since `6cb41a7d6`: a hook reads the bindings captured when it was armed (SPEC 12.2), so an idle hook never needed live publication, and hooked rows now cost what unhooked rows cost. Operational scripts such as Laputa's concurrent executor keep computing while they own children, so the measured abstraction gains may not reach them. The size of the gap is unmeasured. Measured 2026-12-05 (`.work/evidence/lane49r/`): with the exclusions lifted, a helper loop costs 39% to 40% fewer instructions under a deadline or with an owned child, and an integer pipeline 91% fewer under a hook, a deadline or an owned child. Lifting them safely needed one work budget on every route, which cost +0.9% to +2.3% with no live context and +0.68% on the Laputa world plan, so the exclusions stay until the statement-driver rewrite (roadmap item 17, slice (a)); the parked branch `perf/lane49-live-contexts` holds the trial (`53a7ce328`, `25d15b2cf`) and the measurement harness is on master (`dev/performance/abstraction.py` contexts). XSH-274 holds the liveness gaps found on the way.
+- **Problem:** The gate excludes deadlines, retained process handles, live process streams and network jobs, as well as observers and pending cancellation. The registered-signal-hook exclusion is gone since `6cb41a7d6`: a hook reads the bindings captured when it was armed (SPEC 12.2), so an idle hook never needed live publication, and hooked rows now cost what unhooked rows cost. Operational scripts such as Laputa's concurrent executor keep computing while they own children, so the measured abstraction gains may not reach them. The size of the gap is unmeasured. Measured 2026-12-05 (`.work/evidence/lane49r/`): with the exclusions lifted, a helper loop costs 39% to 40% fewer instructions under a deadline or with an owned child, and an integer pipeline 91% fewer under a hook, a deadline or an owned child. Lifting them safely needed one work budget on every route, which cost +0.9% to +2.3% with no live context and +0.68% on the Laputa world plan, so the exclusions stay until the statement-driver rewrite (roadmap item 17, slice (a)); the parked branch `perf/lane49-live-contexts` holds the trial (`53a7ce328`, `25d15b2cf`) and the measurement harness is on master (`dev/performance/abstraction.xsh` contexts). XSH-274 holds the liveness gaps found on the way.
 - **Recommendation:** Run one existing direct/helper pair and one loop/map-filter-fold pair with no context, under an unfired signal hook, under a nonexpiring deadline, and while owning an idle ready child; compare absolute times and exact results, with route evidence that does not itself force a route (XSH-234). Add untimed witnesses that deliver the signal, expire the deadline and cancel the child during computation. If the gap is material, prefer shared typed execution with safe polling; never drop a liveness guard.
 - **Fix with:** make-it-fast
 - **Effort:** M
@@ -198,7 +198,7 @@ proc main() {
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/pipeline.rs` (`eval_indexed_par_map_parallel`: per-stage shared state, slot clone and thread scope); `dev/performance/par_map/setup-{many,one}.xsh`; `dev/performance/par_map.py`
+- **Where:** `src/runtime/eval/lowered_run/indexed_run/pipeline.rs` (`eval_indexed_par_map_parallel`: per-stage shared state, slot clone and thread scope); `dev/performance/par_map/setup-{many,one}.xsh`; `dev/performance/par_map.xsh`
 - **Problem:** At equal work, 20 stages of 100 trivial items created 80 workers instead of 4 and cost 1.58x the CPU (range 1.54–1.62, busy host: paired ratio). The in-thread worker setup the profile measures is small (1.21 versus 0.88 ms in total), so the original profile left per-stage parent work unattributed: building the shared lowered state, cloning base slots, spawning threads and merging results, roughly 1 ms per stage. `par-map` is meant for heavy items, and Laputa's stages run once per command, so this matters only for many small stages. 2026-11-24 attribution: One verification-profile run per workload on a busy 32-CPU host (load average 20.85, 20.22, 20.69): `setup-many` (20 executions, 2,000 items, 80 workers) summed parent setup 27,674 ns, parent spawn 746,992 ns, parent wait 5,021,446 ns and worker setup 477,448 ns; `setup-one` (1 execution, 2,000 items, 4 workers) recorded 100,772 ns, 82,347 ns, 1,730,834 ns and 742,814 ns respectively. Parent spawn dominates the setup measures for `setup-many`; summed worker setup dominates for `setup-one`. Worker setup overlaps parent time, and this single profiled sample is not a performance comparison. Both scripts returned 101000 and complete profiles.
 - **Recommendation:** Decide between reusing threads across stages and making shared-state construction cheaper using the parent-side attribution. Preserve ordering, failure selection and cleanup.
 - **Fix with:** make-it-fast, lifecycle-concurrency
@@ -720,7 +720,7 @@ proc main() {
 
 - **Area:** Prepared cache, receipt
 - **Where:** `src/prepared_cache/receipt.rs`; the two preparations of a `# xsh: selected-cli` entry in `src/runner.rs`
-- **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.py` and `worker_dag.py` label a selected-command row from the second preparation alone.
+- **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.xsh` and `worker_dag.xsh` label a selected-command row from the second preparation alone.
 - **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
 - **Fix with:** none
 - **Effort:** S
@@ -1155,3 +1155,10 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Either let a named argument after a spread replace the spread field, as the record literal does, or stop the lint from suggesting the constructor when the literal overrides a spread field. Add a lint test for the override case.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-428 · P2 · Optional narrowing survives a `defer` that writes null
+
+- **Area:** Checker, soundness
+- **Where:** optional narrowing in `src/sema/check` (flow facts after a block whose `defer` assigns the narrowed binding)
+- **Problem:** After `if s == null { exit 2 }`, a nested block `{ defer { s = null } ... }` leaves `s` narrowed to `Str` past the block, so `s.upper()` type-checks; a plain `s = null` in the same place ends narrowing. Only the indexed verifier stands between this and a runtime `value violates Str constraint` (exit 3). Reproducer: `var s: Str? = "kept"`, `if s == null { exit 2 }`, `let t = { { defer { s = null }; print "in" }; s.upper() }`, `print $t`. Found by the soundness review of `fix/optional-field-receiver` (2026-12-13).
+- **Recommendation:** Treat a `defer` body's writes as writes at its block's exit when computing narrowing, as plain assignments already are. Add the reproducer as a check-time rejection test.

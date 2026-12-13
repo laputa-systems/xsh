@@ -240,6 +240,21 @@ pub(crate) fn submit_request(
 }
 
 #[cfg(feature = "net")]
+pub(crate) fn submit_rooted_download(
+    runtime: &mut NetRuntimeOwner, agent: NetAgent, download: NetDownload, parent: xsh_root::Root, span: Span,
+) -> Result<NetOperation, RuntimeError> {
+    runtime.submit_rooted_download(agent, download, parent, NetProtocol::Http1)
+        .map_err(|error| runtime_error(error, span))
+}
+
+#[cfg(not(feature = "net"))]
+pub(crate) fn submit_rooted_download(
+    _runtime: &mut NetRuntimeOwner, _agent: NetAgent, _download: NetDownload, _parent: xsh_root::Root, span: Span,
+) -> Result<NetOperation, RuntimeError> {
+    Err(net_disabled(span))
+}
+
+#[cfg(feature = "net")]
 pub(crate) fn submit_download(
     runtime: &mut NetRuntimeOwner,
     agent: NetAgent,

@@ -329,7 +329,7 @@ test test_signal_recorded_while_its_hook_is_armed_takes_the_unhooked_path { |ctx
   let hook_marker = fp"{root}/hook"
   let continued = fp"{root}/continued"
   let gate = fp"{root}/gate"
-  gate.mkdir()?
+  gate.mkdir()
   # The native-test seam holds arming after the TERM handler is installed and
   # writes `gate/ready`; the helper signals only then, so the signal is always
   # recorded inside the window instead of racing a wall-clock delay.

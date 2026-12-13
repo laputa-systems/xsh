@@ -6304,7 +6304,7 @@ impl Evaluator {
             }
             // As for a root: the scope's release accepts a lock the body
             // already released, and still rejects a foreign evaluator's lock.
-            callable; RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_unlock_values(op, values, span),
+            callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::GroupCurrent if values.is_empty() => {
                 lowered_runtime_result(group_module::current(span), span)?
             }
@@ -6834,7 +6834,11 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Path(path))
             }
             callable; RuntimeOp::EnvPathEntries if values.len() == 1 => return self.eval_lowered_env_path_entries_values(values, span),
-            callable; RuntimeOp::TomlDeclaredKeys if values.len() == 1 || values.len() == 2 => return self.eval_lowered_toml_declared_keys_values(values, span),
+            callable; RuntimeOp::YamlCompose if values.len() == 1 => {
+                let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "yaml.compose expected Str").with_span(span))?;
+                lowered_runtime_result(crate::modules::codec::yaml_compose(text, span), span)?
+            }
+            callable; RuntimeOp::JsonDeclaredKeys | RuntimeOp::TomlDeclaredKeys if values.len() == 1 || values.len() == 2 => return self.eval_lowered_declared_keys_values(op, values, span),
             callable; RuntimeOp::CsvDecode | RuntimeOp::CsvEncode | RuntimeOp::CsvRead | RuntimeOp::CsvWrite => return self.eval_lowered_csv_values(op, values, span),
             callable; RuntimeOp::CodecDecodeAll | RuntimeOp::CodecDecodeAllBytes | RuntimeOp::CodecReadAll | RuntimeOp::CodecEncodeAll | RuntimeOp::CodecEncodeAllBytes => return self.eval_lowered_codec_sequence(op, values, span),
             callable; RuntimeOp::IniDecode | RuntimeOp::IniEncode | RuntimeOp::IniRead | RuntimeOp::IniWrite | RuntimeOp::CodecDecode | RuntimeOp::CodecDecodeBytes | RuntimeOp::CodecEncode | RuntimeOp::CodecEncodeBytes | RuntimeOp::CodecRead | RuntimeOp::CodecWrite | RuntimeOp::CodecFormats | RuntimeOp::YamlDecode | RuntimeOp::YamlEncode | RuntimeOp::YamlRead | RuntimeOp::YamlWrite | RuntimeOp::TomlDecode | RuntimeOp::TomlEncode | RuntimeOp::TomlRead | RuntimeOp::TomlWrite => return self.eval_lowered_codec_values(op, values, span),
@@ -7011,7 +7015,8 @@ impl Evaluator {
             callable; RuntimeOp::NetRequest if values.len() == 1 => return self.eval_lowered_net_request_values(values, span),
             callable; RuntimeOp::NetRequestMany if values.len() == 1 => return self.eval_lowered_net_request_many_values(values, span),
             callable; RuntimeOp::NetDownloadMany if values.len() == 1 => return self.eval_lowered_net_download_many_values(values, span),
-            callable; RuntimeOp::NetDownload if values.len() == 1 => return self.eval_lowered_net_download_values(values, span),
+            callable; RuntimeOp::NetDownload if values.len() == 1 => return self.eval_lowered_net_download_values(values, false, span),
+            callable; RuntimeOp::NetDownloadAt if values.len() == 3 => return self.eval_lowered_net_download_values(values, true, span),
             callable; RuntimeOp::NetUpload if values.len() == 1 => return self.eval_lowered_net_upload_values(values, span),
             callable; RuntimeOp::PathAbsolute if values.len() == 1 => {
                 let LoweredValue::Path(path) = values.pop().expect("checked value length") else {
@@ -10190,8 +10195,9 @@ export let tuned = tune
 
     fn forget_prepared(directory: &std::path::Path, roots: &Arc<[PathBuf]>) {
         forget_workspace(roots);
-        let prefix = directory.to_string_lossy().into_owned();
-        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !key.starts_with(&prefix));
+        // Prepared modules are keyed by canonical path; a temporary directory behind a symlink (macOS `/var`) has two spellings.
+        let spellings = [directory.to_path_buf(), directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())].map(|path| path.to_string_lossy().into_owned());
+        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !spellings.iter().any(|prefix| key.starts_with(prefix)));
     }
 
     fn run_host(plugin: &std::path::Path, roots: &Arc<[PathBuf]>, host: &str, cache: &std::path::Path) -> crate::runtime::eval::EvalOutput {

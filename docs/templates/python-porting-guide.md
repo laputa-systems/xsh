@@ -112,6 +112,13 @@ passes them to a command without splitting a name that contains a space:
   resource-disjoint batches, while Python used rolling dispatch. Buildlib
   [later adopted XSH work lists](https://github.com/laputa-systems/buildlib/blob/abbf568a373f9617c9571dc0a86be0f9000a54bc/docs/roadmap.md#xsh-216-work-list-reconcile)
   and added a rolling-dispatch parity case.
+- **Keep YAML source marks.** For PyYAML `compose` or `compose_all`, use
+  `let docs = yaml.compose(text)?`. In each document `nodes`, start at
+  `nodes[0]`. Follow `nodes[i].items` or iterate `nodes[i].entries` and
+  look up `nodes[pair.key]` and `nodes[pair.value]`. Aliases reuse indexes.
+  Compare scalar `.text` before type conversion. The one-based `.line` and
+  `.column` already include the adjustment from Python's zero-based
+  `start_mark`. A block script starts at its `|` or `>` indicator.
 - **Check for a codec before porting a parser.** `dev/check_workflows.py`
   carried its own parser for a YAML subset; the XSH port calls `yaml.decode`
   and narrows the result. YAML 1.2 resolution keeps a key such as `on` a

@@ -38,6 +38,16 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
+  defines binding and label token classes, the operand path diagnostic, and
+  the shadow and alias checks given a scope and a resolved module. The
+  names-and-paths corpus compares small parser and checker examples.
+  Contextual words use the existing productions and lookaheads.
+- **Optional construction and membership** (part of 4.6). `Xsh/Typing/Optional.lean`
+  proves constructor idempotence and the membership rule for a union with null.
+  The typing corpus checks ordinary guarded-result construction and assignability.
+  Nullable-local inference stays in 4.6.
+
 - **Grammar** (was Appendix A, the keyword list of 2.3, the operator table of
   6.1 and 6.2). `Xsh/Syntax/Grammar/Productions.lean` is the definition: the
   165 productions and the binary-operator table. `scripts/ExportGrammar.lean`
@@ -65,6 +75,77 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   lexer corpus compares the two on every repository source, mutated windows
   of each, every pair of representative tokens and edge cases, and a digest
   of the Rust code makes CI flag a change.
+- **Design, stream guidance and what XSH leaves out** (was 1 Design, 13.6
+  Guidance and 18 Not in XSH). These were rationale, not rules, so they moved
+  to `docs/DESIGN.md` (Purpose, Using streams well, Leave these out) and point
+  at the Lean modules and code that define each rule. The foreign spellings
+  that 18 named are pinned by `tests/xsh/mistakes.xsh`.
+- **Argv conversion and exit statuses** (were 11.4 and 12.3).
+  `Xsh/Host/Trace.lean` is the abstract host trace that sections 10 to 14 are
+  stated over. `Xsh/Host/Argv.lean` defines how values become argv items and
+  the command vector of a run form; `Xsh/Host/ExitStatus.lean` defines the
+  exit statuses and that a failure takes precedence over a chosen status. The
+  host trace corpus (`formal/corpus/host/`, recorded from the runtime by
+  `record.xsh`) checks both against the runtime.
+- **Union admissibility and selection** (4.12). `Xsh/Typing/Union.lean` and
+  `Xsh/Validation/Core/Union.lean` define admissibility and first-member
+  selection. The typing corpus checks admissibility and static selection.
+- **Assignability** (was 5.2). `Xsh/Typing/Assignability.lean` defines
+  `fits`, `stored`, `invariant`, `returnFits`, `signatureFits` and the module
+  contract rules `contractReturnFits`, `contractParameterFits`,
+  `contractSignatureFits` and `exportFits`, transcribed from the checker in
+  `src/sema/types.rs`, and proves that `fits` is reflexive and that each
+  validated type fits its base. The typing corpus `corpus/typing.json` holds
+  the checker's verdict on every pair of types it compares while it checks
+  the repository's sources, and on every pair of a set of generated types; the
+  `typing-corpus` executable checks `fits` against it in CI, and a Cargo test
+  (`typing_corpus_is_current`) fails when the checker answers a committed pair
+  differently. Left out of the corpus until the Lean types can express them:
+  `SqliteDb`, which `PrimitiveType` lacks (4.1), and a statically imported
+  module held to a module contract, where the checker instantiates
+  generalized exports by the module's origin, which the Lean module type does
+  not carry (4.9). A pure callable's effects are not part of the Lean type;
+  the corpus has pure callables whose recorded effects are unknown, and none
+  of their verdicts depends on them.
+- **Literal text** (was the string rules of 2.6: f-string braces and
+  restrictions, the `${` rule, block layout of triple-quoted strings, and the
+  path, environment and regex text rules).
+  `Xsh/Syntax/Grammar/Literal.lean` defines `readLiteral`, from a quoted
+  token to its text, bytes, environment name or f-string parts, with
+  diagnostics. The Rust parser implements it by hand. The lexer corpus
+  compares the two on every quoted literal of its sources and on literal edge
+  cases, and a digest of the Rust code makes CI flag a change.
+- **Number literals and width specs** (was the size rule of 2.6, the width
+  spec rules of 2.6 and the size range rule of 4.2).
+  `Xsh/Syntax/Grammar/NumberLiteral.lean` defines `readNumber`, from a number
+  token to its `Int`, byte count, binary64 or milliseconds, or the check
+  diagnostic of one out of range, reusing `Values/IntegerOps`,
+  `Values/DurationOps` and `Values/FloatLiterals`, and `splitWidthSpec` and
+  `parseWidthSpec`, from an f-string part to its width spec. The Rust parser
+  and checker implement them by hand. The lexer corpus compares the two on
+  every number token and f-string part of its sources and on edge cases, and
+  a digest of the Rust code makes CI flag a change.
+- **Diagnostic positions and documentation blocks** (was the span, line,
+  column and excerpt rules of 2.1 and the documentation-block rules of 2.2).
+  `Xsh/Syntax/Diagnostic/Render.lean` defines `location`, `machineSpan`, the
+  excerpt window and the plain rendering of a diagnostic, and proves that the
+  excerpt and marker lines fit in 160 scalar values. The Rust renderer
+  implements it by hand; the diagnostic corpus compares the two on the
+  diagnostics of every repository source, of mutated windows and of edge
+  cases, and on labels drawn from every token and line of the repository.
+  `Xsh/Syntax/Grammar/DocBlocks.lean` defines the documentation blocks, what
+  they document and their diagnostics, over `lex` and the parser's top-level
+  statements. The Rust parser and checker implement it by hand; the lexer
+  corpus compares the two. Digests of the Rust code make CI flag a change.
+
+- **Durations** (was 4.3, except that Float scaling and `%` are type
+  errors, a checker rule). `formal/tests/spec/durations.xsh` holds a case for
+  every rule: literal units, arithmetic, comparison, compound assignment,
+  each operator's error and `time.millis`/`time.seconds`. The spec-case
+  pipeline (`formal/README.md`, Spec cases) has Lean compute each result
+  (`Values/DurationOps`, `Semantics/CoreEval`, `Semantics/SpecMachine`) and
+  writes `tests/xsh/spec/durations.xsh`, which the native job runs against
+  the runtime; the `formal` job fails when that file is stale.
 - **Sugar forms** (was the "means exactly" blocks of 8.6 and 8.7: `when`,
   `unless`, `guard ... else`, `for i, x in`, `fail`, `wait until` and
   `atomically replace`). `Xsh/Syntax/Sugar.lean` defines each form by a total
@@ -75,19 +156,54 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   prints anything else, and a digest of the Rust expansions makes CI flag a
   change. The spec snippets the blocks showed are deleted; their programs are
   inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
+- **Effect table** (was the effect table of 9.6 and its `bytes` and socket
+  rows). `Xsh/Effects/ApiClassification.lean` defines which effects a
+  standard-library call and a method call require (`moduleCallRows`,
+  `methodRows`), including the Linux-only rows. `scripts/ExportEffects.lean`
+  writes `src/syntax/effects/table.rs`, which the checker reads, and a Cargo
+  test renders it back to Lean and fails CI when it differs. The effects of
+  language forms (`run`, `spawn`, `exit`, `cd`, delayed `retry`, `wait until`,
+  propagation) are still prose in 9.6.
+- **Effect rules** (was the clause, inference and `without` rules of 9.6).
+  `Xsh/Effects/Bounds.lean` (`scopedCheck`) defines the clause and `without`
+  bounds and `Xsh/Effects/JointSolver.lean` the inferred summaries.
+  `scripts/EffectSolverCases.lean` writes `corpora/EffectSolverCases.txt`, 400
+  generated effect graphs with their solution and 4,032 bound checks; the
+  formal job regenerates it and fails when it differs, and the Cargo tests in
+  `src/sema/check/effect_solver_conformance.rs` replay it against
+  `EffectGraph::solve_with_external` and the checker. Which callees are unknown
+  or unrestricted is still prose in 9.6.
+- **Standard modules** (was section 15, with its SQLite part, its list of
+  contracts and 15.1 `template`). The API data in `crates/xsh-registry` is
+  the definition: each module, function and method has a summary and a
+  contract, which `xsht api` prints, and the template language is the
+  contract of `template.render`. Each rule that the section stated is in that
+  data, and `crates/xsh-registry/tests/standard_module_contracts.rs` fails
+  when a contract loses one. The section's examples are API examples in
+  `docs/snippets/api/`.
+- **Runtime errors and traces** (was section 16). `Xsh/Runtime/Codes.lean`
+  holds the codes as data: the trace event kinds, process status kinds,
+  traceback frame kinds and retry stop reasons of `src/trace.rs`, and the
+  error facets and built-in error families of
+  `crates/xsh-registry/src/errors.rs`. The Rust tables are the source; the
+  module is generated from them, and a Cargo test fails CI when it is stale.
+  `CodeFacts.lean` proves the code lists complete, their spellings distinct
+  and every facet backed by a built-in source. The wording of messages and
+  tracebacks is not a contract: what trace events carry and which span a
+  traceback reports are described on `TraceEvent` and `Traceback` in
+  `src/trace.rs`, and the `xsht trace` options are in `xsht help trace`.
 
 ## Proposed order
 
 Each step depends on the steps before it.
 
-1. **The rest of section 2.** Literal values: what a number, duration or size
-   literal stands for (connecting `lexNumber` to `Values/FloatLiterals`,
-   `Values/IntegerOps` and `Values/DurationOps`), the parts of an f-string
-   (`{{`, width specs, the dollar-sign rules), block layout of triple-quoted
-   strings, and the path, glob, environment and regex literal rules. Also the
-   documentation-block rules of 2.2, the nesting limit and diagnostic
-   rendering of 2.1, and the reserved and contextual names of 2.3 and 2.4.
-   Needs: a corpus of decoded literal values from the Rust parser.
+1. **The rest of section 2.** The nesting limit of 2.1 remains.
+   Step 2 supplies binding sites and scopes (including record destructuring),
+   resolves module calls through a bound `error`, and identifies declarations
+   that collide with builtin error families. The `$name` rule of
+   f-strings is a check over bindings and moves with step 2, and the
+   documentation-block rules, which read the parser's top-level statements,
+   move onto its syntax trees then.
 2. **Programs, modules and bindings (3, 7).** Extend the recognizer to build
    `Xsh.Syntax.Core` trees and prove it builds a tree only for a sentence.
    The parser's remaining context rules go here too: the one `_` hole of a
@@ -99,7 +215,8 @@ Each step depends on the steps before it.
 3. **Types (4.1, 4.6 to 4.13, 5).** `Typing/Core`, `Typing/Connected` and
    `Validation/Core` hold judgments for fragments. Make one judgment the
    definition per section, starting with the sections that have none:
-   assignability (5.2), narrowing (5.4) and union types (4.12).
+   narrowing (5.4) and union types (4.12). Assignability (5.2) is done, and
+   its typing corpus is where the other sections' checker verdicts go.
    Needs: a checker corpus that records the Rust checker's verdicts.
 4. **Values and expressions (4.2 to 4.5, 6.2 to 6.11).** `Semantics/CoreEval`,
    `Values/` and `Proofs/Core` already cite most of these. Fill the gaps:
@@ -123,10 +240,11 @@ Some sections are guidance, rationale or tool documentation, not rules a proof
 can check. They leave `SPEC.md` too, but they go to the documents that already
 hold that kind of text, not to Lean:
 
-- 1 Design, 13.6 Guidance and 18 Not in XSH go to `docs/DESIGN.md`.
-- 15 Standard modules is already the generated API data (`xsht api`).
-- 16 Runtime errors and traces: the codes become Lean data; their wording is
-  not a contract.
+- 15 Standard modules is deleted; its rules are the API data that `xsht api`
+  prints (see [Done](#done)).
+- 16 Runtime errors and traces is done (see [Done](#done)): the codes are
+  Lean data, and the trace and traceback rules are described on the Rust
+  types.
 - 17 Native tests goes to `docs/TESTING.md`.
 
 ## Other normative documents

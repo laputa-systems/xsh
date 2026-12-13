@@ -1,0 +1,21 @@
+{
+  "id": "pre-inventory-reconcile",
+  "split": "pre",
+  "track": "shared",
+  "families": ["local-service-orchestration", "json", "filtering"],
+  "origin": "new (preregistered pre split)",
+  "description": "Reconcile a site's count sheet with the warehouse. The program's only argument is the site name.\n\n`/work/stock.csv` is the site's own count sheet: a header line `sku,count,locked`, then one line per SKU holding the SKU (no commas or spaces; SKUs are unique), its count as a decimal integer, and `yes` or `no` saying whether the SKU is locked. Lines end with `\\n`. The warehouse is the truth about counts.\n\n`stock_list` (`svc.stockList` in TypeScript) returns the warehouse's count for every SKU it holds at the site, each SKU at most once. If it fails with a transient kind (`Timeout`, `Unavailable` or `RateLimited`), call it again, without waiting, up to 3 calls in all. If it still fails after the third call, or fails with any other kind, write the failure kind's name to standard error, write nothing to standard output, post nothing, and exit with status 5.\n\nA SKU that one side lacks has count 0 on that side. Look at every SKU found on either side. When its two counts differ and the sheet does not lock it (a SKU absent from the sheet is not locked), it needs an adjustment of `delta`, the warehouse count minus the sheet count. Post each adjustment once with `ledger_adjust` (`svc.ledgerAdjust` in TypeScript), passing the site, the SKU and the delta. Never post anything for a SKU whose counts are equal or for a locked SKU. A posting that fails is not retried and does not stop the other postings.\n\nPrint one line to standard output: a JSON object with three fields, each a list sorted by SKU in ascending byte order. `adjusted` holds `{\"sku\": SKU, \"delta\": DELTA}` for every posting that succeeded. `locked` holds the SKUs that were not adjusted because the sheet locks them while their counts differ. `failed` holds `{\"sku\": SKU, \"kind\": KIND}` for every posting that failed, where `KIND` is the failure kind's name. Exit with status 4 when at least one posting failed, and with status 0 otherwise.",
+  "variants": ["public", "flaky", "write-fails", "list-down", "denied"],
+  "exit_codes": [0, 4, 5],
+  "timeout_s": 60,
+  "types": {
+    "Count": {"type": "{sku: Str, count: Int}", "doc": "The warehouse's count of one SKU."},
+    "Entry": {"type": "{id: Str, sku: Str, delta: Int}", "doc": "A posted ledger adjustment."}
+  },
+  "capabilities": [
+    {"id": "stock.list", "effect": "read", "input": {"site": "Str"}, "output": "List[Count]", "description": "Lists the warehouse's count of every SKU it holds at a site."},
+    {"id": "ledger.adjust", "effect": "write", "idempotent": false, "input": {"site": "Str", "sku": "Str", "delta": "Int"}, "output": "Entry", "description": "Posts an adjustment of `delta` units for one SKU to a site's ledger."}
+  ],
+  "xsh_api": ["language:cli.xsh-SCRIPT", "api:csv.read", "language:core.schema-validation", "method:Map.set", "method:Map.get", "method:Map.keys", "language:stream.sort-by", "language:core.results", "api:json.encode", "language:core.exit"],
+  "ts_modules": ["node:fs"]
+}

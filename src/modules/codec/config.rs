@@ -25,7 +25,7 @@ impl deser::de::Layer for DecodeGuard {
     }
 }
 
-const YAML_ALIAS_LIMIT: usize = 10_000;
+pub(super) const YAML_ALIAS_LIMIT: usize = 10_000;
 
 pub(super) fn yaml_config() -> deser_yaml::DeserializerConfig {
     deser_yaml::DeserializerConfig::builder()

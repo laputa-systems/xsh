@@ -399,6 +399,7 @@ pub enum RuntimeOp {
     CodecReadAll,
     CodecWrite,
     CodecFormats,
+    YamlCompose,
     YamlDecode,
     YamlEncode,
     YamlRead,
@@ -422,6 +423,7 @@ pub enum RuntimeOp {
     IoWriteStderr,
     IoWriteStderrBytes,
     IoFlushStderr,
+    JsonDeclaredKeys,
     JsonDecode,
     JsonEncode,
     JsonEncodeLines,
@@ -748,4 +750,6 @@ pub enum RuntimeOp {
     SqliteClose,
     SqliteCloseIfOpen,
     TextPercentDecode,
+    FsLockIdentity,
+    NetDownloadAt,
 }

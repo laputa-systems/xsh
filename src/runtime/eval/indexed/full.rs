@@ -14189,8 +14189,9 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn checked_imported_callable_relationship(&self, instruction: usize, registered: &Type, checked: &Type) -> Result<bool, IrVerifyError> {
-        if let (Type::Function(kind), Type::Callable(callable)) = (registered, checked) {
+        if let Type::Callable(callable) = checked {
             if let schema::ExprView::Index { base, index, .. } = self.expression_view(instruction)? {
+                let Type::Function(kind) = registered else { return Ok(false); };
                 let Some(index) = index.ordinary() else { return Ok(false); };
                 let Some(key) = self.checked_literal_string(index.raw() as usize)? else { return Ok(false); };
                 return Ok(*kind == callable.kind
@@ -14198,8 +14199,22 @@ impl<'a> FullDecoder<'a> {
             }
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
-            return Ok(*kind == callable.kind
-                && module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type).as_ref() == Some(checked));
+            let Some(Type::Callable(export)) = module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type) else { return Ok(false); };
+            // A typed proc parameter with no effect annotation can receive an
+            // export with known effects. Prove the signature from that export.
+            let contextual_proc = module.exact
+                && callable.kind == crate::sema::types::CallableKind::Proc
+                && matches!(callable.sig.effects.contract(), crate::sema::effects::EffectContract::Unknown)
+                && export.kind == callable.kind
+                && export.sig.params == callable.sig.params
+                && export.sig.return_ty == callable.sig.return_ty;
+            return Ok(match registered {
+                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual_proc),
+                // An interned export signature gives the field a full callable
+                // type. Verify that signature against the same module export.
+                Type::Callable(source) => contextual_proc && *source == export,
+                _ => false,
+            });
         }
         let (Type::Function(kind), Type::SchemeCallable(id)) = (registered, checked) else { return Ok(false); };
         let Some(prefix) = &self.producer_prefix else { return Ok(false); };
@@ -17436,6 +17451,11 @@ impl<'a> FullDecoder<'a> {
                         return self.checked_slot_null_condition_proves_nonnull(condition, when_true, slot);
                     }
                     let GuardedReadContract::OptionalPayload(expected_payload) = expected_payload else { unreachable!() };
+                    // A block-local driver slot has no checked slot type; the producer-derived type of this read stands for it.
+                    if let Some(subject_type) = source.map(|source| source.path_type(self.owner, target, charge)).transpose()?.flatten() {
+                        return Ok(matches!(subject_type, Type::Optional(payload) if payload.as_ref() == expected_payload)
+                            && self.checked_slot_null_condition_proves_nonnull(condition, when_true, slot)?);
+                    }
                     let Some(slot_type) = self
                         .checked_slot_type(slot)?
                         .map(|type_id| self.semantic_type(type_id))
