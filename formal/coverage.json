@@ -15963,6 +15963,42 @@
       "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
     },
     {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A single omitted fixed parameter with a checked default takes that default.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.labelled_value_overrides_default",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.labelled_value_overrides_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible labelled argument occupies its parameter slot and suppresses the default.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.formal_result_remains_data",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.formal_result_remains_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A proc data completion retains a substituted Result as the payload of a new outer Ok.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.checked_result_keeps_envelope",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.checked_result_keeps_envelope",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked Result completion retains its success and error types and preserves either Result branch.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
       "id": "fragment.Xsh.Typing.OrdinaryIteration.list_item_projection",
       "module": "Xsh.Typing.OrdinaryIteration",
       "declaration": "Xsh.Typing.OrdinaryIteration.list_item_projection",

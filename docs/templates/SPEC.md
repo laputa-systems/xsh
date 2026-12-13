@@ -3227,11 +3227,11 @@ final rest parameter `...name` or `...name: List[T]`. A defaulted parameter may 
 when the default alone determines one concrete type; `null` and empty
 containers need annotations.
 
-Defaults are evaluated in the callee's declaration scope, cannot see other
-parameters, and run once per call for each omitted argument, in parameter
-order, after the supplied arguments. A stream producer evaluates its defaults on
-its first pull. Overloads (standard APIs only) are chosen by argument names and
-types.
+Defaults are evaluated in the callee's declaration scope and cannot see other
+parameters. See [ordinary invocation](../formal/Xsh/Calls/OrdinaryInvocation.lean)
+for fixed positional and named slots and [argument order](../formal/Xsh/Calls/ArgumentOrder.lean)
+for evaluation events. A stream producer evaluates its defaults on its first
+pull. Overloads (standard APIs only) are chosen by argument names and types.
 
 A required parameter in a `pure`, `proc`, or `stream` declaration may omit its type
 annotation. The checker infers that type from the declaration body. An explicit
@@ -3665,10 +3665,10 @@ inside containers and records. Its fields remain opaque and need validation
 before typed access. This does not make an `Any` return inferable.
 
 An inferred proc can quantify body-owned type and row variables when its checked
-effect contract is finite. `proc wrap(value) { value }` has the relation
-`forall T. T -> Result[T]`, independent of its callers. Its plain symbolic tail
-always constructs `Ok`; passing `Ok(7)` therefore returns `Ok(Ok(7))`.
-Exported and statically imported procs keep the same relation. Independent
+effect contract is finite. See [ordinary invocation](../formal/Xsh/Calls/OrdinaryInvocation.lean)
+for the result type and value of a formal-data completion, including a formal
+instantiated with a Result. Exported and statically imported procs keep the same
+relation. Independent
 formal variables may generalize alongside mutable captures whose storage has
 one grounded type. Every assignment retains that storage contract across calls.
 Resource-bearing captures and unknown effect contracts cannot enter this
@@ -3683,13 +3683,11 @@ callback execution.
 {{.spec.generic_procs.source}}
 ```
 
-A quantified proc that returns its formal value `T` treats that value as data:
-instantiating `T` with a `Result` preserves the inner value inside the proc's
-outer `Ok`. Returning an actual callable application instead follows that
-application's checked result envelope, including through immutable aliases and
-agreeing conditional branches. Each invocation retains this distinction; merely
-unifying a formal value's type with an application's result does not make the
-formal value an application result.
+Returning an actual callable application follows that application's checked
+result envelope, including through immutable aliases and agreeing conditional
+branches. Each invocation retains this distinction; merely unifying a formal
+value's type with an application's result does not make the formal value an
+application result.
 
 A proc with no return type and a statement body has Unit success type. Its
 error type follows the propagation and failure-only rules above; without known

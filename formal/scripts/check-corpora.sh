@@ -18,6 +18,7 @@ corpora=(
   GuardControlCases
   MembershipCases
   MembershipPreparedCases
+  OrdinaryInvocationCases
   OrdinaryIterationCases
   ProfileCases
   ResultControlCases
