@@ -664,6 +664,16 @@ impl Arena {
             let purged = unsafe { os::purge(start, size, Opt::PurgeDecommits.is_on()) };
             if takes_bitmaps {
                 map::records(start, run.len()).for_each(|it| _ = it.give_back_bitmap());
+            } else {
+                // A record page crossing an arena or map region boundary cannot
+                // be reclaimed as a whole. Return its bitmaps while we own the slices.
+                for address in (start..start + size).step_by(SLICE) {
+                    if let Some(record) = map::find(address) {
+                        if self.record_page(address).is_none() {
+                            _ = record.give_back_bitmap();
+                        }
+                    }
+                }
             }
             stats::COMMITTED.sub(bits::count(group.dirty.get() & mask) * SLICE);
             clear_bits(&group.dirty, mask);
@@ -681,12 +691,19 @@ impl Arena {
         }
     }
 
+    /// Finds a whole record page whose slices all belong to this arena.
+    fn record_page(&self, address: usize) -> Option<(usize, &'static [Page])> {
+        let (start, records) = map::records_in_system_page(address)?;
+        let index = self.index_of(start);
+        (index + records.len() <= self.slices).then_some((index, records))
+    }
+
     /// Gives the system the page that has the record of a slice, if all of its records are of purged slices.
     fn purge_records(&self, slice: usize) -> Option<()> {
-        let (start, records) = map::records_in_system_page(self.start + slice * SLICE)?;
-        let (index, count) = (self.index_of(start), records.len());
+        let (index, records) = self.record_page(self.start + slice * SLICE)?;
+        let count = records.len();
         let is_clean = |it: Part| self.groups[it.group].dirty.get() & it.mask == 0;
-        let is_unused = index + count <= self.slices && parts(index, count).all(is_clean);
+        let is_unused = parts(index, count).all(is_clean);
         (is_unused && self.try_take(index, count)).then(|| {
             if records.iter().all(Page::give_back_bitmap) {
                 meta::discard(records);
@@ -1042,6 +1059,43 @@ mod tests {
         unsafe { crate::mi_heap_destroy(heap) };
         crate::mi_collect(true);
         assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == part.mask));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_small_purge_returns_a_boundary_bitmap() {
+        crate::thread::init_process();
+        let mapping = os::reserve_aligned(2 * GROUP, GROUP).unwrap();
+        let start = (1..64)
+            .map(|slice| mapping + slice * SLICE)
+            .find(|&address| {
+                map::find_or_add(address, false).unwrap();
+                map::records_in_system_page(address).is_some_and(|(first, _)| first < address)
+            })
+            .expect("a record page spans the arena start");
+        let traits = Traits {
+            is_committed: true,
+            is_pinned: false,
+            is_zero: true,
+            is_exclusive: true,
+        };
+        // SAFETY: this slice belongs to the new, permanently mapped range.
+        let arena = unsafe { Arena::adopt(start, SLICE, traits) }.unwrap();
+        let heap = crate::mi_heap_new_in_arena(Some(arena)).unwrap();
+        let block = crate::mi_heap_malloc(heap, 16_000);
+        let page = Page::containing(block.addr()).unwrap();
+        assert_eq!(page.start(), start);
+        let empty_words = bitmap::EMPTY[2..].as_ptr();
+        assert_ne!(page.words().as_ptr(), empty_words);
+
+        // SAFETY: this test owns the heap and will not use the block again.
+        unsafe { crate::mi_heap_destroy(heap) };
+        crate::mi_collect(true);
+        assert_eq!(
+            page.words().as_ptr(),
+            empty_words,
+            "boundary bitmap was retained"
+        );
     }
 
     #[test]
