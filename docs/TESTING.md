@@ -972,9 +972,25 @@ generated from it; do not edit them. To change the grammar, edit
 `Productions.lean`, then build it and write the Rust files:
 
 ```sh
+cargo dev grammar
+```
+
+`cargo dev grammar --check` writes nothing and fails when the Rust files are
+stale. The command creates `.work/`, takes `lake` and `lean` from `PATH` or
+from `~/.elan/bin`, and selects the toolchain in `formal/lean-toolchain`; in
+a fresh worktree the first run builds the grammar's Lean modules in about 30
+seconds. It runs these two steps, which the other `lake` commands on this page
+follow (they need `.work/` to exist and `lake` on `PATH`):
+
+```sh
 lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Syntax.Grammar.Productions
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportGrammar.lean
 ```
+
+The two generated files are marked `merge=binary` in `.gitattributes`: a merge
+that changes them on both sides keeps the current side's file, without conflict
+markers, and reports a conflict. Finish the merge of `Productions.lean`, run
+`cargo dev grammar` and stage both files.
 
 `ExportGrammar.lean --check` exits 1 when the Rust files are stale. The Cargo
 test `syntax::grammar::lean::tests::rust_grammar_is_generated_from_the_lean_definition`
