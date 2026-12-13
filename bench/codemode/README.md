@@ -179,6 +179,29 @@ the registered guide when it rebuilt the plan; the fix also lets preregistered
 plans run cells concurrently (`luna-pre2-aborted-resume`). The scored run started
 fresh on the fixed harness, with no change to tasks, aids or analysis.
 
+### Third preregistered result (2026-12-13)
+
+The `pre3` matrix ran 144 cells on toolchain `e5f24f65` with `luna-7.md` and
+`typescript-sx.md` frozen by `preregistration-3.json` (run `luna-pre3`, plan written
+by the XSH harness at `efbbdf1c`). All 72 pairs completed; none was excluded.
+
+| Measure | XSH − TS [95% CI] | Margin | Reading |
+|---|---|---|---|
+| First program correct (primary) | −37.5% [−50.0, −25.0] | −10% | worse |
+| Correct within three | −2.8% [−13.9, +9.7] | −5% | inconclusive |
+| Tokens per solved task, XSH over TS | 3.37× [2.75, 4.28] | 1.25× | not established |
+| Primary without the ten sensitivity tasks | −38.1% [−52.4, −23.8] | −10% | worse |
+
+XSH solved 51% of first programs (native 36%, shared 67%) and 90% within three; TypeScript
+89% and 93%. The checker rejected 38 of 108 XSH programs and 2 of 75 TypeScript ones; 28
+rejected XSH programs were repaired to correct. By the codes in the rejected programs,
+Result and Optional operators applied where they do not fit dominate: `?` on a value
+that is not a `Result` (14 programs), `?` in a function declared `-> T` (7) and `??` on
+a plain value (4). The remaining rejections spread over parse errors (`else` on its own
+line, quoted record labels, reserved words in patterns). TypeScript failed every sample of
+`pre3-empty-dir-prune`, which XSH solved after repair. The XSH and Python report outputs
+were not compared: the Python reporter refuses a plan the XSH harness wrote.
+
 ## Setup
 
 ```sh
