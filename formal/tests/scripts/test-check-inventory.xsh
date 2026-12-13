@@ -191,8 +191,8 @@ test test_current_owner_sets_match_frozen_inventory { |ctx|
   assert summary.owners == inventory.owner_specs().len()
   assert summary.owners == 91
   assert set.from(get(recorded, ["core_inventory"]).require(Record)?.keys()) == set.from([spec.id for spec in inventory.owner_specs()])
-  assert summary.fragment_roots == 1419
-  assert summary.fragment_roots == items(recorded, ["fragment_roots"]).len()
+  assert summary.fragment_roots == 1425
+  assert summary.fragment_roots == 1425items(recorded, ["fragment_roots"]).len()
   let certificates = set.from([text(row, ["id"]) for row in items(recorded, ["artifact_certificates"])])
   assert certificates == set.from([
     "artifact.integer-arithmetic-locals", "artifact.integer-calls-conditional", "artifact.integer-assignments",

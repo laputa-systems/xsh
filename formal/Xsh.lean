@@ -280,5 +280,8 @@ import Xsh.Semantics.Connected.SafetyResultTyped
 
 import Xsh.Core.Arith
 import Xsh.Host.Trace
+import Xsh.Host.SignalShutdown
+import Xsh.Host.SignalNames
+import Xsh.Host.SignalCapture
 import Xsh.Host.ExitStatus
 import Xsh.Host.Argv
