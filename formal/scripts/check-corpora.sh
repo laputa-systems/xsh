@@ -18,6 +18,7 @@ corpora=(
   MembershipCases
   MembershipPreparedCases
   ProfileCases
+  ResultControlCases
   StatementCases
   StatementPositionCases
 )
