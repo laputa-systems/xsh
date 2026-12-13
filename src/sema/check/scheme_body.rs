@@ -919,7 +919,7 @@ mod ordinary_body_tests {
     fn generic_proc_bare_returns_preserve_value_effect_and_cleanup_rejections() {
         for source in [
             "proc wrong(marker, done: Bool) -> Result[Int] { let _ = marker; return when done; 7 }",
-            "proc wrong(marker) [] { print marker; return }",
+            "proc wrong(marker) [] { let _ = marker; run.status true; return }",
             "proc wrong(marker) { defer { return }; let _ = marker }",
             "pure wrong(marker) -> Int { let _ = marker; return }",
         ] {
