@@ -551,6 +551,20 @@ fn angle_closes_square_type_arguments() {
     }
 }
 
+#[test]
+fn if_after_a_control_statement_guards_it() {
+    for source in [
+        "exit 1 if failed\n",
+        "return x if done\n",
+        "return if a { 1 } else { 2 }\n",
+        "break 3 if done\n",
+        "break if a { 1 } else { 2 }\n",
+        "continue if done\n",
+        "fail \"no\" if bad\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
 
 
 

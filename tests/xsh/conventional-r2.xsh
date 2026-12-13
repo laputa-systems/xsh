@@ -34,3 +34,32 @@ print ${2 > 1} ${n as Int > 2} ${3 >= 3} ${[1][0] > 0}
   assert ! wrong.success, wrong.stderr
   assert "list type arguments opened with `<` close with `>`, not `]`" in wrong.stderr, wrong.stderr
 }
+
+test test_if_after_a_control_statement_is_its_guard { |ctx|
+  let source = r"""proc sign(n: Int) -> Int {
+  return -1 if n < 0
+  return if n > 10 { 2 } else { 1 } if n > 0
+  0
+}
+print ${sign(-4)} ${sign(3)} ${sign(30)} ${sign(0)}
+for i in [1, 2, 3, 4, 5] {
+  continue if i == 2
+  break when i == 4
+  print $i
+}
+let found = loop {
+  break if true { "value" } else { "other" }
+}
+print $found
+proc half(n: Int) -> Result[Int] {
+  fail "odd" if n % 2 == 1
+  Ok(n / 2)
+}
+print ${half(8)?} ${try half(3) ?? -1}
+exit 3 if sign(5) == 1
+print unreachable
+"""
+  let ran = test.expect(ctx, source, status: 3)?
+  assert ran.stdout == "-1 1 2 0\n1\n3\nvalue\n4 -1\n", ran.stdout
+  check_clean(ctx, "if_guard", source)
+}

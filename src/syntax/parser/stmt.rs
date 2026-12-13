@@ -1992,7 +1992,7 @@ impl<'a> Parser<'a> {
             return Some(());
         }
         let value = self.parse_expr_or_run_arena_only(arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             let inner = arena.push_return(Some(value), self.span(start, self.previous_end()));
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }
@@ -2025,7 +2025,7 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         self.bump();
         let status = self.parse_expr_id_arena_only(arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             let inner = arena.push_exit(status, self.span(start, self.previous_end()));
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }
@@ -2101,7 +2101,7 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         self.bump();
         if !is_break {
-            if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+            if self.at_postfix_guard() {
                 let inner = arena.push_continue(self.span(start, self.previous_end()));
                 return self.parse_guarded_stmt_arena_only(start, inner, arena);
             }
@@ -2119,7 +2119,7 @@ impl<'a> Parser<'a> {
             return Some(());
         }
         let value = self.parse_expr_id_arena_only(arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             let inner = arena.push_break(Some(value), self.span(start, self.previous_end()));
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }

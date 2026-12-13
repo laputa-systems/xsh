@@ -973,6 +973,16 @@ def «postfix_guard» : Rule where
       .rule "expression"
     ]
 
+/-- `if CONDITION` after a control statement's operand, or after `continue`, means `when CONDITION`: `exit 1 if failed`, `return x if done`, `continue if done`. After a bare `return` or `break`, `if` begins the value. -/
+def «if_guard» : Rule where
+  section_ := .statements
+  name := "if_guard"
+  body :=
+    .seq [
+      .term ⟨.keyword .«if», false⟩,
+      .rule "expression"
+    ]
+
 def «guarded_value» : Rule where
   section_ := .statements
   name := "guarded_value"
@@ -1003,7 +1013,11 @@ def «return_statement» : Rule where
       .opt (
         .alt [
           .rule "postfix_guard",
-          .rule "guarded_value"
+          .rule "guarded_value",
+          .seq [
+            .rule "expression_value",
+            .rule "if_guard"
+          ]
         ])
     ]
 
@@ -1036,7 +1050,10 @@ def «break_statement» : Rule where
           .seq [
             .rule "expression",
             .opt (
-              .rule "postfix_guard")
+              .alt [
+                .rule "postfix_guard",
+                .rule "if_guard"
+              ])
           ]
         ])
     ]
@@ -1052,7 +1069,10 @@ def «exit_statement» : Rule where
         .line (
           .rule "expression"),
         .opt (
-          .rule "postfix_guard")
+          .alt [
+            .rule "postfix_guard",
+            .rule "if_guard"
+          ])
       ]
     ]
 
@@ -1067,7 +1087,10 @@ def «fail_statement» : Rule where
         .line (
           .rule "expression"),
         .opt (
-          .rule "postfix_guard")
+          .alt [
+            .rule "postfix_guard",
+            .rule "if_guard"
+          ])
       ]
     ]
 
@@ -1101,7 +1124,10 @@ def «continue_statement» : Rule where
     .seq [
       .term ⟨.keyword .«continue», false⟩,
       .opt (
-        .rule "postfix_guard")
+        .alt [
+          .rule "postfix_guard",
+          .rule "if_guard"
+        ])
     ]
 
 def «defer_statement» : Rule where
@@ -4829,7 +4855,7 @@ def productions : List Rule := [
   Production.«contract_entry», Production.«enum_declaration», Production.«error_declaration», Production.«error_variant»,
   Production.«proc_declaration», Production.«pure_declaration», Production.«stream_declaration», Production.«cli_entry»,
   Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter», Production.«declared_parameter», Production.«declared_parameters»,
-  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard»,
+  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard», Production.«if_guard»,
   Production.«guarded_value», Production.«return_statement», Production.«yield_statement», Production.«break_statement»,
   Production.«exit_statement», Production.«fail_statement», Production.«wait_until_statement», Production.«continue_statement»,
   Production.«defer_statement», Production.«assert_statement», Production.«expression_statement», Production.«guarded_expression_statement»,
