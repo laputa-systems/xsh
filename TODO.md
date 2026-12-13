@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 428
+Next: 429
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -1102,3 +1102,10 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Either let a named argument after a spread replace the spread field, as the record literal does, or stop the lint from suggesting the constructor when the literal overrides a spread field. Add a lint test for the override case.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-428 · P2 · Optional narrowing survives a `defer` that writes null
+
+- **Area:** Checker, soundness
+- **Where:** optional narrowing in `src/sema/check` (flow facts after a block whose `defer` assigns the narrowed binding)
+- **Problem:** After `if s == null { exit 2 }`, a nested block `{ defer { s = null } ... }` leaves `s` narrowed to `Str` past the block, so `s.upper()` type-checks; a plain `s = null` in the same place ends narrowing. Only the indexed verifier stands between this and a runtime `value violates Str constraint` (exit 3). Reproducer: `var s: Str? = "kept"`, `if s == null { exit 2 }`, `let t = { { defer { s = null }; print "in" }; s.upper() }`, `print $t`. Found by the soundness review of `fix/optional-field-receiver` (2026-12-13).
+- **Recommendation:** Treat a `defer` body's writes as writes at its block's exit when computing narrowing, as plain assignments already are. Add the reproducer as a check-time rejection test.
