@@ -292,6 +292,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("yaml", "compose") => Some((
+            "Compose a YAML 1.2 stream into one list of positioned YamlNode records per document.",
+            "Index zero is the root. Aliases reuse the original index and span. Mapping entries retain order, duplicate and complex keys and merge keys. Scalar text precedes type resolution. Block scalar spans start at the indicator. CodecError carries the problem message, line and column.",
+            &["yaml", "text", "order"],
+        )),
         ("toml", "declared_keys") => Some((
             "List the keys of one TOML table in the order the document declares them.",
             "Decodes the whole document with the limits, syntax and duplicate-key errors of toml.decode. path selects the table, the root when empty. A key created implicitly by a deeper header or dotted key counts where it first appears. A missing component, or one naming a non-table or an array of tables, fails with CodecError.Schema and value_path.",
