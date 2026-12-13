@@ -1,7 +1,8 @@
 """Replays recorded rejected first programs with alternative checker feedback and scores the next program.
 
 Each case is a recorded XSH trial whose first program the checker rejected. For every variant
-(a directory of NAME.<variant>.txt feedback files) and sample, the author receives the trial's
+(a directory holding each rejected program as NAME.program.txt, kept as text so lint does not
+read it as source, and NAME.<variant>.txt feedback files) and sample, the author receives the trial's
 recorded first prompt, its first program and that feedback in the standard repair prompt, and
 the reply is judged as a second program would be.
 """
@@ -23,7 +24,7 @@ def replay(case: dict, variant: str, sample: int, cases: Path, out: Path, backof
            agent_dir: Path) -> dict:
     trial_dir = Path(case["dir"])
     original = (trial_dir / "prompt-0.md").read_text()
-    code = (cases / f"{case['id']}.xsh").read_text().rstrip("\n")
+    code = (cases / f"{case['id']}.program.txt").read_text().rstrip("\n")
     feedback = (cases / f"{case['id']}.{variant}.txt").read_text().strip()
     prompt = prompts.repair_prompt(original, [(code, feedback)], "xsh")
     directory = out / variant / f"{case['id']}-{sample}"
