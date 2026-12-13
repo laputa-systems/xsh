@@ -246,6 +246,14 @@ rows only after the narrow gate passes; route failures to the owning
 component. This neither blocks other XSH work nor promotes a new runtime
 or default.
 
+The [exact static Crabc build `cea5da89…`](https://github.com/laputa-systems/asterinas/blob/c798aeed70a56b3a32ad049fcc2b383c0f0cbf9a/docs/forge-pvh-xsh-consumer.md#exact-crabc-linked-xsh)
+passed startup and SQLite as PID 1 on LLVM, recovered mixed Forge and
+native Forge core/alloc Asterinas kernels in QEMU TCG, including all
+missing-init controls. This qualifies the explicit alternate pair, not
+the lost historical candidate or the separate native qualification.
+Continue with named XSH process and filesystem witnesses; no build or
+runtime defaults change.
+
 ## Sequence
 
 The performance execution order below takes priority over the older slice dependencies in this table. Bring IFC and Lean items forward only for a performance change, an affected proof boundary or a concrete correctness problem. The language definition's move into Lean is not in this table; `formal/SPEC-PLAN.md` orders it.
