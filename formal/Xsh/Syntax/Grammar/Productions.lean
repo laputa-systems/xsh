@@ -3094,6 +3094,8 @@ def «pattern» : Rule where
       .star (
         .seq [
           .term ⟨.tag .pipe, false⟩,
+          .star (
+            .term ⟨.tag .newline, false⟩),
           .rule "alias_pattern"
         ])
     ]
