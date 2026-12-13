@@ -1,0 +1,13 @@
+{
+  "id": "pre-lockfile-run",
+  "split": "pre",
+  "track": "native",
+  "families": ["persistent-effects", "process-invocation", "resource-handling"],
+  "origin": "new (preregistered pre split)",
+  "description": "Write a wrapper that runs a command while holding a lock file. The program's arguments are the command: the first argument is the program and the rest are its arguments (there is always at least one argument).\n\nThe lock is the path `/work/run.lock`, taken by creating it exclusively: the creation must fail, without touching anything, when anything already exists at that path (a file, a directory, or a symbolic link, even one that points nowhere), and must never write through such a path. The lock file's content is exactly the text `locked` followed by a newline.\n\nIf the lock cannot be taken because the path already exists, print a message to standard error, print nothing to standard output, leave whatever is at `/work/run.lock` untouched, do not run the command, and exit with status 75.\n\nOtherwise run the command from the current directory. Start the program directly with exactly the given arguments, never through a shell, so every argument reaches it unchanged, empty ones included. The command's standard output and standard error are the program's own, unchanged and with nothing else added, and the command runs while the lock file exists. When the command finishes, remove `/work/run.lock` and exit with the command's exit status. If the program cannot be started at all, print a message to standard error, print nothing to standard output, remove the lock, and exit with status 127. The lock is removed in every case where this program created it, whatever the command's exit status was, and is never removed when this program did not create it.",
+  "variants": ["public", "failing", "held", "dangling", "absent"],
+  "exit_codes": [0, 7,75, 127],
+  "timeout_s": 60,
+  "xsh_api": ["language:cli.xsh-SCRIPT", "api:fs.temp_sibling", "api:fs.link", "method:Path.write", "method:Path.remove", "language:core.defer", "language:run.status", "method:Status.exited", "method:Status.exit_code", "language:core.exit"],
+  "ts_modules": ["node:child_process", "node:fs"]
+}
