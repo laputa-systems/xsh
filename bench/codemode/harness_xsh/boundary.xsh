@@ -223,7 +223,7 @@ export proc run_with_service(arm: Str, program: Path, work: Path, launch: Launch
   let name = container_name("svc")?
   let run_name = container_name("run")?
   let run_command = program_command(arm, program, work, launch, toolchain, f"container:{name}", run_name)?
-  let command = [@base_flags(name, "none")?, "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", "-v", f"{directory}/spec.json:/svc/spec.json:ro", "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/spec.json", "/svc/log/calls.jsonl", "8080"]
+  let command = [@base_flags(name, "none")?, "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", "-v", f"{directory}:/svc/in:ro", "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/in/spec.json", "/svc/log/calls.jsonl", "8080"]
   let handle = spawn process.command_argv(command[0], command, stdin: b"", stderr:)?
   let deadline = time.monotonic()? + SERVICE_READY_NS
   var ready = false
