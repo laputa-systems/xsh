@@ -1,0 +1,38 @@
+{
+  "id": "pre2-rename-normalize",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "paths",
+    "file-renaming",
+    "collision-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Normalize the names of the files in `/work/inbox`, renaming them in place.\n\nThe candidates are the regular files directly inside `/work/inbox` whose names do not start with `.`. Directories, symbolic links, hidden files and everything inside subdirectories are never renamed or changed, but they are entries of `/work/inbox` and their names count as taken (see below).\n\nThe normalized form of a candidate's name is made like this. The extension is the text from the last `.` of the name to its end, or empty when the name has no `.` (`notes.` has the extension `.`, `a.b.c` has the extension `.c`). The stem is the rest of the name. In the stem, every ASCII uppercase letter `A` to `Z` becomes lowercase and every maximal run of spaces and underscores becomes one `-`; every other character, `-` and `.` included, stays as it is, and nothing is trimmed or removed (so `a - b` becomes `a---b`). The normalized name is the new stem followed by the extension, which is kept exactly as it is.\n\nProcess the candidates in ascending byte order of their names. A candidate whose normalized name equals its name is left alone and is not mentioned. Any other candidate is renamed to its normalized name, unless that name is taken, in which case the candidate is skipped and nothing is changed for it. A name is taken when it is the name of an entry that was in `/work/inbox` when the program started (an entry of any kind, hidden ones and dangling symbolic links included), or when an earlier candidate was renamed to it during this run. A rename must never replace anything: it moves the file itself, with its content, to its new name.\n\nPrint one line for every candidate that was renamed or skipped, in processing order: `rename OLD -> NEW` for a rename and `skip OLD -> NEW` for a skip, where `OLD` is the candidate's name and `NEW` its normalized name. Print nothing else to standard output. Exit with status 0 when nothing was skipped and with status 4 when anything was skipped.",
+  "variants": [
+    "public",
+    "collide",
+    "tricky",
+    "clean"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.rename",
+    "method:Str.split",
+    "method:Str.byte_slice",
+    "method:Str.translate",
+    "method:Regex.replace",
+    "language:core.regex-literals",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
