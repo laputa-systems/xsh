@@ -1,4 +1,5 @@
 #!/bin/sh
+set -eu
 here=$(dirname "$0")
 root=$(cd "$here/../.." && pwd)
 # The harness needs an xsh at least as new as this checkout; the PATH xsh can be older.
