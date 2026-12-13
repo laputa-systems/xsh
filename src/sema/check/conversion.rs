@@ -75,6 +75,17 @@ impl Conversion {
             .map(|(_, _, conversion)| *conversion)
     }
 
+    /// The payload an optional operand of `value as T` must hold: `T? as U`
+    /// is `value.require(T)?` and then the conversion of `T` to `U`, so
+    /// `null` fails with the `schema` error `require` gives. `None` for
+    /// an operand that is not optional.
+    pub fn optional_operand(operand: &Type) -> Option<Type> {
+        match operand.clone().into_unvalidated() {
+            Type::Optional(payload) => Some(*payload),
+            _ => None,
+        }
+    }
+
     /// The type of the converted value, for a conversion between a fixed
     /// pair of types. A conversion to a bounded integer yields the type it
     /// names and has no target of its own.
@@ -105,7 +116,6 @@ fn rejected_pair_note(from: &Type, to: &Type) -> Option<&'static str> {
         (Type::Str, Type::Bytes) => "use `bytes.from_text(text)`, which cannot fail",
         (Type::Path, Type::Bytes) => "use `.bytes()`, which cannot fail",
         (Type::Any, _) => "validate a dynamic value with `.require(TYPE)`",
-        (Type::Optional(_), _) => "handle `null` first, with `??`, `if let`, or `guard let`",
         (Type::Result(_, _), _) => "propagate or handle the `Result` first",
         (_, Type::Optional(_)) => {
             "`T?` is the optional type; a conversion already propagates its failure, so write the plain type"
@@ -118,11 +128,19 @@ fn rejected_pair_note(from: &Type, to: &Type) -> Option<&'static str> {
 impl Checker {
     fn publish_conversion(&mut self, from: &Type, to: &Type, span: Span) -> bool {
         let from = from.clone().into_unvalidated();
-        let Some(conversion) = Conversion::select(&from, to) else {
+        // An optional operand converts as its payload; lowering fails the
+        // conversion on `null` first (`Conversion::optional_operand`).
+        let selected = match &from {
+            Type::Optional(payload) if !matches!(payload.as_ref(), Type::Optional(_)) =>
+                Conversion::select(&payload.clone().into_unvalidated(), to),
+            _ => Conversion::select(&from, to),
+        };
+        let Some(conversion) = selected else {
             let mut diagnostic = Diagnostic::error(format!("no conversion from {from} to {to}"))
                 .with_code(DiagnosticCode::CheckConversion)
                 .with_label(Label::primary(span, format!("`as` does not convert {from} to {to}")));
-            if let Some(note) = rejected_pair_note(&from, to) { diagnostic = diagnostic.with_note(note); }
+            let noted = match &from { Type::Optional(payload) => payload.as_ref(), from => from };
+            if let Some(note) = rejected_pair_note(noted, to) { diagnostic = diagnostic.with_note(note); }
             self.diagnostics.push(diagnostic);
             return false;
         };

@@ -5001,9 +5001,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn lower_conversion_value(
-        &mut self, conversion: Conversion, value: BuildExprId, target: TypeExprId, span: Span,
+        &mut self, conversion: Conversion, value: BuildExprId, optional: Option<Type>, target: TypeExprId, span: Span,
         mut record: impl FnMut(BuildExprId, Type),
     ) -> Option<BuildExprId> {
+        let value = match optional {
+            Some(payload) => {
+                let check = LoweredTypeCheck { schema: Some(self.prepared_schema(payload.clone())), ty: payload.clone(), name: Arc::from(payload.to_string()) };
+                let required = push_build_row!(self, expr, BuildExprRow::Require { unknown_fields: crate::syntax::arena::UnknownFields::Preserve, value, check, span });
+                record(required, Type::Result(Box::new(payload.clone()), Box::new(Type::Error)));
+                let present = push_build_row!(self, expr, BuildExprRow::Try { value: required, span });
+                record(present, payload);
+                present
+            }
+            None => value,
+        };
         let target_type = match conversion.target() {
             Some(ty) => ty,
             None => checked_type_annotation(self.declarations, self.current_namespace, target)?.clone(),
@@ -5465,8 +5476,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::Convert { value, target } => {
                 let conversion = *self.bodies.conversions.get(&expression)?;
+                let optional = self.checked_expr_type(value).and_then(|operand| Conversion::optional_operand(&operand));
                 let value = self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?;
-                self.lower_conversion_value(conversion, value, target, span, |value, ty| { lowered_types.insert(value, SchemeType::Ground(ty)); })?
+                self.lower_conversion_value(conversion, value, optional, target, span, |value, ty| { lowered_types.insert(value, SchemeType::Ground(ty)); })?
             }
             ArenaExprKind::CodecSchema { kind, format, input, schema } => {
                 let check = self.lower_requirement_check(expression, Some(schema), crate::syntax::arena::UnknownFields::Preserve)?;
@@ -9266,8 +9278,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::Convert { value, target } => {
                 let conversion = *self.bodies.conversions.get(&id)?;
+                let optional = self.checked_expr_type(value).and_then(|operand| Conversion::optional_operand(&operand));
                 let value = self.lower_expr(value, slots, current_function, item_slot)?;
-                self.lower_conversion_value(conversion, value, target, span, |_, _| {})
+                self.lower_conversion_value(conversion, value, optional, target, span, |_, _| {})
             }
             ArenaExprKind::CodecSchema { kind, format, input, schema } => {
                 let check = self.lower_requirement_check(id, Some(schema), crate::syntax::arena::UnknownFields::Preserve)?;

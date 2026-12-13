@@ -122,3 +122,53 @@ test test_a_stage_item_name_without_a_method_is_a_field_error { |ctx|
     test.expect(ctx, case.source, status: 2, stderr: [f"[{case.code}]"])?
   }
 }
+
+test test_an_optional_operand_converts_or_fails_on_null { |ctx|
+  # `T? as U` is `value.require(T)?` and then `T as U`: `null` fails with
+  # the conversion's `schema` error, which `?` propagates.
+  let output = test.expect(
+    ctx,
+    r"""proc to_path(text: Str?) -> Result[Path] {
+  let path = text as Path
+  return path
+}
+let present: Str? = "/tmp/report.txt"
+print (to_path(present)?.name())
+let absent: Str? = null
+match to_path(absent) {
+  Ok(_) => print "converted"
+  Err(error) => print (error.message)
+}
+let digits: Str? = "41"
+let number = digits as Int
+print (number + 1)
+""",
+    status: 0,
+  )?
+  assert output.stdout == "report.txt\nschema check failed at $: expected Str, found Null\n42\n", output.stdout
+  test.expect(ctx, "let n: Int? = 1\nlet f = n as Float\n", status: 2, stderr: ["[check.conversion]", "use `.float()`"])?
+}
+
+test test_an_optional_interpolation_displays_or_fails_on_null { |ctx|
+  # A present value displays as its payload; `null` fails at run time with
+  # the display-conversion error, as an index out of range does.
+  let output = test.expect(
+    ctx,
+    r"""let name: Str? = "x"
+let count: Int? = 4
+print f"[{name}] [{count}]"
+print fp"/tmp/{name}"
+pure label(word: Str?) -> Str { f"<{word}>" }
+print (label("w"))
+""",
+    status: 0,
+  )?
+  assert output.stdout == "[x] [4]\n/tmp/x\n<w>\n", output.stdout
+  for source in [
+    "let name: Str? = null\nprint f\"[{name}]\"\n",
+    "let name: Str? = null\nprint fp\"/tmp/{name}\"\n",
+  ] {
+    test.expect(ctx, source, status: 3, stderr: ["display-conversion: cannot display Null"])?
+  }
+  test.expect(ctx, "let items: List[Int]? = [1]\nprint f\"{items}\"\n", status: 2, stderr: ["[check.display-conversion]"])?
+}

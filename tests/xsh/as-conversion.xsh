@@ -162,7 +162,7 @@ let b = count as Float
 let c = count as Int
 let d = p"x" as Str
 let e = dynamic as Int
-let f = maybe as Int
+let f = maybe as Bytes
 let g = "6" as Int?
 let h = "7" as Bool
 let i = "8".parse_int() as Int
@@ -176,6 +176,9 @@ print $a $b $c $d $e $f $g $h $i
   assert "the value already has this type" in stderr, stderr
   assert "`.require(TYPE)`" in stderr, stderr
   assert "`T?` is the optional type" in stderr, stderr
+  # An optional operand converts as its payload, so its note is the payload's.
+  assert "no conversion from Str? to Bytes" in stderr, stderr
+  assert "`bytes.from_text(text)`" in stderr, stderr
 }
 
 test test_as_needs_somewhere_to_propagate { |ctx|

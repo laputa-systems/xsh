@@ -22,6 +22,9 @@ select (`Row.select`), and the `Result` the operation gives (`Row.apply`,
 | `Int` | `UInt` | `n.require(UInt)` | `schema` |
 | `Int` or `UInt` | a bounded integer type `T` | `n.require(T)` | `schema` |
 
+An optional operand `P?` converts where `P` does: `value.require(P)?` first,
+so `null` fails with `schema` (`convertOptional`).
+
 The pair is the operand's static type and the written type, matched exactly;
 every other pair is the checker's `check.conversion`, so no conversion loses
 information without saying so. At run time the operand's value already says
@@ -139,6 +142,36 @@ def convert (boundary : Boundary Declaration Identity Source) (family : Declarat
     (errors : Errors Declaration Identity Source) (value : Value Declaration Identity Source)
     (target : ValueType Declaration) : Option (Value Declaration Identity Source) :=
   (Row.select value target).bind fun row => row.apply boundary family errors value
+
+/-- `value as T` where the operand's static type is the optional `P?`: the
+operand must first be a `P`, exactly `value.require(P)?`, and then converts
+by the row `P` and `T` select. `null` fails with the `schema` error
+`require` gives; that `Err` is the conversion's, which the machine's `?`
+propagates like any other conversion failure. -/
+def convertOptional (boundary : Boundary Declaration Identity Source) (family : Declaration)
+    (errors : Errors Declaration Identity Source) (payload : ValueType Declaration)
+    (value : Value Declaration Identity Source) (target : ValueType Declaration) :
+    Option (Value Declaration Identity Source) :=
+  match requireValue boundary family .keep payload value with
+  | .ok present => convert boundary family errors present target
+  | failed => some failed
+
+/-- A present operand that `require` keeps as it is converts as a plain one. -/
+theorem convertOptional_present (boundary : Boundary Declaration Identity Source) (family : Declaration)
+    (errors : Errors Declaration Identity Source) (payload : ValueType Declaration)
+    (value : Value Declaration Identity Source) (target : ValueType Declaration)
+    (kept : requireValue boundary family .keep payload value = .ok value) :
+    convertOptional boundary family errors payload value target = convert boundary family errors value target := by
+  simp only [convertOptional, kept]
+
+/-- An operand `require` rejects, `null` among them, fails with its error. -/
+theorem convertOptional_rejected (boundary : Boundary Declaration Identity Source) (family : Declaration)
+    (errors : Errors Declaration Identity Source) (payload : ValueType Declaration)
+    (value : Value Declaration Identity Source) (target : ValueType Declaration)
+    (failure : Value Declaration Identity Source)
+    (rejected : requireValue boundary family .keep payload value = .err failure) :
+    convertOptional boundary family errors payload value target = some (.err failure) := by
+  simp only [convertOptional, rejected]
 
 /-! ## Each conversion is exactly its operation -/
 

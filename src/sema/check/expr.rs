@@ -1601,6 +1601,17 @@ impl Checker {
         ty
     }
 
+    /// The type an interpolation displays: an optional value displays its
+    /// payload, and `null` fails at run time with the `display-conversion`
+    /// error, as an index out of range does, rather than spell a path or a
+    /// word nobody wrote.
+    fn interpolated_payload(ty: &Type) -> &Type {
+        match ty {
+            Type::Optional(payload) => payload,
+            ty => ty,
+        }
+    }
+
     fn check_fmt_string_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -1618,7 +1629,7 @@ impl Checker {
                         None,
                         arena.arena.expr_span(expr_id),
                     );
-                } else if !self.require_value_conversion(&ty, crate::sema::schemes::ValueConversion::Display, arena.arena.expr_span(expr_id)) {
+                } else if !self.require_value_conversion(Self::interpolated_payload(&ty), crate::sema::schemes::ValueConversion::Display, arena.arena.expr_span(expr_id)) {
                     let span = arena.arena.expr_span(expr_id);
                     self.report_conversion(
                         span,
