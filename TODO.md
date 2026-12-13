@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 437
+Next: 438
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -74,6 +74,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** the `lint.redundant-optional-fallback` fix
 - **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
 - **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
+- **Effort:** S
+
+### XSH-437 · P3 · `.require(T)` on a `Map[Any]` value checks, then fails at run time
+
+- **Area:** Stdlib, JSON, checker
+- **Where:** `.require(T)` on a value statically typed `Map[Any]`
+- **Problem:** `xsht check` accepts `.require(Row)` on a `Map[Any]`, but at run time the schema check fails with "schema check failed at $: expected Record, found Map" and exit 3. The same call on the decoded `Any` succeeds. Repro:
+  ```
+  type Row = {id: Str}
+  let decoded = json.decode("{\"id\": \"a\"}")?
+  let fields: Map[Any] = decoded.require()?
+  print f"{decoded.require(Row)?.id}"   # a
+  print f"{fields.require(Row)?.id}"    # schema check failed, exit 3
+  ```
+  The code mode port (`bench/codemode/harness_xsh/tasks.xsh`) calls `require` on the decoded value instead. Related: XSH-397.
+- **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Effort:** S
 
 ### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list

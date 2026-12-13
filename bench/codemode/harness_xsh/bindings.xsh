@@ -259,6 +259,28 @@ pure text_of(lines: List[Str]) -> Str {
   pytext.rstrip(lines.join("\n")) + "\n"
 }
 
+## bindings.xsh_declarations: the exported declarations of svc.xsh, as the prompt shows them.
+export pure xsh_declarations(service: Service) -> Str {
+  var lines = [f"## {ERROR_DOC}", "export error ServiceError = " + KINDS.join(" | "), ""]
+  for alias in service.types {
+    lines += [f"## {alias.doc}", f"export type {alias.name} = {alias.type.xsh}", ""]
+  }
+  for capability in service.capabilities {
+    lines += [f"## {capability.description} Effect: {effect_note(capability)}.", xsh_signature(capability), ""]
+  }
+  text_of(lines)
+}
+
+## bindings.BEHAVIOR_NOTES: how the fixture service behaves, one note per item.
+export pure behavior_notes() -> List[Str] {
+  [
+    "Every operation is one call to a local fixture service. A failed call carries a kind: \x60Timeout\x60, \x60Unavailable\x60, \x60RateLimited\x60, \x60NotFound\x60, \x60PermissionDenied\x60, \x60Invalid\x60, \x60Conflict\x60, or \x60Failed\x60, and a message. \x60Timeout\x60, \x60Unavailable\x60 and \x60RateLimited\x60 are transient; the others are not.",
+    f"A call that has not answered within its timeout (default {DEFAULT_TIMEOUT_MS / 1000} seconds) is abandoned and fails with \x60Timeout\x60.",
+    "An operation marked \x60read\x60 has no effect and may be repeated. An operation marked \x60write\x60 changes the service's state; repeating a write that already took effect fails with \x60Conflict\x60.",
+    "An input the operation does not accept fails with \x60Invalid\x60, and the message says so.",
+  ]
+}
+
 ## svc.xsh for a shared task.
 export pure xsh_module(service: Service) -> Str {
   let kinds = [f"    \"{kind}\" => ServiceError.{kind}(message)" for kind in KINDS[..-1]].join("\n")
@@ -327,6 +349,29 @@ pure ts_input(capability: Capability) -> Str {
   } else {
     "input: { " + [f"{field.name}: {field.type.ts}" for field in capability.input].join("; ") + " }"
   }
+}
+
+## bindings.ts_declarations: the exported declarations of svc.mts, as the prompt shows them.
+export pure ts_declarations(service: Service) -> Str {
+  let kinds = [f"\"{kind}\"" for kind in KINDS].join(" | ")
+  var lines = [
+    f"export type ServiceErrorKind = {kinds};",
+    f"/** {ERROR_DOC} */",
+    "export declare class ServiceError extends Error {",
+    "  readonly kind: ServiceErrorKind;",
+    "}",
+    f"/** \x60timeoutMs\x60 defaults to {DEFAULT_TIMEOUT_MS}. */",
+    "export type CallOptions = { timeoutMs?: number };",
+    "",
+  ]
+  for alias in service.types {
+    lines += [f"/** {alias.doc} */", f"export type {alias.name} = {alias.type.ts};", ""]
+  }
+  for capability in service.capabilities {
+    let signature = f"export declare function {ts_name(capability.id)}({ts_input(capability)}, options?: CallOptions): Promise<{capability.output.ts}>"
+    lines += [f"/** {capability.description} Effect: {effect_note(capability)}. */", signature.replace(" = {}", with: "") + ";", ""]
+  }
+  text_of(lines)
 }
 
 ## svc.mts for a shared task.

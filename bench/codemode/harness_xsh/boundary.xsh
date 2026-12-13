@@ -1,14 +1,11 @@
 ##! The container boundary of harness/boundary.py: the pinned checker, the fixture service and the
 ##! program run, each a docker run with the same flags, retries and output limits.
 
+use config
 use pytext
 
-const XSH_IMAGE = "oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6"
-const TS_IMAGE_TAG = "xsh-codemode-ts:local"
-const MASKED_INTERPRETERS = ["/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/perl5.44.0"]
-const CONTAINER_CPUS = "4"
-const CONTAINER_MEMORY = "2g"
-const CONTAINER_PIDS = "512"
+const XSH_IMAGE = config.XSH_IMAGE
+const TS_IMAGE_TAG = config.TS_IMAGE_TAG
 const PATH_VALUE = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 const CHECK_TIMEOUT = 300s
 const DOCKER_TIMEOUT = 120s
@@ -46,7 +43,7 @@ proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
   let id = unix.id()?
   Ok([
     "docker", "run", "--rm", "--name", name, "--network", network,
-    "--cpus", CONTAINER_CPUS, "--memory", CONTAINER_MEMORY, "--pids-limit", CONTAINER_PIDS,
+    "--cpus", config.CONTAINER_CPUS, "--memory", config.CONTAINER_MEMORY, "--pids-limit", config.CONTAINER_PIDS,
     "--read-only", "--tmpfs", "/tmp:rw,exec,size=256m,mode=1777", "--user", f"{id.uid}:{id.gid}",
     "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
     "-e", "HOME=/tmp", "-e", "TMPDIR=/tmp", "-e", f"PATH={PATH_VALUE}", "-e", "LANG=C.UTF-8",
@@ -55,7 +52,7 @@ proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
 
 pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
   var mounts = ["-v", f"{toolchain.xsh}:/usr/local/bin/xsh:ro", "-v", f"{toolchain.xsht}:/usr/local/bin/xsht:ro"]
-  for masked in MASKED_INTERPRETERS {
+  for masked in config.MASKED_INTERPRETERS {
     mounts += ["-v", f"/dev/null:{masked}:ro"]
   }
   mounts
@@ -133,6 +130,31 @@ export proc check_xsh(program: Path, toolchain: Toolchain) [fs, process, time, e
   let name = container_name("check")?
   let command = [@base_flags(name, "none")?, @xsh_mounts(toolchain), "-v", f"{program}:/task:ro", "-w", "/task", XSH_IMAGE, "xsht", "check", "/task/main.xsh"]
   execute(command, name, CHECK_TIMEOUT, null)
+}
+
+## boundary.run_xsht: the pinned xsht on the host, or in the pinned image when the host cannot execute it.
+export proc run_xsht(arguments: List[Str], toolchain: Toolchain, timeout: Duration) [fs, process, time, error] -> Result[Execution, Error] {
+  let xsht = toolchain.xsht
+  let clock = time.monotonic()?
+  match try run.capture --text --timeout=timeout $xsht @arguments {
+    Ok(ran) => {
+      return Ok(Execution(
+        command: [xsht.display(), @arguments], exit: ran.status.exit_code()?, stdout: ran.stdout, stderr: ran.stderr,
+        seconds: seconds_since(clock)?, timed_out: false,
+      ))
+    }
+    Err(ProcessError.ExecFailure {..}) => {}
+    Err(failure) => {
+      return Err(failure)
+    }
+  }
+  let name = container_name("xsht")?
+  let command = [@base_flags(name, "none")?, @xsh_mounts(toolchain), XSH_IMAGE, "xsht", @arguments]
+  let ran = execute(command, name, timeout, null)?
+  guard !ran.timed_out else {
+    fail f"xsht {arguments.join(" ")} ran longer than {timeout}"
+  }
+  Ok(ran)
 }
 
 ## boundary.check_ts: tsc over the program's tsconfig.json.
