@@ -9,7 +9,7 @@ RUNS = Path(os.environ.get("CODEMODE_RUNS", ROOT / ".work" / "codemode-runs"))
 TOOLCHAIN = Path(os.environ.get("CODEMODE_TOOLCHAIN", RUNS / "toolchain"))
 TASKS = BENCH / "tasks"
 CONTEXTS = BENCH / "contexts"
-PREREGISTRATION = BENCH / "preregistration.json"
+PREREGISTRATIONS = {"pre": BENCH / "preregistration.json", "pre2": BENCH / "preregistration-2.json"}
 
 XSH_IMAGE = "oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6"
 TS_BASE_IMAGE = "node@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5"

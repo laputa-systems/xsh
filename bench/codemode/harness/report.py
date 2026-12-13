@@ -515,7 +515,7 @@ def decision_rows(cells: list[Cell], xsh: str, registration: dict, excluded_pair
 
 
 def render_luna(out: Path, plan: dict, registration: dict | None = None) -> tuple[str, bool]:
-    preregistered = plan["split"] == "pre"
+    preregistered = plan["split"] in manifest.PREREGISTERED_SPLITS
     title = "# Luna Medium preregistered report" if preregistered else "# Luna Medium static development report"
     lines = [title, "",
              "Requested OpenAI `gpt-6-luna` at `medium`. Only complete pairs with provider-reported evidence are scored.", ""]

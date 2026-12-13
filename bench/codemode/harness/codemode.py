@@ -375,7 +375,7 @@ def report_luna(args: argparse.Namespace) -> int:
     if plan != expected:
         print("Luna report blocked: the plan differs from the registered route, task, context, or budget", file=sys.stderr)
         return 2
-    registration = manifest.preregistration() if plan["split"] == "pre" else None
+    registration = manifest.preregistration(plan["split"]) if plan["split"] in manifest.PREREGISTERED_SPLITS else None
     rendered, complete = report.render_luna(out, plan, registration)
     print(rendered, end="")
     return 0 if complete else 2
@@ -422,7 +422,7 @@ def run_luna(args: argparse.Namespace) -> int:
             print(f"{out} is not empty; use a fresh Luna output directory", file=sys.stderr)
             return 2
         plan = manifest.luna_plan(
-            luna_tasks(args.split, None if args.split == "pre" else args.task), args.split,
+            luna_tasks(args.split, None if args.split in manifest.PREREGISTERED_SPLITS else args.task), args.split,
             samples=args.samples, jobs=args.jobs, xsh=args.xsh,
         )
         out.mkdir(parents=True, exist_ok=True)
@@ -439,7 +439,7 @@ def run_luna(args: argparse.Namespace) -> int:
     for task_id, digest in plan["tasks"].items():
         if by_id[task_id].digest() != digest:
             raise RuntimeError(f"{task_id} changed since the plan was written")
-    rerun_unscored = plan["split"] in ("pre", "explore")
+    rerun_unscored = plan["split"] in (*manifest.PREREGISTERED_SPLITS, "explore")
 
     def set_aside(item: dict, directory: Path, reason: str) -> None:
         kept = out / "discarded" / item["task"] / f"{directory.name}-{reason}-{int(time.time())}"
