@@ -15954,6 +15954,51 @@
       "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
     },
     {
+      "id": "fragment.Xsh.Iteration.FiniteControl.status_truth_uses_success",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.status_truth_uses_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Status condition reads the checked value's success flag.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.ordinary_conditions_admit_status",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.ordinary_conditions_admit_status",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Status is admissible as an ordinary condition while assert, Boolean operands and implicit Result[Status] are excluded.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.signed_exit_truth",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.signed_exit_truth",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A synthetic exit Status is true for exit code zero and false for nonzero exit codes.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.finite_item_projection_survives_result",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.finite_item_projection_survives_result",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Wrapping a finite Map, Str or Bytes source in Result preserves the loop item type.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.finite_replay_reads_source_once",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.finite_replay_reads_source_once",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "One evaluation supplies the finite snapshot whose visit order survives rebinding during execution.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
       "id": "fragment.Xsh.Iteration.CountedRange.exclusive_end",
       "module": "Xsh.Iteration.CountedRange",
       "declaration": "Xsh.Iteration.CountedRange.exclusive_end",

@@ -17,6 +17,7 @@ corpora=(
   EffectCases
   EffectSolverCases
   EffectPredicateCases
+  FiniteIterationCases
   GuardControlCases
   MembershipCases
   MembershipPreparedCases
@@ -27,6 +28,7 @@ corpora=(
   ResultControlCases
   StatementCases
   StatementPositionCases
+  StatusConditionCases
   VariadicLayoutCases
 )
 gzipped=(EffectPredicateCases)

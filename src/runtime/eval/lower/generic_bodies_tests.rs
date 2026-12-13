@@ -1922,6 +1922,51 @@ fn generic_comprehension_qualifiers_keep_nested_evaluation_and_failure_lazy() {
 }
 
 #[test]
+fn production_matches_lean_status_conditions() {
+    use crate::diagnostic::Severity;
+    use crate::runtime::process::ProcessStatus;
+
+    let corpus = include_str!("../../../../formal/corpora/StatusConditionCases.txt");
+    let (header, cases) = corpus.trim_end().split_once("\n\n").unwrap();
+    assert_eq!(header, "# case, checker error, synthetic exit code and expected value");
+    for case in cases.split("\n\n") {
+        let (header, source) = case.split_once('\n').unwrap();
+        let fields = header.split('\t').collect::<Vec<_>>();
+        let [label, diagnostic, observations] = fields.as_slice() else {
+            panic!("invalid case header {header}");
+        };
+        if *diagnostic != "-" {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            assert!(parsed.diagnostics.is_empty(), "{label}: {:?}", parsed.diagnostics);
+            let checked = Checker::check_arena(&parsed.arena, source);
+            let errors: Vec<_> = checked.diagnostics.iter()
+                .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                .map(|diagnostic| diagnostic.code.expect("checker error without code").name())
+                .collect();
+            assert_eq!(errors, [*diagnostic], "{label}: {:?}", checked.diagnostics);
+            continue;
+        }
+        let (program, sources, source_id) = record_form_program(source);
+        let key = program.symbol_owner().with_current(|| LoweredFunctionKey::Name(Name::intern("probe")));
+        for entry in observations.split(',') {
+            let (exit, expected) = entry.split_once(':').expect("bad status observation");
+            let exit = exit.parse().expect("bad synthetic exit code");
+            let expected = Value::Int(expected.parse().expect("bad expected observation"));
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone());
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let status = Value::Status(ProcessStatus::exited(exit));
+                let actual = evaluator.call_indexed_direct(
+                    key, CallableKind::Pure, &[status], Span::at(source_id, 0),
+                ).expect("prepared probe exists").unwrap_or_else(|error| panic!("{label} exit={exit}: {error:?}"));
+                assert_eq!(actual, expected, "{label} exit={exit} frames={force_frames}");
+            }
+        }
+    }
+}
+
+#[test]
 fn generic_comprehension_status_filters_keep_exit_success_selection() {
     let source = "pure copy(value, selected: Status) { [item for item in [value] if selected] }\npure number(selected: Status) -> List[Int] { copy(7, selected) }\npure text(selected: Status) -> List[Str] { copy(\"value\", selected) }\n";
     let (program, sources, source_id) = record_form_program(source);

@@ -94,6 +94,13 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   Result wrappers and direct range calls. `Xsh/Iteration/CountedRange.lean`
   defines the finite range sequence. Parser-exported cases replay item order,
   source and bound evaluation, snapshot stability, and ordinary outcomes.
+- **Finite conditions and remaining ordinary snapshots (part of 8.6).**
+  `Xsh/Iteration/FiniteControl.lean` specifies Status truth and Map, Str, and
+  Bytes item types. The new corpora compare checker verdicts and native
+  snapshots, including signed and text key order, present null values,
+  Unicode scalars, unsigned octets and Result propagation. The Status replay
+  supplies synthetic exit values to ordinary checked functions while keeping
+  status acquisition outside the fragment.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The

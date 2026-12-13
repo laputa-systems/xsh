@@ -3331,14 +3331,16 @@ context frame to an `Err`.
 
 ### 8.6 Control flow
 
-Conditions are `Bool` or `Status` (true when `status.ok`). There is no
-truthiness. Each branch is its own scope.
+[Finite control](../formal/Xsh/Iteration/FiniteControl.lean)
+defines the Bool and Status condition roles and Status truth. Each branch is
+its own scope.
 
 See [ordinary iteration checking](../formal/Xsh/Typing/OrdinaryIteration.lean)
 and [list and Result iteration](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
-for direct list sources. The [snapshot model](../formal/Xsh/Iteration/Snapshot.lean)
-also covers `Map` keys in order, `Str` scalars, and `Bytes` as unsigned `Int`
-values. A `Result`-wrapped source propagates its `Err` before the first item.
+for direct list sources. [Finite control](../formal/Xsh/Iteration/FiniteControl.lean)
+gives Map, Str, and Bytes item types and uses the
+[snapshot model](../formal/Xsh/Iteration/Snapshot.lean) for their values and
+order. A `Result`-wrapped source propagates its `Err` before the first item.
 A stream or pipeline source is consumed item by item (13.2).
 
 `for index, item in source { ... }` also binds each item's position, counting
