@@ -1124,7 +1124,6 @@ fn r55_match_statement() -> Item {
 fn r56_arm_head() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), false), term(Class::Tag(TokenTag::Ident), false)]]),
-        Item::Not(vec![vec![term(Class::Word("_"), false), term(Class::Tag(TokenTag::FatArrow), false)]]),
         Item::Rule("pattern"),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Keyword(Keyword::If), false)),

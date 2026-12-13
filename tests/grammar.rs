@@ -499,6 +499,16 @@ fn else_may_follow_line_breaks_after_the_if_block() {
 }
 
 #[test]
+fn an_unguarded_wildcard_arm_is_a_catch_all() {
+    for source in [
+        "match x {\n1 => f()\n_ => g()\n}\n",
+        "let y = match x { 1 => 2, _ => 3 }\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn typed_codec_calls_require_ordered_values_and_a_trailing_type() {
     for source in [
         "let value = codec.decode_as(\"ini\", \"value=1\", ValueField[Union[Int, Float]])\n",

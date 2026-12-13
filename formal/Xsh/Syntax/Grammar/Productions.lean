@@ -1259,7 +1259,6 @@ def «arm_head» : Rule where
   body :=
     .seq [
       .not [[⟨.tag .dot, false⟩, ⟨.tag .ident, false⟩]],
-      .not [[⟨.word "_", false⟩, ⟨.tag .fatArrow, false⟩]],
       .rule "pattern",
       .opt (
         .seq [
