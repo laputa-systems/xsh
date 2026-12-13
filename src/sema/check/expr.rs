@@ -3610,7 +3610,7 @@ impl Checker {
                 {
                     if left_ty == Type::Null && matches!(&right_ty, Type::Inference(_)) {
                         self.expect_type(&right_ty, &left_ty, left_span);
-                    } else if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                    } else if !self.report_result_operand_misuse(arena, source, (&left_ty, left_span, left), (&right_ty, right_span, right)) {
                         self.expect_type(&left_ty, &right_ty, right_span);
                     }
                 }
@@ -3631,7 +3631,7 @@ impl Checker {
                         None,
                     )
                     .into_unvalidated();
-                if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                if !self.report_result_operand_misuse(arena, source, (&left_ty, left_span, left), (&right_ty, right_span, right)) {
                     self.check_ordering_operands(&left_ty, &right_ty, left_span, right_span);
                 }
                 Type::Bool
@@ -3836,11 +3836,16 @@ impl Checker {
                         if let Some(note) = note {
                             diagnostic = diagnostic.with_note(note);
                         }
+                        if matches!(left_ty, Type::Result(_, _))
+                            && let Some(nested) = self.nested_result_tail_read(arena, left)
+                        {
+                            diagnostic = nested.attach(diagnostic);
+                        }
                         self.diagnostics.push(diagnostic);
                         Type::Unknown
                     }
                     _ => {
-                        if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                        if !self.report_result_operand_misuse(arena, source, (&left_ty, left_span, left), (&right_ty, right_span, right)) {
                             self.expect_type(&Type::Int, &left_ty, left_span);
                             self.expect_type(&Type::Int, &right_ty, right_span);
                         }
@@ -4062,7 +4067,8 @@ impl Checker {
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
             receiver @ Type::Result(_, _) => {
                 let subject = Self::operand_subject(source, arena.arena.expr_span(base));
-                self.report_field_access_on_result(&receiver, subject, span);
+                let nested = self.nested_result_tail_read(arena, base);
+                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), span);
                 Type::Unknown
             }
             _ => {

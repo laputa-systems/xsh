@@ -4906,7 +4906,9 @@ dropped, and a directory that contains `:` fails instead of becoming two
 entries. See `xsht help lint` for how notes differ from warnings.
 
 In statement position a scope returns `Result[Unit]`. In value position it
-returns `Result[T]` of the body's tail. A `Result` tail stays nested.
+returns `Result[T]` of the body's tail. A `Result` tail stays nested, so a
+scope that ends in another scope gives each its own `?`:
+`cd (dir) { env (overlay) { run.text tool }? }?`.
 A generic callable may leave a `cd`, `env`, or `within` scope from every path of
 its body, as with `return` or `exit` in each branch of a trailing `match`. Such a
 scope has no tail value to infer and stays `Result[Unit]`.

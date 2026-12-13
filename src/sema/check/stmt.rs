@@ -5553,6 +5553,9 @@ impl Checker {
         if ty.is_none() {
             self.record_inert_local_discard(arena, target, initializer);
         }
+        if let ArenaExprOrRun::Expr(expression) = initializer {
+            self.record_nested_result_tail(arena, source, target, expression);
+        }
         if let Some(expected) = &expected
             && !contextual_empty_map_initializer_arena(arena, initializer, expected, &actual)
         {

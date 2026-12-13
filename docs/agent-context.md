@@ -98,7 +98,8 @@ Use `out.status.ok` and `out.status.exit_code()?`. Options come first:
 before using it in an expression. Scopes: `cd (dir) { ... }`, `env ({KEY: "v"}) { ... }`
 (a `Map[Str]` works too), `tempdir dir { ... }` (removed afterwards). A `cd` or `env`
 block used as a value yields a `Result` of its last expression:
-`let out = cd (dir) { run.capture --text ls }?`. Prefer a standard-library operation to
+`let out = cd (dir) { run.capture --text ls }?`. A scope nested as that last expression
+needs its own `?`: `cd (dir) { env ({KEY: "v"}) { run.capture --text ls }? }?`. Prefer a standard-library operation to
 an external program when one exists: tool options differ between implementations
 such as GNU and BusyBox.
 

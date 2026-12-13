@@ -622,6 +622,62 @@ print ${name}
       fix: "`rec ?? fallback` (recover)",
     },
     {
+      name: "result_field_of_nested_scope_tail",
+      source: r"""let out = cd (p"/tmp") {
+  env ({MIGRATION_ID: "1"}) {
+    run.capture --text echo hi
+  }
+}?
+let stdout = out.stdout
+print ${stdout}
+""",
+      code: "check.field-access",
+      cause: "`out` is a Result[Record, Error], not a record",
+      fix: "the `env` scope is the tail of the `cd` body, so its Result is the body's value; add `?` after its `}`",
+    },
+    {
+      name: "result_field_of_scope_call_tail",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let rec = cd (p"/tmp") { get() }?
+let name = rec.name
+print ${name}
+""",
+      code: "check.field-access",
+      cause: "`rec` is a Result[Record, Error], not a record",
+      fix: "`get()` is the tail of the `cd` body, so its Result is the body's value; add `?` after it",
+    },
+    {
+      name: "result_method_of_scope_call_tail",
+      source: r"""let count = env ({A: "1"}) { "4".parse_int() }?
+let text = count.byte_len()
+print ${text}
+""",
+      code: "check.unknown-method",
+      cause: "unknown method `byte_len` on Result[Int, Error]",
+      fix: "`\"4\".parse_int()` is the tail of the `env` body",
+    },
+    {
+      name: "result_operand_of_scope_call_tail",
+      source: r"""let count = within 5s { "4".parse_int() }?
+let next = count + 1
+print ${next}
+""",
+      code: "check.operator-type",
+      cause: "`+` is not defined for Result[Int, Error]",
+      fix: "is the tail of the `within` body, so its Result is the body's value",
+    },
+    {
+      name: "result_field_of_unpropagated_scope",
+      source: r"""let out = cd (p"/tmp") { run.capture --text echo hi }
+let stdout = out.stdout
+print ${stdout}
+""",
+      code: "check.field-access",
+      cause: "`out` is a Result[Record, Error], not a record",
+      fix: "unwrap it with `out?` (propagate), `out ?? fallback` (recover), or `match`",
+    },
+    {
       name: "result_in_env_overlay",
       source: r"""type Rec = {name: Str}
 proc get() -> Result[Rec, Error] { return {name: "a"} }
@@ -937,6 +993,24 @@ test test_result_compared_with_null_names_the_result_once_per_comparison { |ctx|
   assert "expected Result[Int, Error], found" not in report, report
   let hints = [line for line in report.lines() if line.starts_with("help: unwrap it with `parsed?` (propagate), `parsed ?? 0` (recover), or `match`")]
   assert hints.len() == 2, report
+}
+
+test test_nested_scope_tail_points_at_the_inner_scope { |ctx|
+  let source = "let out = cd (p\"/tmp\") {\n  env ({A: \"1\"}) {\n    run.capture --text echo hi\n  }\n}?\nlet stdout = out.stdout\nprint $stdout\n"
+  let file = test.temp_file(ctx, name: "nested_scope_tail.xsh", contents: bytes.from_text(source))?
+  let checked = run.capture --text "xsht" check $file
+  let report = checked.stderr
+  assert ! checked.status.exited_with(0), report
+  let lines = report.lines()
+  let marker = [index for index in range(lines.len()) if lines[index] == "    - add `?` here"]
+  assert marker.len() == 1, report
+  assert lines[marker[0] - 1] == "    }", report
+  assert "unwrap it with" not in report, report
+
+  let fixed = "let out = cd (p\"/tmp\") {\n  env ({A: \"1\"}) {\n    run.capture --text echo hi\n  }?\n}?\nlet stdout = out.stdout\nprint $stdout\n"
+  let repaired = test.temp_file(ctx, name: "nested_scope_tail_fixed.xsh", contents: bytes.from_text(fixed))?
+  let rechecked = run.capture --text "xsht" check $repaired
+  assert rechecked.status.exited_with(0), rechecked.stderr
 }
 
 test test_splice_field_path_rewrite_checks_and_runs { |ctx|
