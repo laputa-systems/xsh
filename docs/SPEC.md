@@ -3326,8 +3326,8 @@ Later arguments can therefore supply a nominal error type regardless of named
 argument order. An error type related to a function input remains part of its
 inferred scheme. Bare `Ok(value)` without an expected type still uses `Error`.
 
-`result.context(kind, message)` returns `Ok` unchanged and adds a diagnostic
-context frame to an `Err`.
+The [Result diagnostics model](../formal/Xsh/Results/Diagnostics.lean) defines
+how `result.context(kind, message)` keeps `Ok` and annotates an `Err`.
 
 ### 8.6 Control flow
 
@@ -3826,8 +3826,9 @@ and `ctx` remains an ordinary identifier outside this form. Use `ctx` to add
 context to the same failure, and `Err(new, cause: old)` to translate into a
 different one. The
 [ordinary scope model](../formal/Xsh/Proofs/Core/OrdinaryScopes.lean) covers
-inner-to-outer annotation before capture and the nesting of an `Err` returned
-as data. The native replay compares the error variant, message and labels.
+inner-to-outer annotation and returned Result data. The
+[diagnostic replay](../formal/Xsh/Results/Diagnostics.lean) also checks
+the source ranges of nested `ctx` frames.
 
 ### 8.9 `exit`
 
@@ -4444,13 +4445,14 @@ type in the file changes; `lint.redundant-result-unit` removes a broad
 `Result[Unit]` that a statement body already means, and leaves
 `Result[Unit, Family]` alone.
 
-A public signature spells the error type of every `Result` it writes
-(`check.public-result-error`): `Result[Config, ConfigError]` where callers can
-rely on a family, or `Result[Config, Error]` where broad failure is the
-contract. The public signatures are the parameters and return type of an
-exported `proc`, `pure`, or `stream`, an exported `type` or annotated binding,
-and every entry of a module contract (4.9). `Result[T]` stays the short
-spelling of `Result[T, Error]` in private signatures and inside bodies.
+The [written Result diagnostic](../formal/Xsh/Results/Diagnostics.lean)
+(`check.public-result-error`) requires public signatures to spell each written
+`Result` error type. Use `Result[Config, ConfigError]` where callers can rely
+on a family, or `Result[Config, Error]` where broad failure is the contract.
+Public signatures include the parameters and return type of an exported
+`proc`, `pure`, or `stream`, an exported `type` or annotated binding, and
+every entry of a module contract (4.9). `Result[T]` stays the short spelling
+of `Result[T, Error]` in private signatures and inside bodies.
 
 ```xsh
 ## Why a configuration was refused.

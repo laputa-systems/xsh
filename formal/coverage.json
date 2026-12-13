@@ -3813,6 +3813,51 @@
   ],
   "fragment_roots": [
     {
+      "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.result_context_preserves_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The Result context method returns the same successful payload.",
+      "boundary": "Ordinary Result values; the test observes a local typed result."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.context_preserves_nominal_payload_and_cause",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.context_preserves_nominal_payload_and_cause",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Appending a frame preserves the nominal error family, variant, kind, payload and cause.",
+      "boundary": "A finite nominal error observation checked in the production interpreter."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.nested_ctx_spans_follow_unwind",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.nested_ctx_spans_follow_unwind",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An escaping error receives the inner region range before the outer region range.",
+      "boundary": "The Lean model is given source ranges. Production replay checks exact byte ranges and source identity."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.returned_err_retains_existing_frames",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.returned_err_retains_existing_frames",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result returned as data keeps its existing frames when leaving the ctx body.",
+      "boundary": "A completed value with a nominal Err payload."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.public_result_reports_exact_written_range",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.public_result_reports_exact_written_range",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The written public Result diagnostic selects the full type range and insertion point when its error type is omitted.",
+      "boundary": "The finite checker comparison uses exported signatures, written bindings and aliases, and a module contract."
+    },
+    {
       "id": "fragment.Xsh.Calls.QuantifiedRows.inferred_payload_iff_fields",
       "module": "Xsh.Calls.QuantifiedRows",
       "declaration": "Xsh.Calls.QuantifiedRows.inferred_payload_iff_fields",

@@ -61,6 +61,8 @@ use call_plan::ModuleCallPlan;
 mod declaration_trace;
 #[cfg(test)]
 mod statement_cases_tests;
+#[cfg(test)]
+mod result_diagnostics_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
