@@ -857,11 +857,21 @@ pub(crate) fn claim(
     let home = &os::tls::get().homes[usize::from(most > 1)];
     let at_home = (only.is_none() && least <= 8).then(|| home.take(least, most, first));
     let taken = at_home.flatten().or_else(|| search(only, least, most));
-    match taken.or_else(|| search_again_or_grow(only, least)) {
-        Some((arena, (index, slices))) => arena.prepare(index, slices),
-        None if only.is_some() => None,
-        None => map(least, SLICE),
-    }
+    let prepared = taken
+        .or_else(|| search_again_or_grow(only, least))
+        .and_then(|(arena, (index, slices))| arena.prepare(index, slices));
+    with_direct_fallback(prepared, only.is_none(), || map(least, SLICE))
+}
+
+// A failed arena commit returns its slices before this point. An unrestricted
+// claim can still try a directly mapped span, just as on an arena search miss.
+#[inline]
+fn with_direct_fallback<T>(
+    prepared: Option<T>,
+    unrestricted: bool,
+    direct: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    prepared.or_else(|| if unrestricted { direct() } else { None })
 }
 
 #[cold]
@@ -878,13 +888,13 @@ pub(crate) fn claim_aligned(
 ) -> Option<Claim> {
     let padded = slices + align / SLICE - 1;
     let taken = (only.is_some() || align <= GROUP).then(|| search(only, padded, padded));
-    let Some((arena, (index, _))) = taken.flatten() else {
-        return only.is_none().then(|| map(slices, align))?;
-    };
-    let aligned = arena.index_of((arena.start + index * SLICE).next_multiple_of(align));
-    arena.put_back(index, aligned - index);
-    arena.put_back(aligned + slices, index + padded - aligned - slices);
-    arena.prepare(aligned, slices)
+    let prepared = taken.flatten().and_then(|(arena, (index, _))| {
+        let aligned = arena.index_of((arena.start + index * SLICE).next_multiple_of(align));
+        arena.put_back(index, aligned - index);
+        arena.put_back(aligned + slices, index + padded - aligned - slices);
+        arena.prepare(aligned, slices)
+    });
+    with_direct_fallback(prepared, only.is_none(), || map(slices, align))
 }
 
 /// Takes the `more` slices after `span`.
@@ -1066,6 +1076,21 @@ mod tests {
         assert!(!arena.try_take(index, 1));
         assert!(arena.try_take(index + 1, COMMIT_AHEAD));
         arena.put_back(index, 1 + COMMIT_AHEAD);
+    }
+
+    #[test]
+    fn only_an_unrestricted_unprepared_claim_tries_a_direct_mapping() {
+        let calls = core::cell::Cell::new(0);
+        let direct = || {
+            calls.set(calls.get() + 1);
+            Some(2)
+        };
+        assert_eq!(with_direct_fallback(Some(1), true, direct), Some(1));
+        assert_eq!(with_direct_fallback(None, false, direct), None);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(with_direct_fallback(None, true, direct), Some(2));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(with_direct_fallback(None, true, || None::<u8>), None);
     }
 
     #[test]
