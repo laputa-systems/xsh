@@ -3,7 +3,8 @@ import Xsh.Calls.OrdinaryInvocation
 /-! Joins of ground nominal error domains in ordinary proc completions and
 capture. The return source is already selected by checking. Plain formal data
 and application success values have separate sources even if their types
-agree. The quantified mixed fragment uses plain scalar payloads only. -/
+agree. In the quantified mixed fragment the formal and the callback's
+success payload are ground scalars; a Result callback has the base Error domain. -/
 namespace Xsh.Results.OrdinaryJoins
 
 open Xsh.Calls.OrdinaryInvocation (Ty Datum)
@@ -113,6 +114,15 @@ def mixedScalarType (formal callbackResult : Ty) : Option Ty :=
     procType (.data formal) (.applicationData callbackResult)
   | _ => none
 
+/-- The checked quantified mixed branch may also return a callback whose
+result already has the base Error envelope. The formal is still plain data.
+A narrower callback error domain is not covered by this fragment. -/
+def mixedBaseResultType (formal callbackSuccess : Ty) : Option Ty :=
+  match formal with
+  | .primitive .integer | .primitive .string =>
+    procType (.data formal) (.applicationResult callbackSuccess .base)
+  | _ => none
+
 theorem join_keeps_variant (family name : String) :
     join (.variant family name) (.variant family name) = .variant family name := by
   simp [join]
@@ -134,6 +144,16 @@ theorem plain_return_leaves_application_error (success : Ty) (error : Domain) :
       some (.result success error.type) := by
   simp [procType, Source.success, joinSuccess]
   rfl
+
+theorem mixed_scalar_base_result_keeps_outer_envelope (error : NominalError) :
+    mixedBaseResultType (.primitive .integer) (.primitive .integer) =
+      some (.result (.primitive .integer) (.primitive .error)) ∧
+    mixedBaseResultType (.primitive .string) (.primitive .string) =
+      some (.result (.primitive .string) (.primitive .error)) ∧
+    completeProc (.data (.primitive .integer)) (.int 7) = some (.success (.int 7)) ∧
+    completeProc (.applicationResult (.primitive .integer) .base) (.failure error) =
+      some (.failure error) :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 theorem capture_preserves_nested_success (success : Ty) (error : Domain) (value : NominalError) :
     captureType (.result success error.type) [] =

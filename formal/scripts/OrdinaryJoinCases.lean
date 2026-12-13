@@ -88,6 +88,23 @@ private def polymorphic (label : String) (flag textInput : Bool) : Case :=
   let arguments := if textInput then "decorate, \"word\"" else "increment, 7"
   ⟨label, definitions, s!"choose({arguments}, {flag})", observed (mixedScalarType type type) value⟩
 
+private def polymorphicBaseResult (label : String) (flag fails textInput : Bool) : Case :=
+  let callback := if textInput then
+      "pure apply(payload: Str) -> Result[Str, Error] { Ok(payload + \"!\") }"
+    else if fails then
+      "pure apply(payload: Int) -> Result[Int, Error] { let _ = payload; Err(" ++ showError second ++ ") }"
+    else "pure apply(payload: Int) -> Result[Int, Error] { Ok(payload + 1) }"
+  let declarations := localDeclarations ++ callback ++
+    "\nproc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }"
+  let type := if textInput then str else int
+  let plain := if textInput then Value.str "word" else Value.int 7
+  let applied := if textInput then Value.success (.str "word!")
+    else if fails then Value.failure second else Value.success (.int 8)
+  let value := if flag then completeProc (.applicationResult type .base) applied
+    else completeProc (.data type) plain
+  let arguments := if textInput then "apply, \"word\"" else "apply, 7"
+  ⟨label, declarations, s!"choose({arguments}, {flag})", observed (mixedBaseResultType type type) value⟩
+
 private def scalarMismatch : Case :=
   let expected := match mixedScalarType int str with
     | none => .error "check.callable-mismatch"
@@ -134,6 +151,10 @@ private def cases : List Case :=
     polymorphic "quantified-int-formal" false false,
     polymorphic "quantified-str-application" true true,
     polymorphic "quantified-str-formal" false true,
+    polymorphicBaseResult "quantified-base-result-plain" false true false,
+    polymorphicBaseResult "quantified-base-result-success" true false false,
+    polymorphicBaseResult "quantified-base-result-error" true true false,
+    polymorphicBaseResult "quantified-base-result-text" true false true,
     scalarMismatch,
     checked "typed-callback-same-family" (.family "Local") false,
     checked "typed-callback-capture" (.family "Local") true,
