@@ -5454,7 +5454,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::EnvPathList => push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: RuntimeOp::EnvPathList, args: Vec::new(), span }),
             ArenaExprKind::Field { base, name } if name == "PATH"
-                && matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "env")
+                && self.names_env_module(base)
                 && ty.closed_ground_type() == Some(Type::EnvPathList) => {
                 if facts.expression_types().contains_key(&base) { visited.insert(base); }
                 push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: RuntimeOp::EnvPathList, args: Vec::new(), span })
@@ -10285,13 +10285,16 @@ fn construct_is_args_call_arg(program: &ArenaProgram, arg: &ArenaCallArg) -> boo
     matches!(program.arena.expr_kind(value), ArenaExprKind::Ident(name) if name == Name::intern("args"))
 }
 
+/// `env`, or a field path under it, where `env` names the standard module
+/// rather than a binding that shadows it.
 fn is_env_module_expr(
     arena: &crate::syntax::arena::AstArena,
+    bindings: &crate::sema::check::ResolvedBindings,
     expr: crate::syntax::arena::ExprId,
 ) -> bool {
     match arena.expr_kind(expr) {
-        ArenaExprKind::Ident(name) => name == "env",
-        ArenaExprKind::Field { base, .. } => is_env_module_expr(arena, base),
+        ArenaExprKind::Ident(name) => name == "env" && !bindings.expressions.contains_key(&expr),
+        ArenaExprKind::Field { base, .. } => is_env_module_expr(arena, bindings, base),
         _ => false,
     }
 }

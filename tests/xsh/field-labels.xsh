@@ -146,7 +146,7 @@ let _ = json.decode("1")
 match row { {json} => { let _ = json.decode("1") }, else => {} }
 """,
   ] {
-    test.expect(ctx, source, status: 2, stderr: ["check.standard-module-shadow"])?
+    test.expect(ctx, source, status: 2, stderr: ["check.unknown-method", "unknown method `decode` on Int"])?
   }
 }
 

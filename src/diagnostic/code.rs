@@ -441,7 +441,7 @@ diagnostic_codes! {
         CheckSpreadHidesField = "check.spread-hides-field", error, "Reject a field written before a record spread whose operand type does not name it";
         CheckSpreadNotRecord = "check.spread-not-record", error, "Reject a record spread of a value that is not a record";
         CheckStandardModuleAlias = "check.standard-module-alias", error, "Reject aliasing a standard module in `use`";
-        CheckStandardModuleShadow = "check.standard-module-shadow", error, "Reject a declaration that shadows a standard module, a module read through a binding of its name, or a root `args` binding";
+        CheckStandardModuleShadow = "check.standard-module-shadow", error, "Reject a declaration that shadows a standard module, or a root `args` binding";
         CheckStdinSource = "check.stdin-source", error, "Reject `Bytes` input combined with another stdin source on one command";
         CheckStreamAdapter = "check.stream-adapter", error, "Reject an adapter stage that is not the first structured pipeline stage";
         CheckStreamBatch = "check.stream-batch", error, "Reject an invalid `batch` stage option or non-argv items in byte-bounded batches";

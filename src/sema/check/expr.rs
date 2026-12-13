@@ -3949,6 +3949,7 @@ impl Checker {
             );
         }
         if matches!(&base_expr.kind, ArenaExprKind::Ident(module) if module == "env")
+            && matches!(self.lookup_value_binding_for_expr(arena, base), super::ValueBindingLookup::NoSite)
             && name == "PATH"
         {
             return Type::EnvPathList;
@@ -4371,7 +4372,9 @@ impl Checker {
             return None;
         };
         let namespace_kind = arena.arena.expr_kind(*namespace);
-        if !matches!(&namespace_kind, ArenaExprKind::Ident(module) if module == "env") {
+        if !matches!(&namespace_kind, ArenaExprKind::Ident(module) if module == "env")
+            || !matches!(self.lookup_value_binding_for_expr(arena, *namespace), super::ValueBindingLookup::NoSite)
+        {
             return None;
         }
         if self.boundary.in_pure {

@@ -25,8 +25,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
   Both branches of an `if` must have the same type.
-- A binding or parameter may take a standard module's name, such as `path` or `csv`,
-  but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
+- A binding or parameter may take a standard module's name, such as `path` or `csv`;
+  in its scope the name means the binding, so `path.name()` calls the value's method.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
 - Parentheses that change nothing are a check error (`check.redundant-parens`): write

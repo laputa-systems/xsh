@@ -893,6 +893,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some(LoweredRunArg { kind, span })
     }
 
+    /// Whether the identifier `expr` names the `env` module: a binding named
+    /// `env` shadows it.
+    pub(super) fn names_env_module(&self, expr: crate::syntax::arena::ExprId) -> bool {
+        matches!(self.program.arena.expr_kind(expr), ArenaExprKind::Ident(name) if name == "env")
+            && !self.bodies.resolved_bindings.expressions.contains_key(&expr)
+    }
+
     pub(super) fn lower_env_field(
         &mut self,
         base: crate::syntax::arena::ExprId,
@@ -901,7 +908,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<BuildExprId> {
         let base_kind = self.program.arena.expr_kind(base);
         match base_kind {
-            ArenaExprKind::Ident(base_name) if base_name == "env" => {
+            ArenaExprKind::Ident(base_name) if base_name == "env" && self.names_env_module(base) => {
                 if name == "PATH" {
                     return Some(push_build_row!(
                         self,
@@ -932,7 +939,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             } => {
                 let inner_kind = self.program.arena.expr_kind(inner_base);
                 if let ArenaExprKind::Ident(inner_name) = inner_kind {
-                    if inner_name == "env" {
+                    if inner_name == "env" && self.names_env_module(inner_base) {
                         let arg =
                             push_build_row!(self, expr, BuildExprRow::Str(name.to_string().into()));
                         let op = match type_name.as_str().as_str() {

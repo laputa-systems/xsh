@@ -14,8 +14,7 @@ const SPANS: &[(&str, &str, &str)] = &[
     ("src/syntax/token.rs", "    pub fn label_text_at(", "    pub fn keyword("),
     ("src/syntax/parser.rs", "    pub(in crate::syntax::parser) fn expect_ident(", "    pub(in crate::syntax::parser) fn expect_proc_ident("),
     ("src/sema/check.rs", "    pub(crate) fn check_standard_module_shadow(", "    pub(crate) fn reveal_type("),
-    ("src/sema/check/scopecheck.rs", "pub(crate) fn reads_standard_module(", "fn merge_binding_map"),
-    ("src/sema/check/scopecheck.rs", "        if let ArenaExprKind::Field { base, name: member } = node.kind", "    fn comprehension("),
+    ("src/runtime/eval/lower/commands.rs", "    pub(super) fn names_env_module(", "    pub(super) fn lower_env_field("),
     ("src/sema/check/decl.rs", "        if let Some(key) = resolved {\n            let path_last", "            self.import_user_module("),
 ];
 

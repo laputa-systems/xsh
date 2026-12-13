@@ -43,20 +43,19 @@ inductive NameSite where
   deriving DecidableEq
 
 /-- Applied where a name is declared, with the module inventory and scope supplied by resolution.
-A binding may take a standard module's name; `readsStandardModule` rejects the reads through it. -/
+A binding may take a standard module's name and shadows the module in its scope. -/
 def shadowsStandardModule (site : NameSite) (name : String) (standard root : Bool) : Bool :=
   if name == "args" then root else site == .declaration && name != "error" && standard
 
 /-- Applied at `name.member` where resolution finds a binding named `name`. `function` says the
-standard module `name` defines `member`; every member of `env` is a variable. The rejection
-labels the read and the binding. -/
-def readsStandardModule (name : String) (function : Bool) : Bool :=
-  name != "error" && (name == "env" || function)
+standard module `name` defines `member`. The binding shadows the module, so the read is a
+member access on the binding and never reaches the module: nothing is rejected here. -/
+def readsStandardModule (_name : String) (_function : Bool) : Bool := false
 
 /-- The final segment of a resolved user module determines whether an alias is required. -/
 def missingModuleAlias (last : String) (hasAlias : Bool) : Bool :=
   !hasAlias && last.contains '-'
 
-def namesAndPathsRustDigest : String := "46b7fb02a415f371c0d3da287ef3b9e92fdc1356b5d8726729f30422940fb69d"
+def namesAndPathsRustDigest : String := "a9f010e84ed961dfbaedf9f82236f58ed1cf09c68cef0bb8f26031cfa4b14b72"
 
 end Xsh.Syntax.Grammar
