@@ -993,10 +993,22 @@ fn uid_name(uid: u32) -> String {
 
 #[cfg(target_os = "linux")]
 fn process_stats_impl(pid: i64, span: Span) -> Result<ProcessStatsRecord, RuntimeError> {
-    let statm = std::fs::read_to_string(format!("/proc/{pid}/statm"));
-    let Ok(statm) = statm else {
-        return Ok(empty_process_stats());
-    };
+    let process_dir = format!("/proc/{pid}");
+    let statm = std::fs::read_to_string(format!("{process_dir}/statm")).map_err(|error| {
+        // An absent statm alone does not establish that the PID is missing.
+        let missing = error.raw_os_error() == Some(libc::ESRCH)
+            || (error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::metadata(&process_dir)
+                    .is_err_and(|error| linux_process_vanished(&error))
+                && std::fs::metadata("/proc/self").is_ok());
+        if missing {
+            RuntimeError::new("process-missing", "process does not exist")
+                .with_host_facet(&error)
+                .with_span(span)
+        } else {
+            RuntimeError::host("process-stats", &error).with_span(span)
+        }
+    })?;
     let fields = statm.split_whitespace().collect::<Vec<_>>();
     if fields.len() < 2 {
         return Ok(empty_process_stats());
