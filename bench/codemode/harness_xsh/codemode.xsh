@@ -6,10 +6,11 @@
 ##!        xsh codemode.xsh -- verify-guide GUIDE
 ##!        xsh codemode.xsh -- prompt --task ID --condition NAME [--split SPLIT]
 ##!        xsh codemode.xsh -- failures OUT [--condition NAME]...
-##!        xsh codemode.xsh -- luna-plan --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
+##!        xsh codemode.xsh -- luna-plan --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME] [--route ROUTE]
 ##!        xsh codemode.xsh -- luna-smoke --out DIR [--split SPLIT] [--task ID]...
 ##!        xsh codemode.xsh -- luna-trials --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
-##!                            [--limit N] [--resume] [--retry-infra]
+##!                            [--route ROUTE] [--limit N] [--resume] [--retry-infra]
+##! --route muse-ember asks muse-ember-1.1 through muse exec instead of Luna through pi; only --split explore takes it.
 ##! luna-report is luna_report.xsh.
 
 use boundary
@@ -42,6 +43,7 @@ type TrialOptions = {
   samples: Int,
   jobs: Int,
   xsh: Str,
+  route: Str,
   limit: Int?,
   resume: Bool,
   retry_infra: Bool,
@@ -76,10 +78,10 @@ type GuideOptions = {context: Str}
 
 type FailureOptions = {out: Str, condition: List[Str]}
 
-type PlanOptions = {out: Str?, split: Str, task: List[Str], samples: Int, jobs: Int, xsh: Str}
+type PlanOptions = {out: Str?, split: Str, task: List[Str], samples: Int, jobs: Int, xsh: Str, route: Str}
 
 ## A Luna command's parsed options.
-type Request = {out: Path, split: plan.Split, task: List[Str], samples: Int, jobs: Int, xsh: prompts.ConditionName}
+type Request = {out: Path, split: plan.Split, task: List[Str], samples: Int, jobs: Int, xsh: prompts.ConditionName, route: config.AuthorRoute}
 
 proc usage_error(command: Str, message: Str) [io] {
   eprint f"codemode.xsh {command}: error: {message}"
@@ -108,7 +110,14 @@ proc request(command: Str, options: PlanOptions) [io, error] -> Result[Request, 
   if options.jobs < 1 or options.jobs > MAX_JOBS or options.samples < 1 {
     usage_error(command, f"--jobs must be 1 to {MAX_JOBS} and --samples at least 1")
   }
-  Ok(Request(out: fp"{out}", split:, task: options.task, samples: options.samples, jobs: options.jobs, xsh:))
+  let route = options.route.require(config.AuthorRoute) ?? { |_|
+    usage_error(command, f"argument --route: invalid choice: '{options.route}' (choose from luna, muse-ember)")
+    exit 2
+  }
+  if let Err(refused) = plan.plan_route(split, route) {
+    usage_error(command, refused.message)
+  }
+  Ok(Request(out: fp"{out}", split:, task: options.task, samples: options.samples, jobs: options.jobs, xsh:, route:))
 }
 
 proc fresh_out(out: Path) [fs, io, error] {
@@ -121,7 +130,7 @@ proc fresh_out(out: Path) [fs, io, error] {
 }
 
 proc plan_luna(paths: config.Paths, wanted: Request) [env, fs, io, error] {
-  let inputs = plan.read_inputs(paths, wanted.split, wanted.task, wanted.samples, wanted.jobs, wanted.xsh)?
+  let inputs = plan.read_inputs(paths, wanted.split, wanted.task, wanted.samples, wanted.jobs, wanted.xsh, wanted.route)?
   let text = plan.luna_plan(inputs, plan.xsh_of(inputs, wanted.xsh)?)?
   fresh_out(wanted.out)
   let file = fp"{wanted.out}/luna-plan.json"
@@ -146,11 +155,14 @@ pure status_list(record: luna.TrialRecord) -> Str {
 }
 
 proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, time, error] {
+  if wanted.route != .Luna {
+    usage_error("luna-smoke", "the smoke replays fixed programs as the Luna author; it takes no --route")
+  }
   let arch = config.native_arch()?
   plan.verify_toolchain(paths.toolchain, arch)
   plan.verify_images(arch)
   fresh_out(wanted.out)
-  let inputs = plan.read_inputs(paths, wanted.split, [], 1, 1, .XshLuna)?
+  let inputs = plan.read_inputs(paths, wanted.split, [], 1, 1, .XshLuna, .Luna)?
   let xsh = plan.xsh_of(inputs, .XshLuna)?
   let text = plan.luna_plan(inputs, xsh)?
   let stored = json.decode(text)?.require(StoredPlan)?
@@ -298,14 +310,14 @@ proc vault_has_key() [process, time, error] -> Result[Bool, Error] {
   Ok(listed.status.ok and KEY_NAME in listed.stdout.fields())
 }
 
-proc rebuilt_plan(paths: config.Paths, stored: StoredPlan) [env, fs, error] -> Result[Str, Error] {
+proc rebuilt_plan(paths: config.Paths, stored: StoredPlan, found: Str) [env, fs, error] -> Result[Str, Error] {
   let names = stored.contexts.keys()
   let xsh_names = [name for name in names if name != "ts"]
   guard xsh_names.len() == 1 else {
     fail "a Luna plan compares one XSH condition with ts"
   }
   let xsh = xsh_names[0].require(prompts.ConditionName)?
-  let inputs = plan.read_inputs(paths, stored.split, stored.tasks.keys(), stored.samples, stored.jobs, xsh)?
+  let inputs = plan.read_inputs(paths, stored.split, stored.tasks.keys(), stored.samples, stored.jobs, xsh, plan.stored_route(found)?)?
   plan.luna_plan(inputs, plan.xsh_of(inputs, xsh)?)
 }
 
@@ -321,7 +333,7 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
       eprint f"Luna trials blocked: {failure.message}"
       exit 2
     }
-    let expected = rebuilt_plan(paths, stored) ?? { |failure|
+    let expected = rebuilt_plan(paths, stored, found) ?? { |failure|
       eprint f"Luna trials blocked: {failure.message}"
       exit 2
     }
@@ -339,25 +351,32 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
       }
     }
     let only = if plan.preregistered(wanted.split) { [] } else { wanted.task }
-    let inputs = plan.read_inputs(paths, wanted.split, only, wanted.samples, wanted.jobs, wanted.xsh)?
+    let inputs = plan.read_inputs(paths, wanted.split, only, wanted.samples, wanted.jobs, wanted.xsh, wanted.route)?
     let built = plan.luna_plan(inputs, plan.xsh_of(inputs, wanted.xsh)?)?
     out.mkdir()
     plan_file.write(built)
     built
   }
   let stored = json.decode(text)?.require(StoredPlan)?
-  if !vault_has_key() {
-    eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
-    exit 2
-  }
-  if !model.vault_key_readable("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S)) {
-    eprint f"Luna trials blocked: vault get {KEY_NAME} did not answer within {VAULT_UNLOCK_S} s; the vault identity is locked, so unlock it (vault get {KEY_NAME}) and rerun"
-    exit 2
+  let route = plan.stored_route(text)?
+  if route == .Luna {
+    guard vault_has_key() else {
+      eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
+      exit 2
+    }
+    if !model.vault_key_readable("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S)) {
+      eprint f"Luna trials blocked: vault get {KEY_NAME} did not answer within {VAULT_UNLOCK_S} s; the vault identity is locked, so unlock it (vault get {KEY_NAME}) and rerun"
+      exit 2
+    }
   }
   let arch = config.native_arch()?
   plan.verify_toolchain(paths.toolchain, arch)
   plan.verify_images(arch)
-  let agent_dir = model.luna_agent_dir(fp"{out}/luna-agent")?
+  let home = env.get("HOME")?
+  let caller: model.Caller = match route {
+    config.Luna => .Pi(model.PiCaller(pi: fp"{home}/.local/bin/pi", agent_dir: model.luna_agent_dir(fp"{out}/luna-agent")?))
+    config.MuseEmber => .Muse
+  }
   let selected = plan.luna_tasks(fp"{paths.bench}/tasks", stored.split, stored.tasks.keys())?
   var ready: Map[Ready] = {}
   for task in selected {
@@ -392,14 +411,18 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     }
   }
   let budget = stored.budget
-  print f"Luna Medium live run in {out}: requested {config.LUNA_PROVIDER}/{config.LUNA_MODEL} at {config.LUNA_REASONING}; at most {budget.programs} programs, {budget.output_tokens_per_call} output tokens and {budget.author_seconds_per_call} s per author call. Every author call is billable; only complete attested pairs score in luna-report."
+  let wanted_route = model.requested(route)
+  let banner = match route {
+    config.Luna => "Luna Medium live run"
+    config.MuseEmber => "muse-ember exploratory live run (muse exec)"
+  }
+  print f"{banner} in {out}: requested {wanted_route.provider ?? ""}/{wanted_route.model ?? ""} at {wanted_route.reasoning ?? ""}; at most {budget.programs} programs, {budget.output_tokens_per_call} output tokens and {budget.author_seconds_per_call} s per author call. Every author call is billable; only complete attested pairs score in luna-report."
   io.flush_stdout()
-  let home = env.get("HOME")?
   tempdir scratch {
     let shared = model.new_backoff(fp"{scratch}/backoff.json", BACKOFF_BUDGET_S)?
     let state = fp"{scratch}/run.json"
     state.write(json.encode(RunState(code: 0, excluded_in_a_row: 0))?)
-    let author = trial.LiveAuthor(pi: fp"{home}/.local/bin/pi", agent_dir:, backoff: shared)
+    let author = trial.LiveAuthor(caller:, backoff: shared)
     let live = Run(out:, paths:, plan: stored, ready:, judge: judge_for(paths), author:, rerun_unscored:, state:)
     let task_names = stored.tasks.keys() |> sort()
     log_event(out, [event_name("luna-start")?, pyjson.Member(key: "tasks", value: pyjson.array([json.encode(name)? for name in task_names])), pyjson.Member(key: "pending", value: f"{pending.len()}")])
@@ -553,7 +576,7 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
       let options: PlanOptions = cli.parse(argv[1..], {
         out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
         samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
-        xsh: {form: "--xsh NAME", default: "xsh-luna"},
+        xsh: {form: "--xsh NAME", default: "xsh-luna"}, route: {form: "--route ROUTE", default: "luna"},
       })?
       plan_luna(paths, request(command, options)?)
     }
@@ -561,7 +584,7 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
       let options: PlanOptions = cli.parse(argv[1..], {
         out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
         samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
-        xsh: {form: "--xsh NAME", default: "xsh-luna"},
+        xsh: {form: "--xsh NAME", default: "xsh-luna"}, route: {form: "--route ROUTE", default: "luna"},
       })?
       smoke_luna(paths, request(command, options)?)
     }
@@ -569,11 +592,12 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
       let options: TrialOptions = cli.parse(argv[1..], {
         out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
         samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
-        xsh: {form: "--xsh NAME", default: "xsh-luna"}, limit: {form: "--limit N", kind: "Int"},
+        xsh: {form: "--xsh NAME", default: "xsh-luna"}, route: {form: "--route ROUTE", default: "luna"}, limit: {form: "--limit N", kind: "Int"},
         resume: {form: "--resume", default: false}, retry_infra: {form: "--retry-infra", default: false},
       })?
       let wanted = request(command, PlanOptions(
         out: options.out, split: options.split, task: options.task, samples: options.samples, jobs: options.jobs, xsh: options.xsh,
+        route: options.route,
       ))?
       run_luna(paths, wanted, options.limit, options.resume, options.retry_infra)
     }

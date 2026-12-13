@@ -2008,7 +2008,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "fd_info") => Some((
             "Reads a descriptor's access mode, status flags and identity.",
-            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and device and inode from fstat.",
+            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and the fs.stat kind, device and inode from fstat, so a standard stream's type needs no path lookup through /dev/fd.",
             &["unix", "fd", "host-resource"],
         )),
         ("unix", "set_fd_flags") => Some((

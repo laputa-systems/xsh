@@ -1021,7 +1021,9 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.expect(TokenKindMatch::Equals, "expected `=` in binding");
+        if !self.take_split_type_close(super::SplitTypeClose::Equals) {
+            self.expect(TokenKindMatch::Equals, "expected `=` in binding");
+        }
         let initializer = self.parse_expr_or_run_arena_only(arena)?;
         let end = self.expect_terminator();
         if constant {
@@ -1841,12 +1843,16 @@ impl<'a> Parser<'a> {
                 keyword,
                 "a newline before `else` ends the `if` statement",
             ));
+            diagnostic = diagnostic.with_note(
+                "the rule: a newline ends the `if` statement at its `}`, and no statement begins with `else`",
+            );
             if self.source[gap.range()].trim().is_empty() {
-                diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
-                    gap,
-                    "join `else` to the closing `}`",
-                    " ",
-                ));
+                let closing = self.previous_span();
+                let joined = format!("{} {}", &self.source[closing.range()], &self.source[keyword.range()]);
+                diagnostic = diagnostic.with_edit(
+                    self.source,
+                    FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined),
+                );
             }
             self.diagnostics.push(diagnostic);
             for _ in 0..offset {

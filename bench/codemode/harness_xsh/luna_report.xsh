@@ -3,6 +3,7 @@
 ##! Usage: xsh bench/codemode/harness-xsh/luna_report.xsh -- --out RUN
 ##! Exits 2 when the plan cannot be read or the run is not complete enough to decide.
 
+use config
 use luna
 
 const PLAN_SCHEMA = "codemode-luna-plan/1"
@@ -40,10 +41,13 @@ proc read_plan(out: Path) -> Result[Stored, Error] {
   guard conditions.len() == 2 and "ts" in conditions else {
     fail "a Luna plan compares one XSH condition with ts"
   }
+  let named = json.get(raw, ["route"], null)
+  let route: config.AuthorRoute = if named == null { .Luna } else { named.require(Str)?.require()? }
   let digest = json.get(raw, ["preregistration"], null)
   let preregistration: Str? = if digest == null { null } else { digest.require(Str)? }
   Ok(Stored(
     plan: luna.Plan(
+      route:,
       requested: stored.requested,
       required_evidence: stored.required_evidence,
       budget: stored.budget,

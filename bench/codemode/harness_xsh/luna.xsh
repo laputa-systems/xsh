@@ -1,6 +1,7 @@
 ##! Scores a Luna run as harness/report.py's luna-report does: only complete attested pairs count,
 ##! rates average samples within a task and then tasks, and intervals bootstrap over tasks.
 
+use config
 use pynum
 use pyrandom
 
@@ -38,8 +39,10 @@ export type Budget = {programs: Int}
 ## One scheduled cell.
 export type Item = {cell: Str, task: Str, condition: Str, sample: Int}
 
-## The fields of luna-plan.json the report reads; `conditions` keeps the plan's context order.
+## The fields of luna-plan.json the report reads; `conditions` keeps the plan's context order and `route` is
+## the author route, Luna for a plan that names none.
 export type Plan = {
+  route: config.AuthorRoute,
   requested: Route,
   required_evidence: Str,
   budget: Budget,
@@ -250,6 +253,16 @@ pure is_route(value: Any, expected: Route) -> Bool {
   }
 }
 
+type ReportedRoute = {provider: Str, model: Str, reasoning: Str?}
+
+pure is_unreported_reasoning(value: Any, expected: Route) -> Bool {
+  if let Ok(route) = value.require_exact(ReportedRoute) {
+    route.provider == expected.provider and route.model == expected.model and route.reasoning == null
+  } else {
+    false
+  }
+}
+
 pure arm_of(condition: Str) -> Arm {
   if condition == TS_CONDITION { .Ts } else { .Xsh }
 }
@@ -447,15 +460,17 @@ export pure cell_state(record: TrialRecord, item: Item, plan: Plan) -> Result[Ce
   for attempt in record.attempts {
     let reply = object(attempt.reply)?
     let evidence = object(reply.get("attestation") ?? json.decode("{}")?)?
+    let actual = evidence.get("reported_actual") ?? null
+    let reasoning_reported = plan.route == .Luna
     let reported_matches = is_text(reply.get("provider") ?? null, wanted.provider)
       and is_text(reply.get("model") ?? null, wanted.model)
-      and is_text(reply.get("thinking_level") ?? null, wanted.reasoning)
+      and (if reasoning_reported { is_text(reply.get("thinking_level") ?? null, wanted.reasoning) } else { (reply.get("thinking_level") ?? null) == null })
     if !is_text(evidence.get("source") ?? null, plan.required_evidence) or !is_flag(evidence.get("synthetic") ?? null, false) {
       return Ok(AttestationUnavailable)
     }
     if !is_text(evidence.get("status") ?? null, "attested")
       or !is_route(evidence.get("requested") ?? null, wanted)
-      or !is_route(evidence.get("reported_actual") ?? null, wanted)
+      or !(if reasoning_reported { is_route(actual, wanted) } else { is_unreported_reasoning(actual, wanted) })
       or !reported_matches {
       return Ok(AttestationMismatch)
     }
@@ -827,13 +842,22 @@ pure decision_rows(
 ## report.render_luna over the records found for every scheduled cell, in schedule order.
 export pure render(plan: Plan, found: List[Found], registration: Registration?) -> Result[Rendered, Error] {
   let preregistered = registration != null
-  let title = if preregistered { "# Luna Medium preregistered report" } else { "# Luna Medium static development report" }
-  var lines = [
-    title,
-    "",
-    "Requested OpenAI `gpt-6-luna` at `medium`. Only complete pairs with provider-reported evidence are scored.",
-    "",
-  ]
+  let wanted = plan.requested
+  var lines = match plan.route {
+    config.Luna => [
+      if preregistered { "# Luna Medium preregistered report" } else { "# Luna Medium static development report" },
+      "",
+      "Requested OpenAI `gpt-6-luna` at `medium`. Only complete pairs with provider-reported evidence are scored.",
+      "",
+    ]
+    config.MuseEmber => [
+      f"# {wanted.model} {wanted.reasoning} exploratory report (route {plan.route})",
+      "",
+      f"Requested {wanted.provider} `{wanted.model}` at `{wanted.reasoning}` through muse exec. muse reports no reasoning effort, so the "
+        + "effort is requested, not attested. Only complete pairs with provider-reported evidence are scored.",
+      "",
+    ]
+  }
   var pair_keys = []
   var pairs: Map[List[Found]] = {}
   var excluded: List[Excluded] = []

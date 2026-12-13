@@ -1,6 +1,6 @@
 ##! harness/model.py for Luna: the pi author call with its per-run agent directory, the reply read from
 ##! pi's JSON events, the attestation of the provider-reported route and budgets, and the backoff shared
-##! by concurrent cells.
+##! by concurrent cells. The exploratory muse-ember route asks muse exec instead and reads its JSONL records.
 
 use config
 use pyjson
@@ -97,18 +97,30 @@ export pure no_usage() -> Usage {
   Usage(input: null, output: null, cache_read: null, cache_write: null, reasoning: null, total: null, cost_estimate: null, cost_from_provider: null)
 }
 
-## The route every Luna call requests.
-export pure requested() -> Route {
-  Route(provider: config.LUNA_PROVIDER, model: config.LUNA_MODEL, reasoning: config.LUNA_REASONING)
+## The route every call of an author route requests.
+export pure requested(route: config.AuthorRoute) -> Route {
+  match route {
+    config.Luna => Route(provider: config.LUNA_PROVIDER, model: config.LUNA_MODEL, reasoning: config.LUNA_REASONING)
+    config.MuseEmber => Route(provider: config.MUSE_PROVIDER, model: config.MUSE_MODEL, reasoning: config.MUSE_REASONING)
+  }
+}
+
+## The reasoning effort a route's replies report: muse's records name no effort, so its effort is requested, never attested.
+export pure reported_reasoning(route: config.AuthorRoute) -> Str? {
+  match route {
+    config.Luna => config.LUNA_REASONING
+    config.MuseEmber => null
+  }
 }
 
 pure differs(actual: Str?, wanted: Str?) -> Bool {
   actual != null and actual != wanted
 }
 
-## model.luna_attestation: budgets first, then provider errors, then the evidence and the route it reports.
-export pure luna_attestation(reply: Reply, source: Source, synthetic: Bool) -> Evidence {
-  let wanted = requested()
+## model.luna_attestation for a route: budgets first, then provider errors, then the evidence and the route it reports.
+export pure attestation(route: config.AuthorRoute, reply: Reply, source: Source, synthetic: Bool) -> Evidence {
+  let wanted = requested(route)
+  let reasoning = reported_reasoning(route)
   let actual = Route(provider: reply.provider, model: reply.model, reasoning: reply.thinking_level)
   let expected_source: Source = if synthetic { .Fixture } else { .ProviderResponse }
   let output = reply.usage.output ?? 0
@@ -116,8 +128,8 @@ export pure luna_attestation(reply: Reply, source: Source, synthetic: Bool) -> E
     or reply.wall_seconds > config.LUNA_AUTHOR_TIMEOUT_S.float()
     or (reply.usage.output != null and output > config.LUNA_OUTPUT_TOKEN_LIMIT)
   let errored = reply.error != null and reply.stop_reason != "length"
-  let mismatch = differs(actual.provider, wanted.provider) or differs(actual.model, wanted.model) or differs(actual.reasoning, wanted.reasoning)
-  let incomplete = actual.provider == null or actual.model == null or actual.reasoning == null
+  let mismatch = differs(actual.provider, wanted.provider) or differs(actual.model, wanted.model) or differs(actual.reasoning, reasoning)
+  let incomplete = actual.provider == null or actual.model == null or (reasoning != null and actual.reasoning == null)
   let status: Attestation = if over_budget {
     .AuthorBudgetError
   } else if reply.provider_interruption or errored {
@@ -326,6 +338,174 @@ export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir:
   Ok(Authored(ran, .ProviderResponse))
 }
 
+pure items(value: Any, path: List[Any]) -> List[Any] {
+  json.get(value, path, null).require(List[Any]) ?? []
+}
+
+pure whole_at(value: Any, key: Str) -> Int {
+  whole(json.get(value, [key], null)) ?? 0
+}
+
+pure muse_records(stdout: Str) -> List[Any] {
+  [record for record in [json.decode(line) ?? null for line in pytext.splitlines(stdout) if line.starts_with("{")] if record != null]
+}
+
+pure one_name(names: List[Str]) -> Str? {
+  let distinct = names |> unique-by .
+  if distinct.is_empty() { null } else { distinct.join(",") }
+}
+
+pure tool_kind(record: Any) -> Str? {
+  let kind = text_field(record, "payload_type") ?? ""
+  return kind when "tool" in kind
+  if kind == "task.lifecycle.proposed" {
+    let task = text_field(json.get(record, ["payload", "event"], null), "task_kind") ?? ""
+    return task when !task.starts_with("model.")
+  }
+  null
+}
+
+## The reply in muse exec's JSONL: the terminal record's text, run.usage's token counts, and the model and provider
+## that the provider facets of task.lifecycle.status report. muse names no reasoning effort, so thinking_level stays null.
+export pure muse_reply_from(stdout: Str, stderr: Str, exit: Int?, wall: Float) -> Reply {
+  let records = muse_records(stdout)
+  let terminals = [record for record in records if (text_field(record, "payload_type") ?? "").starts_with("run.terminal.")]
+  let usages: List[Any] = collect {
+    for record in records {
+      yield @items(record, ["payload", "models"]) when text_field(record, "payload_type") == "run.usage"
+    }
+  }
+  let providers = [
+    json.get(facet, ["detail"], null)
+    for record in records if text_field(record, "payload_type") == "task.lifecycle.status"
+    for facet in items(record, ["payload", "event", "details", "facets"])
+    if text_field(json.get(facet, ["detail"], null), "kind") == "provider"
+  ]
+  let reported_models: List[Str] = collect {
+    for entry in [@providers, @usages] {
+      if let found = text_field(entry, "model") {
+        yield found
+      }
+    }
+  }
+  let reported_providers: List[Str] = collect {
+    for detail in providers {
+      if let found = text_field(detail, "provider") {
+        yield found
+      }
+    }
+  }
+  let tools: List[Str] = collect {
+    for record in records {
+      if let found = tool_kind(record) {
+        yield found
+      }
+    }
+  }
+  let input = usages |> map { |entry| whole_at(entry, "input_tokens") } |> sum()
+  let cached = usages |> map { |entry| whole_at(entry, "cached_tokens") } |> sum()
+  let output = usages |> map { |entry| whole_at(entry, "output_tokens") } |> sum()
+  let reasoning = usages |> map { |entry| whole_at(entry, "reasoning_tokens") } |> sum()
+  let usage = if usages.is_empty() {
+    no_usage()
+  } else {
+    # muse's input_tokens is uncached plus cached input and it bills no cache writes, so cache_write is a known 0.
+    Usage(input: input - cached, output:, cache_read: cached, cache_write: 0, reasoning:, total: input + output, cost_estimate: null, cost_from_provider: null)
+  }
+  var text = ""
+  var stop = null
+  var error = null
+  if !terminals.is_empty() {
+    let terminal = terminals[-1]
+    let ending = text_field(json.get(terminal, ["payload"], null), "terminal") ?? "unknown"
+    text = text_field(json.get(terminal, ["payload"], null), "text") ?? ""
+    if ending == "completed" {
+      stop = "stop"
+    } else {
+      stop = ending
+      error = f"muse ended {ending}: {text_field(json.get(terminal, ["payload"], null), "reason") ?? ""}"
+    }
+  }
+  if exit != 0 and error == null {
+    error = f"muse exited {if let code = exit { f"{code}" } else { "None" }}: {tail(pytext.strip(stderr), ERROR_TAIL)}"
+  }
+  if terminals.is_empty() and error == null {
+    error = f"muse produced no terminal record: {tail(pytext.strip(stderr), ERROR_TAIL)}"
+  }
+  let kinds: List[Str] = [@if reasoning > 0 { ["thinking"] } else { [] }, @tools, @if text.is_empty() { [] } else { ["text"] }]
+  Reply(
+    text:, usage:, stop_reason: stop, error:, provider_interruption: error != null, model: one_name(reported_models),
+    provider: one_name(reported_providers), thinking_level: null, duration_ms: null, wall_seconds: wall, exit:,
+    content_kinds: kinds, events: records.len(),
+  )
+}
+
+## The argv of one muse-ember call: the system prompt replaces muse's base instructions, the prompt is read from a file.
+export pure muse_argv(room: Path, prompt_file: Path) -> Result[List[Str], Error] {
+  Ok([
+    "muse", "exec", "--json", @config.MUSE_ISOLATION, "--model", config.MUSE_MODEL, "--reasoning-effort", config.MUSE_REASONING,
+    "--workspace", room.display(), "-c", f"{config.MUSE_SYSTEM_PROMPT_KEY}={json.encode(config.SYSTEM_PROMPT)?}",
+    "--prompt-file", prompt_file.display(),
+  ])
+}
+
+## One stateless muse exec call in the given room, killed past the per-call budget like the Luna call.
+export proc ask_muse(prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[Authored, Error] {
+  room.mkdir()
+  let ran = tempdir capture {
+    let stdout = fp"{capture}/stdout"
+    let stderr = fp"{capture}/stderr"
+    let prompt_file = fp"{capture}/prompt.md"
+    prompt_file.write(prompt)
+    let argv = muse_argv(room, prompt_file)?
+    let clock = time.monotonic()?
+    let handle = spawn process.command_argv(argv[0], argv, cwd: room, stdin: b"", stdout:, stderr:)?
+    let finished = process.wait_timeout([handle], time.seconds(config.LUNA_AUTHOR_TIMEOUT_S))?
+    if finished == null {
+      handle.cancel(signal: "KILL", kill_after: 0ms)
+    }
+    let wall = seconds_since(clock)?
+    let out = pytext.decode_replace(stdout.read_bytes()?)?
+    events.write(out)
+    let err = pytext.decode_replace(stderr.read_bytes()?)?
+    guard let done = finished else {
+      stderr_file(events).write(f"muse ran longer than the {config.LUNA_AUTHOR_TIMEOUT_S} s author budget\n{err}")
+      let timed_out = Reply(
+        text: "", usage: no_usage(), stop_reason: "timeout", error: f"the author exceeded the {config.LUNA_AUTHOR_TIMEOUT_S} s per-call budget",
+        provider_interruption: false, model: null, provider: null, thinking_level: null, duration_ms: null, wall_seconds: wall,
+        exit: null, content_kinds: [], events: 0,
+      )
+      return Ok(Authored(timed_out, .ProviderResponse))
+    }
+    stderr_file(events).write(err)
+    let exit: Int? = if done.status.exited() { done.status.exit_code()? } else { -done.status.signal_number()? }
+    muse_reply_from(out, err, exit, wall)
+  }?
+  Ok(Authored(ran, .ProviderResponse))
+}
+
+## pi with the run's agent directory.
+export type PiCaller = {pi: Path, agent_dir: Path}
+
+## How a live run reaches its author.
+export enum Caller { Pi(PiCaller), Muse }
+
+## The route a caller requests.
+export pure route_of(caller: Caller) -> config.AuthorRoute {
+  match caller {
+    Pi(_) => .Luna
+    Muse => .MuseEmber
+  }
+}
+
+## One author call through the caller.
+export proc ask(caller: Caller, prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[Authored, Error] {
+  match caller {
+    Pi(pi) => ask_luna(pi.pi, prompt, room, events, pi.agent_dir)
+    Muse => ask_muse(prompt, room, events)
+  }
+}
+
 ## codemode.vault_key_readable: whether `vault get NAME` answers within the timeout. A locked identity waits
 ## for its owner, and pi would then report no key on every author call instead of the run failing once.
 export proc vault_key_readable(vault: Str, name: Str, timeout: Duration) [fs, process, time, error] -> Result[Bool, Error] {
@@ -397,12 +577,12 @@ export proc backoff_log(shared: Backoff) [fs, error] -> Result[Str, Error] {
   ])? for entry in entries]))
 }
 
-## model.ask_luna_with_backoff: a provider-unavailable reply backs off and asks again.
-export proc ask_luna_with_backoff(pi: Path, prompt: Str, room: Path, events: Path, shared: Backoff, agent_dir: Path) [fs, process, time, error] -> Result[Authored, Error] {
+## model.ask_luna_with_backoff for any caller: a provider-unavailable reply backs off and asks again.
+export proc ask_with_backoff(caller: Caller, prompt: Str, room: Path, events: Path, shared: Backoff) [fs, process, time, error] -> Result[Authored, Error] {
   while true {
     wait_turn(shared)
-    let authored = ask_luna(pi, prompt, room, events, agent_dir)?
-    if luna_attestation(authored.reply, authored.source, false).status != .ProviderUnavailable {
+    let authored = ask(caller, prompt, room, events)?
+    if attestation(route_of(caller), authored.reply, authored.source, false).status != .ProviderUnavailable {
       succeeded(shared)
       return Ok(authored)
     }

@@ -1,0 +1,100 @@
+use bench.codemode.harness_xsh.config
+use bench.codemode.harness_xsh.luna
+use bench.codemode.harness_xsh.model
+use bench.codemode.harness_xsh.plan
+use bench.codemode.harness_xsh.prompts
+
+proc recorded(test_file: Path) -> Result[Str, Error] {
+  fp"{test_file.parent()}/muse-reply.jsonl".read_text()
+}
+
+pure status(route: config.AuthorRoute, found: model.Reply) -> Str {
+  f"{model.attestation(route, found, .ProviderResponse, false).status}"
+}
+
+test a_recorded_muse_run_reads_as_an_attested_reply { |ctx|
+  let found = model.muse_reply_from(recorded(ctx.file)?, "", 0, 2.5)
+  assert found.text == "\x60\x60\x60sh\necho hello\n\x60\x60\x60"
+  assert found.usage == model.Usage(input: 12545, output: 154, cache_read: 0, cache_write: 0, reasoning: 138, total: 12699, cost_estimate: null, cost_from_provider: null)
+  assert found.stop_reason == "stop" and found.error == null and !found.provider_interruption
+  assert found.model == "muse-ember-1.1" and found.provider == "meta" and found.thinking_level == null
+  assert found.content_kinds == ["thinking", "text"] and found.events == 7 and found.wall_seconds == 2.5
+  assert status(.MuseEmber, found) == "attested"
+  assert status(.Luna, found) == "attestation-mismatch"
+}
+
+test muse_attestation_refuses_another_or_a_missing_model { |ctx|
+  let text = recorded(ctx.file)?
+  let other = model.muse_reply_from(text.replace("muse-ember-1.1", with: "muse-spark-1.3"), "", 0, 1.0)
+  assert other.model == "muse-spark-1.3" and status(.MuseEmber, other) == "attestation-mismatch"
+  let served = model.muse_reply_from(text.replace("\"model\":\"muse-ember-1.1\",\"provider\"", with: "\"model\":\"muse-spark-1.3\",\"provider\""), "", 0, 1.0)
+  assert served.model == "muse-spark-1.3,muse-ember-1.1" and status(.MuseEmber, served) == "attestation-mismatch"
+  let unnamed = model.muse_reply_from(text.replace("\"model\":\"muse-ember-1.1\"", with: "\"name\":\"x\""), "", 0, 1.0)
+  assert unnamed.model == null and status(.MuseEmber, unnamed) == "attestation-unavailable"
+  var effort = model.muse_reply_from(text, "", 0, 1.0)
+  effort.thinking_level = "medium"
+  assert status(.MuseEmber, effort) == "attestation-mismatch"
+  let slow = model.muse_reply_from(text, "", 0, 180.5)
+  assert status(.MuseEmber, slow) == "author-budget-error"
+}
+
+test a_muse_tool_call_or_failure_is_not_a_reply { |ctx|
+  let text = recorded(ctx.file)?
+  let tooled = model.muse_reply_from(text + "{\"payload_type\":\"tool.call.started\",\"payload\":{}}\n", "", 0, 1.0)
+  assert tooled.content_kinds == ["thinking", "tool.call.started", "text"]
+  let task = "{\"payload_type\":\"task.lifecycle.proposed\",\"payload\":{\"event\":{\"task_kind\":\"shell.exec\"}}}\n"
+  assert "shell.exec" in model.muse_reply_from(text + task, "", 0, 1.0).content_kinds
+  let failed = "{\"payload_type\":\"run.terminal.failed\",\"payload\":{\"terminal\":\"failed\",\"text\":\"\",\"reason\":\"model gone\"}}\n"
+  let refused = model.muse_reply_from(failed, "", 1, 1.0)
+  assert refused.error == "muse ended failed: model gone" and refused.provider_interruption and refused.stop_reason == "failed"
+  assert status(.MuseEmber, refused) == "provider-unavailable"
+  let silent = model.muse_reply_from("", "  no login  ", 1, 1.0)
+  assert silent.error == "muse exited 1: no login" and status(.MuseEmber, silent) == "provider-unavailable"
+}
+
+test the_muse_call_sets_the_system_prompt_and_no_tools {
+  let argv = model.muse_argv(p"/room", p"/capture/prompt.md")?
+  assert argv[..3] == ["muse", "exec", "--json"]
+  assert "empty" in argv and "--disable-shell" in argv and "--no-foreign-personal-context" in argv
+  assert f"run.system_prompt={json.encode(config.SYSTEM_PROMPT)?}" in argv
+  assert argv[-2..] == ["--prompt-file", "/capture/prompt.md"]
+}
+
+pure route_text(found: Result[config.AuthorRoute, Error]) -> Str {
+  if let Ok(route) = found { f"{route}" } else { "refused" }
+}
+
+test only_an_exploratory_plan_takes_the_muse_route {
+  let splits: List[plan.Split] = [.Dev, .Pre, .Pre2, .Pre3]
+  for split in splits {
+    assert route_text(plan.plan_route(split, .MuseEmber)) == "refused"
+    assert route_text(plan.plan_route(split, .Luna)) == "luna"
+  }
+  assert route_text(plan.plan_route(.Explore, .MuseEmber)) == "muse-ember"
+}
+
+test a_muse_plan_records_its_route_and_rebuilds_from_it { |ctx|
+  let paths = config.paths(ctx.file.parent().parent())?
+  let only = ["dev-config-set", "held-log-rotate"]
+  let inputs = plan.read_inputs(paths, .Explore, only, 1, 2, .XshLuna, .MuseEmber)?
+  let text = plan.luna_plan(inputs, plan.xsh_of(inputs, .XshLuna)?)?
+  assert plan.stored_route(text)? == .MuseEmber
+  assert json.get(json.decode(text)?, ["requested"])? == json.decode("{\"provider\": \"meta\", \"model\": \"muse-ember-1.1\", \"reasoning\": \"medium\"}")?
+  let again = plan.read_inputs(paths, .Explore, only, 1, 2, .XshLuna, plan.stored_route(text)?)?
+  assert plan.luna_plan(again, plan.xsh_of(again, .XshLuna)?)? == text
+  let luna_inputs = plan.read_inputs(paths, .Explore, only, 1, 2, .XshLuna, .Luna)?
+  let luna_text = plan.luna_plan(luna_inputs, plan.xsh_of(luna_inputs, .XshLuna)?)?
+  assert plan.stored_route(luna_text)? == .Luna and json.get(json.decode(luna_text)?, ["route"], null) == null
+  assert plan.read_inputs(paths, .Pre3, [], 1, 1, .XshLuna, .MuseEmber) is Err(_)
+}
+
+test the_report_names_the_muse_route {
+  let route = luna.Route(provider: "meta", model: "muse-ember-1.1", reasoning: "medium")
+  let item = luna.Item(cell: "t/ts/0", task: "t", condition: "ts", sample: 0)
+  let stored = luna.Plan(
+    route: .MuseEmber, requested: route, required_evidence: "provider-response", budget: luna.Budget(3),
+    contexts: {}, tasks: {t: "d"}, schedule: [item], conditions: ["xsh-luna", "ts"],
+  )
+  let rendered = luna.render(stored, [luna.Found(item:, record: null)], null)?
+  assert rendered.text.starts_with("# muse-ember-1.1 medium exploratory report (route muse-ember)\n\nRequested meta \x60muse-ember-1.1\x60 at \x60medium\x60 through muse exec.")
+}
