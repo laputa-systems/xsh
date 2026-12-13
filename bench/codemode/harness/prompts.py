@@ -40,6 +40,7 @@ CONDITIONS = {
     "xsh-luna": Condition("xsh-luna", "xsh", "luna.md"),
     "xsh-luna2": Condition("xsh-luna2", "xsh", "luna-2.md"),
     "xsh-luna3": Condition("xsh-luna3", "xsh", "luna-3.md"),
+    "xsh-luna4": Condition("xsh-luna4", "xsh", "luna-4.md"),
     "ts": Condition("ts", "ts", None),
 }
 
@@ -49,7 +50,7 @@ AUTHORED_GUIDES = tuple(
 )
 LUNA_TS = Condition("ts", "ts", "typescript-sx.md")
 LUNA_CONDITIONS = {"xsh-luna": CONDITIONS["xsh-luna"], "ts": LUNA_TS}
-EXPLORE_XSH = ("xsh-luna", "xsh-luna2", "xsh-luna3")
+EXPLORE_XSH = ("xsh-luna", "xsh-luna2", "xsh-luna3", "xsh-luna4")
 
 
 def luna_conditions(xsh: str) -> dict[str, Condition]:
