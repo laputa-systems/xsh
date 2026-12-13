@@ -102,6 +102,15 @@ fn stat_from_metadata(metadata: &std::fs::Metadata) -> Value {
     ]))
 }
 
+/// The `fs.stat` record of an open descriptor, from fstat of the
+/// descriptor rather than of a path that names it.
+pub(crate) fn fd_stat(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Value> {
+    // A duplicate shares the open file description, so its metadata is the
+    // descriptor's; std reads it with statx on Linux, as fs.stat does.
+    let file = File::from(fd.try_clone_to_owned()?);
+    Ok(stat_from_metadata(&file.metadata()?))
+}
+
 /// Stats a rooted child relative to its open parent descriptor instead of
 /// rebuilding a host pathname.
 pub(crate) fn stat_root(

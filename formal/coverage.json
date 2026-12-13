@@ -2225,6 +2225,7 @@
         "UnixControllingTty",
         "UnixOpenFd",
         "UnixFdInfo",
+        "UnixFdStat",
         "UnixSetFdFlags",
         "UnixPollFd",
         "UnixPollFds",
