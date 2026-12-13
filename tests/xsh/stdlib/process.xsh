@@ -44,6 +44,27 @@ test test_process_module {
   handle.cancel(signal: "TERM", kill_after: 10ms)
 }
 
+test test_process_stats_linux {
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("requires Linux procfs")
+    return
+  }
+
+  let stats = process.stats(process.current_pid()?)?
+  assert stats.rss_kb >= 0
+  assert stats.vsz_kb > 0
+
+  # The largest accepted PID is above Linux's kernel PID allocation limit.
+  let missing = process.stats(2147483647)
+  test.error_kind(missing, "process-missing")
+  match missing {
+    Ok(_) => assert false, "expected a missing-process error"
+    Err(failure) => assert failure.message == "process does not exist"
+  }
+  test.error_kind(process.stats(0), "pid-range")
+  test.error_kind(process.stats(2147483648), "pid-range")
+}
+
 test test_process_command_argv_requires_argv0 { |ctx|
   test.expect(
     ctx,
