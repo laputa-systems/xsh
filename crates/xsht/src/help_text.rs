@@ -411,7 +411,8 @@ program.
         title: "Selecting tests",
         text: r#"
 `FILTER` selects the IDs that contain it, and `--exact` selects the one ID
-equal to it; running, `--list` and `--list-json` all reject an absent exact ID.
+equal to it; several FILTERs select every ID any of them selects. Running,
+`--list` and `--list-json` all reject an absent exact ID.
 `--exact-id` freezes a set across modules. `--exact-ids-file` reads the set
 from a JSON array of strings: the array and each ID must be nonempty, and the
 file must be a regular file of at most 16 MiB (a symlink to one is accepted).

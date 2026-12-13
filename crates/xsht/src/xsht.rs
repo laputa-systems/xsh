@@ -36,7 +36,7 @@ pub(crate) mod test {
     #[allow(dead_code)]
     #[derive(Clone, Debug)]
     pub(crate) struct TestOptions {
-        pub(crate) filter: Option<String>,
+        pub(crate) filters: Vec<String>,
         pub(crate) list: bool,
         pub(crate) list_json: bool,
         pub(crate) exact: bool,
