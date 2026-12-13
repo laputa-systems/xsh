@@ -139,6 +139,20 @@ pub(crate) fn stat_root_entry(
     Ok(stat_from_raw(&stat))
 }
 
+/// The `kind` vocabulary of `fs.stat` for a raw `st_mode`.
+pub(crate) fn file_kind(mode: u32) -> &'static str {
+    match rfs::FileType::from_raw_mode(mode as _) {
+        rfs::FileType::Directory => "dir",
+        rfs::FileType::RegularFile => "file",
+        rfs::FileType::Symlink => "symlink",
+        rfs::FileType::Fifo => "fifo",
+        rfs::FileType::Socket => "socket",
+        rfs::FileType::BlockDevice => "block",
+        rfs::FileType::CharacterDevice => "char",
+        rfs::FileType::Unknown => "other",
+    }
+}
+
 fn stat_from_raw(stat: &rfs::Stat) -> Value {
     #[cfg(target_os = "macos")]
     let birth = time_ns(stat.st_birthtime, stat.st_birthtime_nsec as i64);
@@ -171,16 +185,7 @@ fn stat_from_raw(stat: &rfs::Stat) -> Value {
         all(target_os = "linux", target_arch = "x86_64")
     )))]
     let blksize = stat.st_blksize as i64;
-    let kind = match rfs::FileType::from_raw_mode(mode as _) {
-        rfs::FileType::Directory => "dir",
-        rfs::FileType::RegularFile => "file",
-        rfs::FileType::Symlink => "symlink",
-        rfs::FileType::Fifo => "fifo",
-        rfs::FileType::Socket => "socket",
-        rfs::FileType::BlockDevice => "block",
-        rfs::FileType::CharacterDevice => "char",
-        rfs::FileType::Unknown => "other",
-    };
+    let kind = file_kind(mode);
     Value::Record(RecordMap::from([
         (key("kind"), Value::Str(kind.into())),
         (key("mode"), Value::Int(i64::from(mode))),
