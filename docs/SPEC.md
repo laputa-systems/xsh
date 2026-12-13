@@ -3769,8 +3769,9 @@ is the form's `Result` as a value (11.1). A run form inside a `try` block
 fails into the block like any other failure, so `try { run.text cmd }` is a
 `Result[Str]` and not a nested one. `try` before any other expression is
 `try { expr? }`, so `try op()` is `op()`'s `Result` with the failures of a `?`
-inside it captured too, except that `try value as T` is `try { value as T }`;
-an expression that is not a `Result` there is `check.try-result`.
+inside it captured too, except that `try value as T` is `try { value as T }`.
+A `?` on a plain value is that value, so `try` before an expression that is
+not a `Result` is `Ok` of it.
 
 `retry [delays] { ... }` re-runs a block on failure:
 

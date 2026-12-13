@@ -113,15 +113,6 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
       cause: "the block of `retry` must start on the same line as",
       fix: "join `{` to the `retry` header",
     },
-    {
-      name: "try_before_a_value_that_is_not_a_result",
-      source: r"""let n = try "abc".byte_len()
-print (n ?? 0)
-""",
-      code: "check.try-result",
-      cause: "`try` before an expression takes one that returns a `Result`, and this one yields `Int`",
-      fix: "write `try { \"abc\".byte_len() }` to capture a failure it raises",
-    },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }

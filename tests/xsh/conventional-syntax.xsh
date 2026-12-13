@@ -147,6 +147,20 @@ print ${link is Err(_)}
   check_clean(ctx, "try_expression", source)
 }
 
+# `try E` is `try { E? }`, and `?` on a plain value is that value, so
+# `try` before an expression that is not a `Result` is `Ok` of it.
+test test_try_before_a_plain_value_is_ok_of_it { |ctx|
+  let source = r"""proc one() -> Result[Int] { Ok(1) }
+let n = try "abc".byte_len()
+print ${n ?? 0} ${n is Ok(3)}
+let unwrapped = try one()?
+print ${unwrapped ?? 0}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "3 true\n1\n", ran.stdout
+  check_clean(ctx, "try_plain_value", source)
+}
+
 test test_double_slash_starts_a_line_comment_after_a_blank { |ctx|
   let source = r"""// a line comment
 let half = 6 / 2 // a trailing comment

@@ -1590,10 +1590,12 @@ impl<'a> Parser<'a> {
                     // conversion fails by raising, not with a `Result`, so
                     // `try x as T` is `try { x as T }`.
                     let operand = self.parse_precedence_arena_only(grammar::CONVERSION, arena)?;
+                    // The `?` takes the keyword's span: facts keyed by span must
+                    // not confuse it with its operand, which may itself be a `?`.
                     let tail = if matches!(arena.expr_kind(operand.id), ArenaExprKind::Convert { .. }) {
                         operand.id
                     } else {
-                        arena.push_try_expr(operand.id, operand.span)
+                        arena.push_try_expr(operand.id, span)
                     };
                     arena.begin_block();
                     arena.push_expr_statement(tail, operand.span);
