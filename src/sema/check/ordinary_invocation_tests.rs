@@ -36,6 +36,73 @@ fn production_matches_lean_contextual_results() {
     );
 }
 
+#[test]
+fn production_matches_lean_quantified_rows() {
+    production_matches_replay_corpus(
+        include_str!("../../../formal/corpora/QuantifiedRowCases.txt"),
+        "# case, checker errors, observed expression, observed type",
+    );
+}
+
+#[test]
+fn recursive_row_schemes_keep_open_tails_and_independent_clients() {
+    use crate::sema::schemes::{SchemeRowTail, SchemeType};
+    use crate::sema::types::Type;
+    use crate::symbol::Name;
+
+    let source = concat!(
+        "pure left(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { right(row, count - 1) } }\n",
+        "pure right(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { left(row, count - 1) } }\n",
+        "let n = left({outer: {payload: 7}}, 2)\n",
+        "let s = right(row: {spare: false, outer: {spare: 6, payload: \"row\"}}, count: 3)\n",
+        "assert n == 7\nassert s == \"row\"\n",
+    );
+    let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    parsed.arena.symbol_owner().with_current(|| {
+        let checked = Checker::check_arena(&parsed.arena, source);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(checked.function_body_check_entries, 2);
+        assert_eq!(checked.checked_declarations.functions.len(), 2);
+        let outer = Name::intern("outer");
+        let payload = Name::intern("payload");
+        for declaration in checked.checked_declarations.functions.values() {
+            let scheme = declaration.scheme.as_ref().expect("missing recursive row scheme");
+            assert_eq!(scheme.type_parameters().len(), 1);
+            assert_eq!(scheme.row_parameters().len(), 2);
+            let SchemeType::Record { fields, tail: SchemeRowTail::Parameter(outer_tail) } =
+                &scheme.params()[0].ty
+            else {
+                panic!("expected open outer row for {}", declaration.name);
+            };
+            let SchemeType::Record { fields: nested, tail: SchemeRowTail::Parameter(inner_tail) } =
+                fields.get(&outer).expect("missing outer field")
+            else {
+                panic!("expected open inner row for {}", declaration.name);
+            };
+            assert_ne!(outer_tail, inner_tail);
+            assert_eq!(nested.get(&payload), Some(scheme.return_type()));
+            assert_eq!(scheme.params()[1].ty, SchemeType::Ground(Type::Int));
+        }
+        let calls: Vec<_> = checked.call_instantiations.values()
+            .flat_map(|evidence| evidence.instances())
+            .collect();
+        assert_eq!(calls.len(), 4);
+        let peer_edges = calls.iter().filter(|call| {
+            call.type_arguments().values().any(SchemeType::contains_parameter) &&
+                call.row_arguments().values().all(|row| matches!(row.tail(), SchemeRowTail::Parameter(_)))
+        });
+        assert_eq!(peer_edges.count(), 2);
+        for expected in [Type::Int, Type::Str] {
+            let client = calls.iter().find(|call| {
+                call.type_arguments().values().any(|ty| ty == &SchemeType::Ground(expected.clone()))
+            }).expect("missing independent client instantiation");
+            assert_eq!(client.row_arguments().len(), 2);
+            assert!(client.row_arguments().values().all(|row| row.tail() == SchemeRowTail::Closed));
+        }
+    });
+}
+
 fn production_matches_replay_corpus(corpus: &str, expected_header: &str) {
     let (header, cases) = corpus.trim_end().split_once("\n\n").unwrap();
     assert_eq!(header, expected_header);

@@ -3813,6 +3813,51 @@
   ],
   "fragment_roots": [
     {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.inferred_payload_iff_fields",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.inferred_payload_iff_fields",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A nested projection succeeds exactly when both required fields occur with the selected payload type.",
+      "boundary": "Concrete closed-client record lookup in the connected type model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.additional_prefix_fields_preserve_payload",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.additional_prefix_fields_preserve_payload",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Distinct extra fields at both levels preserve the selected payload type.",
+      "boundary": "Nested row projection with explicit name distinctness."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.peer_requirements_match_checked_type",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.peer_requirements_match_checked_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A single payload type agrees with all resolved peer requirements exactly when each passes the result check.",
+      "boundary": "An equation over resolved requirements. Component discovery and type solving are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.fixed_forwarding_keeps_payload",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.fixed_forwarding_keeps_payload",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A fixed self or mutual countdown with agreeing bases returns the same forwarded payload.",
+      "boundary": "Natural countdown for a fixed component; finite native replay exercises small concrete calls."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.recursive_proc_wraps_selected_type",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.recursive_proc_wraps_selected_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The ordinary recursive proc exposes the selected scalar in its checked Result envelope.",
+      "boundary": "The fragment supplies the selected success type and uses the default Error domain."
+    },
+    {
       "id": "fragment.Xsh.Effects.ProducerCallback.pull_effect_is_only_error",
       "module": "Xsh.Effects.ProducerCallback",
       "declaration": "Xsh.Semantics.Effects.ProducerCallback.pull_effect_is_only_error",
