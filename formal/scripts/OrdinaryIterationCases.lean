@@ -10,9 +10,9 @@ structure Case where
   item : Option String := none
   rangeCall : Option String := none
 
-def sourceCase (label source : String) (context : Context) (ty : Ty)
+def sourceCase (label source : String) (context : Context) (input : Source)
     (item : Option String := none) (writesItem : Bool := false) : Case :=
-  let verdict := checkSource context (.checked ty)
+  let verdict := checkSource context input
   { label, source, verdict := { verdict with errors := verdict.errors ++
       (if writesItem then checkItemWrite else []) }, item }
 
@@ -27,51 +27,49 @@ def cases : List Case :=
   let error : Ty := .primitive .error
   let localError : Ty := .errorFamily "LocalError"
   let otherError : Ty := .errorFamily "OtherError"
-  let ints : Ty := .list int
-  let result (type : Ty) : Ty := .result type error
   let families := "error LocalError = Bad(message: Str)\nerror OtherError = Wrong(message: Str)\n"
   [
     sourceCase "list-int-item"
       "for item in [1, 2] { let observed = item; let _ = observed }"
-      .script ints (some "item"),
+      .script (.list int) (some "item"),
     sourceCase "list-str-item"
       "for item in [\"a\", \"b\"] { let observed = item; let _ = observed }"
       .script (.list str) (some "item"),
     sourceCase "list-item-immutable"
-      "for item in [1, 2] { item = 3 }" .script ints none true,
+      "for item in [1, 2] { item = 3 }" .script (.list int) none true,
     sourceCase "result-list-item"
       "proc inspect(input: Result[List[Int]]) [error] -> Unit { for item in input { let observed = item; let _ = observed } }"
-      (.procedure true none) (result ints) (some "item"),
+      (.procedure true none) (.resultList int error) (some "item"),
     sourceCase "result-list-pure-capture"
       "pure inspect(input: Result[List[Int]]) -> Result[Unit] { let caught: Result[Unit] = try { for item in input { let _ = item } }; caught }"
-      .capture (result ints),
+      .capture (.resultList int error),
     sourceCase "result-list-pure-result"
       "pure inspect(input: Result[List[Int]]) -> Result[Unit] { for item in input { let _ = item }; Ok() }"
-      (.pureFunction (some error)) (result ints),
+      (.pureFunction (some error)) (.resultList int error),
     sourceCase "result-list-pure-value"
       "pure inspect(input: Result[List[Int]]) -> Unit { for item in input { let _ = item } }"
-      (.pureFunction none) (result ints),
+      (.pureFunction none) (.resultList int error),
     sourceCase "result-list-missing-effect"
       "proc inspect(input: Result[List[Int]]) [] -> Result[Unit] { for item in input { let _ = item }; Ok() }"
-      (.procedure false (some error)) (result ints),
+      (.procedure false (some error)) (.resultList int error),
     sourceCase "result-list-error-widens"
       (families ++ "pure inspect(input: Result[List[Int], LocalError]) -> Result[Unit] { for item in input { let _ = item }; Ok() }")
-      (.pureFunction (some error)) (.result ints localError),
+      (.pureFunction (some error)) (.resultList int localError),
     sourceCase "result-list-error-incompatible"
       (families ++ "pure inspect(input: Result[List[Int], LocalError]) -> Result[Unit, OtherError] { for item in input { let _ = item }; Ok() }")
-      (.pureFunction (some otherError)) (.result ints localError),
+      (.pureFunction (some otherError)) (.resultList int localError),
     sourceCase "invalid-int"
-      "for item in 1 { let _ = item }" .script int,
+      "for item in 1 { let _ = item }" .script .nonIterable,
     sourceCase "invalid-any"
       "proc inspect(input: Any) -> Unit { for item in input { let _ = item } }"
-      (.procedure true none) (.primitive .any),
+      (.procedure true none) .dynamic,
     sourceCase "invalid-result-int"
-      "for item in Ok(1) { let _ = item }" .script (result int),
+      "for item in Ok(1) { let _ = item }" .script .nonIterable,
     sourceCase "invalid-nested-result"
-      "for item in Ok(Ok([1, 2])) { let _ = item }" .script (result (result ints)),
+      "for item in Ok(Ok([1, 2])) { let _ = item }" .script .nonIterable,
     sourceCase "invalid-optional-list"
       "pure inspect(input: List[Int]?) -> Unit { for item in input { let _ = item } }"
-      (.pureFunction none) (.optional ints),
+      (.pureFunction none) .nonIterable,
     rangeCase "range-count"
       "for item in range(4) { let observed = item; let _ = observed }"
       "range(4)" [.positional int] (some "item"),

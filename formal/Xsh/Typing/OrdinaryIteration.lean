@@ -12,8 +12,13 @@ inductive Bound where
   | positional (type : Ty)
   | named (type : Ty)
 
+/-- The concrete source classes in this fragment. Another iterable family
+    is outside the input type, distinct from a checked non-iterable value. -/
 inductive Source where
-  | checked (type : Ty)
+  | list (item : Ty)
+  | resultList (item error : Ty)
+  | nonIterable
+  | dynamic
   | builtinRange (bounds : List Bound)
 
 structure Verdict where
@@ -30,11 +35,11 @@ private def boundErrors (bound : Bound) : List String :=
       if type == .primitive .any then ["check.dynamic-boundary"] else ["check.type-mismatch"])
 
 def checkSource (context : Context) : Source → Verdict
-  | .checked (.list item) => ⟨some item, [], false⟩
-  | .checked (type@(.result (.list item) _)) =>
-    ⟨some item, (checkQuestion context type).diagnostics.map fun code => code.code, false⟩
-  | .checked (.primitive .any) => ⟨none, ["check.dynamic-boundary"], false⟩
-  | .checked _ => ⟨none, ["check.for-iterator"], false⟩
+  | .list item => ⟨some item, [], false⟩
+  | .resultList item error =>
+    ⟨some item, (checkQuestion context (.result (.list item) error)).diagnostics.map fun code => code.code, false⟩
+  | .dynamic => ⟨none, ["check.dynamic-boundary"], false⟩
+  | .nonIterable => ⟨none, ["check.for-iterator"], false⟩
   | .builtinRange bounds =>
     let arity := if bounds.length == 1 || bounds.length == 2 then [] else ["check.arity"]
     let errors := arity ++ bounds.flatMap boundErrors
@@ -44,8 +49,8 @@ def checkSource (context : Context) : Source → Verdict
 def checkItemWrite : List String := ["check.assign-let"]
 
 theorem list_item_projection (context : Context) (item error : Ty) :
-    (checkSource context (.checked (.list item))).item = some item ∧
-    (checkSource context (.checked (.result (.list item) error))).item = some item :=
+    (checkSource context (.list item)).item = some item ∧
+    (checkSource context (.resultList item error)).item = some item :=
   ⟨rfl, rfl⟩
 
 theorem range_positional_bounds :
