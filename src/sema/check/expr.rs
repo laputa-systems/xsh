@@ -1381,6 +1381,25 @@ impl Checker {
                 {
                     self.discardable_values.insert(expr.span);
                 }
+                // `try E` reads as `try { E? }`, the `?` spanning E alone.
+                if expr.span == arena.arena.expr_span(*inner)
+                    && !ty.is_result()
+                    && !ty.contains_inference()
+                    && !matches!(ty, Type::Unknown | Type::Invalid | Type::Any)
+                {
+                    let written = source.get(expr.span.range()).unwrap_or_default().trim();
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "`try` before an expression takes one that returns a `Result`, and this one yields `{ty}`"
+                        ))
+                        .with_code(DiagnosticCode::CheckTryResult)
+                        .with_label(Label::primary(expr.span, "not a `Result`"))
+                        .with_fix_hint(FixHint::new(format!(
+                            "write `try {{ {written} }}` to capture a failure it raises"
+                        ))),
+                    );
+                    return ty;
+                }
                 let propagated = self.check_propagation(&ty, expr.span);
                 if matches!(propagated, Type::Function(_))
                     && let Some(projection) = self

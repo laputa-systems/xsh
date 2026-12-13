@@ -2040,6 +2040,11 @@ def «primary» : Rule where
         .not [[⟨.tag .question, false⟩]],
         .rule "run_end"
       ],
+      .seq [
+        .term ⟨.keyword .«try», false⟩,
+        .not [[⟨.tag .lBrace, false⟩], [⟨.keyword .«run», false⟩]],
+        .rule "conversion"
+      ],
       .rule "retry_expression",
       .seq [
         .rule "run_form",

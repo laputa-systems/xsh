@@ -117,3 +117,32 @@ print ${wrap(Ok(2))?[0]} ${none == null} ${below} ${any is List<Int>} ${rows[0].
   assert ! mixed.success, mixed.stderr
   assert "list type arguments opened with `[` close with `]`, not `>`" in mixed.stderr, mixed.stderr
 }
+
+test test_try_before_an_expression_yields_its_result { |ctx|
+  let source = r"""proc half(n: Int) -> Result[Int] {
+  fail "odd" unless n % 2 == 0
+  Ok(n / 2)
+}
+let odd = try half(3)
+match odd {
+  Ok(v) => print $v
+  Err(e) => print ${e.message}
+}
+let even = try half(8)
+print ${even ?? 0}
+# A `?` inside the expression is captured too.
+let nested = try half(half(3)? * 2) ?? 9
+print $nested
+let parsed = try "12".parse_int()
+let converted = try "8" as Int
+let failed = try "x" as Int
+print ${parsed ?? 0} ${converted ?? 0} ${failed is Err(_)}
+let listing = try cd (p"/") { run.capture --text ls }
+print ${listing is Ok(_)}
+let link = try p"/nonexistent-xsh-path".readlink()
+print ${link is Err(_)}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "odd\n4\n9\n12 8 true\ntrue\ntrue\n", ran.stdout
+  check_clean(ctx, "try_expression", source)
+}

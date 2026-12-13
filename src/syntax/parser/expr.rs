@@ -1585,7 +1585,25 @@ impl<'a> Parser<'a> {
                     && !self.at_terminator()
                     && !self.at(TokenKindMatch::Eof)
                 {
-                    return self.recover_try_expression_arena_only(span, arena);
+                    // `try E` is `try { E? }`: E's own failure and any failure
+                    // a `?` inside E propagates become the value's `Err`. A
+                    // conversion fails by raising, not with a `Result`, so
+                    // `try x as T` is `try { x as T }`.
+                    let operand = self.parse_precedence_arena_only(grammar::CONVERSION, arena)?;
+                    let tail = if matches!(arena.expr_kind(operand.id), ArenaExprKind::Convert { .. }) {
+                        operand.id
+                    } else {
+                        arena.push_try_expr(operand.id, operand.span)
+                    };
+                    arena.begin_block();
+                    arena.push_expr_statement(tail, operand.span);
+                    let block = arena.finish_block(&[], operand.span);
+                    let span = self.span(span.start(), self.previous_end());
+                    return Some(ArenaOnlyExpr {
+                        id: arena.push_capture_expr(block, span),
+                        span,
+                        bare_ident: None,
+                    });
                 }
                 let block = self.parse_block_arena_only(arena)?;
                 let span = self.span(span.start(), self.previous_end());
@@ -2970,59 +2988,6 @@ impl<'a> Parser<'a> {
         }
         let (pattern, _) = self.parse_pattern_test_arena_only(arena)?;
         Some(Some(pattern))
-    }
-
-    fn recover_try_expression_arena_only(
-        &mut self,
-        try_span: Span,
-        arena: &mut ArenaProgramBuilder<'_>,
-    ) -> Option<ArenaOnlyExpr> {
-        let is_scope = self.current_tag() == TokenTag::Ident
-                && self.context_scope_suffix_lookahead().is_some()
-            || self.lookahead_is_tempdir_scope()
-            || self.at_keyword(Keyword::Within)
-            || self.current_keyword() == Some(Keyword::With);
-        let operand = self.parse_precedence_arena_only(0, arena)?;
-        let written = self.source[operand.span.range()].trim();
-        let first_line = written.lines().next().unwrap_or(written);
-        let shown = if first_line.len() == written.len() {
-            first_line.to_string()
-        } else {
-            format!("{first_line} ...")
-        };
-        let whole = self.span(try_span.start(), operand.span.end());
-        let mut diagnostic = Diagnostic::error(format!(
-            "`try` takes a block or a run form, not the expression `{shown}`"
-        ))
-        .with_code(DiagnosticCode::ParseExpectedToken)
-        .with_label(Label::primary(
-            operand.span,
-            if is_scope {
-                "this scope block already yields a `Result`"
-            } else {
-                "expected `{` to start block"
-            },
-        ));
-        let single_line = first_line.len() == written.len();
-        let call_help = format!(
-            "a call that can fail already returns its `Result`: drop `try` (`let r = {shown}`) to keep the `Result`, or write `try {{ {shown}? }}` to capture failures inside a larger block"
-        );
-        diagnostic = if is_scope {
-            diagnostic.with_fix_hint(FixHint::deletion(
-                self.span(try_span.start(), operand.span.start()),
-                "the scope block already yields a `Result` when used as a value: drop `try`",
-            ))
-        } else if single_line {
-            diagnostic.with_fix_hint(FixHint::replacement(
-                whole,
-                call_help,
-                shown,
-            ))
-        } else {
-            diagnostic.with_fix_hint(FixHint::new(call_help))
-        };
-        self.diagnostics.push(diagnostic);
-        Some(operand)
     }
 
     fn join_detached_retry_block(&mut self) {

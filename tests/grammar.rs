@@ -527,6 +527,19 @@ fn angle_brackets_write_type_arguments() {
 }
 
 #[test]
+fn try_takes_any_expression() {
+    for source in [
+        "let r = try read_page(n)\n",
+        "let r = try child.path.readlink() ?? fallback\n",
+        "let r = try \"8\" as Int\n",
+        "let r = try { f() }\n",
+        "let r = try run.text ls\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn typed_codec_calls_require_ordered_values_and_a_trailing_type() {
     for source in [
         "let value = codec.decode_as(\"ini\", \"value=1\", ValueField[Union[Int, Float]])\n",

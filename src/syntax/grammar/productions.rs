@@ -1792,6 +1792,11 @@ fn r88_primary() -> Item {
             Item::Not(vec![vec![term(Class::Tag(TokenTag::Question), false)]]),
             Item::Rule("run_end"),
         ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Keyword(Keyword::Try), false)),
+            Item::Not(vec![vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Keyword(Keyword::Run), false)]]),
+            Item::Rule("conversion"),
+        ]),
         Item::Rule("retry_expression"),
         Item::Seq(vec![
             Item::Rule("run_form"),

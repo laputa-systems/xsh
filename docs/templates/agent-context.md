@@ -53,7 +53,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
 
 Anything that can fail returns `Result[T]`. `expr?` unwraps it or returns the error to
 the caller; at top level a failure stops the script. `expr ?? fallback` recovers.
-`try { ... }` and `try run ...` turn failures into a `Result` value. Handle one with
+`try { ... }`, `try run ...` and `try expr` turn failures into a `Result` value:
+`let r = try read_page(n)` is the call's `Result`, `try "8" as Int` a `Result[Int]`. Handle one with
 `match r { Ok(v) => ..., Err(e) => ... }` (the catch-all arm is `else =>` or `_ =>`),
 test it with `r is Err(_)`, or bind it with
 `guard let v = r else { continue }`. A `Result[Unit]` call in statement position fails
