@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 431
+Next: 434
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -34,6 +34,30 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** compact indexed build of process words (`err[compact.indexed-build]`)
 - **Problem:** `proc f(value) { run sh -c "echo hi" >&2; value }` fails to load with `err[compact.indexed-build]: … process word disagrees with its physical conversion role`. Any fd dup (`>&2`, `<&0`) fails the same way, in `run`, `run.text` and `run.status`. Annotating the parameter avoids it. Found on master and on `fix/run-timeout-redirect` (2026-12-13) by a soundness review.
 - **Recommendation:** Find where the inferred-parameter specialization assigns the conversion role of a dup redirect word, make it agree with the role the checked form assigns, and add a native test for each process form with `>&2` and `<&0` in a proc with an unannotated parameter.
+- **Effort:** S
+
+### XSH-431 · P3 · A list of Float cannot be sorted
+
+- **Area:** Stdlib, checker
+- **Where:** the `sort()` stage's `SortKey` bound (`err[check.stream-sort]`)
+- **Problem:** `[3.5, 1.25] |> sort()` is rejected with "SortKey does not support Float", and there is no other Float sort. The code mode report port (`bench/codemode/harness_xsh/luna.xsh`) needed a hand-written merge sort to reproduce Python's `sorted()` over bootstrap means.
+- **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port.
+- **Effort:** S
+
+### XSH-432 · P3 · A JSON number written with a fraction decodes as Int, so `require(Float)` rejects `3.0`
+
+- **Area:** Stdlib, JSON
+- **Where:** `json.decode` number decoding and `require(Float)`
+- **Problem:** `json.decode("3.0")?.require(Float)?` fails with "expected Float, found Int". Python's `json` reads `3.0` as a float, so a ported reader of Python-written records needs an Int-or-Float helper for every Float field.
+- **Recommendation:** Keep a number with a fraction or exponent as Float when decoding, or let `require(Float)` accept an integral JSON number. Pick whichever the JSON section of the language definition states, and add a native test for `3.0`, `3` and `3e0`.
+- **Effort:** S
+
+### XSH-433 · P3 · `require_exact` treats an optional field as required
+
+- **Area:** Stdlib, schema
+- **Where:** `require_exact` record schema checking
+- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
+- **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
