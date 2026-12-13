@@ -16008,6 +16008,69 @@
       "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
     },
     {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.join_keeps_variant",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.join_keeps_variant",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Joining the same variant retains that specific nominal variant type.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.sibling_errors_join_to_family",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.sibling_errors_join_to_family",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Two distinct variants from one nominal family join to that family.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.unrelated_errors_join_to_error",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.unrelated_errors_join_to_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Variants of unrelated nominal families join to the general Error type.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.family_contract_accepts_own_variant",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.family_contract_accepts_own_variant",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored family error contract accepts a result error from that family's variant.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.plain_return_leaves_application_error",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.plain_return_leaves_application_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A plain completion with the same success type adds no error to a checked application completion.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.capture_preserves_nested_success",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.capture_preserves_nested_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Capture wraps a Result tail as data and retains captured nominal failures on the outside.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.returning_application_preserves_nominal_value",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.returning_application_preserves_nominal_value",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked application failure preserves its nominal value while the same Result supplied as data is wrapped.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
       "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
       "module": "Xsh.Calls.VariadicLayout",
       "declaration": "Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",

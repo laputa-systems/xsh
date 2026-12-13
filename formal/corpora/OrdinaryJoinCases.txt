@@ -1,0 +1,152 @@
+# case, checker errors, observed expression, observed type
+
+capture-preserves-identical-variant	-	choose(false)	Result[Int, Local.First]
+error Local = First | Second
+pure choose(flag: Bool) { try { if flag { let value: Int = Err(Local.First("first"))?; value } else { let value: Int = Err(Local.First("another"))?; value } } }
+let observed = choose(false)
+let expected_error = Local.First("another")
+assert observed == Err(expected_error)
+
+capture-joins-siblings-select-left	-	choose(true)	Result[Int, Local]
+error Local = First | Second
+pure choose(flag: Bool) { try { if flag { let value: Int = Err(Local.First("first"))?; value } else { let value: Int = Err(Local.Second("second"))?; value } } }
+let observed = choose(true)
+let expected_error = Local.First("first")
+assert observed == Err(expected_error)
+
+capture-joins-siblings-select-right	-	choose(false)	Result[Int, Local]
+error Local = First | Second
+pure choose(flag: Bool) { try { if flag { let value: Int = Err(Local.First("first"))?; value } else { let value: Int = Err(Local.Second("second"))?; value } } }
+let observed = choose(false)
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+capture-joins-unrelated-families	-	choose(false)	Result[Int, Error]
+error Local = First | Second
+error Other = First
+pure choose(flag: Bool) { try { if flag { let value: Int = Err(Local.First("first"))?; value } else { let value: Int = Err(Other.First("other"))?; value } } }
+let observed = choose(false)
+let expected_error = Other.First("other")
+assert observed == Err(expected_error)
+
+proc-preserves-identical-variant	-	choose(false, true)	Result[Int, Local.First]
+error Local = First | Second
+proc choose(flag: Bool, fails: Bool) { return Err(Local.First("first")) when fails and flag; return Err(Local.First("another")) when fails; 7 }
+let observed = choose(false, true)
+let expected_error = Local.First("another")
+assert observed == Err(expected_error)
+
+proc-joins-siblings-select-left	-	choose(true, true)	Result[Int, Local]
+error Local = First | Second
+proc choose(flag: Bool, fails: Bool) { return Err(Local.First("first")) when fails and flag; return Err(Local.Second("second")) when fails; 7 }
+let observed = choose(true, true)
+let expected_error = Local.First("first")
+assert observed == Err(expected_error)
+
+proc-joins-siblings-select-right	-	choose(false, true)	Result[Int, Local]
+error Local = First | Second
+proc choose(flag: Bool, fails: Bool) { return Err(Local.First("first")) when fails and flag; return Err(Local.Second("second")) when fails; 7 }
+let observed = choose(false, true)
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+proc-joins-siblings-keeps-success	-	choose(false, false)	Result[Int, Local]
+error Local = First | Second
+proc choose(flag: Bool, fails: Bool) { return Err(Local.First("first")) when fails and flag; return Err(Local.Second("second")) when fails; 7 }
+let observed = choose(false, false)
+assert observed == Ok(7)
+
+proc-joins-unrelated-families	-	choose(false, true)	Result[Int, Error]
+error Local = First | Second
+error Other = First
+proc choose(flag: Bool, fails: Bool) { return Err(Local.First("first")) when fails and flag; return Err(Other.First("other")) when fails; 7 }
+let observed = choose(false, true)
+let expected_error = Other.First("other")
+assert observed == Err(expected_error)
+
+ground-mixed-application	-	choose(true, 7)	Result[Int, Local]
+error Local = First | Second
+pure failure(payload: Int) -> Result[Int, Local] { let _ = payload; Err(.Second("second")) }
+proc choose(flag: Bool, value: Int) { if flag { failure(value) } else { value } }
+let observed = choose(true, 7)
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+ground-mixed-plain	-	choose(false, 7)	Result[Int, Local]
+error Local = First | Second
+pure failure(payload: Int) -> Result[Int, Local] { let _ = payload; Err(.Second("second")) }
+proc choose(flag: Bool, value: Int) { if flag { failure(value) } else { value } }
+let observed = choose(false, 7)
+assert observed == Ok(7)
+
+quantified-int-application	-	choose(increment, 7, true)	Result[Int, Error]
+pure increment(payload: Int) -> Int { payload + 1 }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(increment, 7, true)
+assert observed == Ok(8)
+
+quantified-int-formal	-	choose(increment, 7, false)	Result[Int, Error]
+pure increment(payload: Int) -> Int { payload + 1 }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(increment, 7, false)
+assert observed == Ok(7)
+
+quantified-str-application	-	choose(decorate, "word", true)	Result[Str, Error]
+pure decorate(payload: Str) -> Str { payload + "!" }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(decorate, "word", true)
+assert observed == Ok("word!")
+
+quantified-str-formal	-	choose(decorate, "word", false)	Result[Str, Error]
+pure decorate(payload: Str) -> Str { payload + "!" }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(decorate, "word", false)
+assert observed == Ok("word")
+
+mixed-scalar-mismatch	check.callable-mismatch	-	-
+pure word(payload: Int) -> Str { let _ = payload; "word" }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(word, 7, true)
+let _ = observed
+
+typed-callback-same-family	-	selected(false)	Result[Int, Local]
+error Local = First | Second
+pure failure(flag: Bool) -> Result[Int, Local] { if flag { Err(.First("first")) } else { Err(.Second("second")) } }
+type Selector = pure(flag: Bool) -> Result[Int, Local]
+let selected: Selector = failure
+let observed = selected(false)
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+typed-callback-capture	-	try { selected(false)? }	Result[Int, Local]
+error Local = First | Second
+pure failure(flag: Bool) -> Result[Int, Local] { if flag { Err(.First("first")) } else { Err(.Second("second")) } }
+type Selector = pure(flag: Bool) -> Result[Int, Local]
+let selected: Selector = failure
+let observed = try { selected(false)? }
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+typed-callback-widened-capture	-	try { selected(false)? }	Result[Int, Error]
+error Local = First | Second
+pure failure(flag: Bool) -> Result[Int, Local] { if flag { Err(.First("first")) } else { Err(.Second("second")) } }
+type Selector = pure(flag: Bool) -> Result[Int, Error]
+let selected: Selector = failure
+let observed = try { selected(false)? }
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+typed-callback-rejects-unrelated-error	check.callable-mismatch	-	-
+error Local = First | Second
+error Other = First
+pure failure(flag: Bool) -> Result[Int, Local] { if flag { Err(.First("first")) } else { Err(.Second("second")) } }
+type Selector = pure(flag: Bool) -> Result[Int, Other]
+let selected: Selector = failure
+let _ = selected
+
+capture-keeps-checked-result-as-data	-	try { failure() }	Result[Result[Int, Local], Error]
+error Local = First | Second
+pure failure() -> Result[Int, Local] { Err(.First("first")) }
+let observed = try { failure() }
+let expected_error = Local.First("first")
+assert observed == Ok(Err(expected_error))
