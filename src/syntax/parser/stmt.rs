@@ -53,6 +53,9 @@ impl<'a> Parser<'a> {
         if self.lookahead_is_atomically() {
             return self.parse_atomically_arena_only(start, arena);
         }
+        if self.at_contextual_name_use() {
+            return self.parse_expr_statement_arena_only(start, arena);
+        }
         if let Some(form) = self.current_keyword().and_then(grammar::statement_form) {
             return match form {
                 StatementForm::Binding => {
@@ -1044,7 +1047,7 @@ impl<'a> Parser<'a> {
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<ArenaExprOrRun> {
-        if self.at_keyword(Keyword::Run) {
+        if self.at_keyword(Keyword::Run) && !self.at_contextual_name_use() {
             let (run_id, span) = self.parse_run_form_arena_only(arena)?;
             if self.at_run_pipeline() {
                 return Some(ArenaExprOrRun::Expr(
@@ -1148,7 +1151,7 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKindMatch::RParen) && !self.at(TokenKindMatch::Eof) {
             let start = self.current_start();
             let rest = self.consume_rest_marker();
-            let Some(name) = self.expect_ident("expected parameter name") else {
+            let Some(name) = self.expect_binding_name("expected parameter name") else {
                 break;
             };
             let (annotation, default_id, end) =
@@ -1866,7 +1869,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKindMatch::LBrace) {
             return self.nested(arena, Self::parse_destructure_target_arena_only);
         }
-        let name = self.expect_ident(message)?;
+        let name = self.expect_binding_name(message)?;
         Some(arena.push_binding_target_name(name))
     }
 
@@ -2388,7 +2391,7 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
         while !self.at(TokenKindMatch::Pipe) && !self.at(TokenKindMatch::Eof) {
             let start = self.current_start();
-            let Some(name) = self.expect_ident("expected block parameter name") else {
+            let Some(name) = self.expect_binding_name("expected block parameter name") else {
                 break;
             };
             params.push(BlockParam {

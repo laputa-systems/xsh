@@ -114,7 +114,7 @@ print $row.""" + label + "\n"
 
 test test_keyword_field_labels_reject_keyword_bindings_puns_and_module_shadowing { |ctx|
   for source in [
-    """let type = 1
+    """let if = 1
 """,
     """pure value(in: Int) -> Int { 1 }
 """,

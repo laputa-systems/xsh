@@ -75,113 +75,117 @@ pub(super) fn rules() -> Vec<Rule> {
         Rule { section: Section::Statements, name: "arm_statement", body: r59_arm_statement() },
         Rule { section: Section::Statements, name: "guard_statement", body: r60_guard_statement() },
         Rule { section: Section::Statements, name: "guard_condition", body: r61_guard_condition() },
-        Rule { section: Section::Expressions, name: "expression_or_run", body: r62_expression_or_run() },
-        Rule { section: Section::Expressions, name: "expression", body: r63_expression() },
-        Rule { section: Section::Expressions, name: "logical", body: r64_logical() },
-        Rule { section: Section::Expressions, name: "conjunction", body: r65_conjunction() },
-        Rule { section: Section::Expressions, name: "equality", body: r66_equality() },
-        Rule { section: Section::Expressions, name: "pipe_stage", body: r67_pipe_stage() },
-        Rule { section: Section::Expressions, name: "value_stage", body: r68_value_stage() },
-        Rule { section: Section::Expressions, name: "stage_expression", body: r69_stage_expression() },
-        Rule { section: Section::Expressions, name: "stream_stage", body: r70_stream_stage() },
-        Rule { section: Section::Expressions, name: "equality_tail", body: r71_equality_tail() },
-        Rule { section: Section::Expressions, name: "conjunction_tail", body: r72_conjunction_tail() },
-        Rule { section: Section::Expressions, name: "logical_tail", body: r73_logical_tail() },
-        Rule { section: Section::Expressions, name: "equality_operand", body: r74_equality_operand() },
-        Rule { section: Section::Expressions, name: "ordering", body: r75_ordering() },
-        Rule { section: Section::Expressions, name: "membership", body: r76_membership() },
-        Rule { section: Section::Expressions, name: "additive", body: r77_additive() },
-        Rule { section: Section::Expressions, name: "multiplicative", body: r78_multiplicative() },
-        Rule { section: Section::Expressions, name: "conversion", body: r79_conversion() },
-        Rule { section: Section::Expressions, name: "conversion_tail", body: r80_conversion_tail() },
-        Rule { section: Section::Expressions, name: "unary", body: r81_unary() },
-        Rule { section: Section::Expressions, name: "postfix", body: r82_postfix() },
-        Rule { section: Section::Expressions, name: "member_access", body: r83_member_access() },
-        Rule { section: Section::Expressions, name: "index", body: r84_index() },
-        Rule { section: Section::Expressions, name: "call_arguments", body: r85_call_arguments() },
-        Rule { section: Section::Expressions, name: "argument", body: r86_argument() },
-        Rule { section: Section::Expressions, name: "expression_item", body: r87_expression_item() },
-        Rule { section: Section::Expressions, name: "primary", body: r88_primary() },
-        Rule { section: Section::Expressions, name: "codec_schema_call", body: r89_codec_schema_call() },
-        Rule { section: Section::Expressions, name: "literal", body: r90_literal() },
-        Rule { section: Section::Expressions, name: "list_literal", body: r91_list_literal() },
-        Rule { section: Section::Expressions, name: "comprehension", body: r92_comprehension() },
-        Rule { section: Section::Expressions, name: "record_literal", body: r93_record_literal() },
-        Rule { section: Section::Expressions, name: "record_field", body: r94_record_field() },
-        Rule { section: Section::Expressions, name: "map_comprehension", body: r95_map_comprehension() },
-        Rule { section: Section::Expressions, name: "if_expression", body: r96_if_expression() },
-        Rule { section: Section::Expressions, name: "match_expression", body: r97_match_expression() },
-        Rule { section: Section::Expressions, name: "match_expression_arm", body: r98_match_expression_arm() },
-        Rule { section: Section::Expressions, name: "arm_value", body: r99_arm_value() },
-        Rule { section: Section::Expressions, name: "record_expression", body: r100_record_expression() },
-        Rule { section: Section::Expressions, name: "retry_expression", body: r101_retry_expression() },
-        Rule { section: Section::Expressions, name: "operand", body: r102_operand() },
-        Rule { section: Section::Expressions, name: "context_scope", body: r103_context_scope() },
-        Rule { section: Section::Expressions, name: "within_scope", body: r104_within_scope() },
-        Rule { section: Section::Expressions, name: "collect_expression", body: r105_collect_expression() },
-        Rule { section: Section::Expressions, name: "head_duration", body: r106_head_duration() },
-        Rule { section: Section::Expressions, name: "backoff_range", body: r107_backoff_range() },
-        Rule { section: Section::Expressions, name: "tempdir_scope", body: r108_tempdir_scope() },
-        Rule { section: Section::Expressions, name: "resource_scope", body: r109_resource_scope() },
-        Rule { section: Section::Expressions, name: "item_expression", body: r110_item_expression() },
-        Rule { section: Section::Expressions, name: "multiplicative_tail", body: r111_multiplicative_tail() },
-        Rule { section: Section::Expressions, name: "additive_tail", body: r112_additive_tail() },
-        Rule { section: Section::Expressions, name: "stage_end", body: r113_stage_end() },
-        Rule { section: Section::Expressions, name: "condition_expression", body: r114_condition_expression() },
-        Rule { section: Section::Expressions, name: "condition_logical", body: r115_condition_logical() },
-        Rule { section: Section::Expressions, name: "condition_conjunction", body: r116_condition_conjunction() },
-        Rule { section: Section::Expressions, name: "condition_equality", body: r117_condition_equality() },
-        Rule { section: Section::Expressions, name: "condition_pipe_stage", body: r118_condition_pipe_stage() },
-        Rule { section: Section::Expressions, name: "condition_value_stage", body: r119_condition_value_stage() },
-        Rule { section: Section::Expressions, name: "condition_stage_expression", body: r120_condition_stage_expression() },
-        Rule { section: Section::Expressions, name: "condition_stream_stage", body: r121_condition_stream_stage() },
-        Rule { section: Section::Expressions, name: "condition_equality_tail", body: r122_condition_equality_tail() },
-        Rule { section: Section::Expressions, name: "condition_conjunction_tail", body: r123_condition_conjunction_tail() },
-        Rule { section: Section::Expressions, name: "condition_logical_tail", body: r124_condition_logical_tail() },
-        Rule { section: Section::Patterns, name: "test_pattern", body: r125_test_pattern() },
-        Rule { section: Section::Patterns, name: "pattern", body: r126_pattern() },
-        Rule { section: Section::Patterns, name: "alias_pattern", body: r127_alias_pattern() },
-        Rule { section: Section::Patterns, name: "typed_pattern", body: r128_typed_pattern() },
-        Rule { section: Section::Patterns, name: "primary_pattern", body: r129_primary_pattern() },
-        Rule { section: Section::Patterns, name: "list_pattern", body: r130_list_pattern() },
-        Rule { section: Section::Patterns, name: "list_rest", body: r131_list_rest() },
-        Rule { section: Section::Patterns, name: "record_pattern", body: r132_record_pattern() },
-        Rule { section: Section::Patterns, name: "record_pattern_field", body: r133_record_pattern_field() },
-        Rule { section: Section::Patterns, name: "condition_primary_pattern", body: r134_condition_primary_pattern() },
-        Rule { section: Section::Patterns, name: "condition_payload", body: r135_condition_payload() },
-        Rule { section: Section::Patterns, name: "condition_test_pattern", body: r136_condition_test_pattern() },
-        Rule { section: Section::Types, name: "type_expr", body: r137_type_expr() },
-        Rule { section: Section::Types, name: "callable_type", body: r138_callable_type() },
-        Rule { section: Section::Types, name: "builtin_type", body: r139_builtin_type() },
-        Rule { section: Section::Types, name: "named_type", body: r140_named_type() },
-        Rule { section: Section::Types, name: "type_arguments", body: r141_type_arguments() },
-        Rule { section: Section::Types, name: "angle_builtin_type", body: r142_angle_builtin_type() },
-        Rule { section: Section::Types, name: "angle_arguments", body: r143_angle_arguments() },
-        Rule { section: Section::Types, name: "angle_close_two", body: r144_angle_close_two() },
-        Rule { section: Section::Types, name: "conversion_type", body: r145_conversion_type() },
-        Rule { section: Section::Types, name: "conversion_callable_type", body: r146_conversion_callable_type() },
-        Rule { section: Section::Commands, name: "run_statement", body: r147_run_statement() },
-        Rule { section: Section::Commands, name: "named_command", body: r148_named_command() },
-        Rule { section: Section::Commands, name: "print_statement", body: r149_print_statement() },
-        Rule { section: Section::Commands, name: "env_assignment", body: r150_env_assignment() },
-        Rule { section: Section::Commands, name: "command_argument", body: r151_command_argument() },
-        Rule { section: Section::Commands, name: "call_argument_chain", body: r152_call_argument_chain() },
-        Rule { section: Section::Commands, name: "codec_schema_argument", body: r153_codec_schema_argument() },
-        Rule { section: Section::Commands, name: "glued_postfix", body: r154_glued_postfix() },
-        Rule { section: Section::Commands, name: "word", body: r155_word() },
-        Rule { section: Section::Commands, name: "dollar_name", body: r156_dollar_name() },
-        Rule { section: Section::Commands, name: "dollar_suffix", body: r157_dollar_suffix() },
-        Rule { section: Section::Commands, name: "run_form", body: r158_run_form() },
-        Rule { section: Section::Commands, name: "run_end", body: r159_run_end() },
-        Rule { section: Section::Commands, name: "run_segment", body: r160_run_segment() },
-        Rule { section: Section::Commands, name: "run_options", body: r161_run_options() },
-        Rule { section: Section::Commands, name: "timeout_option", body: r162_timeout_option() },
-        Rule { section: Section::Commands, name: "cpumax_option", body: r163_cpumax_option() },
-        Rule { section: Section::Commands, name: "accept_option", body: r164_accept_option() },
-        Rule { section: Section::Commands, name: "run_member", body: r165_run_member() },
-        Rule { section: Section::Commands, name: "run_option_value", body: r166_run_option_value() },
-        Rule { section: Section::Commands, name: "run_argument", body: r167_run_argument() },
-        Rule { section: Section::Commands, name: "redirection", body: r168_redirection() },
+        Rule { section: Section::Expressions, name: "expression_value", body: r62_expression_value() },
+        Rule { section: Section::Expressions, name: "expression_or_run", body: r63_expression_or_run() },
+        Rule { section: Section::Expressions, name: "expression", body: r64_expression() },
+        Rule { section: Section::Expressions, name: "logical", body: r65_logical() },
+        Rule { section: Section::Expressions, name: "conjunction", body: r66_conjunction() },
+        Rule { section: Section::Expressions, name: "equality", body: r67_equality() },
+        Rule { section: Section::Expressions, name: "pipe_stage", body: r68_pipe_stage() },
+        Rule { section: Section::Expressions, name: "value_stage", body: r69_value_stage() },
+        Rule { section: Section::Expressions, name: "stage_expression", body: r70_stage_expression() },
+        Rule { section: Section::Expressions, name: "stream_stage", body: r71_stream_stage() },
+        Rule { section: Section::Expressions, name: "equality_tail", body: r72_equality_tail() },
+        Rule { section: Section::Expressions, name: "conjunction_tail", body: r73_conjunction_tail() },
+        Rule { section: Section::Expressions, name: "logical_tail", body: r74_logical_tail() },
+        Rule { section: Section::Expressions, name: "equality_operand", body: r75_equality_operand() },
+        Rule { section: Section::Expressions, name: "ordering", body: r76_ordering() },
+        Rule { section: Section::Expressions, name: "membership", body: r77_membership() },
+        Rule { section: Section::Expressions, name: "additive", body: r78_additive() },
+        Rule { section: Section::Expressions, name: "multiplicative", body: r79_multiplicative() },
+        Rule { section: Section::Expressions, name: "conversion", body: r80_conversion() },
+        Rule { section: Section::Expressions, name: "conversion_tail", body: r81_conversion_tail() },
+        Rule { section: Section::Expressions, name: "unary", body: r82_unary() },
+        Rule { section: Section::Expressions, name: "postfix", body: r83_postfix() },
+        Rule { section: Section::Expressions, name: "member_access", body: r84_member_access() },
+        Rule { section: Section::Expressions, name: "index", body: r85_index() },
+        Rule { section: Section::Expressions, name: "call_arguments", body: r86_call_arguments() },
+        Rule { section: Section::Expressions, name: "argument", body: r87_argument() },
+        Rule { section: Section::Expressions, name: "expression_item", body: r88_expression_item() },
+        Rule { section: Section::Expressions, name: "primary", body: r89_primary() },
+        Rule { section: Section::Expressions, name: "contextual_name", body: r90_contextual_name() },
+        Rule { section: Section::Expressions, name: "binding_name", body: r91_binding_name() },
+        Rule { section: Section::Expressions, name: "contextual_name_use", body: r92_contextual_name_use() },
+        Rule { section: Section::Expressions, name: "codec_schema_call", body: r93_codec_schema_call() },
+        Rule { section: Section::Expressions, name: "literal", body: r94_literal() },
+        Rule { section: Section::Expressions, name: "list_literal", body: r95_list_literal() },
+        Rule { section: Section::Expressions, name: "comprehension", body: r96_comprehension() },
+        Rule { section: Section::Expressions, name: "record_literal", body: r97_record_literal() },
+        Rule { section: Section::Expressions, name: "record_field", body: r98_record_field() },
+        Rule { section: Section::Expressions, name: "map_comprehension", body: r99_map_comprehension() },
+        Rule { section: Section::Expressions, name: "if_expression", body: r100_if_expression() },
+        Rule { section: Section::Expressions, name: "match_expression", body: r101_match_expression() },
+        Rule { section: Section::Expressions, name: "match_expression_arm", body: r102_match_expression_arm() },
+        Rule { section: Section::Expressions, name: "arm_value", body: r103_arm_value() },
+        Rule { section: Section::Expressions, name: "record_expression", body: r104_record_expression() },
+        Rule { section: Section::Expressions, name: "retry_expression", body: r105_retry_expression() },
+        Rule { section: Section::Expressions, name: "operand", body: r106_operand() },
+        Rule { section: Section::Expressions, name: "context_scope", body: r107_context_scope() },
+        Rule { section: Section::Expressions, name: "within_scope", body: r108_within_scope() },
+        Rule { section: Section::Expressions, name: "collect_expression", body: r109_collect_expression() },
+        Rule { section: Section::Expressions, name: "head_duration", body: r110_head_duration() },
+        Rule { section: Section::Expressions, name: "backoff_range", body: r111_backoff_range() },
+        Rule { section: Section::Expressions, name: "tempdir_scope", body: r112_tempdir_scope() },
+        Rule { section: Section::Expressions, name: "resource_scope", body: r113_resource_scope() },
+        Rule { section: Section::Expressions, name: "item_expression", body: r114_item_expression() },
+        Rule { section: Section::Expressions, name: "multiplicative_tail", body: r115_multiplicative_tail() },
+        Rule { section: Section::Expressions, name: "additive_tail", body: r116_additive_tail() },
+        Rule { section: Section::Expressions, name: "stage_end", body: r117_stage_end() },
+        Rule { section: Section::Expressions, name: "condition_expression", body: r118_condition_expression() },
+        Rule { section: Section::Expressions, name: "condition_logical", body: r119_condition_logical() },
+        Rule { section: Section::Expressions, name: "condition_conjunction", body: r120_condition_conjunction() },
+        Rule { section: Section::Expressions, name: "condition_equality", body: r121_condition_equality() },
+        Rule { section: Section::Expressions, name: "condition_pipe_stage", body: r122_condition_pipe_stage() },
+        Rule { section: Section::Expressions, name: "condition_value_stage", body: r123_condition_value_stage() },
+        Rule { section: Section::Expressions, name: "condition_stage_expression", body: r124_condition_stage_expression() },
+        Rule { section: Section::Expressions, name: "condition_stream_stage", body: r125_condition_stream_stage() },
+        Rule { section: Section::Expressions, name: "condition_equality_tail", body: r126_condition_equality_tail() },
+        Rule { section: Section::Expressions, name: "condition_conjunction_tail", body: r127_condition_conjunction_tail() },
+        Rule { section: Section::Expressions, name: "condition_logical_tail", body: r128_condition_logical_tail() },
+        Rule { section: Section::Patterns, name: "test_pattern", body: r129_test_pattern() },
+        Rule { section: Section::Patterns, name: "pattern", body: r130_pattern() },
+        Rule { section: Section::Patterns, name: "alias_pattern", body: r131_alias_pattern() },
+        Rule { section: Section::Patterns, name: "typed_pattern", body: r132_typed_pattern() },
+        Rule { section: Section::Patterns, name: "primary_pattern", body: r133_primary_pattern() },
+        Rule { section: Section::Patterns, name: "list_pattern", body: r134_list_pattern() },
+        Rule { section: Section::Patterns, name: "list_rest", body: r135_list_rest() },
+        Rule { section: Section::Patterns, name: "record_pattern", body: r136_record_pattern() },
+        Rule { section: Section::Patterns, name: "record_pattern_field", body: r137_record_pattern_field() },
+        Rule { section: Section::Patterns, name: "condition_primary_pattern", body: r138_condition_primary_pattern() },
+        Rule { section: Section::Patterns, name: "condition_payload", body: r139_condition_payload() },
+        Rule { section: Section::Patterns, name: "condition_test_pattern", body: r140_condition_test_pattern() },
+        Rule { section: Section::Types, name: "type_expr", body: r141_type_expr() },
+        Rule { section: Section::Types, name: "callable_type", body: r142_callable_type() },
+        Rule { section: Section::Types, name: "builtin_type", body: r143_builtin_type() },
+        Rule { section: Section::Types, name: "named_type", body: r144_named_type() },
+        Rule { section: Section::Types, name: "type_arguments", body: r145_type_arguments() },
+        Rule { section: Section::Types, name: "angle_builtin_type", body: r146_angle_builtin_type() },
+        Rule { section: Section::Types, name: "angle_arguments", body: r147_angle_arguments() },
+        Rule { section: Section::Types, name: "angle_close_two", body: r148_angle_close_two() },
+        Rule { section: Section::Types, name: "conversion_type", body: r149_conversion_type() },
+        Rule { section: Section::Types, name: "conversion_callable_type", body: r150_conversion_callable_type() },
+        Rule { section: Section::Commands, name: "run_statement", body: r151_run_statement() },
+        Rule { section: Section::Commands, name: "named_command", body: r152_named_command() },
+        Rule { section: Section::Commands, name: "print_statement", body: r153_print_statement() },
+        Rule { section: Section::Commands, name: "env_assignment", body: r154_env_assignment() },
+        Rule { section: Section::Commands, name: "command_argument", body: r155_command_argument() },
+        Rule { section: Section::Commands, name: "call_argument_chain", body: r156_call_argument_chain() },
+        Rule { section: Section::Commands, name: "codec_schema_argument", body: r157_codec_schema_argument() },
+        Rule { section: Section::Commands, name: "glued_postfix", body: r158_glued_postfix() },
+        Rule { section: Section::Commands, name: "word", body: r159_word() },
+        Rule { section: Section::Commands, name: "dollar_name", body: r160_dollar_name() },
+        Rule { section: Section::Commands, name: "dollar_suffix", body: r161_dollar_suffix() },
+        Rule { section: Section::Commands, name: "run_form", body: r162_run_form() },
+        Rule { section: Section::Commands, name: "run_end", body: r163_run_end() },
+        Rule { section: Section::Commands, name: "run_segment", body: r164_run_segment() },
+        Rule { section: Section::Commands, name: "run_options", body: r165_run_options() },
+        Rule { section: Section::Commands, name: "timeout_option", body: r166_timeout_option() },
+        Rule { section: Section::Commands, name: "cpumax_option", body: r167_cpumax_option() },
+        Rule { section: Section::Commands, name: "accept_option", body: r168_accept_option() },
+        Rule { section: Section::Commands, name: "run_member", body: r169_run_member() },
+        Rule { section: Section::Commands, name: "run_option_value", body: r170_run_option_value() },
+        Rule { section: Section::Commands, name: "run_argument", body: r171_run_argument() },
+        Rule { section: Section::Commands, name: "redirection", body: r172_redirection() },
     ]
 }
 
@@ -234,7 +238,7 @@ fn r3_block() -> Item {
 fn r4_block_parameters() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
-        Item::List { item: Box::new(Item::Term(term(Class::Tag(TokenTag::Ident), false))), lines: true, min_one: true },
+        Item::List { item: Box::new(Item::Rule("binding_name")), lines: true, min_one: true },
         Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
     ])
 }
@@ -373,7 +377,7 @@ fn r10_binding_rest() -> Item {
 
 fn r11_binding_target() -> Item {
     Item::Alt(vec![
-        Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+        Item::Rule("binding_name"),
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
             Item::List { item: Box::new(Item::Rule("destructure_field")), lines: true, min_one: false },
@@ -724,7 +728,7 @@ fn r29_inferred_parameters() -> Item {
                     Item::Term(term(Class::Tag(TokenTag::Dot), true)),
                     Item::Term(term(Class::Tag(TokenTag::Dot), true)),
                 ]))),
-                Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+                Item::Rule("binding_name"),
                 Item::Peek(vec![vec![term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Tag(TokenTag::RParen), false)]]),
             ]),
         ])), lines: true, min_one: false }
@@ -737,7 +741,7 @@ fn r30_parameters() -> Item {
 fn r31_parameter() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
-            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Rule("binding_name"),
             Item::Seq(vec![
                 Item::Term(term(Class::Tag(TokenTag::Colon), false)),
                 Item::Rule("type_expr"),
@@ -748,7 +752,7 @@ fn r31_parameter() -> Item {
             ]))),
         ]),
         Item::Seq(vec![
-            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Rule("binding_name"),
             Item::Term(term(Class::Tag(TokenTag::Equals), false)),
             Item::Rule("expression"),
         ]),
@@ -758,7 +762,7 @@ fn r31_parameter() -> Item {
                 Item::Term(term(Class::Tag(TokenTag::Dot), true)),
                 Item::Term(term(Class::Tag(TokenTag::Dot), true)),
             ]),
-            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Rule("binding_name"),
             Item::Seq(vec![
                 Item::Term(term(Class::Tag(TokenTag::Colon), false)),
                 Item::Rule("type_expr"),
@@ -855,7 +859,7 @@ fn r35_postfix_guard() -> Item {
 fn r36_guarded_value() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
-            Item::Rule("expression_item"),
+            Item::Rule("expression_value"),
             Item::Opt(Box::new(Item::Rule("postfix_guard"))),
         ]),
         Item::Seq(vec![
@@ -983,7 +987,13 @@ fn r45_assert_statement() -> Item {
 
 fn r46_expression_statement() -> Item {
     Item::Seq(vec![
-        Item::Not(vec![vec![term(Class::Keyword(Keyword::Let), false)], vec![term(Class::Keyword(Keyword::Const), false)], vec![term(Class::Keyword(Keyword::Var), false)], vec![term(Class::Keyword(Keyword::Assert), false)], vec![term(Class::Keyword(Keyword::If), false)], vec![term(Class::Keyword(Keyword::While), false)], vec![term(Class::Keyword(Keyword::For), false)], vec![term(Class::Keyword(Keyword::Loop), false)], vec![term(Class::Keyword(Keyword::Return), false)], vec![term(Class::Keyword(Keyword::Yield), false)], vec![term(Class::Keyword(Keyword::Defer), false)], vec![term(Class::Keyword(Keyword::Errdefer), false)], vec![term(Class::Keyword(Keyword::Break), false)], vec![term(Class::Keyword(Keyword::Continue), false)], vec![term(Class::Keyword(Keyword::Match), false)], vec![term(Class::Keyword(Keyword::Proc), false)], vec![term(Class::Keyword(Keyword::Pure), false)], vec![term(Class::Keyword(Keyword::Stream), false)], vec![term(Class::Keyword(Keyword::Use), false)], vec![term(Class::Keyword(Keyword::Guard), false)], vec![term(Class::Keyword(Keyword::With), false)], vec![term(Class::Keyword(Keyword::Enum), false)], vec![term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Keyword(Keyword::Export), false)], vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Word("test"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Tag(TokenTag::Int), false)], vec![term(Class::Word("cli"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("error"), false), term(Class::Name, false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Word("nominal"), false), term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Word("exit"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Word("fail"), false), term(Class::Tag(TokenTag::Question), false)]]),
+        Item::Alt(vec![
+            Item::Seq(vec![
+                Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("status"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("text"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("bytes"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("capture"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)]]),
+                Item::Peek(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::LBracket), true)]]),
+            ]),
+            Item::Not(vec![vec![term(Class::Keyword(Keyword::Let), false)], vec![term(Class::Keyword(Keyword::Const), false)], vec![term(Class::Keyword(Keyword::Var), false)], vec![term(Class::Keyword(Keyword::Assert), false)], vec![term(Class::Keyword(Keyword::If), false)], vec![term(Class::Keyword(Keyword::While), false)], vec![term(Class::Keyword(Keyword::For), false)], vec![term(Class::Keyword(Keyword::Loop), false)], vec![term(Class::Keyword(Keyword::Return), false)], vec![term(Class::Keyword(Keyword::Yield), false)], vec![term(Class::Keyword(Keyword::Defer), false)], vec![term(Class::Keyword(Keyword::Errdefer), false)], vec![term(Class::Keyword(Keyword::Break), false)], vec![term(Class::Keyword(Keyword::Continue), false)], vec![term(Class::Keyword(Keyword::Match), false)], vec![term(Class::Keyword(Keyword::Proc), false)], vec![term(Class::Keyword(Keyword::Pure), false)], vec![term(Class::Keyword(Keyword::Stream), false)], vec![term(Class::Keyword(Keyword::Use), false)], vec![term(Class::Keyword(Keyword::Guard), false)], vec![term(Class::Keyword(Keyword::With), false)], vec![term(Class::Keyword(Keyword::Enum), false)], vec![term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Keyword(Keyword::Export), false)], vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Word("test"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Tag(TokenTag::Int), false)], vec![term(Class::Word("cli"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("error"), false), term(Class::Name, false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Word("nominal"), false), term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Word("exit"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Word("fail"), false), term(Class::Tag(TokenTag::Question), false)]]),
+        ]),
         Item::NameStatement(NameStatementForm::Expression),
         Item::Rule("expression"),
         Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Question), false)))),
@@ -992,7 +1002,13 @@ fn r46_expression_statement() -> Item {
 
 fn r47_guarded_expression_statement() -> Item {
     Item::Seq(vec![
-        Item::Not(vec![vec![term(Class::Keyword(Keyword::Let), false)], vec![term(Class::Keyword(Keyword::Const), false)], vec![term(Class::Keyword(Keyword::Var), false)], vec![term(Class::Keyword(Keyword::Assert), false)], vec![term(Class::Keyword(Keyword::If), false)], vec![term(Class::Keyword(Keyword::While), false)], vec![term(Class::Keyword(Keyword::For), false)], vec![term(Class::Keyword(Keyword::Loop), false)], vec![term(Class::Keyword(Keyword::Return), false)], vec![term(Class::Keyword(Keyword::Yield), false)], vec![term(Class::Keyword(Keyword::Defer), false)], vec![term(Class::Keyword(Keyword::Errdefer), false)], vec![term(Class::Keyword(Keyword::Break), false)], vec![term(Class::Keyword(Keyword::Continue), false)], vec![term(Class::Keyword(Keyword::Match), false)], vec![term(Class::Keyword(Keyword::Proc), false)], vec![term(Class::Keyword(Keyword::Pure), false)], vec![term(Class::Keyword(Keyword::Stream), false)], vec![term(Class::Keyword(Keyword::Use), false)], vec![term(Class::Keyword(Keyword::Guard), false)], vec![term(Class::Keyword(Keyword::With), false)], vec![term(Class::Keyword(Keyword::Enum), false)], vec![term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Keyword(Keyword::Export), false)], vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Word("test"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Tag(TokenTag::Int), false)], vec![term(Class::Word("cli"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("error"), false), term(Class::Name, false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Word("nominal"), false), term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Word("exit"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Word("fail"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Name, false), term(Class::Keyword(Keyword::When), false)], vec![term(Class::Name, false), term(Class::Keyword(Keyword::Unless), false)], vec![term(Class::Keyword(Keyword::Within), false)], vec![term(Class::Word("tempdir"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LBrace), false)]]),
+        Item::Alt(vec![
+            Item::Seq(vec![
+                Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("status"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("text"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("bytes"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("capture"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)]]),
+                Item::Peek(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::LBracket), true)]]),
+            ]),
+            Item::Not(vec![vec![term(Class::Keyword(Keyword::Let), false)], vec![term(Class::Keyword(Keyword::Const), false)], vec![term(Class::Keyword(Keyword::Var), false)], vec![term(Class::Keyword(Keyword::Assert), false)], vec![term(Class::Keyword(Keyword::If), false)], vec![term(Class::Keyword(Keyword::While), false)], vec![term(Class::Keyword(Keyword::For), false)], vec![term(Class::Keyword(Keyword::Loop), false)], vec![term(Class::Keyword(Keyword::Return), false)], vec![term(Class::Keyword(Keyword::Yield), false)], vec![term(Class::Keyword(Keyword::Defer), false)], vec![term(Class::Keyword(Keyword::Errdefer), false)], vec![term(Class::Keyword(Keyword::Break), false)], vec![term(Class::Keyword(Keyword::Continue), false)], vec![term(Class::Keyword(Keyword::Match), false)], vec![term(Class::Keyword(Keyword::Proc), false)], vec![term(Class::Keyword(Keyword::Pure), false)], vec![term(Class::Keyword(Keyword::Stream), false)], vec![term(Class::Keyword(Keyword::Use), false)], vec![term(Class::Keyword(Keyword::Guard), false)], vec![term(Class::Keyword(Keyword::With), false)], vec![term(Class::Keyword(Keyword::Enum), false)], vec![term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Keyword(Keyword::Export), false)], vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Word("test"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Tag(TokenTag::Int), false)], vec![term(Class::Word("cli"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("error"), false), term(Class::Name, false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Word("nominal"), false), term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Word("exit"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Word("fail"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Name, false), term(Class::Keyword(Keyword::When), false)], vec![term(Class::Name, false), term(Class::Keyword(Keyword::Unless), false)], vec![term(Class::Keyword(Keyword::Within), false)], vec![term(Class::Word("tempdir"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LBrace), false)]]),
+        ]),
         Item::NameStatement(NameStatementForm::Expression),
         Item::Rule("expression"),
         Item::Rule("postfix_guard"),
@@ -1231,12 +1247,22 @@ fn r61_guard_condition() -> Item {
     ])
 }
 
-fn r62_expression_or_run() -> Item {
-    Item::Alt(vec![
-        Item::Seq(vec![
+fn r62_expression_value() -> Item {
+    Item::Seq(vec![
+        Item::Alt(vec![
+            Item::Seq(vec![
+                Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("status"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("text"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("bytes"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("capture"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)]]),
+                Item::Peek(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Stream), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Type), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Match), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Retry), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Loop), false), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Keyword(Keyword::Spawn), false), term(Class::Tag(TokenTag::LBracket), true)]]),
+            ]),
             Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false)]]),
-            Item::Rule("expression_item"),
         ]),
+        Item::Rule("expression_item"),
+    ])
+}
+
+fn r63_expression_or_run() -> Item {
+    Item::Alt(vec![
+        Item::Rule("expression_value"),
         Item::Seq(vec![
             Item::Rule("run_form"),
             Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Question), false)))),
@@ -1256,7 +1282,7 @@ fn r62_expression_or_run() -> Item {
     ])
 }
 
-fn r63_expression() -> Item {
+fn r64_expression() -> Item {
     Item::Seq(vec![
         Item::Rule("logical"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1266,7 +1292,7 @@ fn r63_expression() -> Item {
     ])
 }
 
-fn r64_logical() -> Item {
+fn r65_logical() -> Item {
     Item::Seq(vec![
         Item::Rule("conjunction"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1282,7 +1308,7 @@ fn r64_logical() -> Item {
     ])
 }
 
-fn r65_conjunction() -> Item {
+fn r66_conjunction() -> Item {
     Item::Seq(vec![
         Item::Rule("equality"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1293,7 +1319,7 @@ fn r65_conjunction() -> Item {
     ])
 }
 
-fn r66_equality() -> Item {
+fn r67_equality() -> Item {
     Item::Alt(vec![
         Item::Rule("ordering"),
         Item::Seq(vec![
@@ -1317,25 +1343,25 @@ fn r66_equality() -> Item {
     ])
 }
 
-fn r67_pipe_stage() -> Item {
+fn r68_pipe_stage() -> Item {
     Item::Alt(vec![
         Item::Rule("stream_stage"),
         Item::Rule("value_stage"),
     ])
 }
 
-fn r68_value_stage() -> Item {
+fn r69_value_stage() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Word("where"), false)], vec![term(Class::Word("map"), false)], vec![term(Class::Word("par-map"), false)], vec![term(Class::Word("each"), false)], vec![term(Class::Word("batch"), false)], vec![term(Class::Word("sort"), false)], vec![term(Class::Word("sort-by"), false)], vec![term(Class::Word("take"), false)], vec![term(Class::Word("drop"), false)], vec![term(Class::Word("first"), false)], vec![term(Class::Word("last"), false)], vec![term(Class::Word("unique-by"), false)], vec![term(Class::Word("enumerate"), false)], vec![term(Class::Word("zip"), false)], vec![term(Class::Word("range"), false)], vec![term(Class::Word("repeat"), false)], vec![term(Class::Word("tee"), false)], vec![term(Class::Word("sum"), false)], vec![term(Class::Word("min"), false)], vec![term(Class::Word("max"), false)], vec![term(Class::Word("group-by"), false)], vec![term(Class::Word("fold"), false)], vec![term(Class::Word("reduce"), false)], vec![term(Class::Word("flat-map"), false)], vec![term(Class::Word("any"), false)], vec![term(Class::Word("all"), false)], vec![term(Class::Word("shuffle"), false)], vec![term(Class::Word("table"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("print"), true)], vec![term(Class::Word("text"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("bytes"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("chunks"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)], vec![term(Class::Word("count"), false)], vec![term(Class::Word("collect"), false)], vec![term(Class::Word("reduce-by"), false)]]),
         Item::Rule("stage_expression"),
     ])
 }
 
-fn r69_stage_expression() -> Item {
+fn r70_stage_expression() -> Item {
     Item::Rule("logical")
 }
 
-fn r70_stream_stage() -> Item {
+fn r71_stream_stage() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -1465,7 +1491,7 @@ fn r70_stream_stage() -> Item {
     ])
 }
 
-fn r71_equality_tail() -> Item {
+fn r72_equality_tail() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("additive_tail"),
@@ -1510,7 +1536,7 @@ fn r71_equality_tail() -> Item {
     ])
 }
 
-fn r72_conjunction_tail() -> Item {
+fn r73_conjunction_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("equality_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1521,7 +1547,7 @@ fn r72_conjunction_tail() -> Item {
     ])
 }
 
-fn r73_logical_tail() -> Item {
+fn r74_logical_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("conjunction_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1537,14 +1563,14 @@ fn r73_logical_tail() -> Item {
     ])
 }
 
-fn r74_equality_operand() -> Item {
+fn r75_equality_operand() -> Item {
     Item::Alt(vec![
         Item::Rule("membership"),
         Item::Rule("additive"),
     ])
 }
 
-fn r75_ordering() -> Item {
+fn r76_ordering() -> Item {
     Item::Seq(vec![
         Item::Rule("additive"),
         Item::Alt(vec![
@@ -1558,7 +1584,7 @@ fn r75_ordering() -> Item {
     ])
 }
 
-fn r76_membership() -> Item {
+fn r77_membership() -> Item {
     Item::Seq(vec![
         Item::Rule("additive"),
         Item::Plus(Box::new(Item::Seq(vec![
@@ -1575,7 +1601,7 @@ fn r76_membership() -> Item {
     ])
 }
 
-fn r77_additive() -> Item {
+fn r78_additive() -> Item {
     Item::Seq(vec![
         Item::Rule("multiplicative"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1590,7 +1616,7 @@ fn r77_additive() -> Item {
     ])
 }
 
-fn r78_multiplicative() -> Item {
+fn r79_multiplicative() -> Item {
     Item::Seq(vec![
         Item::Rule("conversion"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1606,22 +1632,27 @@ fn r78_multiplicative() -> Item {
     ])
 }
 
-fn r79_conversion() -> Item {
+fn r80_conversion() -> Item {
     Item::Seq(vec![
         Item::Rule("unary"),
         Item::Rule("conversion_tail"),
     ])
 }
 
-fn r80_conversion_tail() -> Item {
+fn r81_conversion_tail() -> Item {
     Item::Star(Box::new(Item::Seq(vec![
         Item::Term(term(Class::Word("as"), false)),
         Item::Rule("conversion_type"),
     ])))
 }
 
-fn r81_unary() -> Item {
+fn r82_unary() -> Item {
     Item::Alt(vec![
+        Item::Seq(vec![
+            Item::Term(term(Class::Keyword(Keyword::Try), false)),
+            Item::Not(vec![vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Keyword(Keyword::Run), false)]]),
+            Item::Rule("unary"),
+        ]),
         Item::Seq(vec![
             Item::Alt(vec![
                 Item::Term(term(Class::Tag(TokenTag::Bang), false)),
@@ -1636,7 +1667,7 @@ fn r81_unary() -> Item {
     ])
 }
 
-fn r82_postfix() -> Item {
+fn r83_postfix() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -1669,7 +1700,7 @@ fn r82_postfix() -> Item {
     ])
 }
 
-fn r83_member_access() -> Item {
+fn r84_member_access() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -1687,7 +1718,7 @@ fn r83_member_access() -> Item {
     ])
 }
 
-fn r84_index() -> Item {
+fn r85_index() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Seq(vec![
@@ -1709,11 +1740,11 @@ fn r84_index() -> Item {
     ])
 }
 
-fn r85_call_arguments() -> Item {
+fn r86_call_arguments() -> Item {
     Item::List { item: Box::new(Item::Rule("argument")), lines: true, min_one: false }
 }
 
-fn r86_argument() -> Item {
+fn r87_argument() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Seq(vec![
@@ -1742,7 +1773,7 @@ fn r86_argument() -> Item {
     ])
 }
 
-fn r87_expression_item() -> Item {
+fn r88_expression_item() -> Item {
     Item::Seq(vec![
         Item::Rule("expression"),
         Item::Opt(Box::new(Item::Seq(vec![
@@ -1752,7 +1783,7 @@ fn r87_expression_item() -> Item {
     ])
 }
 
-fn r88_primary() -> Item {
+fn r89_primary() -> Item {
     Item::Alt(vec![
         Item::Rule("literal"),
         Item::Seq(vec![
@@ -1792,11 +1823,6 @@ fn r88_primary() -> Item {
             Item::Not(vec![vec![term(Class::Tag(TokenTag::Question), false)]]),
             Item::Rule("run_end"),
         ]),
-        Item::Seq(vec![
-            Item::Term(term(Class::Keyword(Keyword::Try), false)),
-            Item::Not(vec![vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Keyword(Keyword::Run), false)]]),
-            Item::Rule("conversion"),
-        ]),
         Item::Rule("retry_expression"),
         Item::Seq(vec![
             Item::Rule("run_form"),
@@ -1818,7 +1844,7 @@ fn r88_primary() -> Item {
                     Item::Rule("run_end"),
                 ]),
                 Item::Seq(vec![
-                    Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false)]]),
+                    Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Tag(TokenTag::LBracket), true)]]),
                     Item::Rule("operand"),
                 ]),
             ]),
@@ -1837,10 +1863,54 @@ fn r88_primary() -> Item {
         Item::Rule("within_scope"),
         Item::Rule("resource_scope"),
         Item::Rule("item_expression"),
+        Item::Rule("contextual_name_use"),
     ])
 }
 
-fn r89_codec_schema_call() -> Item {
+fn r90_contextual_name() -> Item {
+    Item::Alt(vec![
+        Item::Term(term(Class::Keyword(Keyword::Run), false)),
+        Item::Term(term(Class::Keyword(Keyword::Stream), false)),
+        Item::Term(term(Class::Keyword(Keyword::Type), false)),
+        Item::Term(term(Class::Keyword(Keyword::Match), false)),
+        Item::Term(term(Class::Keyword(Keyword::Retry), false)),
+        Item::Term(term(Class::Keyword(Keyword::Loop), false)),
+        Item::Term(term(Class::Keyword(Keyword::Spawn), false)),
+    ])
+}
+
+fn r91_binding_name() -> Item {
+    Item::Alt(vec![
+        Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+        Item::Rule("contextual_name"),
+    ])
+}
+
+fn r92_contextual_name_use() -> Item {
+    Item::Alt(vec![
+        Item::Seq(vec![
+            Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("status"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("text"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("bytes"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("capture"), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)]]),
+            Item::Term(term(Class::Keyword(Keyword::Run), false)),
+            Item::Peek(vec![vec![term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Tag(TokenTag::Dot), true)]]),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Keyword(Keyword::Retry), false)),
+            Item::Peek(vec![vec![term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Tag(TokenTag::Dot), true)]]),
+        ]),
+        Item::Seq(vec![
+            Item::Alt(vec![
+                Item::Term(term(Class::Keyword(Keyword::Stream), false)),
+                Item::Term(term(Class::Keyword(Keyword::Type), false)),
+                Item::Term(term(Class::Keyword(Keyword::Match), false)),
+                Item::Term(term(Class::Keyword(Keyword::Loop), false)),
+                Item::Term(term(Class::Keyword(Keyword::Spawn), false)),
+            ]),
+            Item::Peek(vec![vec![term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Or), false)], vec![term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Tag(TokenTag::LBracket), true)]]),
+        ]),
+    ])
+}
+
+fn r93_codec_schema_call() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Word("codec"), false)),
@@ -1913,7 +1983,7 @@ fn r89_codec_schema_call() -> Item {
     ])
 }
 
-fn r90_literal() -> Item {
+fn r94_literal() -> Item {
     Item::Alt(vec![
         Item::Term(term(Class::Keyword(Keyword::Null), false)),
         Item::Term(term(Class::Keyword(Keyword::True), false)),
@@ -1932,7 +2002,7 @@ fn r90_literal() -> Item {
     ])
 }
 
-fn r91_list_literal() -> Item {
+fn r95_list_literal() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
@@ -1956,7 +2026,7 @@ fn r91_list_literal() -> Item {
     ])
 }
 
-fn r92_comprehension() -> Item {
+fn r96_comprehension() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::For), false)),
         Item::Rule("binding_target"),
@@ -1981,7 +2051,7 @@ fn r92_comprehension() -> Item {
     ])
 }
 
-fn r93_record_literal() -> Item {
+fn r97_record_literal() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::List { item: Box::new(Item::Rule("record_field")), lines: true, min_one: false },
@@ -1989,7 +2059,7 @@ fn r93_record_literal() -> Item {
     ])
 }
 
-fn r94_record_field() -> Item {
+fn r98_record_field() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Seq(vec![
@@ -2024,7 +2094,7 @@ fn r94_record_field() -> Item {
     ])
 }
 
-fn r95_map_comprehension() -> Item {
+fn r99_map_comprehension() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -2055,7 +2125,7 @@ fn r95_map_comprehension() -> Item {
     ])
 }
 
-fn r96_if_expression() -> Item {
+fn r100_if_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::If), false)),
         Item::Rule("condition"),
@@ -2073,9 +2143,10 @@ fn r96_if_expression() -> Item {
     ])
 }
 
-fn r97_match_expression() -> Item {
+fn r101_match_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Match), false)),
+        Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Tag(TokenTag::LBracket), true)]]),
         Item::Rule("condition_expression"),
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::Star(Box::new(Item::Alt(vec![
@@ -2101,14 +2172,14 @@ fn r97_match_expression() -> Item {
     ])
 }
 
-fn r98_match_expression_arm() -> Item {
+fn r102_match_expression_arm() -> Item {
     Item::Seq(vec![
         Item::Rule("arm_head"),
         Item::Rule("arm_value"),
     ])
 }
 
-fn r99_arm_value() -> Item {
+fn r103_arm_value() -> Item {
     Item::Alt(vec![
         Item::Rule("block"),
         Item::Seq(vec![
@@ -2122,7 +2193,7 @@ fn r99_arm_value() -> Item {
     ])
 }
 
-fn r100_record_expression() -> Item {
+fn r104_record_expression() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Rule("record_literal"),
@@ -2137,7 +2208,7 @@ fn r100_record_expression() -> Item {
     ])
 }
 
-fn r101_retry_expression() -> Item {
+fn r105_retry_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Retry), false)),
         Item::Alt(vec![
@@ -2169,7 +2240,7 @@ fn r101_retry_expression() -> Item {
     ])
 }
 
-fn r102_operand() -> Item {
+fn r106_operand() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Seq(vec![
@@ -2203,7 +2274,7 @@ fn r102_operand() -> Item {
     ])
 }
 
-fn r103_context_scope() -> Item {
+fn r107_context_scope() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Term(term(Class::Word("cd"), false)),
@@ -2217,7 +2288,7 @@ fn r103_context_scope() -> Item {
     ])
 }
 
-fn r104_within_scope() -> Item {
+fn r108_within_scope() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Within), false)),
         Item::Alt(vec![
@@ -2234,14 +2305,14 @@ fn r104_within_scope() -> Item {
     ])
 }
 
-fn r105_collect_expression() -> Item {
+fn r109_collect_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Word("collect"), false)),
         Item::Rule("block"),
     ])
 }
 
-fn r106_head_duration() -> Item {
+fn r110_head_duration() -> Item {
     Item::Alt(vec![
         Item::Term(term(Class::Tag(TokenTag::Duration), false)),
         Item::Seq(vec![
@@ -2254,7 +2325,7 @@ fn r106_head_duration() -> Item {
     ])
 }
 
-fn r107_backoff_range() -> Item {
+fn r111_backoff_range() -> Item {
     Item::Seq(vec![
         Item::Rule("head_duration"),
         Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -2263,7 +2334,7 @@ fn r107_backoff_range() -> Item {
     ])
 }
 
-fn r108_tempdir_scope() -> Item {
+fn r112_tempdir_scope() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Word("tempdir"), false)),
         Item::Term(term(Class::Tag(TokenTag::Ident), false)),
@@ -2278,7 +2349,7 @@ fn r108_tempdir_scope() -> Item {
     ])
 }
 
-fn r109_resource_scope() -> Item {
+fn r113_resource_scope() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::With), false)),
         Item::List { item: Box::new(Item::Seq(vec![
@@ -2290,7 +2361,7 @@ fn r109_resource_scope() -> Item {
     ])
 }
 
-fn r110_item_expression() -> Item {
+fn r114_item_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Dot), false)),
         Item::Alt(vec![
@@ -2300,7 +2371,7 @@ fn r110_item_expression() -> Item {
     ])
 }
 
-fn r111_multiplicative_tail() -> Item {
+fn r115_multiplicative_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("conversion_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2316,7 +2387,7 @@ fn r111_multiplicative_tail() -> Item {
     ])
 }
 
-fn r112_additive_tail() -> Item {
+fn r116_additive_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("multiplicative_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2331,11 +2402,11 @@ fn r112_additive_tail() -> Item {
     ])
 }
 
-fn r113_stage_end() -> Item {
+fn r117_stage_end() -> Item {
     Item::Peek(vec![vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Tag(TokenTag::Comma), false)]])
 }
 
-fn r114_condition_expression() -> Item {
+fn r118_condition_expression() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_logical"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2345,7 +2416,7 @@ fn r114_condition_expression() -> Item {
     ])
 }
 
-fn r115_condition_logical() -> Item {
+fn r119_condition_logical() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_conjunction"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2361,7 +2432,7 @@ fn r115_condition_logical() -> Item {
     ])
 }
 
-fn r116_condition_conjunction() -> Item {
+fn r120_condition_conjunction() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_equality"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2372,7 +2443,7 @@ fn r116_condition_conjunction() -> Item {
     ])
 }
 
-fn r117_condition_equality() -> Item {
+fn r121_condition_equality() -> Item {
     Item::Alt(vec![
         Item::Rule("ordering"),
         Item::Seq(vec![
@@ -2396,25 +2467,25 @@ fn r117_condition_equality() -> Item {
     ])
 }
 
-fn r118_condition_pipe_stage() -> Item {
+fn r122_condition_pipe_stage() -> Item {
     Item::Alt(vec![
         Item::Rule("condition_stream_stage"),
         Item::Rule("condition_value_stage"),
     ])
 }
 
-fn r119_condition_value_stage() -> Item {
+fn r123_condition_value_stage() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Word("where"), false)], vec![term(Class::Word("map"), false)], vec![term(Class::Word("par-map"), false)], vec![term(Class::Word("each"), false)], vec![term(Class::Word("batch"), false)], vec![term(Class::Word("sort"), false)], vec![term(Class::Word("sort-by"), false)], vec![term(Class::Word("take"), false)], vec![term(Class::Word("drop"), false)], vec![term(Class::Word("first"), false)], vec![term(Class::Word("last"), false)], vec![term(Class::Word("unique-by"), false)], vec![term(Class::Word("enumerate"), false)], vec![term(Class::Word("zip"), false)], vec![term(Class::Word("range"), false)], vec![term(Class::Word("repeat"), false)], vec![term(Class::Word("tee"), false)], vec![term(Class::Word("sum"), false)], vec![term(Class::Word("min"), false)], vec![term(Class::Word("max"), false)], vec![term(Class::Word("group-by"), false)], vec![term(Class::Word("fold"), false)], vec![term(Class::Word("reduce"), false)], vec![term(Class::Word("flat-map"), false)], vec![term(Class::Word("any"), false)], vec![term(Class::Word("all"), false)], vec![term(Class::Word("shuffle"), false)], vec![term(Class::Word("table"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("print"), true)], vec![term(Class::Word("text"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("bytes"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("chunks"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)], vec![term(Class::Word("count"), false)], vec![term(Class::Word("collect"), false)], vec![term(Class::Word("reduce-by"), false)]]),
         Item::Rule("condition_stage_expression"),
     ])
 }
 
-fn r120_condition_stage_expression() -> Item {
+fn r124_condition_stage_expression() -> Item {
     Item::Rule("condition_logical")
 }
 
-fn r121_condition_stream_stage() -> Item {
+fn r125_condition_stream_stage() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -2582,7 +2653,7 @@ fn r121_condition_stream_stage() -> Item {
     ])
 }
 
-fn r122_condition_equality_tail() -> Item {
+fn r126_condition_equality_tail() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("additive_tail"),
@@ -2627,7 +2698,7 @@ fn r122_condition_equality_tail() -> Item {
     ])
 }
 
-fn r123_condition_conjunction_tail() -> Item {
+fn r127_condition_conjunction_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_equality_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2638,7 +2709,7 @@ fn r123_condition_conjunction_tail() -> Item {
     ])
 }
 
-fn r124_condition_logical_tail() -> Item {
+fn r128_condition_logical_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_conjunction_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2654,7 +2725,7 @@ fn r124_condition_logical_tail() -> Item {
     ])
 }
 
-fn r125_test_pattern() -> Item {
+fn r129_test_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("builtin_type"),
@@ -2699,7 +2770,7 @@ fn r125_test_pattern() -> Item {
     ])
 }
 
-fn r126_pattern() -> Item {
+fn r130_pattern() -> Item {
     Item::Seq(vec![
         Item::Rule("alias_pattern"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2710,7 +2781,7 @@ fn r126_pattern() -> Item {
     ])
 }
 
-fn r127_alias_pattern() -> Item {
+fn r131_alias_pattern() -> Item {
     Item::Seq(vec![
         Item::Rule("typed_pattern"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2721,7 +2792,7 @@ fn r127_alias_pattern() -> Item {
     ])
 }
 
-fn r128_typed_pattern() -> Item {
+fn r132_typed_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -2738,7 +2809,7 @@ fn r128_typed_pattern() -> Item {
     ])
 }
 
-fn r129_primary_pattern() -> Item {
+fn r133_primary_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
@@ -2820,6 +2891,10 @@ fn r129_primary_pattern() -> Item {
             Item::Term(term(Class::Name, false)),
             Item::Not(vec![vec![term(Class::Word("is"), false)]]),
         ]),
+        Item::Seq(vec![
+            Item::Rule("contextual_name"),
+            Item::Not(vec![vec![term(Class::Word("is"), false)]]),
+        ]),
         Item::Term(term(Class::Keyword(Keyword::Null), false)),
         Item::Term(term(Class::Keyword(Keyword::True), false)),
         Item::Term(term(Class::Keyword(Keyword::False), false)),
@@ -2841,7 +2916,7 @@ fn r129_primary_pattern() -> Item {
     ])
 }
 
-fn r130_list_pattern() -> Item {
+fn r134_list_pattern() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -2874,7 +2949,7 @@ fn r130_list_pattern() -> Item {
     ])
 }
 
-fn r131_list_rest() -> Item {
+fn r135_list_rest() -> Item {
     Item::Seq(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -2884,7 +2959,7 @@ fn r131_list_rest() -> Item {
     ])
 }
 
-fn r132_record_pattern() -> Item {
+fn r136_record_pattern() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::List { item: Box::new(Item::Rule("record_pattern_field")), lines: true, min_one: false },
@@ -2892,7 +2967,7 @@ fn r132_record_pattern() -> Item {
     ])
 }
 
-fn r133_record_pattern_field() -> Item {
+fn r137_record_pattern_field() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -2907,7 +2982,7 @@ fn r133_record_pattern_field() -> Item {
     ])
 }
 
-fn r134_condition_primary_pattern() -> Item {
+fn r138_condition_primary_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
@@ -3010,7 +3085,7 @@ fn r134_condition_primary_pattern() -> Item {
     ])
 }
 
-fn r135_condition_payload() -> Item {
+fn r139_condition_payload() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -3040,7 +3115,7 @@ fn r135_condition_payload() -> Item {
     ])
 }
 
-fn r136_condition_test_pattern() -> Item {
+fn r140_condition_test_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("builtin_type"),
@@ -3085,7 +3160,7 @@ fn r136_condition_test_pattern() -> Item {
     ])
 }
 
-fn r137_type_expr() -> Item {
+fn r141_type_expr() -> Item {
     Item::Alt(vec![
         Item::Rule("callable_type"),
         Item::Seq(vec![
@@ -3109,7 +3184,7 @@ fn r137_type_expr() -> Item {
     ])
 }
 
-fn r138_callable_type() -> Item {
+fn r142_callable_type() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Keyword(Keyword::Proc), false)),
@@ -3139,7 +3214,7 @@ fn r138_callable_type() -> Item {
     ])
 }
 
-fn r139_builtin_type() -> Item {
+fn r143_builtin_type() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Word("List"), false)),
@@ -3204,7 +3279,7 @@ fn r139_builtin_type() -> Item {
     ])
 }
 
-fn r140_named_type() -> Item {
+fn r144_named_type() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Word("List"), false)], vec![term(Class::Word("Map"), false)], vec![term(Class::Word("Stream"), false)], vec![term(Class::Word("Module"), false)], vec![term(Class::Word("Result"), false)], vec![term(Class::Word("Union"), false)], vec![term(Class::Word("NonEmpty"), false)], vec![term(Class::Word("Set"), false)]]),
         Item::Term(term(Class::Tag(TokenTag::Ident), false)),
@@ -3215,7 +3290,7 @@ fn r140_named_type() -> Item {
     ])
 }
 
-fn r141_type_arguments() -> Item {
+fn r145_type_arguments() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
         Item::Opt(Box::new(Item::Seq(vec![
@@ -3229,7 +3304,7 @@ fn r141_type_arguments() -> Item {
     ])
 }
 
-fn r142_angle_builtin_type() -> Item {
+fn r146_angle_builtin_type() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Word("List"), false)),
@@ -3352,7 +3427,7 @@ fn r142_angle_builtin_type() -> Item {
     ])
 }
 
-fn r143_angle_arguments() -> Item {
+fn r147_angle_arguments() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Lt), false)),
@@ -3374,7 +3449,7 @@ fn r143_angle_arguments() -> Item {
     ])
 }
 
-fn r144_angle_close_two() -> Item {
+fn r148_angle_close_two() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Word("List"), false)),
@@ -3449,7 +3524,7 @@ fn r144_angle_close_two() -> Item {
     ])
 }
 
-fn r145_conversion_type() -> Item {
+fn r149_conversion_type() -> Item {
     Item::Alt(vec![
         Item::Rule("conversion_callable_type"),
         Item::Seq(vec![
@@ -3467,7 +3542,7 @@ fn r145_conversion_type() -> Item {
     ])
 }
 
-fn r146_conversion_callable_type() -> Item {
+fn r150_conversion_callable_type() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Keyword(Keyword::Proc), false)),
@@ -3497,7 +3572,7 @@ fn r146_conversion_callable_type() -> Item {
     ])
 }
 
-fn r147_run_statement() -> Item {
+fn r151_run_statement() -> Item {
     Item::Seq(vec![
         Item::Rule("run_form"),
         Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Question), false)))),
@@ -3508,7 +3583,7 @@ fn r147_run_statement() -> Item {
     ])
 }
 
-fn r148_named_command() -> Item {
+fn r152_named_command() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Not(vec![vec![term(Class::Word("tempdir"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Word("at"), false)], vec![term(Class::Word("exit"), false)], vec![term(Class::Word("fail"), false)], vec![term(Class::Word("test"), false), term(Class::Tag(TokenTag::Ident), false)], vec![term(Class::Word("test"), false), term(Class::Tag(TokenTag::ProcIdent), false)]]),
@@ -3537,7 +3612,7 @@ fn r148_named_command() -> Item {
     ])
 }
 
-fn r149_print_statement() -> Item {
+fn r153_print_statement() -> Item {
     Item::Seq(vec![
         Item::NameStatement(NameStatementForm::Command),
         Item::Seq(vec![
@@ -3560,7 +3635,7 @@ fn r149_print_statement() -> Item {
     ])
 }
 
-fn r150_env_assignment() -> Item {
+fn r154_env_assignment() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Ident), false)),
         Item::Term(term(Class::Tag(TokenTag::Equals), false)),
@@ -3568,7 +3643,7 @@ fn r150_env_assignment() -> Item {
     ])
 }
 
-fn r151_command_argument() -> Item {
+fn r155_command_argument() -> Item {
     Item::Alt(vec![
         Item::Rule("call_argument_chain"),
         Item::Seq(vec![
@@ -3603,7 +3678,7 @@ fn r151_command_argument() -> Item {
     ])
 }
 
-fn r152_call_argument_chain() -> Item {
+fn r156_call_argument_chain() -> Item {
     Item::Alt(vec![
         Item::Rule("codec_schema_argument"),
         Item::Seq(vec![
@@ -3636,7 +3711,7 @@ fn r152_call_argument_chain() -> Item {
     ])
 }
 
-fn r153_codec_schema_argument() -> Item {
+fn r157_codec_schema_argument() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Seq(vec![
@@ -3713,7 +3788,7 @@ fn r153_codec_schema_argument() -> Item {
     ])
 }
 
-fn r154_glued_postfix() -> Item {
+fn r158_glued_postfix() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), true)),
@@ -3746,7 +3821,7 @@ fn r154_glued_postfix() -> Item {
     ])
 }
 
-fn r155_word() -> Item {
+fn r159_word() -> Item {
     Item::Seq(vec![
         Item::WordStart,
         Item::Seq(vec![
@@ -3781,14 +3856,14 @@ fn r155_word() -> Item {
     ])
 }
 
-fn r156_dollar_name() -> Item {
+fn r160_dollar_name() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::DollarIdent), false)),
         Item::Star(Box::new(Item::Rule("dollar_suffix"))),
     ])
 }
 
-fn r157_dollar_suffix() -> Item {
+fn r161_dollar_suffix() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), true)),
@@ -3802,7 +3877,7 @@ fn r157_dollar_suffix() -> Item {
     ])
 }
 
-fn r158_run_form() -> Item {
+fn r162_run_form() -> Item {
     Item::Seq(vec![
         Item::Rule("run_segment"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -3812,11 +3887,11 @@ fn r158_run_form() -> Item {
     ])
 }
 
-fn r159_run_end() -> Item {
+fn r163_run_end() -> Item {
     Item::Peek(vec![vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::GroupedEnd(false), false)]])
 }
 
-fn r160_run_segment() -> Item {
+fn r164_run_segment() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Run), false)),
         Item::Alt(vec![
@@ -3824,7 +3899,10 @@ fn r160_run_segment() -> Item {
                 Item::Term(term(Class::Tag(TokenTag::Dot), true)),
                 Item::Rule("run_member"),
             ]),
-            Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), true)]]),
+            Item::Seq(vec![
+                Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), true)]]),
+                Item::Not(vec![vec![term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::Comma), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::EqEq), false)], vec![term(Class::Tag(TokenTag::BangEq), false)], vec![term(Class::Tag(TokenTag::QuestionQuestion), false)], vec![term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Tag(TokenTag::Plus), false)], vec![term(Class::Tag(TokenTag::Star), false)], vec![term(Class::Tag(TokenTag::Percent), false)], vec![term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Tag(TokenTag::Le), false)], vec![term(Class::Tag(TokenTag::Ge), false)], vec![term(Class::Keyword(Keyword::And), false)], vec![term(Class::Keyword(Keyword::Or), false)]]),
+            ]),
         ]),
         Item::Opt(Box::new(Item::Rule("run_options"))),
         Item::Not(vec![vec![term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Minus), true), term(Class::Word("timeout"), false)], vec![term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Minus), true), term(Class::Word("cpumax"), false)], vec![term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Minus), true), term(Class::Word("accept"), false)]]),
@@ -3859,7 +3937,7 @@ fn r160_run_segment() -> Item {
     ])
 }
 
-fn r161_run_options() -> Item {
+fn r165_run_options() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("timeout_option"),
@@ -3927,7 +4005,7 @@ fn r161_run_options() -> Item {
     ])
 }
 
-fn r162_timeout_option() -> Item {
+fn r166_timeout_option() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Minus), false)),
         Item::Term(term(Class::Tag(TokenTag::Minus), true)),
@@ -3937,7 +4015,7 @@ fn r162_timeout_option() -> Item {
     ])
 }
 
-fn r163_cpumax_option() -> Item {
+fn r167_cpumax_option() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Minus), false)),
         Item::Term(term(Class::Tag(TokenTag::Minus), true)),
@@ -3947,7 +4025,7 @@ fn r163_cpumax_option() -> Item {
     ])
 }
 
-fn r164_accept_option() -> Item {
+fn r168_accept_option() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Minus), false)),
         Item::Term(term(Class::Tag(TokenTag::Minus), true)),
@@ -3957,7 +4035,7 @@ fn r164_accept_option() -> Item {
     ])
 }
 
-fn r165_run_member() -> Item {
+fn r169_run_member() -> Item {
     Item::Alt(vec![
         Item::Term(term(Class::Word("status"), true)),
         Item::Term(term(Class::Word("text"), true)),
@@ -3989,7 +4067,7 @@ fn r165_run_member() -> Item {
     ])
 }
 
-fn r166_run_option_value() -> Item {
+fn r170_run_option_value() -> Item {
     Item::Alt(vec![
         Item::Rule("codec_schema_argument"),
         Item::Term(term(Class::Tag(TokenTag::Int), false)),
@@ -4014,14 +4092,14 @@ fn r166_run_option_value() -> Item {
     ])
 }
 
-fn r167_run_argument() -> Item {
+fn r171_run_argument() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Tag(TokenTag::GtGt), false)], vec![term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Tag(TokenTag::ErrorGt), false)], vec![term(Class::Tag(TokenTag::ErrorGtGt), false)], vec![term(Class::Word("2"), false), term(Class::Tag(TokenTag::Gt), true)], vec![term(Class::Word("2"), false), term(Class::Tag(TokenTag::GtGt), true)]]),
         Item::Rule("command_argument"),
     ])
 }
 
-fn r168_redirection() -> Item {
+fn r172_redirection() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Term(term(Class::Tag(TokenTag::Gt), false)),

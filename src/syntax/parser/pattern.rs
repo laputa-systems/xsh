@@ -649,6 +649,14 @@ impl<'a> Parser<'a> {
                 let (fields, rest, span) = self.parse_record_pattern_fields_arena_only(arena)?;
                 Some((arena.push_pattern_record(&fields, rest, span), span, None))
             }
+            TokenTag::Keyword
+                if self
+                    .current_keyword()
+                    .is_some_and(|keyword| crate::syntax::grammar::CONTEXTUAL_NAMES.contains(&keyword)) =>
+            {
+                let name = self.expect_binding_name("expected pattern")?;
+                Some((arena.push_pattern_binding(name, span), span, Some(Some(name))))
+            }
             _ => {
                 self.diagnostic_expected_name_here(
                     "expected pattern",

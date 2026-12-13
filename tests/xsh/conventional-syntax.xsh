@@ -169,3 +169,36 @@ print ${items.len()}
   let formatted = file.read_text()?
   assert formatted == "# note\nlet x = 1 # one\n", formatted
 }
+
+test test_contextual_keywords_name_bindings_where_no_form_follows { |ctx|
+  let source = r"""type Run = {run_id: Int, state: Str}
+let run: Run = {run_id: 7, state: "ok"}
+print ${run.run_id} ${run.state}
+let same = run == run
+let items = [run, run]
+pure twice(match: Int) -> Int { match * 2 }
+let loop = 3
+let retry = twice(loop)
+let spawn = [loop, retry]
+let stream = spawn |> map { . + 1 }
+let type = "t"
+print ${same} ${items.len()} ${retry} ${spawn.len()} ${stream[0]} $type
+let res: Result[Run] = Ok(run)
+match res {
+  Ok(run) => print ${run.run_id}
+  Err(e) => print no
+}
+for run in items { print ${run.state} }
+let marked = ["a"] |> map { |type| type + "!" }
+print ${marked[0]}
+let kind = match twice(retry) {
+  12 => "twelve"
+  else => "other"
+}
+let out = run.text echo $kind
+print $out
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "7 ok\ntrue 2 6 2 4 t\n7\nok\nok\na!\ntwelve\n\n", ran.stdout
+  check_clean(ctx, "contextual_names", source)
+}

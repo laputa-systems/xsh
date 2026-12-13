@@ -258,6 +258,7 @@ fn generated_sentences_parse(depths: &[u32], seeds: u64, targeted_depth: u32, ta
                 let start = match target {
                     "collect_expression"
                     | "codec_schema_call"
+                    | "contextual_name_use"
                     | "run_end" => "expression_statement",
                     _ => Grammar::START,
                 };
@@ -426,7 +427,7 @@ const PARSER_REJECTED: [&str; 21] = [
     "if ready { } else\n",
     "proc build { }\n",
     "let x = 1 +\n",
-    "run\n",
+    "run )\n",
     "match x { 1 => f() 2 => g() }\n",
     "cd /tmp\n",
     "test inner { test nested { } }\n",
@@ -547,6 +548,46 @@ fn double_slash_after_a_blank_starts_a_comment() {
         "let xs = [\n  1, // one\n  2,\n]\n",
     ] {
         assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn contextual_keywords_are_names_where_no_form_follows() {
+    for source in [
+        "let run = 1\n",
+        "let x = run.run_id\n",
+        "let x = run\n",
+        "print ${run.run_id}\n",
+        "f(run, match)\n",
+        "let n = loop + 1\n",
+        "let s = stream[0]\n",
+        "x = match == type\n",
+        "pure f(run: Int, type: Str) -> Int { run * 2 }\n",
+        "for match in xs { }\n",
+        "let y = xs |> map { |spawn| spawn + 1 }\n",
+        "match r {\nOk(run) => 1\nelse => 2\n}\n",
+        "run.run_id\n",
+        "type + 1\n",
+        "let out = run.text ls\n",
+        "let job = spawn f()\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn guarded_values_and_atomically_heads_end_where_the_parser_ends_them() {
+    for source in [
+        "yield run ls? when ok\n",
+        "return run ls\n",
+        "yield run\n",
+        "atomically replace retry [1] on (_) as e { p\"x\" } as tmp { }\n",
+        "atomically replace retry backoff 1s..2s within 5s { p\"x\" } as tmp { }\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    for source in ["yield run ls? + 1\n", "return run ls? not in xs\n"] {
+        assert_parser_and_grammar_agree(source, false);
     }
 }
 

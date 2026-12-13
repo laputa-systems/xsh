@@ -878,6 +878,62 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A binding name: an identifier, or a keyword of
+    /// `grammar::CONTEXTUAL_NAMES` spelled as one.
+    pub(in crate::syntax::parser) fn expect_binding_name(&mut self, message: &str) -> Option<Name> {
+        if let Some(keyword) = self
+            .current_keyword()
+            .filter(|keyword| grammar::CONTEXTUAL_NAMES.contains(keyword))
+        {
+            self.bump();
+            return Some(Name::intern(keyword.as_str()));
+        }
+        self.expect_ident(message)
+    }
+
+    /// Whether the current token is a keyword of `grammar::CONTEXTUAL_NAMES`
+    /// read as the name it spells. Line breaks and comments before a line
+    /// that continues the expression are read past, as the grammar's token
+    /// stream joins that line.
+    pub(in crate::syntax::parser) fn at_contextual_name_use(&self) -> bool {
+        let Some(keyword) = self
+            .current_keyword()
+            .filter(|keyword| grammar::CONTEXTUAL_NAMES.contains(keyword))
+        else {
+            return false;
+        };
+        let mut offset = 1;
+        let Some(mut next) = self.grammar_token(offset) else {
+            return false;
+        };
+        if matches!(next.tag, TokenTag::Newline | TokenTag::Comment) {
+            let mut line_break = false;
+            while let Some(tag @ (TokenTag::Newline | TokenTag::Comment)) = self.peek_tag(offset) {
+                line_break |= tag == TokenTag::Newline;
+                offset += 1;
+            }
+            let Some(first) = self.grammar_token(offset) else {
+                return line_break;
+            };
+            if first.tag == TokenTag::Eof {
+                return line_break;
+            }
+            if grammar::line_continuation(
+                first.tag,
+                first.keyword,
+                self.peek_tag(offset + 1),
+                self.peek_keyword(offset + 1),
+            )
+            .is_none()
+            {
+                return true;
+            }
+            next = grammar::GrammarToken { glued: true, ..first };
+        }
+        let after = self.grammar_token(offset + 1);
+        grammar::contextual_name_follows(keyword, &next, after.as_ref())
+    }
+
     pub(in crate::syntax::parser) fn expect_ident(&mut self, message: &str) -> Option<Name> {
         if self.current_tag() != grammar::BINDING_NAME {
             self.diagnostic_expected_name_here(message, DiagnosticCode::ParseExpectedIdent);

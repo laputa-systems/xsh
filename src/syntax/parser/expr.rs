@@ -1654,6 +1654,15 @@ impl<'a> Parser<'a> {
         if self.current_keyword() == Some(Keyword::With) {
             return self.parse_resource_scope_arena_only(arena);
         }
+        if self.at_contextual_name_use() {
+            let name = Name::intern(self.current_keyword()?.as_str());
+            let span = self.bump();
+            return Some(ArenaOnlyExpr {
+                id: arena.push_ident_expr(name, span),
+                span,
+                bare_ident: Some(name),
+            });
+        }
         if let Some(form) = self.current_keyword().and_then(grammar::primary_form) {
             return self.parse_keyword_primary_arena_only(form, span, arena);
         }
