@@ -50,6 +50,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   evaluation order, lazy fallback, and explicit propagation into capture and
   Result return. Parser-exported spec cases replay selected outcomes and local
   write traces in the native runtime.
+- **Concrete guards and ordinary loop targets (part of 8.6).**
+  `Xsh/Typing/GuardControl.lean` checks guard operands, bindings, fallthrough
+  and local transfers. `Xsh/Proofs/Core/GuardControl.lean` covers wrapper
+  selection, binding and loop completion. The checker corpus and native spec
+  cases compare concrete diagnostics, types, and runtime observations.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
