@@ -45,9 +45,10 @@ The live route uses `openai/gpt-6-luna` at medium through the vault-backed agent
 
 **Immediate performance work (2026-12-13).** Land the small
 [redesign preflight](#performance-redesign-preflight) before integrating the
-first invasive performance or language change. Start prototypes and size/cost
-attribution in parallel. This is not a new release gate and does not hold up
-the Lean language-definition or unrelated work.
+first invasive performance or language change. Start prototypes and
+[shipping binary-size attribution](#reduce-shipping-code-size) in parallel.
+This is not a new release gate and does not hold up the Lean
+language-definition or unrelated work.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
@@ -436,6 +437,8 @@ and speed separately from correctness; no new runner or full-system gate.
 
 Run the [redesign preflight](#performance-redesign-preflight) before integrating
 invasive changes in the work below.
+Run [shipping binary-size attribution](#reduce-shipping-code-size) alongside
+the first checkpoint; keep the shipping compiler settings speed-optimized.
 
 1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. [Dynamic import resolution](#dynamic-import-cache-identity) is now revalidated before reuse; re-attribute preparation on that tree first, since lookup now replays candidate searches and rereads regular sources. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
 2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
@@ -448,6 +451,45 @@ Keep fixed-application and combined XSH/Laputa timings separate. Report absolute
 Balanced eight-core hashing qualified at 6.34×. Callback ownership across par-map workers is repaired (XSH-211); scheduling work (XSH-192) may resume from fresh measurements. Use an interpreted callback control for claims about interpreted parallel work. Keep hosted AWK and jq separately budgeted. Resume codec tuning when actual package publication profiles show material cost. Focus proof work on the changed preparation identities, invocation guards, worker ownership and cleanup boundaries.
 
 Run checkpoint timings in one serialized window on identified shipping products, record readiness, and retain the per-workload times, memory measures and oracle results. Compare both with the fixed campaign baseline and with the immediate predecessor. A portfolio median alone cannot qualify routine profiling or application latency.
+
+#### Reduce shipping code size
+
+Start attribution alongside the next performance checkpoint. Keep the
+speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
+do not add a size-first build, lower the optimization level for size, or
+remove supported features, verification, or diagnostics to hit a size target.
+
+The SHA-verified [December 13 x86-64 musl prerelease](https://github.com/laputa-systems/xsh/releases/tag/release-439ecf3d859f6cd6bc04fb7d629fa773d35cf8a8)
+has 31,393,232 bytes in stripped `xsh`, of which 27,711,916 are `.text`;
+`xsht` is 45,654,864 bytes. Against the [December 10 prerelease](https://github.com/laputa-systems/xsh/releases/tag/release-087ac3551db12d6e4a313ee863e8dedfe0851216),
+`xsh` added 491,184 bytes, 446,073 in `.text`. These are unpacked artifact
+sizes, not source attribution or performance measurements.
+
+1. **Refresh the size map.** Measure the stripped `dist` artifact and
+   attribute sections and symbol owners using a source- and flag-matched
+   unstripped twin. Recheck the [earlier generic-instantiation audit](RELENG.md#size-investigation-2026-10-29).
+   In one separate link experiment, try mold's safe identical-code folding
+   and record what actually folds; do not enable aggressive address folding.
+   Treat LLVM's earlier no-gain merge-functions test separately.
+2. **Generate less cold code first.** Pick one measured large duplicate
+   family: name-keyed sort, checker maps over symbol IDs, iterator adapters,
+   or repeated cold error construction. Share the non-hot body while keeping
+   thin typed wrappers and useful hot specialization. Only consolidate
+   evaluator or verifier routes if the new map points there; apply the
+   [redesign preflight](#performance-redesign-preflight) before integration.
+3. **Measure size and speed together.** Compare identical features and
+   inputs on shipping builds: stripped bytes by section, fresh startup,
+   the fixed-source Laputa plan, and a representative hot workload. Use the
+   existing readiness and paired timing checks; keep measured regressions
+   out of the shipping build. Track download size and resident code
+   separately from executable size.
+
+[Bun's full-runtime reduction](https://bun.com/blog/bun-in-rust#smaller-binary-size)
+is a reference for avoiding excess specialization and folding identical
+code. XSH is code-heavy, so do not prioritize compressing small data tables.
+Bun's app-specific trimming removes capabilities, not the cost of the full
+runtime. Treat [profile-guided linker ordering](https://bun.com/blog/bun-v1.4.3)
+as a later startup/page-locality experiment, not a binary-size result.
 
 #### Bun-derived allocator experiment
 
