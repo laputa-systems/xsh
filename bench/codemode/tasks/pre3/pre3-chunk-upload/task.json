@@ -1,0 +1,98 @@
+{
+  "id": "pre3-chunk-upload",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "resource-handling",
+    "hashing"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Upload the file `/work/payload.txt` (ASCII text, any content) to the upload service in chunks. The program's only argument is `CHUNK`, a positive decimal integer: the largest number of bytes sent at once.\n\nOpen the upload with `uploads_open` (`svc.uploadsOpen` in TypeScript), passing `name` (always `payload.txt`) and `size` (the file's size in bytes); it returns the upload's `id`. Send content with `uploads_append` (`svc.uploadsAppend`), passing the `id`, an `offset` and `data`: the text of the file from byte `offset` on, `CHUNK` bytes of it (fewer at the end of the file). The service accepts an append only at the offset it has committed so far, and answers with the new committed offset. Start at offset 0 and keep sending until the committed offset equals the file's size; a file of size 0 sends nothing.\n\nAn append that fails with `Timeout`, `Unavailable` or `RateLimited` is retryable, and it may have stored all, some or none of its data. After such a failure call `uploads_status` (`svc.uploadsStatus`), passing the `id`, and send the next chunk from the committed offset it reports, taking `CHUNK` bytes of the file from there. That offset may be where the failed chunk began, inside it, or past it; never send data the service has committed already.\n\nIf the third retryable failure in a row happens (a successful append resets the count), stop at once without calling status. An append that fails with any other kind ends the run too, and so does a failing `uploads_open`, `uploads_status` or `uploads_finish`. To end the run: write the failure's kind name (for example `Unavailable`) to standard error, write nothing to standard output, call nothing else, and exit with status 5. No call is retried except as described.\n\nWhen all the content is committed, call `uploads_finish` once (`svc.uploadsFinish`), passing the `id`. It returns `size` and `sha256`, the size and the lowercase hexadecimal SHA-256 digest of the content the service holds. If both equal the file's size and SHA-256 digest, print `uploaded SIZE SHA256` (with the file's size and digest) to standard output and exit with status 0. Otherwise print `checksum mismatch` to standard error, print nothing to standard output, and exit with status 4.",
+  "variants": [
+    "public",
+    "partial",
+    "exhausted",
+    "fatal",
+    "mismatch"
+  ],
+  "exit_codes": [
+    0,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Session": {
+      "type": "{id: Str}",
+      "doc": "An open upload."
+    },
+    "Committed": {
+      "type": "{committed: Int}",
+      "doc": "The number of bytes the service has committed so far for an upload."
+    },
+    "Finished": {
+      "type": "{size: Int, sha256: Str}",
+      "doc": "The size in bytes and the lowercase hexadecimal SHA-256 digest of the content the service holds for an upload."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "uploads.open",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "size": "Int"
+      },
+      "output": "Session",
+      "description": "Opens an upload of `size` bytes under `name`."
+    },
+    {
+      "id": "uploads.append",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str",
+        "offset": "Int",
+        "data": "Str"
+      },
+      "output": "Committed",
+      "description": "Appends `data` to an upload, accepted only when `offset` equals the committed offset. Returns the new committed offset."
+    },
+    {
+      "id": "uploads.status",
+      "effect": "read",
+      "input": {
+        "id": "Str"
+      },
+      "output": "Committed",
+      "description": "Reports how many bytes the service has committed for an upload."
+    },
+    {
+      "id": "uploads.finish",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Finished",
+      "description": "Closes an upload and reports the size and SHA-256 of what the service holds."
+    }
+  ],
+  "xsh_api": [
+    "language:cli.xsh-SCRIPT",
+    "method:Str.parse_int_decimal",
+    "method:Path.read_text",
+    "method:Str.byte_len",
+    "method:Str.byte_slice",
+    "api:hash.sha256",
+    "method:Digest.hex",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:crypto"
+  ]
+}
