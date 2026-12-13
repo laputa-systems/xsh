@@ -1116,6 +1116,7 @@ pub fn unix_fd_status_type() -> Type {
     Type::Record(name_type_map(vec![
         ("access", Type::Str),
         ("flags", Type::List(Box::new(Type::Str))),
+        ("kind", Type::Str),
         ("dev", Type::Int),
         ("ino", Type::Int),
     ]))

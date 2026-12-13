@@ -112,6 +112,24 @@ test test_open_fd_flags_are_a_closed_set_and_reach_open {
   }
 }
 
+test test_fd_info_reports_the_descriptor_kind_from_fstat { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-kind")?
+  let file = fp"{root}/data"
+  file.write("x")
+  let fifo = fp"{root}/pipe"
+  fs.mkfifo(fifo, mode: 384)
+  let opened = [
+    {fd: unix.open_fd(file, nonblock: false)?, kind: "file"},
+    {fd: unix.open_fd(root, nonblock: false, flags: ["directory"])?, kind: "dir"},
+    {fd: unix.open_fd(fifo, nonblock: true)?, kind: "fifo"},
+    {fd: unix.open_fd(fp"/dev/null", nonblock: false)?, kind: "char"},
+  ]
+  for entry in opened {
+    defer unix.close_fd(entry.fd)
+    assert unix.fd_info(entry.fd)?.kind == entry.kind
+  }
+}
+
 test test_fadvise_reports_the_error_of_posix_fadvise { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.error_kind(unix.fadvise(0, 0, 0, "dontneed"), "unix-fadvise")
