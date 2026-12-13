@@ -98,3 +98,23 @@ test replies_are_read_from_the_last_assistant_message {
   let limited = model.reply_from("{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"error\",\"errorMessage\":\"429\"}}", "", 1, 2.0)
   assert limited.error == "the model stopped with error: 429" and limited.provider_interruption
 }
+
+test a_locked_vault_blocks_the_run_instead_of_every_author_call {
+  tempdir scratch {
+    let answers = fp"{scratch}/answers"
+    answers.write("#!/bin/sh\nexit 0\n", mode: 0o755)
+    let refuses = fp"{scratch}/refuses"
+    refuses.write("#!/bin/sh\nexit 1\n", mode: 0o755)
+    let waits = fp"{scratch}/waits"
+    waits.write("#!/bin/sh\nexec sleep 30\n", mode: 0o755)
+    assert model.vault_key_readable(answers.display(), "CODEX_API_KEY", 10s)?
+    assert !model.vault_key_readable(refuses.display(), "CODEX_API_KEY", 10s)?
+    assert !model.vault_key_readable(waits.display(), "CODEX_API_KEY", 200ms)?
+  }?
+}
+
+test every_xsh_guide_but_the_baseline_is_authored {
+  assert prompts.authored_guides() == ["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md", "luna-4.md", "luna-5.md", "luna-6.md"]
+  assert prompts.explore_xsh(.XshLuna6)
+  assert !prompts.explore_xsh(.XshSelected)
+}

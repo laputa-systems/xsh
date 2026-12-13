@@ -326,6 +326,17 @@ export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir:
   Ok(Authored(ran, .ProviderResponse))
 }
 
+## codemode.vault_key_readable: whether `vault get NAME` answers within the timeout. A locked identity waits
+## for its owner, and pi would then report no key on every author call instead of the run failing once.
+export proc vault_key_readable(vault: Str, name: Str, timeout: Duration) [fs, process, time, error] -> Result[Bool, Error] {
+  let handle = spawn process.command_argv(vault, [vault, "get", name], stdin: b"", stdout: p"/dev/null", stderr: p"/dev/null")?
+  guard let done = process.wait_timeout([handle], timeout)? else {
+    handle.cancel(signal: "KILL", kill_after: 0ms)
+    return Ok(false)
+  }
+  Ok(done.status.exited() and done.status.exit_code()? == 0)
+}
+
 ## A fresh backoff whose state lives at the given path.
 export proc new_backoff(state: Path, budget_s: Int) [fs, error] -> Result[Backoff, Error] {
   state.write(json.encode(BackoffState(until_ns: 0, waited_s: 0, streak: 0, log: []))?)

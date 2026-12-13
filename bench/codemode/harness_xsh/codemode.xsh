@@ -23,6 +23,7 @@ const MAX_EXCLUDED_IN_A_ROW = 3
 const BACKOFF_BUDGET_S = 7200
 const VAULT_TIMEOUT = 120s
 const KEY_NAME = "CODEX_API_KEY"
+const VAULT_UNLOCK_S = 20
 
 type TrialOptions = {
   out: Str?,
@@ -324,6 +325,10 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   let stored = json.decode(text)?.require(StoredPlan)?
   if !vault_has_key() {
     eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
+    exit 2
+  }
+  if !model.vault_key_readable("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S)) {
+    eprint f"Luna trials blocked: vault get {KEY_NAME} did not answer within {VAULT_UNLOCK_S} s; the vault identity is locked, so unlock it (vault get {KEY_NAME}) and rerun"
     exit 2
   }
   let arch = config.native_arch()?
