@@ -20,15 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-429 · P2 · `cargo dev gate` cannot finish on macOS because the results reader stats `/proc/self/fd`
-
-- **Area:** Dev tooling
-- **Where:** `dev/performance/results.xsh` (`fs.stat(fp"/proc/self/fd/{fd}", follow_symlinks: true)` at three sites), ported to XSH in `03052faf18fb7`
-- **Problem:** On macOS, `/proc` does not exist. After the selected suites pass, `cargo dev gate tests/xsh/run.xsh` fails in the result reader with `[Errno 2]` and reports "Selected scope: incomplete" (exit 2). The Rust runtime cases stop at the same reader. Seen on 2026-12-13 on `fix/run-timeout-redirect`, where every selected suite passed when run directly.
-- **Recommendation:** Stat the descriptor itself. `/dev/fd/N` is not a substitute: on macOS `fs.stat(fp"/dev/fd/{fd}")` reports the fdesc device and a mode derived from the open flags (dev 704753654, mode 0o100444 for a 0o100644 file), so the trace fingerprint check reports "trace file changed during inspection" (2 of 29 `dev/tests/test-performance-results.xsh` cases; the `/proc` version fails more). `unix.fd_info` returns only kind, dev and ino; the fingerprint also needs mode, size, mtime and ctime, so the stdlib needs a full `fstat`. Add a check that the gate's result reader runs on macOS.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
 
 - **Area:** Runtime, lowering
