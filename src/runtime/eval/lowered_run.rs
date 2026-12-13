@@ -10195,8 +10195,9 @@ export let tuned = tune
 
     fn forget_prepared(directory: &std::path::Path, roots: &Arc<[PathBuf]>) {
         forget_workspace(roots);
-        let prefix = directory.to_string_lossy().into_owned();
-        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !key.starts_with(&prefix));
+        // Prepared modules are keyed by canonical path; a temporary directory behind a symlink (macOS `/var`) has two spellings.
+        let spellings = [directory.to_path_buf(), directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())].map(|path| path.to_string_lossy().into_owned());
+        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !spellings.iter().any(|prefix| key.starts_with(prefix)));
     }
 
     fn run_host(plugin: &std::path::Path, roots: &Arc<[PathBuf]>, host: &str, cache: &std::path::Path) -> crate::runtime::eval::EvalOutput {
