@@ -1,0 +1,63 @@
+{
+  "id": "pre-batch-delete",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "bounded-parallel-work",
+    "local-service-orchestration"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Delete the old records of one collection in the record service. The program takes two arguments: the collection name, and a cutoff date written `YYYY-MM-DD` (a four-digit year, a two-digit month from `01` to `12`, a two-digit day from `01` to `31`, joined by `-`). Any other number of arguments, or a cutoff that does not have that form, is a usage error: print a message to standard error, print nothing to standard output, call the service not at all, and exit with status 2.\n\nList the collection with `records_list` (`svc.recordsList` in TypeScript), which returns rows `{id, created, hold}`; `created` is a date written `YYYY-MM-DD`. The listing can repeat a record: rows with the same `id` are one record. A record is deleted when its `created` date is strictly before the cutoff (comparing the dates as calendar dates; a record created on the cutoff date is kept) and its `hold` is false. A record on hold is never deleted, whatever its age.\n\nDelete each such record exactly once with `records_delete` (`svc.recordsDelete` in TypeScript), passing the collection and the record's id. Run the deletes concurrently: at most 3 deletes may be in flight at once, and while more than 3 are still to start, 3 should be in flight. A delete that fails is not retried and does not stop the others; never delete a record twice.\n\nPrint the ids of the records that were deleted successfully to standard output, one per line, sorted in byte order. For each delete that failed, print a line to standard error that names the record's id and the failure kind. Exit with status 0 when every delete succeeded (including when there was nothing to delete), and with status 4 when any delete failed.",
+  "variants": [
+    "public",
+    "failures",
+    "small",
+    "none",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Rec": {
+      "type": "{id: Str, created: Str, hold: Bool}",
+      "doc": "One record of a collection, with its creation date and whether it is on legal hold."
+    },
+    "Deleted": {
+      "type": "{id: Str}",
+      "doc": "A record that has been deleted."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "records.list",
+      "effect": "read",
+      "input": {
+        "collection": "Str"
+      },
+      "output": "List[Rec]",
+      "description": "Lists the rows of a collection; a record can appear more than once."
+    },
+    {
+      "id": "records.delete",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "collection": "Str",
+        "id": "Str"
+      },
+      "output": "Deleted",
+      "description": "Deletes one record from a collection."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "language:stream.par-map",
+    "language:core.exit",
+    "language:core.membership"
+  ],
+  "ts_modules": []
+}

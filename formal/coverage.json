@@ -2419,7 +2419,9 @@
         "SqliteInTransaction",
         "SqliteClose",
         "SqliteCloseIfOpen",
-        "TextPercentDecode"
+        "TextPercentDecode",
+        "FsLockIdentity",
+        "NetDownloadAt"
       ]
     },
     "types.callable_contract": {

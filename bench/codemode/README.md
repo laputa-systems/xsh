@@ -81,42 +81,44 @@ tasks, both arms) on every variant; `judges` rejected all 86 wrong programs; `ve
 checks; `context` reconstructed the baseline and matched the selected guide's
 digest; and `luna-smoke` held 46 of 46 controls.
 
-For the next measured comparison, qualify the adapter on one matched
-development pair (`luna-trials --task <id>` attested in `luna-report`), then
-run the 12 development cells as the bounded smoke. Freeze the aids and
-preregister fresh tasks before scoring a larger matrix. The proposed matrix
-has 12 native and 12 shared-capability tasks, three samples per language and
-alternating arm order within pairs. Cover paths, process boundaries, filtering,
-JSON, input failures and persistent effects. Keep the old held-out tasks for
-historical comparison. Report the first-shot difference as primary, with
-task-clustered matched bootstrap intervals and per-task rows. Report correctness
-within three, repairs and tokens per solve separately. Set the comparison
-margins before seeing the fresh outcomes. Interactive sessions and discovery
-remain a separate study.
+On 2026-12-12 the boundary was rebaselined on `468300e4`. That revision adds
+`parse.not-prefix`, which names `!` when a program uses `not` as prefix
+negation: both XSH failures in the first Luna dev run had that cause. The XSH arm
+moved from `selected.md` to `luna.md`, which adds three lines: prefix `!`; labeled
+library arguments (`Path.rename(to: ...)`, `csv.encode(..., headers: ..., columns: ...)`),
+from the HY4 diagnostics; and reserved keywords such as `stream` as binding names, from
+the rerun below. `selected.md` stays frozen
+with its historical evidence. On this Mac (native arm64), on the rebaselined
+toolchain: `verify-guide luna.md` held 55 of 55 checks and `selected.md` 50 of
+50; all 40 references passed; all 86 wrong programs were rejected; isolation
+held; and `luna-smoke` held 46 of 46 controls. The pinned arm64 binaries come from two
+clean-target builds that are bit-identical. The x86_64 pins come from one clean
+emulated build. An incremental build over an older target keeps stale build
+clocks, so always build from a clean target. The six dev pairs were then rerun with the
+first two lines in place. All six pairs were attested. XSH was correct first shot
+on 4 of 6 and TypeScript on 5 of 6; both arms were correct within three on 6 of 6.
+The XSH misses were `stream` bound as a name, which gave the third line, and `+=` on a
+`let`, which the guide already covers. TypeScript's miss was implicit `any`.
+Tokens per solve were 2.05 times TypeScript's. That rerun used an incremental build of
+the same revision, whose binary differs from the pin only in stale build clocks. `luna.md` is now frozen by digest in
+the preregistration.
 
-The named-argument examples are a candidate for the next guide edit. Put one
-working `Path.rename(to: ...)` and one `csv.encode(..., headers: ..., columns: ...)`
-call beside the existing call syntax advice. These cases come from the HY4
-diagnostics. Release checker `087ac355` accepted the labeled calls and rejected
-their unlabeled counterparts with `check.named-arg`. Keep any edit outside the selected guide until
-`verify-guide` passes on the pinned boundary and fresh hidden tasks qualify it.
-
-The 2026-12-11 offline checkpoint used `usr` at
-`52ae93bc9e18eea444fb7bd0fe7b2d41ed140384`. The pinned `test-audit` and
-`self-contained-prompt` guidance informed the negative controls and the public
-prompt boundary. Validation used the three commands above, `xsht api --strict
-method:Path.rename module:csv.encode`, `xsht check` on the labeled and unlabeled
-examples, and `verify-guide selected.md` through its frozen-toolchain preflight.
+[preregistration.json](preregistration.json) fixes the next matrix before its tasks exist:
+12 native and 12 shared-capability fresh tasks, three samples per arm with
+alternating arm order, and first-shot correctness (XSH minus TypeScript) as the
+primary measure, with a 0.10 margin on task-clustered matched bootstrap
+intervals. Within-three uses a 0.05 margin and tokens per solve a 1.25 ratio.
+Interactive sessions and discovery remain a separate study.
 
 ## Setup
 
 ```sh
 image=oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6
 docker pull "$image"
-git worktree add .work/wt/codemode-base ded677340
+git worktree add .work/wt/codemode-base 468300e4eeb566c6d20983449b180cd80e13882a
 (cd .work/wt/codemode-base && CARGO_HOME="$OLDPWD/.work/codemode-cargo" cargo fetch --locked)
 docker run --rm --network none -v "$PWD/.work/wt/codemode-base:/src" -v "$PWD/.work/codemode-cargo:/cargo" \
-  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1795239675 -w /src "$image" \
+  -e CARGO_HOME=/cargo -e SOURCE_DATE_EPOCH=1797117849 -w /src "$image" \
   cargo build --offline --locked --profile verification -p xsh --bin xsh -p xsht --bin xsht
 mkdir -p .work/codemode-runs/toolchain
 cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/verification/xsht \
@@ -124,9 +126,9 @@ cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/
 docker build -t xsh-codemode-ts:local bench/codemode/ts
 ```
 
-The toolchain is the lane base built statically for musl inside the pinned image, so it
+The toolchain is the revision `TOOLCHAIN_REVISION` names in `harness/config.py`, built statically for musl inside the pinned image, so it
 does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
-paths and the build clock, which `SOURCE_DATE_EPOCH` (the lane base's commit time)
+paths and the build clock, which `SOURCE_DATE_EPOCH` (that revision's commit time)
 fixes; keep all three to reproduce the pinned SHA-256. Build natively on each
 run machine: the pins in `harness/config.py` are per architecture, and a native
 build reproduces them. To reproduce another architecture's pins, add
