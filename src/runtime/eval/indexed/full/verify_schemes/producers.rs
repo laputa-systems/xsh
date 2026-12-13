@@ -3818,7 +3818,9 @@ impl<'a> ProducerProof<'a> {
             if written != slot { return Ok(None); }
             let slice_base = match (op, decoder.expression_view(value.raw() as usize)?) {
                 (super::super::AssignOp::Set, schema::ExprView::Slice { base, .. }) => Some(base),
-                (super::super::AssignOp::Set | super::super::AssignOp::Add, _) => None,
+                (super::super::AssignOp::Set, _) => None,
+                // `+=` keeps the slot's type only where `T + T` yields `T`.
+                (super::super::AssignOp::Add, _) if matches!(initial.as_ref(), Type::Str | Type::Bytes) => None,
                 _ => return Ok(None),
             };
             let Some(base) = slice_base else {
