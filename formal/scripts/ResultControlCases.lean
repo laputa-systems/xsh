@@ -1,0 +1,141 @@
+import Xsh.Typing.ResultControl
+
+open Xsh.Typing.ResultControl
+
+inductive Check where
+  | assertion (context : Context) (condition : Ty) (message : Option Ty := none)
+  | question (context : Context) (operand : Ty)
+  | fallback (left : Ty) (tail : FallbackTail)
+
+def Check.judgment : Check → Judgment
+  | .assertion context condition message => checkAssert context condition message
+  | .question context operand => checkQuestion context operand
+  | .fallback left tail => checkFallback left tail
+
+inductive Observation where
+  | expression (text : String)
+  | handlerParameter (text : String)
+
+structure Case where
+  label : String
+  check : Check
+  source : String
+  observe : Option Observation := none
+
+def cases : List Case :=
+  let int : Ty := .primitive .integer
+  let uint : Ty := .primitive .unsignedInteger
+  let bool : Ty := .primitive .boolean
+  let str : Ty := .primitive .string
+  let any : Ty := .primitive .any
+  let error : Ty := .primitive .error
+  let localError : Ty := .errorFamily "LocalError"
+  let otherError : Ty := .errorFamily "OtherError"
+  let result (ty : Ty) := .result ty error
+  let errorTypes := "error LocalError = Bad(message: Str)\nerror OtherError = Wrong(message: Str)\n"
+  [
+    ⟨"assert-bool", .assertion .script bool, "assert true", none⟩,
+    ⟨"assert-message", .assertion .script bool (some str), "assert false, \"example\"", none⟩,
+    ⟨"assert-int", .assertion .script int, "assert 1", none⟩,
+    ⟨"assert-optional", .assertion (.procedure true none) (.optional bool),
+      "proc inspect(value: Bool?) [error] -> Unit { assert value }", none⟩,
+    ⟨"assert-any", .assertion (.procedure true none) any,
+      "proc inspect(value: Any) [error] -> Unit { assert value }", none⟩,
+    ⟨"assert-result", .assertion .script (result bool),
+      "pure data() -> Result[Bool] { Ok(true) }\nassert data()", none⟩,
+    ⟨"assert-bad-message", .assertion .script bool (some int), "assert true, 1", none⟩,
+    ⟨"assert-both-invalid", .assertion .script int (some int), "assert 1, 2", none⟩,
+    ⟨"assert-pure-result", .assertion (.pureFunction (some error)) bool,
+      "pure inspect() -> Result[Unit] { assert true; Ok() }", none⟩,
+    ⟨"assert-pure-value", .assertion (.pureFunction none) bool,
+      "pure inspect() -> Int { assert true; 2 }", none⟩,
+    ⟨"assert-captured", .assertion .capture bool,
+      "pure inspect() -> Bool { let outcome: Result[Unit] = try { assert false }; outcome is Err(_) }", none⟩,
+    ⟨"assert-proc-missing-effect", .assertion (.procedure false (some error)) bool,
+      "proc inspect() [] -> Result[Unit] { assert true; Ok() }", none⟩,
+    ⟨"assert-error-incompatible", .assertion (.pureFunction (some otherError)) bool,
+      errorTypes ++ "pure inspect() -> Result[Unit, OtherError] { assert true; Ok() }", none⟩,
+    ⟨"fallback-result", .fallback (result int) (.expression int),
+      "pure data() -> Result[Int] { Ok(1) }\nlet selected = data() ?? 2",
+      some (.expression "data() ?? 2")⟩,
+    ⟨"fallback-optional", .fallback (.optional int) (.expression int),
+      "pure retrieve(data: Int?) -> Int { data ?? 2 }", some (.expression "data ?? 2")⟩,
+    ⟨"fallback-fitting-right", .fallback (result int) (.expression uint),
+      "pure retrieve(data: Result[Int], default: UInt) -> Int { data ?? default }",
+      some (.expression "data ?? default")⟩,
+    ⟨"fallback-bare", .fallback int (.expression int), "let selected = 1 ?? 2", none⟩,
+    ⟨"fallback-mismatch", .fallback (result int) (.expression str),
+      "pure data() -> Result[Int] { Ok(1) }\nlet selected = data() ?? \"bad\"", none⟩,
+    ⟨"handler-named", .fallback (.result str localError) (.handler (.explicit 1) str),
+      errorTypes ++ "pure data() -> Result[Str, LocalError] { Ok(\"ok\") }\nlet selected = data() ?? { |failure| failure.message }",
+      some (.handlerParameter "failure")⟩,
+    ⟨"handler-implicit", .fallback (.result str localError) (.handler (.implicit true) str),
+      errorTypes ++ "pure data() -> Result[Str, LocalError] { Ok(\"ok\") }\nlet selected = data() ?? { .message }",
+      some (.expression "data() ?? { .message }")⟩,
+    ⟨"handler-discarded-error", .fallback (result bool) (.handler (.explicit 1) bool),
+      "pure data() -> Result[Bool] { Ok(true) }\nlet selected = data() ?? { |_| false }",
+      some (.expression "data() ?? { |_| false }")⟩,
+    ⟨"handler-missing-parameter", .fallback (result int) (.handler (.implicit false) int),
+      "let selected = Ok(1) ?? { 2 }", none⟩,
+    ⟨"handler-extra-parameter", .fallback (result int) (.handler (.explicit 2) int),
+      "let selected = Ok(1) ?? { |a, b| 2 }", none⟩,
+    ⟨"handler-optional", .fallback (.optional str) (.handler (.explicit 1) str),
+      "let data: Str? = null\nlet selected = data ?? { |_| \"empty\" }", none⟩,
+    ⟨"handler-mismatched-tail", .fallback (result int) (.handler (.explicit 1) str),
+      "let selected = Ok(1) ?? { |_| \"bad\" }", none⟩,
+    ⟨"question-script-result", .question .script (result int),
+      "pure data() -> Result[Int] { Ok(1) }\nlet selected = data()?", some (.expression "data()?")⟩,
+    ⟨"question-plain-value", .question .script int, "let selected = 1?", none⟩,
+    ⟨"question-optional", .question .script (.optional int),
+      "let data: Int? = null\nlet selected = data?", none⟩,
+    ⟨"question-any", .question .script any, "let data: Any = 1\nlet selected = data?", none⟩,
+    ⟨"question-pure-value", .question (.pureFunction none) (result int),
+      "pure retrieve(data: Result[Int]) -> Int { data? }", none⟩,
+    ⟨"question-pure-result", .question (.pureFunction (some error)) (result int),
+      "pure retrieve(data: Result[Int]) -> Result[Int] { let selected = data?; Ok(selected) }",
+      some (.expression "data?")⟩,
+    ⟨"question-error-widens", .question (.pureFunction (some error)) (.result int localError),
+      errorTypes ++ "pure retrieve(data: Result[Int, LocalError]) -> Result[Int, Error] { let selected = data?; Ok(selected) }",
+      some (.expression "data?")⟩,
+    ⟨"question-error-incompatible", .question (.pureFunction (some otherError)) (.result int localError),
+      errorTypes ++ "pure retrieve(data: Result[Int, LocalError]) -> Result[Int, OtherError] { let selected = data?; Ok(selected) }", none⟩,
+    ⟨"question-proc-error", .question (.procedure true none) (result int),
+      "proc retrieve(data: Result[Int]) [error] -> Int { data? }", some (.expression "data?")⟩,
+    ⟨"question-proc-missing-effect", .question (.procedure false (some error)) (result int),
+      "proc retrieve(data: Result[Int]) [] -> Result[Int] { let selected = data?; Ok(selected) }", none⟩,
+    ⟨"question-proc-missing-context-and-effect", .question (.procedure false none) (result int),
+      "proc retrieve(data: Result[Int]) [] -> Int { data? }", none⟩,
+    ⟨"question-capture", .question .capture (result int),
+      "pure retrieve(data: Result[Int]) -> Int { let outcome = try { data? }; outcome ?? 0 }",
+      some (.expression "data?")⟩,
+    ⟨"question-handler-no-capture", .question (.pureFunction none) (result int),
+      "pure retrieve(data: Result[Int], other: Result[Int]) -> Int { data ?? { |_| other? } }", none⟩
+  ]
+
+def spelling : Ty → Option String
+  | .primitive .integer => some "Int"
+  | .primitive .boolean => some "Bool"
+  | .primitive .string => some "Str"
+  | .errorFamily name => some name
+  | _ => none
+
+def observed (c : Case) : Option (String × Option Ty) :=
+  match c.observe, c.check with
+  | none, _ => none
+  | some (.expression text), check => some (text, check.judgment.value)
+  | some (.handlerParameter text), .fallback left (.handler _ _) => some (text, handlerInput left)
+  | some (.handlerParameter text), _ => some (text, none)
+
+def main : IO Unit := do
+  IO.println "# case, checker errors, observed expression, checked type"
+  for c in cases do
+    let errors := c.check.judgment.diagnostics.map Diagnostic.code
+    let (expression, type) ← match observed c with
+      | none => pure ("-", "-")
+      | some (text, ty) =>
+        match ty.bind spelling with
+        | some name => pure (text, name)
+        | none => throw (IO.userError s!"{c.label}: no spelling for the observed type")
+    let codes := if errors.isEmpty then "-" else String.intercalate "," errors
+    IO.println s!"\n{c.label}\t{codes}\t{expression}\t{type}"
+    IO.println c.source

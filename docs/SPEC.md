@@ -3113,12 +3113,12 @@ assert actual == expected
 assert ! entries.is_empty(), f"no entries under {root}"
 ```
 
-`assert condition[, message]` is the only assertion form. It is a `Unit`
-statement; the condition must be a concrete `Bool` (not `Any`, `Status`,
-optional, or `Result`) and the message a `Str`. The condition runs once. When
-it is false, the message (if any) runs, and the assertion propagates
+`assert condition[, message]` is the only assertion form.
+See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
+for the statement type and checks. The condition runs once. When it is false,
+the message (if any) runs, and the assertion propagates
 `AssertionError.Failed(message)` like any other `Err`: it obeys `try` and
-`retry`, runs cleanup, and requires the `error` effect in a restricted proc.
+`retry` and runs cleanup.
 The failure report includes the condition text, the left and right operands of
 a failed comparison and the operands
 of `and`/`or` conditions (without evaluating skipped ones). Assertions are
@@ -3127,23 +3127,22 @@ guard (5.4).
 
 ### 8.3 Propagation with `?`
 
-`expr?` requires `expr` to be a `Result`. On `Ok(v)` it yields `v`. On
-`Err(e)` it leaves the nearest propagation boundary:
+See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
+for the operand, effect and error-type checks for `expr?`. On `Ok(v)` it
+yields `v`. On `Err(e)` it leaves the nearest propagation boundary:
 
 | Context | Effect of `?` on `Err` |
 |---|---|
 | inside `try { ... }` | the `try` produces `Err(e)` |
 | inside a `retry` attempt | that attempt fails |
-| a function returning `Result[T, F]` | the function returns `Err(e)`; `E` must fit `F` |
+| a function returning `Result[T, F]` | the function returns `Err(e)` |
 | a proc returning a non-`Result` type | the call itself fails; the failure keeps unwinding through callers until a `try`, `retry`, or the top level captures it |
 | top level | the script prints a traceback and exits `3` |
 
-A pure function whose return type is not a `Result` cannot use `?`, and a
-statement-position `Result[Unit]` cannot propagate there either
-(`check.try-context`): outside a `try` or `retry`, neither has anywhere to go
-but the function's `Result`. Error handler blocks, `if`, `match`, loops, and bare
-blocks are not boundaries. In a restricted proc, `?` that can leave the proc
-requires the `error` effect.
+A statement-position `Result[Unit]` cannot propagate in a pure function
+whose return type is not a `Result`, unless a `try` or `retry` captures it
+(`check.try-context`). Error handler blocks, `if`, `match`, loops, and bare
+blocks are not boundaries.
 
 `expr?.name`, `expr?.method(...)`, and `expr?[i]` on a `Result` are this
 operator followed by the access (6.7).
@@ -3239,8 +3238,9 @@ false condition is the whole report.
 ### 8.4 Fallback with `??`
 
 `left ?? fallback` yields the `Ok` payload of a `Result`, or a non-null
-optional value; otherwise it evaluates and yields `fallback`, which must have
-the success type. It is lazy and right-associative.
+optional value; otherwise it evaluates and yields `fallback`. It is lazy and
+right-associative. See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
+for the operand and payload checks.
 
 An error handler block receives the error:
 
@@ -3251,13 +3251,12 @@ let config = load_config(config_path) ?? { |failure|
 }
 ```
 
-The handler takes exactly one parameter, written `|name|` (or `|_|` to ignore
-it) or left implicit as `.`: `load() ?? { .message }` (6.9). A handler with
-neither is an error (`check.fallback-block-params`). The parameter is
-immutable and has the Result's exact error type. The tail must have the success type; a `Bool` tail
-is a value. The handler creates no boundary: `return`, `break`, `continue`,
-and `?` inside it target the enclosing function, loop, or capture. Optional
-values have no error and cannot use a handler parameter.
+Use `|name|`, `|_|` to ignore the parameter, or the implicit `.` (6.9),
+as in `load() ?? { .message }`. The binding is immutable.
+See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
+for handler parameter and tail checks. The handler creates no boundary:
+`return`, `break`, `continue`, and `?` inside it target the enclosing function,
+loop, or capture.
 
 A fallback gives the missing case a value, so it suits a value that needs no
 second look. `let title = titles.get(key) ?? ""` followed by a test of

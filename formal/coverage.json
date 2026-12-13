@@ -11445,6 +11445,24 @@
       "boundary": "The judgment takes a checked position and type class. The Lean-emitted corpus compares finite checker diagnostics and script outcomes against production."
     },
     {
+      "id": "fragment.Xsh.Typing.ResultControl.capture_uses_payload",
+      "module": "Xsh.Typing.ResultControl",
+      "declaration": "Xsh.Typing.ResultControl.capture_uses_payload",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An explicit question applied to a Result inside a capture is admitted and yields the success type.",
+      "boundary": "The judgment takes an established static capture context and leaves capture error joins and runtime selection to separate models."
+    },
+    {
+      "id": "fragment.Xsh.Typing.ResultControl.concrete_result_control_verdicts",
+      "module": "Xsh.Typing.ResultControl",
+      "declaration": "Xsh.Typing.ResultControl.concrete_result_control_verdicts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Concrete assertion, fallback, and explicit propagation cases distinguish admissibility, handler diagnostics, and compatible error widening.",
+      "boundary": "Operands and contexts are checked inputs. The Lean-emitted corpus compares finite diagnostics and expression types to the production checker."
+    },
+    {
       "id": "fragment.Xsh.Typing.Assignability.size_membersOf",
       "module": "Xsh.Typing.Assignability",
       "declaration": "Xsh.Typing.Assignability.size_membersOf",
