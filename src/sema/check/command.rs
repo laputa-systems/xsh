@@ -110,10 +110,12 @@ impl Checker {
             return Type::Unknown;
         }
         match base_ty {
-            Type::Record(fields) => fields
-                .get(&Name::intern(name))
-                .cloned()
-                .unwrap_or(Type::Unknown),
+            Type::Record(fields) => {
+                let field = Name::intern(name);
+                if let Some(ty) = fields.get(&field) { return ty.clone(); }
+                self.report_unknown_field(span, field, fields.keys());
+                Type::Unknown
+            }
             Type::Status => match name {
                 "ok" | "success" => Type::Bool,
                 "kind" => Type::Str,
@@ -582,8 +584,17 @@ impl Checker {
                             self.check_command_arg_arena_print_tail(arena, source, arg);
                             continue;
                         }
-                        let name_resolves = is_bare_ident(&word_text)
-                            && self.lookup(Name::intern(&word_text)).is_some();
+                        // A bare identifier or field path whose root names a value
+                        // binding reads that value, as in `print name` or `print row.size`.
+                        let root_resolves = parse_command_word_reference(&word_text).is_some_and(|(root, _)| {
+                            let root = Name::intern(root);
+                            self.record_command_binding_site(root, arg_span);
+                            matches!(self.lookup_value_binding_at(root, arg_span), super::ValueBindingLookup::Found(_))
+                        });
+                        if root_resolves && let Some(ty) = self.check_command_word_reference(&word_text, arg_span) {
+                            self.require_printable(&ty, arg_span);
+                            continue;
+                        }
                         let is_hyphenated = word_text.contains('-')
                             && word_text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                             && word_text
@@ -593,27 +604,11 @@ impl Checker {
                             && !word_text.contains('.')
                             && !word_text.contains('[')
                             && !is_hyphenated;
-                        if matches!(word_text.as_str(), "true" | "false" | "null") {
+                        if matches!(word_text.as_str(), "true" | "false" | "null") || root_resolves {
                             skip = true;
                         }
                         if !skip {
-                            if name_resolves {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "bare identifiers in print are ambiguous; use `$ident` to dereference or `\"text\"` for a literal",
-                                    )
-                                    .with_code(DiagnosticCode::CheckBarePrintIdent)
-                                    .with_label(Label::primary(
-                                        arg_span,
-                                        "bare identifiers in print are ambiguous; use `$ident` to dereference or `\"text\"` for a literal",
-                                    ))
-                                    .with_fix_hint(FixHint::replacement(
-                                        arg_span,
-                                        "use `$` shorthand",
-                                        format!("${word_text}"),
-                                    )),
-                                );
-                            } else if is_hyphenated {
+                            if is_hyphenated {
                                 self.diagnostics.push(
                                     Diagnostic::error(
                                         "bare words in print should be quoted string literals",
@@ -671,12 +666,15 @@ impl Checker {
         arg: &ArenaCommandArg,
     ) {
         let ty = self.check_command_arg_arena(arena, source, arg, None);
-        if self.reject_dynamic_word(&ty, arena.arena.span(arg.span)) {
-        } else if !self.require_value_conversion(&ty, ValueConversion::Display, arena.arena.span(arg.span)) {
-            let arg_span = arena.arena.span(arg.span);
+        self.require_printable(&ty, arena.arena.span(arg.span));
+    }
+
+    fn require_printable(&mut self, ty: &Type, span: Span) {
+        if self.reject_dynamic_word(ty, span) {
+        } else if !self.require_value_conversion(ty, ValueConversion::Display, span) {
             self.report_conversion(
-                arg_span,
-                &ty,
+                span,
+                ty,
                 "cannot be displayed by print",
                 DiagnosticCode::CheckDisplayConversion,
             );
