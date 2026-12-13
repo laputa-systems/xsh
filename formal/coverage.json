@@ -11436,6 +11436,15 @@
       "boundary": "The theorem concerns the Lean type model. The typing corpus checks finite ordinary checker witnesses."
     },
     {
+      "id": "fragment.Xsh.Typing.StatementPosition.ordinary_statement_verdicts",
+      "module": "Xsh.Typing.StatementPosition",
+      "declaration": "Xsh.Typing.StatementPosition.ordinary_statement_verdicts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The statement judgment distinguishes discard, propagation, rejected values, script status, and the discardable success of a call.",
+      "boundary": "The judgment takes a checked position and type class. The Lean-emitted corpus compares finite checker diagnostics and script outcomes against production."
+    },
+    {
       "id": "fragment.Xsh.Typing.Assignability.size_membersOf",
       "module": "Xsh.Typing.Assignability",
       "declaration": "Xsh.Typing.Assignability.size_membersOf",
