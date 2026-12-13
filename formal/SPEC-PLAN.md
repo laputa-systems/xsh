@@ -62,8 +62,15 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   application completions, and distinguishes a captured failure from a Result
   preserved as success data. The generated corpus checks inferred types,
   nominal error values and authored callable boundaries. General inferred
-  mixed Result applications, effect joins and scalar error conversion remain
-  separate.
+  mixed Result applications and effect joins remain separate.
+- Parts of 8.5 and 9.3, contextual Result construction and normalization:
+  `Xsh/Results/ContextualConstruction.lean` selects the present Result
+  context, projects constructor types from resolved evidence, and models
+  error conversion at an inferred ordinary proc's outer Error boundary.
+  `corpora/ContextualResultCases.txt` compares constructor and call types,
+  checks named-order inference examples, and replays values and messages.
+  General constraint solving and the mixed inferred Result application
+  mismatch remain separate.
 
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position

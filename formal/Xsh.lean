@@ -55,6 +55,7 @@ import Xsh.Values.FloatLiterals
 import Xsh.Values.OrderedSet
 import Xsh.Sets.Algebra
 import Xsh.Values.MapPresence
+import Xsh.Results.ContextualConstruction
 import Xsh.Results.Fallback
 import Xsh.Results.OrdinaryJoins
 import Xsh.Results.Propagation
