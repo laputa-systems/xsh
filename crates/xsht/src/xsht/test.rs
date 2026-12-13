@@ -1635,11 +1635,11 @@ fn run_native_test(
     route_witness_output_dir: Option<&Path>,
     cancellation: TestCancellation,
 ) -> TestOutcome {
-    let temp_root = std::env::temp_dir().join(format!(
+    let mut temp_root = std::env::temp_dir().join(format!(
         "xsh-test-{run_id}-{index}-{}",
         sanitize_test_id(&case.name)
     ));
-    if let Err(err) = fs::create_dir_all(&temp_root) {
+    if let Err(err) = fs::create_dir_all(&temp_root).and_then(|()| temp_root.canonicalize()).map(|resolved| temp_root = resolved) {
         return TestOutcome {
             kind: TestOutcomeKind::Failed(format!(
                 "failed to create temp root '{}': {err}",
