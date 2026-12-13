@@ -68,6 +68,15 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "method.Path.glob" | "method.Path.rglob" => {
             include_str!("../../../docs/snippets/api/path-glob.xsh")
         }
+        "method.Path.is_dir" | "method.Path.is_file" | "method.Path.is_symlink" => {
+            include_str!("../../../docs/snippets/api/path-kind.xsh")
+        }
+        "method.Path.copy"
+        | "method.Path.rename"
+        | "method.Path.hardlink"
+        | "method.Path.symlink"
+        | "method.Str.replace"
+        | "method.Regex.replace" => include_str!("../../../docs/snippets/api/argument-labels.xsh"),
         "method.Path.read_lines" => {
             include_str!("../../../docs/snippets/api/path-read-lines.xsh")
         }

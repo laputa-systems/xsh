@@ -463,7 +463,13 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
         removed: &[],
         options_end_at_first_argument: true,
-        notes: &[],
+        notes: &[
+            "Trace output goes to stderr, or to PATH with --trace-file; the",
+            "  script's stdout is unchanged.",
+            "Without --raw, prints call counts, duration percentiles and the",
+            "  slowest operations.",
+            "Syscall totals (--syscalls) work only on Linux x86_64 and aarch64.",
+        ],
         examples: &["xsht trace hello.xsh"],
     },
     CommandSpec {

@@ -56,6 +56,19 @@ test test_word_form_boolean_operators_parse { |ctx|
   }
 }
 
+# `not` is only the infix `not in`; as a prefix it names `!` once, on the
+# keyword, and the operand is still read so nothing else is reported.
+test test_prefix_not_names_bang_and_infix_not_in_parses { |ctx|
+  for source in ["proc main() { if not done { } }\n", "proc main() { let ok = not f() and g() }\n"] {
+    let stderr = rejection(ctx, source)?
+    assert f"err[parse.not-prefix]" in stderr, f"{source}: {stderr}"
+    assert stderr.split("err[").len() == 2, f"{source}: {stderr}"
+    assert ":1:" in stderr and "^^^ XSH negates with `!`" in stderr, f"{source}: {stderr}"
+  }
+  expect_parses(ctx, "proc main() { if 1 not in [2] { } }\n")
+  expect_parses(ctx, "proc main() { let ok = !done and 1 not in [2] }\n")
+}
+
 test test_integer_division_spellings_point_at_slash { |ctx|
   for source in ["let quotient = 7 // 2\n", "let quotient = 7 div 2\n"] {
     let stderr = rejection(ctx, source)?

@@ -1310,6 +1310,9 @@ impl<'a> Parser<'a> {
                 bare_ident: None,
             });
         }
+        if self.at_keyword(Keyword::Not) {
+            return self.parse_not_prefix_arena_only(arena);
+        }
         if self.consume(TokenKindMatch::Minus).is_some() {
             let expr = self.parse_precedence_arena_only(grammar::PREFIX_OPERAND, arena)?;
             let span = self.span(start, expr.span.end());
@@ -1321,6 +1324,34 @@ impl<'a> Parser<'a> {
             });
         }
         self.parse_primary_arena_only(arena)
+    }
+
+    fn parse_not_prefix_arena_only(
+        &mut self,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<ArenaOnlyExpr> {
+        let start = self.current_start();
+        let keyword = self.bump();
+        let expr = self.parse_precedence_arena_only(grammar::PREFIX_OPERAND, arena)?;
+        let span = self.span(start, expr.span.end());
+        let operand = self.source[expr.span.range()].trim();
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "`not` is not a prefix operator; negate with `!{operand}`"
+            ))
+            .with_code(DiagnosticCode::ParseNotPrefix)
+            .with_label(Label::primary(
+                keyword,
+                "XSH negates with `!`; `not` only appears in `not in`",
+            ))
+            .with_fix_hint(FixHint::new(format!("write `!{operand}`"))),
+        );
+        let id = arena.push_unary_expr(UnaryOp::Not, expr.id, span);
+        Some(ArenaOnlyExpr {
+            id,
+            span,
+            bare_ident: None,
+        })
     }
 
     fn brace_starts_parameter_block(&self) -> bool {
@@ -1546,6 +1577,12 @@ impl<'a> Parser<'a> {
                         span,
                         bare_ident: None,
                     });
+                }
+                if !self.at(TokenKindMatch::LBrace)
+                    && !self.at_terminator()
+                    && !self.at(TokenKindMatch::Eof)
+                {
+                    return self.recover_try_expression_arena_only(span, arena);
                 }
                 let block = self.parse_block_arena_only(arena)?;
                 let span = self.span(span.start(), self.previous_end());
@@ -2897,6 +2934,7 @@ impl<'a> Parser<'a> {
             arena.discard_expr_ids();
             return None;
         };
+        self.join_detached_retry_block();
         let Some(block_id) = self.parse_block_arena_only(arena) else {
             arena.discard_expr_ids();
             return None;
@@ -2916,15 +2954,117 @@ impl<'a> Parser<'a> {
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<Option<crate::syntax::arena::PatternId>> {
+        self.join_detached_retry_part(
+            |parser, offset| {
+                parser
+                    .peek_label_name(offset)
+                    .is_some_and(|name| name == "on")
+            },
+            "`on (...)` must be on the same line as `retry [...]`",
+            "a newline before `on` ends the `retry` header",
+            "join `on` to the `retry` header",
+        );
         if !self.current_name().is_some_and(|name| name == "on") {
             return Some(None);
         }
         self.bump();
+        self.join_detached_retry_part(
+            |parser, offset| parser.peek_tag(offset) == Some(TokenTag::LParen),
+            "the `(` of `on (...)` must be on the same line as `on`",
+            "a newline after `on` ends the `retry` header",
+            "join `(` to `on`",
+        );
         if !self.at(TokenKindMatch::LParen) {
-            self.expect(TokenKindMatch::LParen, "expected `(` after retry `on`")?;
+            let written = self.current_span();
+            self.diagnostics.push(
+                Diagnostic::error("`retry ... on` takes its pattern in parentheses")
+                    .with_code(DiagnosticCode::ParseExpectedToken)
+                    .with_label(Label::primary(written, "expected `(` after retry `on`"))
+                    .with_fix_hint(FixHint::new(
+                        "write `retry [...] on (A {..} | B {..}) { ... }`",
+                    )),
+            );
+            let (pattern, _) = self.parse_pattern_test_rhs_arena_only(arena)?;
+            return Some(Some(pattern));
         }
         let (pattern, _) = self.parse_pattern_test_arena_only(arena)?;
         Some(Some(pattern))
+    }
+
+    fn recover_try_expression_arena_only(
+        &mut self,
+        try_span: Span,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<ArenaOnlyExpr> {
+        let operand = self.parse_precedence_arena_only(0, arena)?;
+        let written = self.source[operand.span.range()].trim();
+        let first_line = written.lines().next().unwrap_or(written);
+        let shown = if first_line.len() == written.len() {
+            first_line.to_string()
+        } else {
+            format!("{first_line} ...")
+        };
+        let whole = self.span(try_span.start(), operand.span.end());
+        let mut diagnostic = Diagnostic::error(format!(
+            "`try` takes a block or a run form, not the expression `{shown}`"
+        ))
+        .with_code(DiagnosticCode::ParseExpectedToken)
+        .with_label(Label::primary(operand.span, "expected `{` to start block"));
+        diagnostic = if first_line.len() == written.len() {
+            diagnostic.with_fix_hint(FixHint::replacement(
+                whole,
+                format!("write `try {{ {shown} }}`"),
+                format!("try {{ {shown} }}"),
+            ))
+        } else {
+            diagnostic.with_fix_hint(FixHint::new("wrap the expression in a block: `try { ... }`"))
+        };
+        self.diagnostics.push(diagnostic);
+        Some(operand)
+    }
+
+    fn join_detached_retry_block(&mut self) {
+        self.join_detached_retry_part(
+            |parser, offset| parser.peek_tag(offset) == Some(TokenTag::LBrace),
+            "the block of `retry` must start on the same line as the end of `retry [...]` or `on (...)`",
+            "a newline before `{` ends the `retry` header",
+            "join `{` to the `retry` header",
+        );
+    }
+
+    fn join_detached_retry_part(
+        &mut self,
+        is_part: impl Fn(&Self, usize) -> bool,
+        message: &str,
+        label: &str,
+        fix: &str,
+    ) {
+        let mut offset = 0;
+        while matches!(
+            self.peek_tag(offset),
+            Some(TokenTag::Newline | TokenTag::Comment)
+        ) {
+            offset += 1;
+        }
+        if offset == 0 || !is_part(self, offset) {
+            return;
+        }
+        let (Some(start), Some(end)) = (self.peek_start(offset), self.peek_end(offset)) else {
+            return;
+        };
+        let gap = self.span(self.previous_end(), start);
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(DiagnosticCode::ParseExpectedToken)
+            .with_label(Label::primary(self.span(start, end), label));
+        diagnostic = if self.source[gap.range()].trim().is_empty() {
+            diagnostic.with_fix_hint(FixHint::replacement(gap, fix, " "))
+        } else {
+            diagnostic.with_fix_hint(FixHint::new(fix))
+        };
+        self.diagnostics.push(diagnostic);
+        for _ in 0..offset {
+            self.bump();
+        }
     }
 
     /// `backoff FIRST..CAP within LIMIT`, an optional `on (PATTERN)`, and the
@@ -2941,6 +3081,7 @@ impl<'a> Parser<'a> {
         self.expect_within_word("the intervals of `retry backoff`")?;
         let limit = self.parse_duration_operand_arena_only("within", arena)?;
         let pattern = self.parse_retry_selection_arena_only(arena)?;
+        self.join_detached_retry_block();
         let block = self.parse_block_arena_only(arena)?;
         let span = self.span(start, self.previous_end());
         let backoff = crate::syntax::arena::RetryBackoff {

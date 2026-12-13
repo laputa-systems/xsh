@@ -205,7 +205,7 @@ gap has an explanation.
 
 | Family | Workload ID | Runner command | Revision | Median [range] | Oracle | Host | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| preparation and checking | frontend-inference | `python3 -B -m dev.performance.frontend_scenario --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
+| preparation and checking | frontend-inference | `XSH_MODULE_PATH=$PWD/dev xsh dev/performance/frontend_scenario.xsh -- --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
 | preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 706a9c4b | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
 | text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 706a9c4b | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
 | text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 706a9c4b | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
@@ -250,8 +250,8 @@ No row has a cited cause, so every row remains unexplained.
 | 8 | annotated → inferred | 0.3427 [0.3347, 0.3585] | 0.2616 [0.2571, 0.2679] | 0.763 | 1.063 |
 
 In the stage pair, uninstrumented process wall medians were 0.5392 s for the
-builtin and 0.8017 s for the helper. The result supports keeping SPEC 13.6's
-advice for this cheap string operation; it does not establish the cause or
+builtin and 0.8017 s for the helper. The result supports keeping the
+[stream advice](DESIGN.md#using-streams-well) for this cheap string operation; it does not establish the cause or
 cover other stages and operations.
 
 On 2026-11-16 the owner approved the recommendation to count the passing
@@ -409,7 +409,9 @@ Every file under `formal/` has the Formal owner. The gate image has no Lean
 toolchain, so its cases are the raw-export test, the grammar-export test
 (`test-formal-grammar-export`: the Rust grammar data matches the Lean grammar,
 the token module matches the lexer, and the lookahead digest matches the Rust
-lookahead code), the connected conformance tests that read
+lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
+`formal/Xsh/Runtime/Codes.lean` matches the Rust error and trace code
+tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
 the release that `formal/lean-toolchain` names, pinned by checksum in the job,
@@ -974,6 +976,19 @@ prints and rerun the matching corpus below:
 cargo test -p xsh --lib syntax::grammar::lean::tests::write_lean_token_module -- --ignored --exact
 ```
 
+The runtime's error and trace codes are generated the same way:
+`formal/Xsh/Runtime/Codes.lean` comes from the code enums in `src/trace.rs`
+and the error vocabulary in `crates/xsh-registry/src/errors.rs`, and
+`trace::lean::tests::lean_runtime_codes_are_generated_from_the_rust_tables`
+fails when it is stale. After a change to those tables, regenerate it and
+build `Xsh.Runtime.CodeFacts`, whose facts (complete code lists, distinct
+spellings, a built-in source for every facet) must still hold:
+
+```sh
+cargo test -p xsh --lib trace::lean::tests::write_lean_runtime_codes -- --ignored --exact
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Runtime.CodeFacts
+```
+
 The parser stays hand-written Rust and reads its operator, keyword, stage and
 run-form tables from `src/syntax/grammar.rs`. `tests/grammar.rs` checks that the
 parser accepts the language the grammar generates, that repository programs
@@ -1031,6 +1046,17 @@ exponent has more than six digits is skipped, because its exact value is too
 large to compute. Writing the corpus takes about a minute and checking it
 about 50 seconds for 37,457 sources, 283,372 literals, 107,619 numbers, 457
 width specs and 97,883 statements; the file is about 240 MB.
+
+The names-and-paths corpus checks keyword and contextual spellings in name
+positions, module shadowing and resolved imports, and operand path spans and
+replacement notes. The Rust test writes Lean assertions from small programs.
+
+```sh
+cargo test -p xsh --lib lean_names_and_paths_name_the_current_rust_rules
+cargo test -p xsh --lib write_names_and_paths_corpus -- --ignored
+lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Syntax.Grammar.NamesAndPaths Xsh.Syntax.Grammar.Recognizer Xsh.Syntax.Grammar.Productions
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean .work/NamesAndPathsCorpus.lean
+```
 
 The diagnostic corpus checks the Rust renderer against `Render.lean`. It holds
 every `.xsh` file of the repository, four mutated windows of each and
@@ -1706,12 +1732,12 @@ cargo dev test-health            # print rankings
 cargo dev test-health --record   # also write bench/test-suite-health-YYYY-MM-DD.json
 ```
 
-`dev/performance/rank.py` ranks any recorded native event stream or Cargo
+`dev/performance/cli/rank.xsh` ranks any recorded native event stream or Cargo
 timing file directly, for example a bounded native run:
 
 ```sh
 xsht test --jobs 8 --events-jsonl .work/tmp/native.jsonl core/tests/test-uu-sort-
-python3 dev/performance/rank.py .work/tmp/native.jsonl
+xsh dev/performance/cli/rank.xsh -- .work/tmp/native.jsonl
 ```
 
 The native run start records its worker count, and each case start records a

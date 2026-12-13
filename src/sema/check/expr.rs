@@ -1065,20 +1065,14 @@ impl Checker {
                 match kind {
                     ContextScopeKind::Within => {
                         if !input_type.accepts_context_scope_input(*kind) {
-                            self.error(
-                                arena.arena.expr_span(*input),
-                                "`within` requires a Duration",
-                                DiagnosticCode::CheckContextScopeInput,
-                            );
+                            let span = arena.arena.expr_span(*input);
+                            self.reject_context_scope_input(span, "`within` requires a Duration", &input_type, Self::operand_subject(source, span), *kind);
                         }
                     }
                     ContextScopeKind::Cwd => {
                         if !input_type.accepts_context_scope_input(*kind) {
-                            self.error(
-                                arena.arena.expr_span(*input),
-                                "cwd scope requires Path or Str",
-                                DiagnosticCode::CheckContextScopeInput,
-                            );
+                            let span = arena.arena.expr_span(*input);
+                            self.reject_context_scope_input(span, "cwd scope requires Path or Str", &input_type, Self::operand_subject(source, span), *kind);
                         }
                     }
                     ContextScopeKind::Env => {
@@ -1089,11 +1083,8 @@ impl Checker {
                             }
                             Type::Unknown | Type::Invalid => None,
                             _ => {
-                                self.error(
-                                    arena.arena.expr_span(*input),
-                                    "environment overlay requires a Record or string-keyed Map",
-                                    DiagnosticCode::CheckContextScopeInput,
-                                );
+                                let span = arena.arena.expr_span(*input);
+                                self.reject_context_scope_input(span, "environment overlay requires a Record or string-keyed Map", &input_type, Self::operand_subject(source, span), *kind);
                                 None
                             }
                         };
@@ -3619,7 +3610,7 @@ impl Checker {
                 {
                     if left_ty == Type::Null && matches!(&right_ty, Type::Inference(_)) {
                         self.expect_type(&right_ty, &left_ty, left_span);
-                    } else {
+                    } else if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
                         self.expect_type(&left_ty, &right_ty, right_span);
                     }
                 }
@@ -3640,7 +3631,9 @@ impl Checker {
                         None,
                     )
                     .into_unvalidated();
-                self.check_ordering_operands(&left_ty, &right_ty, left_span, right_span);
+                if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                    self.check_ordering_operands(&left_ty, &right_ty, left_span, right_span);
+                }
                 Type::Bool
             }
             BinaryOp::In | BinaryOp::NotIn => {
@@ -3847,8 +3840,10 @@ impl Checker {
                         Type::Unknown
                     }
                     _ => {
-                        self.expect_type(&Type::Int, &left_ty, left_span);
-                        self.expect_type(&Type::Int, &right_ty, right_span);
+                        if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                            self.expect_type(&Type::Int, &left_ty, left_span);
+                            self.expect_type(&Type::Int, &right_ty, right_span);
+                        }
                         Type::Int
                     }
                 }
@@ -4065,6 +4060,11 @@ impl Checker {
             }
             Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
+            receiver @ Type::Result(_, _) => {
+                let subject = Self::operand_subject(source, arena.arena.expr_span(base));
+                self.report_field_access_on_result(&receiver, subject, span);
+                Type::Unknown
+            }
             _ => {
                 self.error(
                     span,

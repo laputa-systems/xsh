@@ -369,3 +369,215 @@ print ok
   )?
   assert "compact.indexed-build" not in output.stderr, output.stderr
 }
+
+test test_loop_local_string_var_rewritten_before_a_scalar_predicate_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""for line in ["a", "b"] {
+  var verdict = "failed"
+  for _ in range(3) {
+    if verdict == "failed" {
+      verdict = "replayed"
+    }
+  }
+  match verdict {
+    "replayed" => print f"{line} replayed"
+    else => print f"{line} kept"
+  }
+}
+""",
+    status: 0,
+    stdout: ["a replayed\nb replayed\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_loop_local_string_var_rewritten_from_a_method_on_itself_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let sides = ["a", " bc "]
+for _ in range(2) {
+  var value = sides[1].trim()
+  if value.starts_with("b") {
+    value = value.byte_slice(1, 2)
+  }
+  var shout = " a b "
+  for _ in range(3) {
+    shout = shout.trim().upper() + shout.byte_slice(0, 1)
+    if shout.starts_with("A") {
+      print f"{value} {shout}"
+    }
+  }
+}
+""",
+    status: 0,
+    stdout: ["c A B \nc A BA\nc A BAA\nc A B \nc A BA\nc A BAA\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_loop_local_string_var_appended_with_a_compound_write_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""for part in ["a", "b"] {
+  var seen = ""
+  var trail = "x"
+  for _ in range(3) {
+    seen += part
+    trail += "-" + seen
+    if seen == "aaa" {
+      print f"{seen} {trail}"
+    }
+  }
+  if trail.starts_with("x-") and seen.ends_with("a") {
+    print "tail"
+  }
+}
+""",
+    status: 0,
+    stdout: ["aaa x-a-aa-aaa\ntail\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_loop_local_optional_index_narrowed_for_an_indexed_write_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var groups: List[Int] = [10, 20]
+for row in [20, 30] {
+  var matched: Int? = null
+  for i in range(groups.len()) {
+    if matched == null and groups[i] == row {
+      matched = i
+    }
+  }
+  if matched != null {
+    groups[matched] = row + 1
+  }
+}
+print f"{groups[0]} {groups[1]}"
+""",
+    status: 0,
+    stdout: ["10 21\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_guard_narrows_an_immutable_optional_for_later_steps { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let label: Str? = "kept"
+if label == null {
+  exit 2
+}
+let shown = fp"{label ?? "none"}"
+print shown.display()
+let upper = label ?? ""
+print upper.trim()
+""",
+    status: 0,
+    stdout: ["kept\nkept\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_guard_narrows_a_rewritten_var_for_later_steps { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var dir: Str? = null
+var expecting: Str? = null
+for arg in ["--keep", "5", "logs"] {
+  if expecting != null {
+    expecting = null
+  } else if arg == "--keep" {
+    expecting = "keep"
+  } else {
+    dir = arg
+  }
+}
+if expecting != null or dir == null {
+  eprint "usage"
+  exit 2
+}
+let root = fp"{dir ?? ""}"
+print root.display()
+print root.name()
+""",
+    status: 0,
+    stdout: ["logs\nlogs\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_guard_narrows_an_optional_path_for_a_method_receiver { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var bundle: Path? = p"/tmp/bundle"
+for i in range(2) {
+  if i == 1 {
+    bundle = p"/tmp/second"
+  }
+}
+if bundle == null {
+  exit 4
+}
+let kept = bundle ?? p"/tmp/none"
+print kept.display()
+let home = bundle.display()
+print $home
+""",
+    status: 0,
+    stdout: ["/tmp/second\n/tmp/second\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_narrowing_does_not_survive_a_defer_that_clears_the_str_var_before_the_read { |ctx|
+  let source = r"""var s: Str? = "kept"
+if s == null { exit 2 }
+let t = {
+  {
+    defer { s = null }
+    print "in"
+  }
+  s.upper()
+}
+print $t
+"""
+  let output = test.run_script(ctx, source)?
+  assert ! output.success, source
+  assert "value violates" not in output.stderr, output.stderr
+  assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_narrowing_does_not_survive_a_defer_that_clears_the_path_var_before_the_read { |ctx|
+  let source = r"""var s: Path? = p"/a"
+if s == null { exit 2 }
+let t = {
+  {
+    defer { s = null }
+    print "in"
+  }
+  s.display()
+}
+print $t
+"""
+  let output = test.run_script(ctx, source)?
+  assert ! output.success, source
+  assert "value violates" not in output.stderr, output.stderr
+  assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_narrowing_does_not_survive_a_signal_hook_that_clears_the_var { |ctx|
+  let source = r"""var s: Path? = p"/a"
+on USR1 [process] {
+  s = null
+}
+if s == null { exit 2 }
+print s.display()
+"""
+  let output = test.run_script(ctx, source)?
+  assert ! output.success, source
+  assert "value violates" not in output.stderr, output.stderr
+  assert "compact.indexed-build" in output.stderr or "check." in output.stderr, output.stderr
+}

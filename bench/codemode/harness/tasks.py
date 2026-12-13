@@ -8,7 +8,7 @@ from types import ModuleType
 import bindings
 from config import TASKS
 
-SPLITS = ("dev", "held", "session")
+SPLITS = ("dev", "held", "session", "pre")
 TRACKS = ("shared", "native")
 REQUIRED = (
     "id", "split", "track", "families", "description", "variants", "exit_codes", "timeout_s", "xsh_api", "ts_modules",

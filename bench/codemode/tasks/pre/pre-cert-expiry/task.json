@@ -1,0 +1,56 @@
+{
+  "id": "pre-cert-expiry",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "filtering",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Report which TLS certificates are about to expire.\n\n`/work/hosts.txt` lists host names, one per line. Ignore surrounding whitespace on each line, blank lines, and lines whose first non-space character is `#`. A host that appears on several lines counts once.\n\nThe command line is `[--days N] TODAY`, with the option and the operand in either order. `TODAY` is the reference date, `YYYY-MM-DD`, and must be a real calendar date; the report never uses the clock. `N` is a non-negative integer and defaults to 30. Anything else, such as a missing or malformed value, a date that does not exist, an unknown option or a second operand, is a usage error: print a message to standard error, print nothing to standard output, call the service not at all, and exit with status 2.\n\nLook up each host's certificate with `certs_info` (`svc.certsInfo` in TypeScript). A lookup that fails with a transient kind (`Timeout`, `Unavailable` or `RateLimited`) is repeated: a host is looked up at most 3 times, stopping at the first success or the first failure that is not transient. A host that fails with the kind `NotFound` is unknown to the service. A host whose lookup fails in any other way, including a transient failure on all 3 lookups, is broken, with the kind of its last failure.\n\nFor each certificate, `days_left` is the number of days from `TODAY` to the date part (the first 10 characters) of its `not_after`, counted on the calendar, negative when that date is before `TODAY`. A certificate is expiring when `days_left` is at most `N`; certificates that have already expired are expiring too, and `days_left` equal to `N` counts.\n\nPrint one line to standard output, a JSON object with three fields, and exit with status 0:\n- `expiring`: a list of `{\"host\": HOST, \"expires\": NOT_AFTER, \"days_left\": DAYS_LEFT}` objects for the expiring certificates, with `NOT_AFTER` exactly as the service returned it, ordered by `NOT_AFTER` as text and then by host in byte order;\n- `unknown`: the unknown hosts, in byte order;\n- `errors`: a list of `{\"host\": HOST, \"kind\": KIND}` objects for the broken hosts, ordered by host in byte order, with `KIND` the failure kind's name such as `Failed`.",
+  "variants": [
+    "public",
+    "leap",
+    "failures",
+    "zero",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Cert": {
+      "type": "{host: Str, not_after: Str}",
+      "doc": "A host's certificate: the host name and the UTC instant it expires, as `YYYY-MM-DDTHH:MM:SSZ`."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "certs.info",
+      "effect": "read",
+      "input": {
+        "host": "Str"
+      },
+      "output": "Cert",
+      "description": "Looks up the certificate a host currently serves."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "method:Path.read_text",
+    "method:Str.trim",
+    "api:time.from_calendar",
+    "language:core.schema-validation",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:util"
+  ]
+}

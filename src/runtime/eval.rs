@@ -59,6 +59,8 @@ mod call_plan;
 use call_plan::ModuleCallPlan;
 #[cfg(test)]
 mod declaration_trace;
+#[cfg(test)]
+mod statement_cases_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
@@ -6977,6 +6979,15 @@ impl Evaluator {
             if !cleanup.as_ref().err().is_some_and(|error| error.abort.is_some_and(|signal| signal.force)) {
                 cleanup = self.cleanup_scope_owned_activities(self.current_scope_id(), cleanup);
                 if !self.signal_state.shutdown_force { self.release_owned_capabilities(self.current_scope_id()); }
+            }
+            // A cleanup failure takes precedence over a script-chosen exit (12.3).
+            if traceback.is_none()
+                && abort.is_some_and(|signal: AbortSignal| !signal.force)
+                && self.signal_state.shutdown_status.is_none()
+                && (matches!(cleanup, Ok(Flow::Propagate(_)))
+                    || cleanup.as_ref().err().is_some_and(|error| error.abort.is_none()))
+            {
+                abort = None;
             }
             if (traceback.is_some() || abort.is_some())
                 && let Err(error) = &cleanup

@@ -1,3 +1,5 @@
+mod compose;
+pub(crate) use compose::yaml_compose;
 pub(crate) mod sequence;
 pub(crate) mod config;
 pub(crate) mod json_fast;
@@ -46,9 +48,13 @@ impl Format {
     }
 }
 
+fn decode_limits() -> deser::de::Limits {
+    deser::de::Limits::builder().max_depth(128)
+        .max_len(16 * 1024 * 1024).max_items(1_000_000).max_events(4_000_000).build()
+}
+
 pub(crate) fn decode_context(format: Format) -> deser::Context {
-    let mut context = deser::Context::with(deser::de::Limits::builder().max_depth(128)
-        .max_len(16 * 1024 * 1024).max_items(1_000_000).max_events(4_000_000).build());
+    let mut context = deser::Context::with(decode_limits());
     context.set(format);
     context.set(deser::de::DuplicateKeys::Error);
     context
@@ -206,23 +212,28 @@ impl DecodeValue for DeclaredEntry {
     }
 }
 
-pub(crate) fn toml_declared_keys(text: &str, path: &[String], span: Span) -> Result<Vec<Arc<str>>, RuntimeError> {
-    let mut table = match decode_text_into::<DeclaredEntry>(Format::Toml, text, span)? {
+pub(crate) fn declared_keys(format: Format, text: &str, path: &[String], span: Span) -> Result<Vec<Arc<str>>, RuntimeError> {
+    let (label, container, expected) = match format {
+        Format::Toml => ("TOML", "table", "a table"),
+        Format::Json => ("JSON", "object", "an object"),
+        _ => unreachable!("declared_keys is registered for TOML and JSON"),
+    };
+    let mut table = match decode_text_into::<DeclaredEntry>(format, text, span)? {
         DeclaredEntry::Table(entries) => entries,
-        DeclaredEntry::Other => unreachable!("a TOML document decodes to a table"),
+        DeclaredEntry::Other => return Err(failure("Schema", format.identifier(), format!("{label} root is not {expected}"), span)),
     };
     for (depth, component) in path.iter().enumerate() {
         let schema = |message: String| {
-            let mut error = failure("Schema", Format::Toml.identifier(), message, span);
+            let mut error = failure("Schema", format.identifier(), message, span);
             error.payload.insert("value_path".into(), Value::Str(path[..=depth].join(".").into()));
             error
         };
         let Some(index) = table.iter().position(|(key, _)| key.as_ref() == component.as_str()) else {
-            return Err(schema(format!("TOML table has no key `{component}`")));
+            return Err(schema(format!("{label} {container} has no key `{component}`")));
         };
         table = match table.swap_remove(index).1 {
             DeclaredEntry::Table(entries) => entries,
-            DeclaredEntry::Other => return Err(schema(format!("TOML key `{component}` is not a table"))),
+            DeclaredEntry::Other => return Err(schema(format!("{label} key `{component}` is not {expected}"))),
         };
     }
     Ok(table.into_iter().map(|(key, _)| key).collect())

@@ -128,7 +128,7 @@ test test_a_result_elsewhere_in_a_condition_is_data { |ctx|
     let source = prelude + "pure pick(name: Str) -> Result[Int] {\n  " + body + "\n  Ok(0)\n}\n"
     let output = test.run_script(ctx, source)?
     assert output.status == 2, body
-    assert "found Result[Bool, Error]" in output.stderr or "expected Result[Bool, Error]" in output.stderr, output.stderr
+    assert "found Result[Bool, Error]" in output.stderr or "expected Result[Bool, Error]" in output.stderr or "is a Result[Bool, Error]" in output.stderr, output.stderr
   }
 }
 

@@ -17451,6 +17451,11 @@ impl<'a> FullDecoder<'a> {
                         return self.checked_slot_null_condition_proves_nonnull(condition, when_true, slot);
                     }
                     let GuardedReadContract::OptionalPayload(expected_payload) = expected_payload else { unreachable!() };
+                    // A block-local driver slot has no checked slot type; the producer-derived type of this read stands for it.
+                    if let Some(subject_type) = source.map(|source| source.path_type(self.owner, target, charge)).transpose()?.flatten() {
+                        return Ok(matches!(subject_type, Type::Optional(payload) if payload.as_ref() == expected_payload)
+                            && self.checked_slot_null_condition_proves_nonnull(condition, when_true, slot)?);
+                    }
                     let Some(slot_type) = self
                         .checked_slot_type(slot)?
                         .map(|type_id| self.semantic_type(type_id))
