@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 440
+Next: 442
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -114,6 +114,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `reads_standard_module` in `src/sema/check/scopecheck.rs`; `check.module-command-syntax` in `src/sema/check/command.rs`
 - **Problem:** After bindings may take a standard module's name, two edges remain. `let csv = o; print f"{csv?.decode ?? 0}"` is accepted, because a null-safe field read is not counted as a module read. It runs correctly from the binding but goes unreported. `run json.encode foo` with `json` bound may still report `check.module-command-syntax`, which matches on spelling (read from the code, not run). Found by the soundness review of `feat/module-shadow` (2026-12-13).
 - **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
+- **Effort:** S
+
+### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
+
+- **Area:** Checker
+- **Where:** constructor patterns in `src/sema/check/pattern.rs` (`check.pattern-type`, lines 536 and 895)
+- **Problem:** `facts.xsh` exports `enum Facts { Found(Str), Missing(Str) }` and `pure lookup() -> Facts`. In another file, `use facts` then `match facts.lookup() { Found(text) => print $text  Missing(why) => print $why }` fails `xsh` with `check.pattern-type: constructor patterns require a Result value` on each arm and `check.unresolved-name` for `text` and `why`. The same match over a local enum runs, and `facts.Found(text)` works. The scrutinee's type is known to be `facts.Facts`, but the message names Result and gives no hint to qualify the variant. `if let Found(text) = facts.lookup()` fails the same way. Found on 2026-12-13 by the code mode harness port (`bench/codemode/harness_xsh/qualify.xsh`), which writes `prompts.Found(_)`.
+- **Recommendation:** Resolve an unqualified constructor pattern against the scrutinee's enum when its type is known, as for a local enum. Otherwise name the qualified variant (`facts.Found`) in the diagnostic. Add the imported-enum match and `if let` to a checker test.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
