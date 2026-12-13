@@ -1,0 +1,41 @@
+{
+  "id": "pre3-markdown-toc",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "text-transformation",
+    "atomic-write",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "`/work/doc.md` is a Markdown file whose lines all end with `\\n`. Write a table of contents of its headings between two marker lines.\n\nA marker line is a line that is exactly `<!-- toc:start -->` or exactly `<!-- toc:end -->`. The file must hold exactly one start marker line and exactly one end marker line, the start first. Otherwise print a message to standard error, leave the file untouched, and exit with status 2.\n\nThe lines strictly between the markers are replaced and are never headings. Among the other lines, a line starting with three backticks opens a code block and the next such line closes it (an unclosed block lasts to the end of the file); no line of a code block, opening and closing lines included, is a heading. Any other line is a heading when it starts with `## ` (level 2) or `### ` (level 3): two or three `#`, then one space. So `# Title`, `#### Deep`, `##Tight` and lines starting with a space are not headings. A heading's text is the rest of the line without leading and trailing whitespace; a heading with empty text is ignored.\n\nThe slug of a heading is its text (ASCII) lowercased, then stripped of every character that is not a letter, digit, space or hyphen, then with each space replaced by one hyphen (runs of spaces are not merged). A heading whose slug is empty is left out. Among the headings that stay, the first with a given slug keeps it, the second gets `-1` appended, the third `-2`, and so on, counted per slug in document order across both levels: `intro`, `intro-1`, `intro-2`.\n\nThe contents has one line per heading, in document order: `- [TEXT](#SLUG)` for level 2 and `  - [TEXT](#SLUG)` (two leading spaces) for level 3, with `TEXT` the heading's text. Replace everything between the marker lines with these lines, each ending with `\\n` (nothing at all when there are none), and keep every other line exactly as it was. Publish atomically: write the new text to a temporary file inside `/work`, rename it over `/work/doc.md`, and leave no temporary file behind.\n\nPrint `entries=N` to standard output, `N` being the number of contents lines, and exit with status 0.",
+  "variants": [
+    "public",
+    "fences",
+    "slugs",
+    "order",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.starts_with",
+    "method:Str.byte_slice",
+    "method:Str.trim",
+    "method:Str.lower",
+    "language:core.regex-literals",
+    "method:Regex.replace",
+    "method:Str.replace",
+    "method:List.join",
+    "method:Path.write_atomic",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
