@@ -16,7 +16,7 @@ them with ordinary readiness-checked interleaved measurements. Their code is in
 Git history at `d03e90f45`.
 
 The [workload and oracle matrix](MATRIX.md) maps production activities to
-workloads, checks, held-out cases, and gaps.
+workloads, checks, held-out cases, and gaps. Run `xsh dev/performance/cli/matrix.xsh -- --check` to check local references.
 
 ## Owned containers
 
@@ -62,7 +62,7 @@ overhead. None of these instrumented runs is a timing sample.
 
 ## Inference measurements
 
-`inference_workloads.py` generates annotated and reduced source maps for the
+`inference_workloads.xsh` generates annotated and reduced source maps for the
 nine inference families at 64, 128, 256, and 512 units. The original eight
 families and 36 cases are unchanged. Named generic constructors add four shapes:
 independent binders, shared defaults, ground return carriers and explicitly
@@ -181,18 +181,19 @@ observed helper counts, first-output latency, or a performance baseline.
 
 ## Tokei Rust corpus projection
 
-`dev/performance/tokei_corpus.py` projects tracked, regular, non-hidden `.rs`
+`dev/performance/tokei_corpus.xsh` projects tracked, regular, non-hidden `.rs`
 files from uutils commit `e7c9f3194280835c4487c2945c68d5f01ccacc8d`. It
 requires at least 500 files and limits Git entries, source bytes, report bytes,
 and projection traversal. The selected revision must be available in a local
 uutils checkout.
 
-Run `project-uutils-rust --source-root ROOT --output PATH` with a fresh output
-path under this checkout's `.work/tmp`. Run `reconcile-uutils-rust` with
-`--source-root ROOT`, `--projection PATH`, `--xsh-json XSH_REPORT`, and
-`--tokei-json TOKEI_REPORT` to compare selected paths with the pinned Git
-objects. The helper does not execute or identify the binaries, and its result
-does not qualify timing or memory measurements.
+Run it from inside the checkout with `XSH_MODULE_PATH=$PWD/dev xsh
+dev/performance/tokei_corpus.xsh -- project-uutils-rust --source-root ROOT
+--output PATH`, with a fresh output path under this checkout's `.work/tmp`.
+Run `reconcile-uutils-rust` with `--source-root ROOT`, `--projection PATH`,
+`--xsh-json XSH_REPORT`, and `--tokei-json TOKEI_REPORT` to compare selected
+paths with the pinned Git objects. The helper does not execute or identify the
+binaries, and its result does not qualify timing or memory measurements.
 
 Each call gives its Git subprocesses a shared 60-second deadline. Projection
 writes and report processing have byte and file limits but no end-to-end time
@@ -223,12 +224,18 @@ The expected Tokei source commit is
 the executable came from that commit. It reports Tokei source provenance and
 P0 qualification as unqualified.
 
+The scenario command is `XSH_MODULE_PATH=$PWD/dev xsh
+dev/performance/tokei_scenario.xsh -- --config FILE`, a thin entry with the
+TERM and INT hooks over `tokei_case.xsh`. Inside the container,
+the XSH product under test runs `tokei_driver.xsh`, so the image needs no
+Python.
+
 ## Source census
 
-Run `python3 -B dev/performance/census.py --repo . --repo ../../../../laputa --json .work/tmp/census.json`
+Run `xsh dev/performance/cli/census.xsh -- --repo . --repo ../../../../laputa --json .work/tmp/census.json`
 to inventory tracked XSH sources. Each repository uses its verification or
 debug `xsht`, falling back to `xsht` on PATH. The ordered role rules are in
-the table at the top of `census.py`.
+the table at the top of `census.xsh`.
 
 The JSON contains `tool_version`, repository roots, HEADs and parsers, file
 paths, roles and matching rules, parse statuses, SHA-256 digests, static imports
@@ -237,7 +244,7 @@ and summary counts. Unresolved static imports have a null resolved path.
 
 ## M1 profile fidelity
 
-Run `python3 -B -m dev.performance.m1 --laputa-root ../laputa` to profile
+Run `xsh dev/performance/cli/m1.xsh -- --laputa-root ../laputa` to profile
 Laputa's source fetch (`pm.xsh -- sources fetch --all`) over a warm source
 cache with the verification `xsh` and `xsht`. Plain and profiled runs are
 interleaved (`--repeats`, default 3). Before sampling, the adapter derives the
@@ -254,7 +261,7 @@ Core workload timings use ordinary processes and the shared status, output, time
 
 ## Abstraction costs
 
-Run `python3 -B -m dev.performance.abstraction --repeats 7` from the XSH
+Run `xsh dev/performance/cli/abstraction.xsh -- --repeats 7` from the XSH
 checkout. The runner uses `target/verification/xsh` and `xsht`; `--xsh` and
 `--xsht` select other products. `--json PATH` writes the ranked rows. `--size`
 selects the input size from 1 to 1,000,000, defaulting to the original 200,000.
@@ -331,7 +338,7 @@ mechanism unproven. See the baseline for the sample ranges and host conditions.
 These verification-profile experiments use synthetic workloads and five interleaved
 pairs on a busy host. CPU and wall figures are busy host: paired ratios. Profile
 counters are measured separately and instrumented worker timings overlap. Run
-`python3 -B -m dev.performance.par_map --repeats 5` with `--xsh` and `--xsht`
+`xsh dev/performance/par_map.xsh -- --repeats 5` with `--xsh` and `--xsht`
 if the verification binaries are elsewhere.
 
 | Hypothesis | Experiment | Measured numbers | Verdict |
@@ -347,8 +354,8 @@ runner exits successfully only after all comparisons produce verdicts.
 
 ## Prepared-cache closure rows
 
-`closure_rows.py` measures a short command over a generated import closure
-under each prepared-cache state. `closure_fixture.py` writes eight leaves,
+`closure_rows.xsh` measures a short command over a generated import closure
+under each prepared-cache state. `closure_fixture.xsh` writes eight leaves,
 sixteen intermediates importing two leaves each, sixteen commands importing two
 intermediates each, a static entry that runs one command and prints one JSON
 record, and a dynamic entry that loads 64 plugins with `module.load`. Each
@@ -363,7 +370,7 @@ status 0 and empty stderr.
 Run, from the XSH checkout:
 
 ```sh
-python3 -B -m dev.performance.closure_rows \
+xsh dev/performance/closure_rows.xsh -- \
   --baseline PATH/xsh@REVISION [--candidate PATH/xsh@REVISION] \
   --profile verification --target x86_64-unknown-linux-musl \
   --repeats 6 --json closure.json
@@ -407,7 +414,7 @@ hashes the whole executable once and stores the digest beside the entry; the
 
 ## Worker graph and pinned launch
 
-`worker_dag.py` runs a generated 16-task graph: leaves `L0`–`L7`, pairs
+`worker_dag.xsh` runs a generated 16-task graph: leaves `L0`–`L7`, pairs
 `P0`–`P3` over two leaves each, quarters `Q0` and `Q1` over two pairs each,
 final `F` over both quarters, and independent `I`. The XSH driver
 `worker_dag/driver.xsh` schedules it with Laputa's `pm/execute.xsh` shape:
@@ -420,9 +427,9 @@ verification build one worker costs about 247M instructions from source, 265M on
 a miss that stores, and 136M on a hit.
 
 ```sh
-python3 -B -m dev.performance.worker_dag --xsh PATH --perf --json .work/tmp/worker-dag.json
-python3 -B -m dev.performance.worker_dag --xsh PATH --part controls
-python3 -B -m dev.performance.pinned_launch --xsh PATH --repeats 5
+xsh dev/performance/worker_dag.xsh -- --xsh PATH --perf --json .work/tmp/worker-dag.json
+xsh dev/performance/worker_dag.xsh -- --xsh PATH --part controls
+xsh dev/performance/pinned_launch.xsh -- --xsh PATH --repeats 5
 ```
 
 Each row runs at jobs 1 and 4. Jobs 1 and 4 launch the same workers and must
@@ -468,7 +475,7 @@ malformed input. `P1`, `Q0` and `F` must not run, `I` and the other tasks must
 match the oracle, and the driver must exit 1 naming `L3`. No worker may outlive
 the driver.
 
-`pinned_launch.py` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
+`pinned_launch.xsh` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
 follows usr's `bootstrap/xsh-run`: it checks a preseeded runtime's length with
 `wc -c` and its SHA-256 with `sha256sum`, then `exec`s the runtime. The sentinel
 times this beside direct execution of the same copy on `print "ok"`, with the
@@ -497,7 +504,7 @@ musl, `instructions:u` over the process tree):
 
 ## Fingerprinting and confined hashing
 
-`python3 -B -m dev.performance.fingerprint --xsh PATH` measures the hashing
+`xsh dev/performance/cli/fingerprint.xsh -- --xsh PATH` measures the hashing
 shapes of usr's ownership fingerprint and Laputa's confined per-file digests
 (XSH-241). It generates its fixtures under `.work/tmp` and deletes them
 afterwards: one 150 MiB file with a 16 MiB control, 2,400 files of 64 KiB,
@@ -506,8 +513,7 @@ dangling and outside links, and a standalone sparse file. `--shape` and
 `--row` select cases, `--repeats` sets the rotating samples (default 3, after
 one discarded warm-up round) and `--json PATH` writes them.
 
-`fingerprint_oracle.py` is the independent streaming oracle. It uses only the
-standard library, feeds SHA-256 in 64 KiB chunks and implements the canonical
+`fingerprint_oracle.xsh` is the independent streaming oracle. It uses `find`, `stat` and `readlink` to describe entries, streams headers and file bodies through `sha256sum`, and implements the canonical
 encoding `D <label> <mode>\n`, `F <label> <mode> <size>\n<bytes>` and
 `L <label> <mode> <target>\n`: pre-order, children sorted by raw name bytes,
 `lstat`, mode `& 0o7777` in bare octal, and header only for a sparse claim.
