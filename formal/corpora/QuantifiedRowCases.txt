@@ -1,0 +1,65 @@
+# case, checker errors, observed expression, observed type
+
+direct_int	-	project({outer: {payload: 7}})	Int
+pure project(row) { let {outer: {payload, ..}, ..} = row; payload }
+let observed = project({outer: {payload: 7}})
+assert observed == 7
+
+aliased_named_text	-	alias(row: {spare: false, outer: {spare: 6, payload: "row"}})	Str
+pure project(row) { let {outer: {payload, ..}, ..} = row; payload }
+let alias = project
+let observed = alias(row: {spare: false, outer: {spare: 6, payload: "row"}})
+assert observed == "row"
+
+absent_outer	check.unknown-field	-	-
+pure project(row) { let {outer: {payload, ..}, ..} = row; payload }
+let observed = project({spare: 7})
+let _ = observed
+
+absent_nested_field	check.type-mismatch	-	-
+pure project(row) { let {outer: {payload, ..}, ..} = row; payload }
+let observed = project({outer: {spare: 7}})
+let _ = observed
+
+scalar_outer	check.type-mismatch	-	-
+pure project(row) { let {outer: {payload, ..}, ..} = row; payload }
+let observed = project({outer: 7})
+let _ = observed
+
+incompatible_result_context	check.type-mismatch	-	-
+pure project(row) { let {outer: {payload, ..}, ..} = row; payload }
+let observed: Str = project({outer: {payload: 7}})
+let _ = observed
+
+self_base	-	descend({outer: {payload: true}}, 0)	Bool
+pure descend(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { descend(row, count - 1) } }
+let observed = descend({outer: {payload: true}}, 0)
+assert observed == true
+
+self_countdown	-	descend(row: {spare: false, outer: {spare: 6, payload: "same"}}, count: 3)	Str
+pure descend(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { descend(row, count - 1) } }
+let observed = descend(row: {spare: false, outer: {spare: 6, payload: "same"}}, count: 3)
+assert observed == "same"
+
+mutual_countdown	-	left({outer: {payload: 23}}, 2)	Int
+pure left(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { left(row, count - 1) } }
+let observed = left({outer: {payload: 23}}, 2)
+assert observed == 23
+
+mutual_named_peer	-	right(row: {spare: false, outer: {spare: 6, payload: "peer"}}, count: 3)	Str
+pure left(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { left(row, count - 1) } }
+let observed = right(row: {spare: false, outer: {spare: 6, payload: "peer"}}, count: 3)
+assert observed == "peer"
+
+mutual_absent_nested_field	check.type-mismatch	-	-
+pure left(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; payload } else { left(row, count - 1) } }
+let observed = left({outer: {spare: 7}}, 2)
+let _ = observed
+
+recursive_proc_result	-	descend({spare: false, outer: {spare: 6, payload: 11}}, 3)	Result[Int, Error]
+proc descend(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; return payload }; descend(row, count - 1) }
+let observed = descend({spare: false, outer: {spare: 6, payload: 11}}, 3)
+assert observed == Ok(11)

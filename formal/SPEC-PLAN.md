@@ -115,6 +115,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   `corpora/ProducerCallbackCases.txt` compares exact effect denials and source
   sites and runs accepted in-memory programs. The creation-effect probes use
   a synthetic clause on an arithmetic proc.
+- **Quantified nested rows and fixed recursion (parts of 9.2–9.3).**
+  `Xsh/Calls/QuantifiedRows.lean` relates nested field requirements to record
+  lookup and models fixed decreasing calls that forward the same row and,
+  for an ordinary proc, wrap a selected scalar in its Result type.
+  `corpora/QuantifiedRowCases.txt` replays concrete accepted types,
+  diagnostics, and values. The checker also compares peer substitutions,
+  open inner and outer row tails, and independent closed clients.
+  General recursive constraint solving and opaque dispatch remain separate.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
@@ -327,9 +335,9 @@ Each step depends on the steps before it.
    propagation refinements (8.3–8.4), and the wider error model (4.10).
 6. **Functions and effects (9).** Parameters, producers and callable aliases
    build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
-   in `Effects/`. The new replay leaves generalized and recursive producer
-   provenance, multi-callback and opaque effect contracts, and resource-owning
-   consumers as separate conformance work.
+   in `Effects/`. Remaining conformance includes general quantified storage
+   and recursive constraint solving, generalized producer provenance,
+   multi-callback and opaque contracts, and resource-owning consumers.
 7. **Host-facing sections (10 to 14).** Commands, run forms, signals, streams
    and JSON, stated over an abstract host trace (`Semantics/BaseMachine`,
    `Semantics/BaseHostTrace`, `Semantics/Argv`, `Json/`), not over a real

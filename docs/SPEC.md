@@ -3945,8 +3945,9 @@ A nested binding cannot escape its scope. Pattern bindings belong to their own m
 ordinary strict `Bool` contract. Value-loop results share constraints from
 reachable breaks belonging to that loop, including `Unit` for a bare break.
 Breaks in an inner loop do not determine an outer loop's result.
-Destructuring evaluates its source once before publishing its bindings. Each
-renamed or nested binding retains the selected field's type. A `for` binding is
+Destructuring evaluates its source once before publishing its bindings.
+[Nested row typing](../formal/Xsh/Calls/QuantifiedRows.lean) relates renamed
+and nested bindings to their selected field types. A `for` binding is
 immutable and belongs only to its body. The source evaluates once and retains
 the ordinary item order and snapshot behavior. Result sources propagate their
 actual error family. Stream sources remain lazy, and leaving a loop releases
@@ -4323,7 +4324,9 @@ The checker infers mutually recursive parameters and returns before checking
 callers. Variables that are independent of the captured environment can become
 rank-1 scheme parameters after the component is solved. Infinite types and
 recursive calls that require a fresh polymorphic instance are rejected. A failed
-component publishes no member scheme.
+component publishes no member scheme. The
+[fixed recursion replay](../formal/Xsh/Calls/QuantifiedRows.lean) covers
+decreasing calls that forward one inferred nested row.
 
 - A `proc` with value tails infers `Result[T]`. A `Result` tail keeps
   its shape, and a plain `T` is wrapped in `Ok`. If every completion is

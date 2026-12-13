@@ -27,6 +27,7 @@ corpora=(
   OrdinaryScopeCases
   ProducerCallbackCases
   ProfileCases
+  QuantifiedRowCases
   ResultControlCases
   StatementCases
   StatementPositionCases
