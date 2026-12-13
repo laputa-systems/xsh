@@ -1,0 +1,7 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:75:5
+      handle(alert)?
+      ^^^^^^^^^^^^^^ this call has type Outcome, not Result
+note: `handle` is declared `proc handle(alert: svc.Alert) -> Outcome` at line 21; a proc's failures propagate to its caller on their own, so a call to it has type Outcome
+help: drop the `?`: `handle(alert)`
+xsht check: 1 file in 0.06s (thread time by stage: discover 0.00s, load 0.04s, check 0.01s)

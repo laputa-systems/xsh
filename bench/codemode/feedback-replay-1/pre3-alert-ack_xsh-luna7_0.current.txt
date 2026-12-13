@@ -1,0 +1,10 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:30:13
+  let today = date_ns(args[0])?
+              ^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:46:16
+    let raised = date_ns(alert.raised)?
+                 ^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

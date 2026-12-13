@@ -202,6 +202,26 @@ line, quoted record labels, reserved words in patterns). TypeScript failed every
 `pre3-empty-dir-prune`, which XSH solved after repair. The XSH and Python report outputs
 were not compared: the Python reporter refuses a plan the XSH harness wrote.
 
+### Checker feedback replay (2026-12-13)
+
+Does better checker feedback repair more XSH programs? `harness/feedback_replay.py` took the
+30 pre3 trials whose first XSH program the checker rejected and sent Luna each trial's first
+prompt, program and feedback in the standard repair prompt, twice per case: once with the
+checker's output as recorded (`current`), once with a rewrite of the same diagnostics that
+adds only what a checker knows: the offending value's type and the declaration it comes
+from, the rule in one sentence, and a concrete edit (`improved`, written by a separate model
+pass that verified each fix with `xsht check`). Programs and both feedback texts are in
+[feedback-replay-1](feedback-replay-1/); the run is `feedback-replay-1`.
+
+| Feedback | Next program correct | Rejected again | Tokens |
+|---|---|---|---|
+| current | 44/60 (73%) | 15 | 488,053 |
+| improved | 52/60 (87%) | 7 | 492,151 |
+
+Improved minus current: +13.3 points, 95% bootstrap over cases [+3.3, +23.3]; 9 cases
+improved, 1 regressed. Feedback cannot change first-shot correctness, the primary measure;
+it shortens repairs.
+
 ## Setup
 
 ```sh

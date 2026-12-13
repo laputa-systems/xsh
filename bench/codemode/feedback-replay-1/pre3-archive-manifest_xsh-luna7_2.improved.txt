@@ -1,0 +1,14 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:47:20
+          for row in scan_tree(entry.path, root, patterns)? {
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type List[FileRow], not Result
+note: `scan_tree` is declared `proc scan_tree(dir: Path, root: Path, patterns: List[Str]) -> List[FileRow]` at line 41; a proc's failures propagate to its caller on their own, so a call to it has type List[FileRow]
+help: drop the `?`: `for row in scan_tree(entry.path, root, patterns) {`
+
+err[check.stream-input]: structured pipelines require Stream or List input
+  /task/main.xsh:78:12
+  let rows = scan_tree(root, root, patterns)? |> sort-by .path
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ structured pipelines require Stream or List input
+note: the input is `scan_tree(...)?`, and `?` is invalid on a List[FileRow] (the same mistake as at line 47), so the input has no type; without the `?` it is a List[FileRow], which a pipeline accepts
+help: drop the `?`: `let rows = scan_tree(root, root, patterns) |> sort-by .path`
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

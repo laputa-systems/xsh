@@ -1,0 +1,10 @@
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:67:15
+      Ok(_) => ()
+                ^ expected expression
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:92:15
+      Ok(_) => ()
+                ^ expected expression
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

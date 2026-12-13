@@ -1,0 +1,14 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:58:17
+          rows += gather(entry.path, rootdir, patterns)?
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type List[Row], not Result
+note: `gather` is declared `proc gather(dir: Path, rootdir: Path, patterns: List[Str]) -> List[Row]` at line 53; a proc's failures propagate to its caller on their own, so a call to it has type List[Row]
+help: drop the `?`: `rows += gather(entry.path, rootdir, patterns)`
+
+err[check.stream-input]: structured pipelines require Stream or List input
+  /task/main.xsh:92:13
+  let files = gather(rootdir, rootdir, patterns)? |> sort-by .path
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ structured pipelines require Stream or List input
+note: the input is `gather(...)?`, and `?` is invalid on a List[Row] (the same mistake as at line 58), so the input has no type; without the `?` it is a List[Row], which a pipeline accepts
+help: drop the `?`: `let files = gather(rootdir, rootdir, patterns) |> sort-by .path`
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

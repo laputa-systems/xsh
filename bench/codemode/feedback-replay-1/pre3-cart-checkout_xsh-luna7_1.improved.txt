@@ -1,0 +1,14 @@
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:67:15
+      Ok(_) => ()
+                ^ expected expression
+note: `()` is not an expression: XSH has no unit literal, so an arm that does nothing cannot be written as `()`
+help: write an empty block: `Ok(_) => {}`
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:92:15
+      Ok(_) => ()
+                ^ expected expression
+note: same as 67:15: `()` is not an expression
+help: write an empty block: `Ok(_) => {}`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

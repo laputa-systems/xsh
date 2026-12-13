@@ -1,0 +1,14 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:74:16
+  let old_file = parse_file(p"/work/old.env")?
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type Parsed, not Result
+note: `parse_file` is declared `proc parse_file(file_path: Path) -> Parsed` at line 11; a proc's failures propagate to its caller on their own, so a call to it has type Parsed
+help: drop the `?`: `let old_file = parse_file(p"/work/old.env")`
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:80:16
+  let new_file = parse_file(p"/work/new.env")?
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type Parsed, not Result
+note: `parse_file` is declared `proc parse_file(file_path: Path) -> Parsed` at line 11; the call has type Parsed
+help: drop the `?`: `let new_file = parse_file(p"/work/new.env")`
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

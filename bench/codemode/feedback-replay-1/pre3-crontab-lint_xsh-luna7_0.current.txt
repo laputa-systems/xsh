@@ -1,0 +1,61 @@
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:75:5
+      else if name == "feb" { 2 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:76:5
+      else if name == "mar" { 3 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:77:5
+      else if name == "apr" { 4 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:78:5
+      else if name == "may" { 5 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:79:5
+      else if name == "jun" { 6 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:80:5
+      else if name == "jul" { 7 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:81:5
+      else if name == "aug" { 8 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:82:5
+      else if name == "sep" { 9 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:83:5
+      else if name == "oct" { 10 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+err[parse.detached-else]: `else` must be on the same line as the `}` that closes the `if` block
+  /task/main.xsh:84:5
+      else if name == "nov" { 11 }
+      ^^^^ a newline before `else` ends the `if` statement
+help: join `else` to the closing `}` ->  
+
+[54 more lines]
