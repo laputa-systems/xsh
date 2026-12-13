@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 429
+Next: 430
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,6 +19,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-429 · P2 · `cargo dev gate` cannot finish on macOS because the results reader stats `/proc/self/fd`
+
+- **Area:** Dev tooling
+- **Where:** `dev/performance/results.xsh` (`fs.stat(fp"/proc/self/fd/{fd}", follow_symlinks: true)` at three sites), ported to XSH in `03052faf18fb7`
+- **Problem:** On macOS, `/proc` does not exist. After the selected suites pass, `cargo dev gate tests/xsh/run.xsh` fails in the result reader with `[Errno 2]` and reports "Selected scope: incomplete" (exit 2). The Rust runtime cases stop at the same reader. Seen on 2026-12-13 on `fix/run-timeout-redirect`, where every selected suite passed when run directly.
+- **Recommendation:** Identify the opened descriptor through a host-neutral path: `/dev/fd/N` exists on both macOS and Linux, or `fs.stat` on the descriptor itself if the stdlib has it. Add a check that the gate's result reader runs on macOS.
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
