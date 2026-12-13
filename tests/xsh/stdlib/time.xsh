@@ -37,6 +37,17 @@ test test_time_calendar_round_trip {
   assert time.format(0, "literal+%%", utc: true)? == "literal+%"
 }
 
+test test_time_format_explicit_epoch_milliseconds {
+  let stamp = 1797171959801
+  let layout = "%Y-%m-%dT%H:%M:%SZ"
+  assert time.format_ms(stamp, layout, utc: true)? == "2026-12-13T14:25:59Z"
+  assert time.format_ms(stamp, "%N %s", utc: true)? == "801000000 1797171959"
+  assert time.format_ms(-1, "%Y-%m-%d %H:%M:%S.%N %s", utc: true)? == "1969-12-31 23:59:59.999000000 -1"
+  assert time.format_ms(16725225600000, "%Y-%m-%d", utc: true)? == "2500-01-01"
+  assert time.format_ms(stamp, layout, utc: true)? == time.format(stamp * 1000000, layout, utc: true)?
+  assert time.format_ms(0, "%999999999999999999999Y", utc: true) is Err(_)
+}
+
 test test_time_calendar_rejects_invalid_input {
   assert time.from_calendar(2023, 2, 29, utc: true) is Err(_)
   assert time.from_calendar(2024, 2, 30, utc: true) is Err(_)
