@@ -413,14 +413,8 @@ impl Recognizer {
                 token.text
             } else {
                 // Only identifier-like words and short tokens are spelled in
-                // the grammar; other text never changes which terminals match
-                // except for quoted strings, which a record key tells apart by
-                // whether the text is an identifier.
-                if token.tag == TokenTag::String && !super::Class::QuotedKey.matches(token) {
-                    "\"label"
-                } else {
-                    "\""
-                }
+                // the grammar; other text never changes which terminals match.
+                "\""
             };
             let key = (token.tag, token.keyword, token.glued, text);
             let row = *cache.entry(key).or_insert_with(|| {

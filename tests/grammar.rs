@@ -474,19 +474,15 @@ fn assert_parser_and_grammar_agree(source: &str, accepted: bool) {
 }
 
 #[test]
-fn quoted_record_labels_are_only_for_keys_that_are_not_identifiers() {
+fn quoted_record_labels_may_spell_any_key() {
     for source in [
         "let row = {\"a.b\": 1, \"x-y\": 2, \"\": 3}\n",
         "let row = {type: 1, r\"two words\": 2}\n",
-    ] {
-        assert_parser_and_grammar_agree(source, true);
-    }
-    for source in [
         "let row = {\"type\": 1}\n",
         "let row = {r\"in\": 2}\n",
         "let row = {\"\"\"size\"\"\": 2}\n",
     ] {
-        assert_parser_and_grammar_agree(source, false);
+        assert_parser_and_grammar_agree(source, true);
     }
 }
 

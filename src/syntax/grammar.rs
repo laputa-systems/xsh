@@ -701,7 +701,8 @@ pub enum Class {
     Label,
     /// A member name after `.`: a label or a hyphenated identifier.
     Member,
-    /// A quoted record key that is not an identifier or keyword.
+    /// A quoted record key: any string literal. One that spells an
+    /// identifier or keyword names the same field as the bare label.
     QuotedKey,
     /// A token that can be part of a bare command word.
     WordPart(bool),
@@ -726,14 +727,7 @@ impl Class {
                 token.tag,
                 TokenTag::Ident | TokenTag::ProcIdent | TokenTag::Keyword
             ),
-            Self::QuotedKey => {
-                let text = token.text.trim_prefix('r');
-                let body = ["\"\"\"", "\""]
-                    .into_iter()
-                    .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote));
-                token.tag == TokenTag::String
-                    && !body.is_some_and(crate::syntax::literal::is_label_text)
-            }
+            Self::QuotedKey => token.tag == TokenTag::String,
             Self::WordPart(grouped) => is_word_part(token.tag, grouped),
             Self::GroupedEnd(grouped) => grouped && token.tag == TokenTag::RParen,
         }

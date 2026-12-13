@@ -1990,10 +1990,10 @@ narrows it.
   Results and streams must be unwrapped or collected before splicing.
   Elements evaluate once in order, and a failure stops construction.
 - **Records.** Fields may be labeled, quoted, punned (`{name}`), or spread from
-  a statically known record. A quoted label is for a key that is not an
-  identifier, such as one containing a dot, which is one key; a key that is an
-  identifier is written bare, and `{"type": v}` is `parse.quoted-field-label`
-  with the `type: v` field to write.
+  a statically known record. A quoted label may be any string, such as one
+  containing a dot, which is one key; a quoted label that spells an
+  identifier or keyword names the same field as the bare label, so
+  `{"type": v}` is `{type: v}`, also where the literal is a `Map[V]`.
   Later spreads replace earlier fields, and explicit fields after a spread
   replace earlier fields. Every entry evaluates once in source order. An
   explicit field repeated before any spread is an error. A spread operand's

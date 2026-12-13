@@ -115,16 +115,22 @@ test test_record_constructor_requires_static_schema_and_keeps_constant_bits { |c
   assert findings(file, "lint.prefer-record-constructor")? == 2
 }
 
-test test_quoted_identifier_labels_are_rejected_with_the_bare_label { |ctx|
+test test_quoted_identifier_labels_name_the_bare_field { |ctx|
   for case in [
-    {source: "let row = {\"type\": \"file\"}\n", rewrite: "type: \"file\""},
-    {source: "let row = {r\"in\": 2}\n", rewrite: "in: 2"},
-    {source: "let row = {size: 1, \"size2\": 5 + 1}\n", rewrite: "size2: 5 + 1"},
+    {source: r"""let row = {"type": "file"}
+assert row == {type: "file"}
+print ${row.type}
+""", stdout: "file\n"},
+    {source: r"""let row = {r"in": 2}
+assert row == {in: 2}
+print ${row.in}
+""", stdout: "2\n"},
+    {source: r"""let row = {size: 1, "size2": 5 + 1}
+print ${row.size2}
+""", stdout: "6\n"},
   ] {
-    let rejected = test.run_script(ctx, case.source)?
-    assert ! rejected.success, rejected.stderr
-    assert "err[parse.quoted-field-label]" in rejected.stderr, rejected.stderr
-    assert f"write `{case.rewrite}`" in rejected.stderr, rejected.stderr
+    let accepted = test.expect(ctx, case.source, status: 0)?
+    assert accepted.stdout == case.stdout, accepted.stdout
   }
   test.expect(ctx, "let row = {\"a.b\": 3, \"x-y\": 4, \"\": 5}\nassert row[\"a.b\"] == 3\n", status: 0)?
 }

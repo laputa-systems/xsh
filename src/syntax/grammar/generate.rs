@@ -542,7 +542,7 @@ impl<'g> Generator<'g> {
             Class::QuotedKey => (
                 TokenTag::String,
                 None,
-                pick(self, &["\"a.b\"", "\"x-y\"", "\"\"", "r\"raw key\""]),
+                pick(self, &["\"a.b\"", "\"x-y\"", "\"\"", "r\"raw key\"", "\"name\"", "\"type\""]),
             ),
             Class::GroupedEnd(_) => (TokenTag::RParen, None, ")".to_string()),
             Class::WordPart(grouped) => {

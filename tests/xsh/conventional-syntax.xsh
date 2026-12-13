@@ -41,6 +41,24 @@ print $label
   check_clean(ctx, "detached_else", source)
 }
 
+test test_a_quoted_identifier_label_names_the_bare_field { |ctx|
+  let source = r"""let row = {"file": "x.txt", "n": 1, "type": "t", r"in": 2}
+let same = {file: "x.txt", n: 1, type: "t", in: 2}
+assert row == same
+print ${row.file} ${row.n} ${row.type} ${row.in}
+type Entry = {file: Str, size: Int}
+let entry: Entry = {"file": "a", "size": 3}
+print ${entry.file} ${entry.size}
+let counts: Map[Int] = {"a": 1, "b-c": 2, "type": 3}
+print ${counts["a"]} ${counts["b-c"]} ${counts["type"]} ${counts.len()}
+let keyed = {"a.b": 3, "x-y": 4}
+print ${keyed["a.b"]} ${keyed["x-y"]}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "x.txt 1 t 2\na 3\n1 2 3 3\n3 4\n", ran.stdout
+  check_clean(ctx, "quoted_labels", source)
+}
+
 test test_and_binds_tighter_than_or_and_mixing_them_is_a_lint_warning { |ctx|
   let source = r"""let t = true
 let f = false
