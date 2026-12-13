@@ -1,0 +1,221 @@
+##! The container boundary of harness/boundary.py: the pinned checker, the fixture service and the
+##! program run, each a docker run with the same flags, retries and output limits.
+
+use pytext
+
+const XSH_IMAGE = "oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6"
+const TS_IMAGE_TAG = "xsh-codemode-ts:local"
+const MASKED_INTERPRETERS = ["/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/perl5.44.0"]
+const CONTAINER_CPUS = "4"
+const CONTAINER_MEMORY = "2g"
+const CONTAINER_PIDS = "512"
+const PATH_VALUE = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+const CHECK_TIMEOUT = 300s
+const DOCKER_TIMEOUT = 120s
+const START_ATTEMPTS = 3
+const SERVICE_READY_NS = 60000000000
+const SERVICE_POLL = 50ms
+const SERVICE_STOP_WAIT = 20s
+const OUTPUT_LIMIT = 200000
+const STARTED_AT = "{{.State.StartedAt}}"
+
+## Docker could not start a container, or the fixture service did not come up.
+export error BoundaryError = Unstarted | ServiceDown
+
+## One container run as boundary.Execution records it; exit is null when it timed out.
+export type Execution = {command: List[Str], exit: Int?, stdout: Str, stderr: Str, seconds: Float, timed_out: Bool}
+
+## The pinned xsh and xsht binaries mounted into every XSH container.
+export type Toolchain = {xsh: Path, xsht: Path}
+
+## What a program run needs from its variant's setup.
+export type Launch = {argv: List[Str], env: List[List[Str]], stdin: Path?, timeout: Duration}
+
+## A started fixture service, for the run that joins its network.
+export type ServiceRun = {spec: Str, directory: Path, harness: Path}
+
+## A program run and the service ledger lines it left, the ready record excluded.
+export type Ran = {execution: Execution, calls: List[Str]}
+
+proc container_name(kind: Str) [fs, error] -> Result[Str] {
+  let digest = hash.sha256(bytes.read_at(p"/dev/urandom", 0, 16)?)
+  Ok(f"codemode-{kind}-{digest.hex()[..12]}")
+}
+
+proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
+  let id = unix.id()?
+  Ok([
+    "docker", "run", "--rm", "--name", name, "--network", network,
+    "--cpus", CONTAINER_CPUS, "--memory", CONTAINER_MEMORY, "--pids-limit", CONTAINER_PIDS,
+    "--read-only", "--tmpfs", "/tmp:rw,exec,size=256m,mode=1777", "--user", f"{id.uid}:{id.gid}",
+    "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+    "-e", "HOME=/tmp", "-e", "TMPDIR=/tmp", "-e", f"PATH={PATH_VALUE}", "-e", "LANG=C.UTF-8",
+  ])
+}
+
+pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
+  var mounts = ["-v", f"{toolchain.xsh}:/usr/local/bin/xsh:ro", "-v", f"{toolchain.xsht}:/usr/local/bin/xsht:ro"]
+  for masked in MASKED_INTERPRETERS {
+    mounts += ["-v", f"/dev/null:{masked}:ro"]
+  }
+  mounts
+}
+
+## boundary.clip: decode with replacement and cut at OUTPUT_LIMIT characters.
+export pure clip(data: Bytes) -> Result[Str, Error] {
+  let decoded = pytext.decode_replace(data)?
+  if decoded.count_chars() > OUTPUT_LIMIT {
+    return Ok(decoded[..OUTPUT_LIMIT] + f"\n[output truncated at {OUTPUT_LIMIT} characters]\n")
+  }
+  Ok(decoded)
+}
+
+proc kill_container(name: Str) [process, error] {
+  let _ = try run.capture --text --timeout=DOCKER_TIMEOUT docker kill $name
+  let _ = try run.capture --text --timeout=DOCKER_TIMEOUT docker rm -f $name
+}
+
+proc started(name: Str) [process, error] -> Result[Bool] {
+  let found = run.capture --text --timeout=DOCKER_TIMEOUT docker inspect -f $STARTED_AT $name
+  Ok(found.status.ok and !found.stdout.trim().starts_with("0001-01-01"))
+}
+
+proc seconds_since(start: Int) [time, error] -> Result[Float] {
+  Ok((time.monotonic()? - start).float() / 1000000000.0)
+}
+
+pure renamed(command: List[Str], name: Str, attempt_name: Str) -> List[Str] {
+  [if part == name { attempt_name } else { part } for part in command]
+}
+
+proc execute(command: List[Str], name: Str, timeout: Duration, stdin: Path?) [fs, process, time, error] -> Result[Execution] {
+  for attempt in range(START_ATTEMPTS) {
+    let attempt_name = if attempt == 0 { name } else { f"{name}-r{attempt}" }
+    let argv = renamed(command, name, attempt_name)
+    let outcome = tempdir scratch {
+      let stdout = fp"{scratch}/stdout"
+      let stderr = fp"{scratch}/stderr"
+      let plan = if let source = stdin {
+        process.command_argv(argv[0], argv, stdin: source, stdout:, stderr:)
+      } else {
+        process.command_argv(argv[0], argv, stdin: b"", stdout:, stderr:)
+      }
+      let clock = time.monotonic()?
+      let handle = spawn plan?
+      let finished = process.wait_timeout([handle], timeout)?
+      if finished == null {
+        handle.cancel(signal: "KILL", kill_after: 0ms)
+      }
+      let seconds = seconds_since(clock)?
+      let out = clip(stdout.read_bytes()?)?
+      let err = clip(stderr.read_bytes()?)?
+      if let done = finished {
+        let exit = if done.status.exited() { done.status.exit_code()? } else { -done.status.signal_number()? }
+        let unstarted = exit == 125 and "docker" in err.lower()
+        let ran: Execution? = if unstarted { null } else { Execution(command: argv, exit:, stdout: out, stderr: err, seconds:, timed_out: false) }
+        ran
+      } else {
+        let ran = started(attempt_name)?
+        kill_container(attempt_name)
+        let timed: Execution? = if ran { Execution(command: argv, exit: null, stdout: out, stderr: err, seconds:, timed_out: true) } else { null }
+        timed
+      }
+    }?
+    if let execution = outcome {
+      return Ok(execution)
+    }
+  }
+  Err(BoundaryError.Unstarted(f"docker did not start {name} in {START_ATTEMPTS} attempts"))
+}
+
+## boundary.check_xsh: xsht check of /task/main.xsh with no network.
+export proc check_xsh(program: Path, toolchain: Toolchain) [fs, process, time, error] -> Result[Execution, Error] {
+  let name = container_name("check")?
+  let command = [@base_flags(name, "none")?, @xsh_mounts(toolchain), "-v", f"{program}:/task:ro", "-w", "/task", XSH_IMAGE, "xsht", "check", "/task/main.xsh"]
+  execute(command, name, CHECK_TIMEOUT, null)
+}
+
+## boundary.check_ts: tsc over the program's tsconfig.json.
+export proc check_ts(program: Path) [fs, process, time, error] -> Result[Execution, Error] {
+  let name = container_name("check")?
+  let command = [@base_flags(name, "none")?, "-v", f"{program}:/task:ro", "-w", "/task", TS_IMAGE_TAG, "/opt/ts/node_modules/.bin/tsc", "-p", "/task/tsconfig.json", "--pretty", "false"]
+  execute(command, name, CHECK_TIMEOUT, null)
+}
+
+proc ledger(calls: Path) [fs, error] -> Result[List[Str]] {
+  guard calls.exists() else {
+    return Ok([])
+  }
+  let lines = [line for line in pytext.splitlines(calls.read_text()?) if !pytext.strip(line).is_empty()]
+  Ok([line for line in lines if !(json.get(json.decode(line)?, ["ready"], false) == true)])
+}
+
+proc program_command(arm: Str, program: Path, work: Path, launch: Launch, toolchain: Toolchain, network: Str, name: Str) [process, error] -> Result[List[Str]] {
+  var flags = [@base_flags(name, network)?, "-v", f"{program}:/task:ro", "-v", f"{work}:/work", "-w", "/work"]
+  for pair in launch.env {
+    flags += ["-e", f"{pair[0]}={pair[1]}"]
+  }
+  if launch.stdin != null {
+    flags += ["-i"]
+  }
+  if arm == "xsh" {
+    let tail = if launch.argv.is_empty() { [] } else { ["--", @launch.argv] }
+    return Ok([@flags, @xsh_mounts(toolchain), XSH_IMAGE, "xsh", "/task/main.xsh", @tail])
+  }
+  Ok([@flags, TS_IMAGE_TAG, "node", "/task/main.mts", @launch.argv])
+}
+
+## boundary.run_program without a service: the program alone with no network.
+export proc run_alone(arm: Str, program: Path, work: Path, launch: Launch, toolchain: Toolchain) [fs, process, time, error] -> Result[Ran, Error] {
+  let name = container_name("run")?
+  let command = program_command(arm, program, work, launch, toolchain, "none", name)?
+  Ok(Ran(execute(command, name, launch.timeout + 10s, launch.stdin)?, []))
+}
+
+proc stop_service(name: Str, handle: ProcessHandle) [process, error] {
+  let _ = run.capture --text docker stop -t 2 $name
+  if process.wait_timeout([handle], SERVICE_STOP_WAIT)? == null {
+    kill_container(name)
+    guard process.wait_timeout([handle], SERVICE_STOP_WAIT)? != null else {
+      fail f"the fixture service container {name} did not exit"
+    }
+  }
+}
+
+## boundary.start_service, then run_program on the service's network, then Service.stop and Service.calls.
+export proc run_with_service(arm: Str, program: Path, work: Path, launch: Launch, toolchain: Toolchain, service: ServiceRun) [fs, process, time, error] -> Result[Ran, Error] {
+  let directory = service.directory
+  directory.mkdir()
+  fp"{directory}/spec.json".write(service.spec)
+  let log = fp"{directory}/log"
+  log.mkdir()
+  let calls = fp"{log}/calls.jsonl"
+  if calls.exists() {
+    calls.remove()
+  }
+  let stderr = fp"{directory}/service.stderr"
+  let name = container_name("svc")?
+  let run_name = container_name("run")?
+  let run_command = program_command(arm, program, work, launch, toolchain, f"container:{name}", run_name)?
+  let command = [@base_flags(name, "none")?, "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", "-v", f"{directory}/spec.json:/svc/spec.json:ro", "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/spec.json", "/svc/log/calls.jsonl", "8080"]
+  let handle = spawn process.command_argv(command[0], command, stdin: b"", stderr:)?
+  let deadline = time.monotonic()? + SERVICE_READY_NS
+  var ready = false
+  while !ready and time.monotonic()? < deadline {
+    if calls.exists() and "\"ready\":true" in calls.read_text()? {
+      ready = true
+    } else if process.wait_timeout([handle], SERVICE_POLL)? != null {
+      let text = pytext.decode_replace(stderr.read_bytes()?)?
+      let tail = if text.count_chars() > 2000 { text[text.count_chars() - 2000..] } else { text }
+      return Err(BoundaryError.ServiceDown(f"the fixture service exited early: {tail}"))
+    }
+  }
+  if !ready {
+    kill_container(name)
+    handle.cancel(signal: "KILL", kill_after: 0ms)
+    return Err(BoundaryError.ServiceDown("the fixture service did not become ready"))
+  }
+  let execution = execute(run_command, run_name, launch.timeout + 10s, launch.stdin)
+  stop_service(name, handle)
+  Ok(Ran(execution?, ledger(calls)?))
+}

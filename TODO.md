@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 434
+Next: 437
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -58,6 +58,30 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `require_exact` record schema checking
 - **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
 - **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
+- **Effort:** S
+
+### XSH-434 · P3 · `fold([])` that concatenates lists fails to load
+
+- **Area:** Lowering
+- **Where:** compact indexed build of generic stage calls (`err[compact.indexed-build]`)
+- **Problem:** `let lists = [["a"], ["b"]]` then `lists |> fold([]) { |all, mine| all + mine }` fails `xsht check` and `xsh` with "indexed IR could not encode `full_ir_verification`: generic call substitution contains dynamic type List[Any]". The empty seed is inferred as `List[Any]`. Found on master (2026-12-13) by the code mode judge port (`bench/codemode/harness_xsh/rejudge.xsh`), which flattens with a `for` loop instead.
+- **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
+- **Effort:** S
+
+### XSH-435 · P3 · The `lint.redundant-optional-fallback` fix leaves parentheses the checker rejects
+
+- **Area:** Lint
+- **Where:** the `lint.redundant-optional-fallback` fix
+- **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
+- **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
+- **Effort:** S
+
+### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
+
+- **Area:** Stdlib, JSON
+- **Where:** `json.declared_keys(text, path:)`
+- **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
+- **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap

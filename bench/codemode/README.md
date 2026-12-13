@@ -293,6 +293,29 @@ has a `golden/RUN.txt` and requires byte-identical output and exit status 0. Eac
 is Python's `luna-report` output from the harness revision whose `harness/` digests the
 run's plan pins.
 
+The second slice judges recorded programs. `evaluate.xsh`, `boundary.xsh` and `bindings.xsh`
+port `evaluate.py`, `boundary.py` and `bindings.py` with `tasks.prepare_program` and the
+snapshot of `fixtures.py`; `parity.xsh` holds the repair prompt, its section sizes and the
+continuation rule of `trial.py`. Task fixtures stay Python: `fixture_host.py` runs a task's
+`setup` and `judge` for the XSH judge. The author call is not ported.
+
+```sh
+xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/luna-pre --out <runs>/port-judge-NAME \
+  --toolchain .work/codemode-runs/toolchain-0aedae48
+CODEMODE_RUNS=<runs> CODEMODE_TOOLCHAINS=.work/codemode-runs xsh bench/codemode/harness_xsh/replay_judge.xsh
+CODEMODE_TOOLCHAIN=<toolchain> python3 bench/codemode/harness_xsh/python_rejudge.py <runs>/RUN <runs>/port-judge-NAME
+xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/RUN --judged <runs>/port-judge-NAME
+```
+
+`rejudge.xsh` re-judges every recorded program of a run with the toolchain its plan pins and
+compares statuses, details, verdicts, feedback, the repair prompts rebuilt from that feedback,
+whether each trial would ask for another program, and the tokens each cell counts. Only the
+timings on the closing `xsht check: ...` line of a rejected program's feedback may differ; such
+entries are listed apart and fail nothing. `replay_judge.xsh` requires each run with a
+`judge-golden/RUN.txt` to re-judge with no other difference and the same summary.
+`python_rejudge.py` re-judges with the Python harness into the same layout, so `--judged`
+compares Python's own re-judge with the records.
+
 ## Tasks
 
 A task is a directory `tasks/SPLIT/ID/` with `task.json`, `fixture.py` (`setup` and

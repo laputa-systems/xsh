@@ -1,0 +1,8 @@
+luna-pre: 144 cells, 224 recorded programs re-judged
+statuses: correct 130, failed 8, rejected 80, wrong 6
+verdicts: 224 of 224 match
+feedback: 224 of 224 match
+repair prompts: 80 match
+prompt sections: 224 match
+tokens: 1370057 recorded, 1370057 re-judged
+differences: 0
