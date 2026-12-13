@@ -5,7 +5,7 @@ from fixtures import Outcome, Setup, Verdict, tree_effects, write
 
 
 def port(host: str, protocol: str | None = None) -> dict:
-    return {"host": host} if protocol is None else {"host": host, "protocol": protocol}
+    return {"host": host, "protocol": protocol}
 
 
 def service(name: str, *ports: dict, **extra: str) -> dict:
@@ -55,7 +55,7 @@ def expected(variant: str) -> tuple[int, list[str]]:
     for item in PLANS[variant]:
         for entry in item["ports"]:
             low, _, high = entry["host"].partition("-")
-            spans.append((item["name"], entry.get("protocol", "tcp"), int(low), int(high or low)))
+            spans.append((item["name"], entry.get("protocol") or "tcp", int(low), int(high or low)))
     found = set()
     for first, protocol, low, high in spans:
         for second, other, low2, high2 in spans:

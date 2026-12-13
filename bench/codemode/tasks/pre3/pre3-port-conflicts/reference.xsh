@@ -1,4 +1,4 @@
-type Host = {host: Str}
+type Host = {host: Str, protocol: Str?}
 
 type Service = {name: Str, ports: List[Any]}
 
@@ -52,8 +52,9 @@ proc read_spans() -> Result[List[Span]] {
   var found: List[Span] = []
   for service in services {
     for port in service.ports {
-      let host = port.require(Host)?.host
-      let protocol = json.get(port, ["protocol"], "tcp").require(Str)?
+      let item = port.require(Host)?
+      let host = item.host
+      let protocol = item.protocol ?? "tcp"
       let range = range_of(host)
       if range == null or (protocol != "tcp" and protocol != "udp") {
         return Err(InvalidFile.Bad(f"{service.name} publishes {host} over {protocol}"))

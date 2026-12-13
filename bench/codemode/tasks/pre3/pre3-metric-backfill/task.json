@@ -62,6 +62,7 @@
     "api:time.from_calendar",
     "api:time.format",
     "api:csv.read",
+    "api:csv.decode",
     "language:core.schema-validation",
     "method:Map.set",
     "language:core.slicing",

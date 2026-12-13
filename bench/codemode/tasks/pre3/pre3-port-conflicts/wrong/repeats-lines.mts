@@ -47,7 +47,7 @@ for (const service of raw as unknown[]) {
     const port = item as { host?: unknown; protocol?: unknown };
     if (typeof port !== "object" || port === null) invalid("bad port");
     const range = rangeOf(port.host);
-    const protocol = port.protocol === undefined ? "tcp" : port.protocol;
+    const protocol = port.protocol === undefined || port.protocol === null ? "tcp" : port.protocol;
     if (range === null || (protocol !== "tcp" && protocol !== "udp")) invalid(entry.name + " publishes " + String(port.host));
     spans.push({ name: entry.name, protocol, lo: range.lo, hi: range.hi });
   }
