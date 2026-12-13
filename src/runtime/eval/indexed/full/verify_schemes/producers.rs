@@ -3814,11 +3814,16 @@ impl<'a> ProducerProof<'a> {
                 (Type::Int | Type::Bool, _) => return Ok(None),
                 _ => {}
             }
-            let schema::StmtView::Assign { slot: written, value, op: super::super::AssignOp::Set, check: None, .. } = statement else { return Ok(None) };
+            let schema::StmtView::Assign { slot: written, value, op, check: None, .. } = statement else { return Ok(None) };
             if written != slot { return Ok(None); }
-            let schema::ExprView::Slice { base, .. } = decoder.expression_view(value.raw() as usize)? else {
-                // Any other unchecked write must derive the initializer's type. A write that
-                // reads the slot derives its type from the hypothesis seeded above.
+            let slice_base = match (op, decoder.expression_view(value.raw() as usize)?) {
+                (super::super::AssignOp::Set, schema::ExprView::Slice { base, .. }) => Some(base),
+                (super::super::AssignOp::Set | super::super::AssignOp::Add, _) => None,
+                _ => return Ok(None),
+            };
+            let Some(base) = slice_base else {
+                // Any other unchecked write, plain or `+=`, must derive the initializer's type.
+                // A write that reads the slot derives its type from the hypothesis seeded above.
                 let Some(written_type) = self.declared_type(decoder, value.raw() as usize)? else { return Ok(None) };
                 if *written_type != *initial { return Ok(None); }
                 continue;

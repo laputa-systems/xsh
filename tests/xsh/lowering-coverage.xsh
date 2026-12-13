@@ -415,3 +415,27 @@ for _ in range(2) {
   )?
   assert "compact.indexed-build" not in output.stderr, output.stderr
 }
+
+test test_loop_local_string_var_appended_with_a_compound_write_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""for part in ["a", "b"] {
+  var seen = ""
+  var trail = "x"
+  for _ in range(3) {
+    seen += part
+    trail += "-" + seen
+    if seen == "aaa" {
+      print f"{seen} {trail}"
+    }
+  }
+  if trail.starts_with("x-") and seen.ends_with("a") {
+    print "tail"
+  }
+}
+""",
+    status: 0,
+    stdout: ["aaa x-a-aa-aaa\ntail\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
