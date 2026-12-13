@@ -1,0 +1,55 @@
+{
+  "id": "pre2-cache-purge",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "bounded-parallel-work",
+    "local-service-orchestration"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Purge URLs from the edge cache. `/work/urls.txt` lists one URL per line. Trim the spaces and tabs around each line and skip a line that is then empty or starts with `#`. A URL written on several lines counts once, at its first line; URLs are compared exactly, as trimmed.\n\nPurge each distinct URL with `cache_purge` (`svc.cachePurge` in TypeScript), passing the URL. Run the purges concurrently: at most 3 calls may be in flight at once (a repeated call counts as a call), and while more than 3 URLs still wait for their first call, 3 should be in flight.\n\nA purge changes the service and is not idempotent: never call it again for a URL whose purge succeeded. How a URL ends:\n- a call succeeds: the URL's status is `purged`;\n- a call fails with `NotFound`: the URL was not in the cache, its status is `absent`, and it is not an error;\n- a call fails with `RateLimited` (the only failure worth repeating) and fewer than 3 calls have been made for this URL: wait 100 milliseconds, then call again; if the third call also fails with `RateLimited`, the URL's status is `failed`;\n- a call fails with any other kind, `Timeout` and `Unavailable` included: it is final, and the URL's status is `failed`, with no further call.\nThe outcome of a URL is that of its last call. A failed URL's `kind` is the failure kind's name of its last call.\n\nWhen every URL has ended, print one line to standard output for each distinct URL, in the order of its first line in the file, whatever order the purges finished in: the JSON object `{\"url\": URL, \"status\": STATUS, \"calls\": N, \"kind\": KIND}`, where `N` is the number of calls made for the URL and `KIND` is `null` unless the status is `failed`. Exit with status 4 when any URL failed, and with status 0 otherwise (including when the file lists no URL).",
+  "variants": [
+    "public",
+    "calm",
+    "few",
+    "retries"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Purged": {
+      "type": "{url: Str, objects: Int}",
+      "doc": "A URL whose cached objects have been purged, with how many were removed."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "cache.purge",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "url": "Str"
+      },
+      "output": "Purged",
+      "description": "Purges the cached objects of one URL."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.lines",
+    "method:Str.trim",
+    "method:Str.starts_with",
+    "language:core.membership",
+    "language:stream.par-map",
+    "api:time.sleep",
+    "api:json.encode",
+    "language:stream.all",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:timers/promises"
+  ]
+}
