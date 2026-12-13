@@ -103,14 +103,15 @@ def run_variant(arm: str, task: Task, program: Path, variant: str, directory: Pa
 
 
 def run_variant_once_more(arm: str, task: Task, program: Path, variant: str, directory: Path, public: bool) -> VariantRun:
-    # The fixture service can fail to start for host reasons (a bind-mounted log
-    # directory refused with EACCES under concurrent runs); the program is
-    # deterministic, so one clean rerun of the variant is judged instead.
+    # Docker can fail a variant for host reasons; the program is deterministic,
+    # so one clean rerun of the variant is judged instead. The rerun gets its own
+    # directory: the engine's file share can show a container the deleted tree
+    # at a path recreated within about a second.
     try:
         return run_variant(arm, task, program, variant, directory, public)
     except boundary.BoundaryError as failure:
         directory.with_name(f"{directory.name}.infra-retry.txt").write_text(f"{failure}\n")
-        return run_variant(arm, task, program, variant, directory, public)
+        return run_variant(arm, task, program, variant, directory.with_name(f"{directory.name}.retry"), public)
 
 
 def failure_feedback(arm: str, run: VariantRun) -> str:

@@ -176,19 +176,16 @@ class Service:
 
 def start_service(spec: dict, directory: Path) -> Service:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "spec.json").write_text(json.dumps(spec))
-    log = directory / "log"
-    log.mkdir(exist_ok=True)
-    calls = log / "calls.jsonl"
-    calls.unlink(missing_ok=True)
+    spec_file = directory / "spec.json"
+    spec_file.write_text(json.dumps(spec))
+    calls = directory / "calls.jsonl"
     name = container_name("svc")
     command = [
-        *base_flags(name, "none"),
-        "-v", f"{HARNESS / 'service.mjs'}:/svc/service.mjs:ro", "-v", f"{directory}:/svc/in:ro",
-        "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/in/spec.json", "/svc/log/calls.jsonl",
-        str(SERVICE_PORT),
+        *base_flags(name, "none"), "-i", "-v", f"{HARNESS / 'service.mjs'}:/svc/service.mjs:ro",
+        TS_IMAGE_TAG, "node", "/svc/service.mjs", str(SERVICE_PORT),
     ]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    with spec_file.open("rb") as stdin, calls.open("wb") as stdout:
+        process = subprocess.Popen(command, stdout=stdout, stderr=subprocess.PIPE, stdin=stdin)
     deadline = time.monotonic() + SERVICE_READY_S
     while time.monotonic() < deadline:
         if calls.exists() and '"ready":true' in calls.read_text():
