@@ -321,7 +321,8 @@ proc run_variant_once_more(judge: Judge, arm: Str, task: Task, program: Path, va
     Ok(found) => Ok(found)
     Err(failure is boundary.BoundaryError) => {
       fp"{directory}.infra-retry.txt".write(f"{failure.message}\n")
-      run_variant(judge, arm, task, program, variant, directory, public)
+      # The engine's file share can show a container the deleted tree at a path recreated within about a second.
+      run_variant(judge, arm, task, program, variant, fp"{directory}.retry", public)
     }
     Err(failure) => Err(failure)
   }

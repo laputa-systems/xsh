@@ -90,7 +90,8 @@ Model access stays on the host. Every program is checked and run in a container:
 - A shared task's fixture service runs in its own container of the TypeScript image,
   also `--network none`; the program container joins only its network namespace, so
   the one reachable address is the service on `127.0.0.1:8080`. The service's
-  responses and ledger stay in the service container's mounts.
+  responses arrive on its standard input and its ledger leaves on its standard output,
+  so neither is mounted in either container.
 
 `codemode isolation` runs probe programs inside the boundary and prints what they see.
 
