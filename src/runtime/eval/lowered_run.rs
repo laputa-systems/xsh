@@ -6304,7 +6304,7 @@ impl Evaluator {
             }
             // As for a root: the scope's release accepts a lock the body
             // already released, and still rejects a foreign evaluator's lock.
-            callable; RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_unlock_values(op, values, span),
+            callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::GroupCurrent if values.is_empty() => {
                 lowered_runtime_result(group_module::current(span), span)?
             }
@@ -7011,7 +7011,8 @@ impl Evaluator {
             callable; RuntimeOp::NetRequest if values.len() == 1 => return self.eval_lowered_net_request_values(values, span),
             callable; RuntimeOp::NetRequestMany if values.len() == 1 => return self.eval_lowered_net_request_many_values(values, span),
             callable; RuntimeOp::NetDownloadMany if values.len() == 1 => return self.eval_lowered_net_download_many_values(values, span),
-            callable; RuntimeOp::NetDownload if values.len() == 1 => return self.eval_lowered_net_download_values(values, span),
+            callable; RuntimeOp::NetDownload if values.len() == 1 => return self.eval_lowered_net_download_values(values, false, span),
+            callable; RuntimeOp::NetDownloadAt if values.len() == 3 => return self.eval_lowered_net_download_values(values, true, span),
             callable; RuntimeOp::NetUpload if values.len() == 1 => return self.eval_lowered_net_upload_values(values, span),
             callable; RuntimeOp::PathAbsolute if values.len() == 1 => {
                 let LoweredValue::Path(path) = values.pop().expect("checked value length") else {

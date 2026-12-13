@@ -41,28 +41,7 @@ references passed, all 86 wrong programs were rejected, the selected guide held 
 50 checks, and the new `luna-smoke` (replayed programs, no model call) held 46 of 46
 controls.
 
-Next: qualify the live author. `model.ask_luna` calls `pi` with the registered
-Luna route, keeps the raw provider events beside the reply, and attests the
-provider, model and reasoning effort from them, with the same 8,192
-output-token and 180-second limits on both arms (`luna-trials`; budget breaches
-and missing evidence never score). Spend is authorized. The credential
-question is settled: no `OPENAI_API_KEY` is needed, the per-run `--agent-dir`
-maps the `openai` provider to the `CODEX_API_KEY` vault entry, and
-`luna-trials` refuses to start without it. Resume: the boundary is frozen and qualified for native arm64
-(`aarch64` toolchain and tree pins in the harness, two independent builds
-bit-identical; 40 references, 86 wrong-program rejections, 50 guide checks and
-46 smoke controls green on this Mac). The x86_64 pins stand for Linux runs.
-Run trials from a case-sensitive volume (`CODEMODE_RUNS`, see the
-[Setup](../bench/codemode/README.md#setup) recipe): case-distinct task names
-collide on case-insensitive APFS, and emulated x86_64 additionally lacks the
-`adx` feature the runtime's crypto paths require. The live route qualified on
-2026-12-12: one matched development pair (`dev-audit-errors`, both arms) ran
-from this Mac against `openai/gpt-6-luna` at medium through the vault-backed
-agent dir, every attempt attested from provider-reported identity, xsh repaired
-to correct after a checker rejection and TypeScript correct first shot. Next:
-scale the dev set (the remaining five tasks, `luna-trials --out
-<runs>/luna-dev --resume`), then freeze the aids and preregister fresh tasks
-before scoring a larger matrix. Comparative scores remain unverified.
+The live route uses `openai/gpt-6-luna` at medium through the vault-backed agent dir (`CODEX_API_KEY`; spend is authorized) with the same 8,192 output-token and 180-second limits on both arms. Run trials from the case-sensitive volume (`CODEMODE_RUNS`, [Setup](../bench/codemode/README.md#setup)). The first dev run (six pairs, toolchain `ded677340`, guide `selected.md`) gave XSH 4/6 first shot and 6/6 within three; TypeScript was 6/6 first shot. Both XSH misses had one cause: `not` used as prefix negation. On 2026-12-12 the boundary was rebaselined on `468300e4`. That revision adds `parse.not-prefix`, and the XSH arm now reads `luna.md`, which is `selected.md` plus the `!` and labeled-argument lines. It is requalified natively on arm64: 40 references, 86 rejections, 54 guide checks and 46 smoke controls pass. The x86_64 toolchain pins still name the old build; rebuild them (emulated, per Setup) before any Linux run. The next matrix is fixed in [preregistration.json](../bench/codemode/preregistration.json): 12 native and 12 shared fresh tasks, three samples, alternating order, and a 0.10 first-shot margin. The six dev pairs were rerun on the new boundary (`luna-dev-468300e4`; all attested). XSH was correct first shot on 4 of 6 and TypeScript on 5 of 6; both arms were correct within three on 6 of 6. The `not` failure did not recur. A reserved-keyword line was then added, and `luna.md` is frozen by digest in the preregistration. Next: author and qualify the `pre` split (12 native and 12 shared tasks: references, wrong programs and variants; references, judges and `luna-smoke` green), and add the matrix runner and report that read the preregistration. After the matrix is scored, port the `bench/codemode` harness to XSH. Its acceptance test is that the port re-judges the recorded trials to identical verdicts, feedback and token accounting; this campaign owns that slice of P8. Then fold the matured `luna.md` guidance into the shared agent instructions in `~/usr`, so every agent writes XSH from it. Comparative scores remain unverified.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 

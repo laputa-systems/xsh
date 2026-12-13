@@ -1177,6 +1177,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "download_at",
+            sig(
+                vec![param("root", fs_root_type()), param("dest", Type::RelPath), param("request", Type::Record(BTreeMap::new()))],
+                result(net_response_type(false)),
+                false,
+                RuntimeOp::NetDownloadAt,
+            ),
+        ),
+        (
             "download_many",
             sig(
                 vec![param("batch", Type::Record(BTreeMap::new()))],
@@ -2058,6 +2067,18 @@ fn fs_module() -> ModuleSig {
                 result(fs_lock_type()),
                 false,
                 RuntimeOp::FsLock,
+            ),
+        ),
+        (
+            "lock_identity",
+            sig(
+                vec![param("lock", fs_lock_type())],
+                result(Type::Record(btree_map(vec![
+                    ("dev".to_string(), Type::Int),
+                    ("ino".to_string(), Type::Int),
+                ]))),
+                false,
+                RuntimeOp::FsLockIdentity,
             ),
         ),
         (

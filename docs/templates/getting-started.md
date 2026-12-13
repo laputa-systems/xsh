@@ -72,7 +72,7 @@ then `List[Host]`.
   known: `archive.create(dest, root, entries, .Tar, collision: .Replace)`.
 
 The negation rule catches shell and Python habits alike; this fails with
-`parse.expected-expression`:
+`parse.not-prefix`:
 
 ```xsh
 {{.guide.not_negation.source}}
