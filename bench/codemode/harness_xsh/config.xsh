@@ -27,6 +27,22 @@ export const LUNA_MODEL = "gpt-6-luna"
 ## The reasoning effort every Luna call requests.
 export const LUNA_REASONING = "medium"
 
+## The author routes a plan may request: Luna through pi, or muse-ember-1.1 through the muse CLI.
+export enum AuthorRoute: Str { Luna = "luna", MuseEmber = "muse-ember" }
+
+## The provider every muse-ember call requests, as muse's provider facet names it.
+export const MUSE_PROVIDER = "meta"
+## The model every muse-ember call requests.
+export const MUSE_MODEL = "muse-ember-1.1"
+## The reasoning effort every muse-ember call requests.
+export const MUSE_REASONING = "medium"
+
+## muse exec's flags that keep each call a headless author with no tools, web, reminders, user input or session log.
+export const MUSE_ISOLATION = [
+  "--preset", "empty", "--disable-web-tools", "--disable-reminders", "--disable-request-user-input", "--disable-shell",
+  "--disable-write", "--no-session-log", "--no-foreign-personal-context",
+]
+
 ## The system prompt of every author call.
 export const SYSTEM_PROMPT = "You write one program that solves the task you are given. Reply with the program only."
 
@@ -35,6 +51,9 @@ export const PI_ISOLATION = [
   "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files",
   "--no-prompt-templates", "--offline",
 ]
+
+## The muse setting that replaces muse's base instructions with the system prompt.
+export const MUSE_SYSTEM_PROMPT_KEY = "run.system_prompt"
 
 ## The per-call author budget.
 export const LUNA_OUTPUT_TOKEN_LIMIT = 8192
