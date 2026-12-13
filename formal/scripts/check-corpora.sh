@@ -15,6 +15,7 @@ corpora=(
   EffectCases
   EffectSolverCases
   EffectPredicateCases
+  GuardControlCases
   MembershipCases
   MembershipPreparedCases
   ProfileCases

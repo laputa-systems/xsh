@@ -24,6 +24,7 @@ import Xsh.Typing.Assignability
 import Xsh.Typing.Optional
 import Xsh.Typing.StatementPosition
 import Xsh.Typing.ResultControl
+import Xsh.Typing.GuardControl
 import Xsh.Typing.Union
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate
@@ -126,6 +127,7 @@ import Xsh.Proofs.Core.EnvironmentReads
 import Xsh.Proofs.Core.Exits
 import Xsh.Proofs.Core.StatementCases
 import Xsh.Proofs.Core.ResultControl
+import Xsh.Proofs.Core.GuardControl
 import Xsh.Proofs.Core.Producers
 import Xsh.Proofs.Core.Pipelines
 import Xsh.Proofs.Core.ParMap

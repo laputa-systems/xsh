@@ -2750,9 +2750,10 @@ the list or a slice of it when the body never reads the counter;
 `lint.prefer-for-index` rewrites it where the two are the same program.
 
 `loop { ... }` repeats until `break`; `break value` makes the loop an
-expression with that value. `break` and `continue` target the nearest loop in
-the same callable or stage callback. A stage callback cannot break or continue
-an enclosing loop; loops created inside its own block remain valid targets.
+expression with that value. See [control target checking](../formal/Xsh/Typing/GuardControl.lean)
+and [ordinary loop execution](../formal/Xsh/Proofs/Core/GuardControl.lean).
+A stage callback cannot break or continue an enclosing loop; loops created
+inside its own block remain valid targets.
 
 `for _ in range(count) { ... }` runs its block `count` times. The count is an
 `Int` evaluated once before the first iteration, a count of zero runs the block
@@ -2838,13 +2839,10 @@ the form in parentheses. A statement that begins with a bare or dotted name
 followed by a space is a command, so `cleanup when done` passes two words to
 `cleanup`; write the call `cleanup() when done`.
 
-`guard cond else { ... }` continues when `cond` holds and otherwise runs the
-block. It is sugar too, defined by its expansion, `expandGuard` in
-[Sugar.lean](../formal/Xsh/Syntax/Sugar.lean), with one rule the `if` does not
-have: the block must leave the enclosing continuation on every path (by
-`return`, `break`, `continue`, or `exit`), or the checker reports
-`check.guard-fallthrough`. A fallible call is not termination. The block takes
-no parameter and creates no boundary.
+See `expandGuard` in [Sugar.lean](../formal/Xsh/Syntax/Sugar.lean) for
+`guard cond else { ... }` and [guard checking](../formal/Xsh/Typing/GuardControl.lean)
+for ordinary conditions and fallthrough. An explicit `exit` also leaves the
+continuation. The failure block takes no parameter and creates no boundary.
 
 A block that holds one `fail` is the usual guard, and `guard cond else { fail
 message }` expands as `fail message unless cond` does. `guard COND else fail
@@ -2897,19 +2895,11 @@ assignment and two calls, and `fail as Int` and `fail is Int` are a conversion
 and a test of a binding named `fail`. A proc named `fail` is called with
 parentheses.
 
-`guard let target = expr else { ... }` binds `target` (with an optional type
-annotation) when `expr` succeeds and otherwise runs the block. `expr`
-evaluates once, and its type selects the form:
-
-- `Result[T, E]`: `Ok` binds its payload as `T`. `Err` runs the block, which
-  may name the error: `else { |failure| ... }`.
-- `T?`: any value but `null` is bound as `T`. `null` runs the block. A null
-  value carries no error, so the block takes no parameter
-  (`check.block-params`).
-
-Either way nothing is bound when the block runs, so like the block of
-`guard cond` it must leave the enclosing continuation
-(`check.guard-fallthrough`).
+`guard let target = expr else { ... }` evaluates the initializer once.
+See [guard checking](../formal/Xsh/Typing/GuardControl.lean) for type selection,
+annotations, and failure-block checks, and
+[guard execution](../formal/Xsh/Proofs/Core/GuardControl.lean) for binding and
+error delivery. Name a Result error with `else { |failure| ... }`.
 
 When an unresolved method call has only `Result`-returning candidates, a
 `guard let` on that call uses the Result form while its receiver is inferred.
@@ -2918,14 +2908,6 @@ When an unresolved method call has only `Result`-returning candidates, a
 {{.spec.optional_binding.source}}
 ```
 
-Any other type is `check.guard-binding`. The outermost type decides: a
-`Result[T?]` is a Result binding whose target is still `T?`, so `Ok(null)`
-binds `null` and only `Err` runs the block; a `Result[T]?` is an optional
-binding, where only `null` runs the block and the target is the `Result[T]`.
-Inside a loop the block may `break` or `continue`. `guard let` is a core
-form, not sugar: its binding belongs to the enclosing block, and no other
-statement binds a name there from inside a branch.
-
 ```xsh
 {{.spec.optional_binding_handler.source}}
 ```
@@ -2933,13 +2915,10 @@ statement binds a name there from inside a branch.
 `if let pattern = subject` and `while let pattern = subject` test a pattern.
 They do not unwrap a `Result` implicitly: write `if let Ok(value) = result`.
 Captures are immutable and visible only in the selected branch or iteration.
-A pattern that cannot fail is rejected
-(`check.irrefutable-pattern-condition`), except over an optional subject,
-where it is an optional binding: `if let name = subject` with `subject: T?`
-takes the `else` branch (and `while let` ends the loop) on `null`, and
-otherwise matches the pattern against the value as a `T`. A pattern that can
-fail on its own is matched against an optional subject as it is, with no
-unwrapping. Over a value of an enum or of one error family only a catch-all
+See [pattern condition checking](../formal/Xsh/Typing/GuardControl.lean)
+for the accepted pattern and Optional subject combinations. An irrefutable
+Optional binding takes the `else` branch of `if let` or ends `while let` on
+`null`. Over a value of an enum or of one error family only a catch-all
 cannot fail: variant and facet patterns that together cover every variant
 (6.8) are still a condition, so `if let One(value) = only` is accepted for an
 enum with the single variant `One`.

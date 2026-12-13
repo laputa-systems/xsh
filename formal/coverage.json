@@ -15864,6 +15864,78 @@
       "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
     },
     {
+      "id": "fragment.Xsh.Typing.GuardControl.loop_target_boundary",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.loop_target_boundary",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A loop target search reaches the closest ordinary loop and stops at the current callable boundary.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.guard_exit_branches",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.guard_exit_branches",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A dynamic conditional leaves only when both arms leave, and a statically false condition uses its false arm.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.guard_outermost_binding",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.guard_outermost_binding",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The guard binding selects its payload from the outer Optional or Result wrapper.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.guard_bindings_stay_in_own_region",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.guard_bindings_stay_in_own_region",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The success binding and failure parameter are checked in separate continuations.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.guard_selects_outer_wrapper",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.guard_selects_outer_wrapper",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Guard evaluation keeps a nested payload selected by the outer wrapper.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.guard_binding_continuation",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.guard_binding_continuation",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Guard success extends the surrounding frame with an immutable binding and failure enters the else block without that binding.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.guard_handler_original_error",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.guard_handler_original_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A named Result guard handler receives the original error on failure.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.loop_consumes_its_transfer",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.loop_consumes_its_transfer",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An ordinary loop consumes break or advances on continue, and a value loop supplies its break payload.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Exits.script_exit",
       "module": "Xsh.Proofs.Core.Exits",
       "declaration": "Xsh.Proofs.Core.Exits.script_exit",
