@@ -33,12 +33,12 @@ TOOLCHAIN_SHA256 = {
         "xsht": "b8a3f8ce679e93498d47321bb3e9501ca5d9cc4c438b0bafa9b38aa840dad101",
     },
     "aarch64": {
-        "xsh": "abdbea6d67500b451a30463daf7d56353e1b3b161d05fc696989ba4edbe729b7",
-        "xsht": "ad6a8f947126495b0c45f35e4f6c30d9e57c4a512a33b08f9c922a79471160ea",
+        "xsh": "8528564e00930a9143d9547baaca67a93c6a85e8c40460eaaf62d02dcdbc6396",
+        "xsht": "d9326f9d71aec1bb0f54a3ed871a42e7345814779041bb15e5b84f1701591b73",
     },
 }
 LANE_BASE = "ded677340"
-TOOLCHAIN_REVISION = "e5f24f65022171410e375b6353622608fc9285c5"
+TOOLCHAIN_REVISION = "361926b995d8f35c463fff7f0b6b1f22ec3da9fa"
 SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
 
 MASKED_INTERPRETERS = ("/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/perl5.44.0")
