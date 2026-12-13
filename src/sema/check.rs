@@ -413,6 +413,8 @@ mod resource;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;
+#[cfg(all(test, feature = "native-tests"))]
+mod statement_position_tests;
 #[path = "check/stmt.rs"]
 mod stmt;
 pub(crate) use stmt::{block_callable_body_cannot_fall_through_arena, proc_tail_requires_value_checking};

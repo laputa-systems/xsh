@@ -2517,42 +2517,9 @@ and entries, but not to parameters, captured bindings, or module bindings.
 
 ### 8.1 Statement and value position
 
-Every expression is checked either in statement position, where its value is
-not used, or in value position, where it is. Value positions are initializers,
-arguments, operands, explicit `return`/`yield`/`break` payloads, conditions,
-and the tail of a body whose enclosing function, block, callback, or capture
-consumes a value, and the final top-level statement of a script, whose `Int`
-or `UInt` value is the exit status (3.1). Everything else is statement
-position: other top-level statements, statements in a statement block
-(`if`, `match`, loop, and lexical block bodies used as statements), non-tail
-statements in a body, and the tail of a body whose result type is `Unit` or
-`Result[Unit]`.
-
-In statement position:
-
-- A `Unit` value is discarded.
-- A `Result[Unit]` propagates its failure automatically; success continues.
-- A plain `run` asserts success (see 11.2).
-- A `Bool` is an error (`check.bool-statement`). It is neither an assertion
-  nor silently dropped; write `assert cond` or `let _ = cond`.
-- `run.status` discards its status (11.1).
-- Any other value-producing expression, including `Result[T]` for non-`Unit`
-  `T`, `Status`, optionals, and `Any`, is an error (`check.ignored-result`; a
-  declared `Unit` tail reports it as a type mismatch). Bind it, return it, use
-  it as the tail, or discard it with `let _ = ...`. A discarded collection
-  update such as `items.push(x)` is reported as the mistake it usually is:
-  the call returns the updated copy and leaves `items` unchanged.
-- The propagated value of a call to a standard function registered as
-  *discardable* is discarded: `test.expect(ctx, source, status: 0)?` is a
-  statement. The mark is a fact of the function's signature in the API
-  registry, and `test.expect` is the only function that has it. It covers the
-  success value alone: without `?` the statement is still a dropped
-  `Result[T]`, and the failure propagates as from any other call. Binding the
-  value only to discard it, `let _ = test.expect(...)?`, is
-  `lint.redundant-discard`.
-
-Every callable tail in value position is data. A `Bool` tail returns its value,
-including `false`; a `Result` tail is returned as a value, not unwrapped.
+See [StatementPosition.lean](../formal/Xsh/Typing/StatementPosition.lean) for
+the checker judgment and [CoreControl.lean](../formal/Xsh/Semantics/CoreControl.lean)
+for runtime propagation.
 
 ### 8.2 `assert`
 
@@ -2603,7 +2570,8 @@ conversion as it does to a `?`.
 argument, a separated `?` belongs to the whole command or run form: write
 `expr?` or `(expr?)` to propagate inside one argument.
 
-A statement-position `Result[Unit]` propagates without `?` (8.1), so
+As in [§8.1](../formal/Xsh/Typing/StatementPosition.lean), a statement-position `Result[Unit]` propagates
+without `?`, so
 `tmp.mkdir()?` as a statement says it twice. The statement form has no `?`:
 `lint.redundant-propagation` removes it from a call, and
 `lint.redundant-scope-propagation` from a `cd`, `env`, `try`, or `retry` block.
@@ -2647,7 +2615,8 @@ or handle the failure inside a `try`.
 
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
-(8.1). A `Result[Bool]` condition is the other:
+([§8.1](../formal/Xsh/Typing/StatementPosition.lean)). A `Result[Bool]` condition is
+the other:
 
 ```xsh
 {{.spec.condition_propagation.source}}
@@ -4234,7 +4203,8 @@ deferred action's does. It is not the scope's `Err`.
 
 Both heads follow the rule of `cd` and `env`. In statement position the scope
 returns `Result[Unit]`, and a failure propagates as a failed statement does
-(8.1), with or without `?`. In value position it returns `Result[T]` of the
+([§8.1](../formal/Xsh/Typing/StatementPosition.lean)), with or without `?`. In value
+position it returns `Result[T]` of the
 body's tail and needs no parentheses (`let count = tempdir dir { ... }?`,
 `let text = tempdir dir at path { ... }?`); the tail is computed before the
 directory is removed. A `Result` tail stays nested, and so does the scope as
@@ -4379,7 +4349,8 @@ action registered when the resource was bound runs.
 
 The scope follows the rule of `cd` and `env`. In statement position it
 returns `Result[Unit]`, and a failure propagates as a failed statement does
-(8.1), with or without `?`. In value position it returns `Result[T]` of the
+([§8.1](../formal/Xsh/Typing/StatementPosition.lean)), with or without `?`. In value
+position it returns `Result[T]` of the
 body's tail and needs no parentheses; the tail is computed before anything is
 released. A `Result` tail stays nested, and so does the scope as the tail of
 a `try` block. As the tail of a function that returns `Result[T]`, the scope
@@ -4902,8 +4873,10 @@ An entry script may declare one hook per signal at its top level:
   the hook itself starts is not sent the primary signal, so a hook can run
   orderly handoff commands, but it is killed on escalation.
 
-Hook exit status: `exit status` in the hook commits `status`, still
-cancelling owned children (`force: true` also skips defers). A hook that
+Hook exit status: `exit status` in the hook commits `status`, except that
+`exit 0` preserves an already-decided successful outcome and its exit status.
+The usual rules for cancelling owned children and skipping defers with
+`force: true` still apply. A hook that
 finishes normally exits `3` for `INT` and `TERM` and `128 + signal` for other
 signals, unless the script's outcome was already decided as success (12.1),
 which it then keeps. A hook that fails exits `3` with a traceback. A hook runs
@@ -4912,8 +4885,7 @@ fails that statement there. After the script's outcome was decided as success,
 a hook that ends the run with a nonzero status, by failing or by `exit` with a
 nonzero status, makes the script a failed one from that point: the statement
 it interrupted stops, and the `errdefer` actions cleanup has not yet passed run
-with the remaining `defer` actions in their usual order (8.7). `exit 0` in the
-hook keeps the decided success.
+with the remaining `defer` actions in their usual order (8.7).
 
 `unix.signal_setup(signals)` installs evaluator-owned capture before unblocking
 those signals inherited from a daemon launcher. `unix.take_signals()` returns
@@ -5441,181 +5413,3 @@ callbacks. CSV/TSV retain one header order and require the same record keys in
 every row. Per-value limits apply independently, with a cumulative maximum of
 1,000,000 values and 128 MiB of encoded output. Failure returns an error without
 publishing a partial result.
-
-## 17. Native tests
-
-[Testing](TESTING.md) covers test discovery, filters, and runner options. This
-section describes test declarations and the `test` module.
-
-```xsh
-{{.spec.native_tests.source}}
-```
-
-A test file is shaped like a module. Its top level may contain `use`, `const`,
-`let`, `type`, `enum`, `error`, `proc`, `pure`, `stream`, `test`, and `export`
-declarations; commands, mutation, and control flow are rejected. Imports and
-module bindings are initialized before each test.
-
-`test NAME [effects] { |ctx| ... }` declares a test whose body is checked as a
-`Result[Unit]` proc body. The block parameter is an immutable `TestContext`
-(with `name`, `file`, and `temp_root` fields); it may be `_` or omitted. Without
-an effect clause a test is unrestricted. Test names share the top-level
-namespace but are not callable, exportable, or nestable, and importing or
-running a file never executes them. A test fails when its body propagates an
-`Err`, including a failed `assert`.
-
-Each test runs in a fresh evaluator with its own captured stdout and stderr,
-working directory and environment, mock registry, call log, and temporary
-root. The `test` module provides skip and fail helpers, temporary paths,
-files, and directories, whole-script runners (`test.run_script`,
-`test.run_xsh`, `test.run_xsht_trace`, which return status and captured
-output), and mocks for `dns.*` and `net.*` operations matched by partial
-argument records. When an operation has mocks and none matches, the call
-fails with an unmatched-mock error; operations without mocks use the real
-host.
-
-`test.expect(ctx, source, status: N, stderr: [...], stdout: [...])` runs a
-script as `test.run_script` does, in its own process and with the same
-`args`, `env`, `stdin`, and `name` arguments, and states what the run must
-look like. `status` is required (`0` for success); `stderr` and `stdout` list
-fragments the captured text must contain and default to none. When the status
-differs or a fragment is missing, the call is a failed assertion whose message
-names every mismatch and then gives the script's status, stdout, and stderr in
-full. Otherwise it returns the output record `test.run_script` returns, so
-further assertions can follow. The record is discardable (8.1): a call that
-needs nothing more is the statement `test.expect(...)?`.
-
-Each test runs under a time limit counted from its start: the runner's
-`xsht test --timeout` value unless the test calls `test.timeout(ctx, limit)`,
-which replaces it unless the run disabled timeouts. On overrun the test's next
-evaluation checkpoint raises a `canceled` error, so its defers and other
-cleanup run, and the processes it started are signaled to stop; the test is
-reported as a timeout failure.
-
-`test.linux_fake(ctx, settings)` replaces the `linux` module with a fixed
-double for the rest of the test and for scripts the test runs through
-`test.run_script` and `test.run_xsh` (not `test.run_xsht_trace`). The fake
-never touches the host. Supported operations return fixed data and append a
-JSON line naming their operation and arguments when `log` is set. The
-`linux.mount` logs `source` and a Path query to `linux.modinfo` logs `path` as
-arrays of byte values. The three IPC observation functions (`linux.posix_semaphore_value`,
-`linux.posix_message_queue_messages` and `linux.system_v_semaphore_element`) return
-`linux-ipc-observation` errors without
-writing a log entry. The other
-settings (`root_device`, `sysctl_value`, `file_attrs_flags`, `file_version`,
-`hwclock_epoch_ms`) choose the values some queries report; `storage_fixture`
-and `netlink_fixture` name the recorded device and netlink exchanges that
-answer the storage transport and netlink functions, and `network_replay`
-names an ordered script of network observations (below); unknown settings
-fail with `test-linux-fake`. Only the test harness can install the fake: no
-environment variable or `xsh` option enables it.
-
-The `storage_fixture` setting names a JSON Lines file of recorded device
-exchanges for the `linux` storage transport (`xsht api module:linux`). Under the fake no storage
-function reads its descriptor: each command is matched against the file, which
-is re-read on every call, and the first matching line answers it. A command
-with no matching line, or any storage call under a fake with no fixture, fails
-with `linux-storage-fake`, so a test cannot reach a device by accident; a line
-with an unknown field or a binary field that is not base64 text is reported
-with its line number. Each line has an `op`:
-
-- `sg_io` (every SCSI and ATA command): request `cdb`, `direction` (`none`,
-  `from_device`, or `to_device`; default `none`), and `data_len` or
-  `data_out`; response `status`, `host_status`, `driver_status`, `sense`,
-  `data`, and `resid`, each defaulting to zero or empty (`resid` to the length
-  the data fell short by).
-- `nvme_admin`: request `opcode`, `nsid`, `cdw10` through `cdw15` (default
-  0), `direction`, and `data_len` or `data_out`; response `status`, `result`,
-  and `data`.
-- `nvme_namespace_id`: response `nsid`.
-
-`cdb`, `data_out`, `sense`, and `data` are base64 text. A line with `errno`
-instead of response fields fails the matching call with that kernel errno, as
-a real ioctl would. The call log (`log`) records each storage call by function
-name and descriptor number, including calls the function then refused.
-
-The `netlink_fixture` setting names a JSON Lines file of recorded netlink
-exchanges, which lets a script that talks to hardware the test host lacks (a
-wireless device, for `iw`) run unchanged against the fake. Under it,
-`linux.genl_family_id`, `linux.netlink_open`, and `linux.netlink_route_request`
-never reach the kernel, and `linux.netlink_request`, `linux.recvfrom`, `linux.setsockopt_int`, and
-`linux.set_socket_timeout` are answered from the file for the descriptors
-`netlink_open` returned under the fake (each is an anonymous in-memory file,
-which `unix.close_fd` releases); any other descriptor takes the real path, and
-without the setting every netlink call does. The file is re-read on every
-call and the first matching line answers. A call that matches no line fails
-with `linux-netlink-fake`, and a line with an unknown field or a `payload`
-that is not base64 text is reported with its line number. Each line has an
-`op`:
-
-- `genl_family`: request `name`; response `id`, or `errno`.
-- `netlink_request`: request `protocol`, `type`, `flags`, `cmd` (the first
-  payload byte, the generic-netlink command), and `payload` (the exact request
-  bytes), each matched only when present; response `replies`, a list of
-  `{type, flags, payload}` data messages (the DONE or acknowledgement framing
-  is implied; `seq` is the request's), or `errno` to fail the request as a
-  negative `NLMSG_ERROR` would.
-- `netlink_route_request`: request `type`, `flags` (as sent, including
-  `NLM_F_REQUEST` and `NLM_F_ACK`), and `payload`, each matched only when
-  present; response `datagrams`, the base64 reply datagrams of which
-  `linux.netlink_route_request` reads the first, or `errno` to fail the call
-  with that operating-system error. No socket is opened: the request carries
-  sequence 1 and port id 4242, so the reply validates only when it does too,
-  and a line without datagrams leaves the call waiting out its deadline
-  (`ETIMEDOUT`). The call log records `type`, `flags`, base64 `payload`,
-  `sequence`, and `port_id`.
-- `netlink_event`: `type`, `flags` (default 0), `payload`, and an optional
-  multicast group id `group`. `recvfrom` on a fake socket returns the events in
-  file order as whole netlink datagrams, skipping those of groups the socket
-  has not joined (with `NETLINK_ADD_MEMBERSHIP` through `setsockopt_int`, or
-  the legacy group mask of `netlink_open`; a line with no `group` goes to
-  every socket). A line with `errno` instead of `payload` fails the receive
-  at that position, and after the last event a receive fails with `EAGAIN`.
-
-`payload` is base64 text. The call log records each netlink call by function
-name (`genl_family_id`, `netlink_open`, `netlink_request`,
-`netlink_route_request`, `recvfrom`,
-`setsockopt`, `set_socket_timeout`) with the request's `type`, `flags`, and
-base64 `payload`, so a test asserts exactly which requests a script sent.
-
-The `network_replay` setting names a JSON Lines file that replaces the canned
-`linux.network_dump` and the netlink fixture with an ordered, complete script
-of observations, one line per call: `network_dump` or `netlink_route_request`.
-Calls must arrive in line order, no value defaults, and every other netlink
-function (`netlink_open`, `netlink_request`, `genl_family_id`, `recvfrom`, and
-the socket options) fails with `linux-netlink-replay` instead of reaching the
-kernel. A `network_dump` line gives `links`, `addresses`, `routes`, and `rules`,
-each the base64 reply datagrams of that dump (sequence 1 to 4, port id 4242) or
-an operating-system error number that fails the dump. The datagrams go through
-the same decoder as a live dump, so a reply cut short is `Truncated` or
-`Malformed`, a missing terminator times out as `ETIMEDOUT` (`Limited`), and an
-error number of 1 or 13 is a permission denial. A dump that the kernel marked
-interrupted is reported interrupted, without the live retry. A
-`netlink_route_request` line takes the `type`, `flags`, and `payload` checks and
-the `datagrams` or `errno` reply of the fixture line of that name. A call that
-is not the next line, a request that fails a check, or a call past the last
-line fails with `linux-netlink-replay`; a script run under the fake that ends
-with lines unconsumed exits non-zero.
-
-`test.unix_fake(ctx, settings)` does the same for `unix`, with the same scope
-and harness-only installation. It covers the process-group, PID 1, tty,
-identity, hostname, and exec entries; `unix.kill_all` and
-`unix.uptime_seconds` still read the host. Faked calls log to `log` (a log
-that cannot be written raises `unix-fake-log`), and `tty`, `event_kind`,
-`signal`, `pid`, `child_pid`, `status_kind`, `status_code`, and `ready` choose
-the values faked entries report; unknown settings fail with `test-unix-fake`.
-
-The `replay` setting names a text file that replaces those fixed values with an
-ordered, complete, redacted script, one line per expected faked call:
-`OP [KEY=VALUE]... [?KEY=VALUE]...`. Plain pairs are the results that call
-reports (any value setting except `log`); `?` pairs must equal the call's
-logged field. Calls must arrive in line order, each line must carry the results
-its call needs, no value defaults, and the entries the fake does not cover
-(`unix.kill_all`, `unix.daemon_start`, `unix.connect_stream`, `unix.poll_fds`,
-`unix.signal_setup`, `unix.take_signals`, `unix.uptime_seconds`) fail with `unix-fake-replay` instead
-of reaching the host. A call that is not the next line, a mismatched check, or a
-call past the last line fails with `unix-fake-replay`; a script run under the
-fake that ends with lines unconsumed exits non-zero. Keys and values use
-`[A-Za-z0-9_.,-]` and at most 32 bytes, so paths, hostnames, and free text are
-refused when the fake is installed, as are a missing file and any other value
-setting. Lines starting with `#` are comments.
