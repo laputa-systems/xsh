@@ -28,7 +28,7 @@ test test_print_checks_a_bare_name_like_its_value { |ctx|
   for case in [
     {source: "let row = {name: \"a\"}\nprint row.missing\n", code: "check.unknown-field"},
     {source: "let items = [1]\nprint items\n", code: "check.display-conversion"},
-    {source: "let count: Int? = null\nprint count\n", code: "check.display-conversion"},
+    {source: "let counts: List[Int]? = null\nprint counts\n", code: "check.display-conversion"},
     {source: "print unbound.field\n", code: "check.bare-print-ident"},
     {source: "print two-words\n", code: "check.bare-print-ident"},
   ] {

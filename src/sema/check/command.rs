@@ -678,7 +678,7 @@ impl Checker {
 
     fn require_printable(&mut self, ty: &Type, span: Span) {
         if self.reject_dynamic_word(ty, span) {
-        } else if !self.require_value_conversion(ty, ValueConversion::Display, span) {
+        } else if !self.require_value_conversion(Self::interpolated_payload(ty), ValueConversion::Display, span) {
             self.report_conversion(
                 span,
                 ty,

@@ -198,3 +198,28 @@ print ${process(3)} ${json(1)} ${twice(4)} ${decoded.len()}
   assert typed.status == 2, typed.stderr
   assert "check.standard-module-shadow" in typed.stderr, typed.stderr
 }
+
+test test_print_shows_an_optional_like_an_f_string { |ctx|
+  let source = r"""pure pick(b: Bool) -> Str? { if b { "v" } else { null } }
+let present = pick(true)
+print present
+print $present
+print f"{present}"
+let absent = pick(false)
+print absent
+print "unreached"
+"""
+  let ran = test.run_script(ctx, source)?
+  assert ran.stdout == "v\nv\nv\n", ran.stdout
+  assert ran.status == 3, ran.stderr
+  assert "display-conversion: cannot display Null" in ran.stderr, ran.stderr
+  check_clean(ctx, "optional_print", source)
+  # The f-string stops the same way on null.
+  let formatted = test.run_script(ctx, "let absent: Str? = null\nprint f\"{absent}\"\n")?
+  assert formatted.status == 3, formatted.stderr
+  assert "display-conversion: cannot display Null" in formatted.stderr, formatted.stderr
+  # An optional of a type print cannot show is still rejected.
+  let rows = test.run_script(ctx, "let rows: List[Int]? = null\nprint rows\n")?
+  assert rows.status == 2, rows.stderr
+  assert "check.display-conversion" in rows.stderr, rows.stderr
+}

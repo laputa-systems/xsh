@@ -1610,7 +1610,7 @@ impl Checker {
     /// payload, and `null` fails at run time with the `display-conversion`
     /// error, as an index out of range does, rather than spell a path or a
     /// word nobody wrote.
-    fn interpolated_payload(ty: &Type) -> &Type {
+    pub(super) fn interpolated_payload(ty: &Type) -> &Type {
         match ty {
             Type::Optional(payload) => payload,
             ty => ty,

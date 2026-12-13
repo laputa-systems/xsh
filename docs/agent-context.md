@@ -64,7 +64,9 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   An optional `x` in `f"{x}"` or `fp"{x}"` displays its value; `null` stops the script.
   `print` takes a literal, an f-string, a name or field path of a bound value (`print n`,
   `print row.size`, also `$n`), or a parenthesized expression such as `print (n + 1)`;
-  an unbound bare word prints as itself. `eprint` writes to standard error.
+  an unbound bare word prints as itself. `eprint` writes to standard error. An Optional
+  prints its value and, like an f-string interpolation, stops with a display-conversion
+  error on `null`.
 - Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`, and `dir / name` for a Path joined with a
   Str or Path (the same join; `/` on two Strs stays an error); methods include `read_text()`, `lines()`
   (a stream to loop over or pipe), `write(text)`, `write_atomic(text)`, `exists()`,
