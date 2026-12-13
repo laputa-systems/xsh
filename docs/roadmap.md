@@ -508,6 +508,12 @@ and binary-size campaigns. Keep mimalloc as the Linux default until the
 replacement passes correctness and representative shipping-profile comparisons.
 Cut over on exact qualified evidence, then pin the replacement for the new
 performance and size baselines. This does not authorize a macOS switch.
+Reconcile the existing [Linux `xsh`/`xsht` draft](https://github.com/laputa-systems/xsh/pull/169)
+with current master; its #147 prerequisite is merged. Revalidate the pinned
+test image and obtain native arm64 evidence; cross-checking the build is not
+native execution. Keep [interactive Asterinas `xshi`](https://github.com/laputa-systems/xsh/pull/170)
+on its separate guest proof. Confirm the selected Linux shipping products
+no longer pull mimalloc before using them as the broader performance baseline.
 The [Bun-derived candidate](RELENG.md#allocator)
 changes only the Rust allocation backend. Compare it on matching Linux products
 using the frozen startup, JSON, traversal and parallel stream workloads, the
