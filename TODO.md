@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 440
+Next: 441
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -114,6 +114,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `reads_standard_module` in `src/sema/check/scopecheck.rs`; `check.module-command-syntax` in `src/sema/check/command.rs`
 - **Problem:** After bindings may take a standard module's name, two edges remain. `let csv = o; print f"{csv?.decode ?? 0}"` is accepted, because a null-safe field read is not counted as a module read. It runs correctly from the binding but goes unreported. `run json.encode foo` with `json` bound may still report `check.module-command-syntax`, which matches on spelling (read from the code, not run). Found by the soundness review of `feat/module-shadow` (2026-12-13).
 - **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
+- **Effort:** S
+
+### XSH-440 · P3 · A context-scope test compares a resolved working directory with an unresolved temp path on macOS
+
+- **Area:** Tests
+- **Where:** `tests/xsh/context-scopes.xsh` `test_scope_run_capture_assignment_to_outer_binding` (added in `35a132d5`)
+- **Problem:** On macOS the test fails: `output.stdout` (the child's `pwd`) is `/private/var/folders/…/tmp-1`, while `repo.display()` is `/var/folders/…/tmp-1`, because `/var` is a symlink to `/private/var`. Seen on master on 2026-12-13.
+- **Recommendation:** Compare against the canonical path (`repo.canonical()` or the stdlib's resolve operation) or run `pwd -P` on both sides, so the test checks the scope's directory rather than the host's symlink layout.
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
