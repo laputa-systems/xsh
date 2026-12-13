@@ -164,7 +164,10 @@ fn named_populated_map_source_must_stay_a_map_literal() {
     let literal = instruction_with_tag(&program, owner, FullTag::ExprMapLiteral, 0);
     let mut forged = program.clone();
     forged.store.tags[literal] = FullTag::ExprList;
-    assert!(FullVerifier::verify(&forged).is_err());
+    assert_eq!(
+        FullVerifier::verify(&forged).unwrap_err().message,
+        "checked optional field receiver has no non-null branch proof",
+    );
 }
 
 #[test]
@@ -470,4 +473,44 @@ fn uncontracted_success_constructor_keeps_its_stored_payload_type() {
         FullVerifier::verify(&forged).unwrap_err().message,
         "ground producer value disagrees with its checked contract",
     );
+}
+
+const DRIVER_EARLY_EXIT_OPTIONAL: &str = "var label: Str? = null\n\
+label = \"kept\"\n\
+var other: Str? = \"spare\"\n\
+if label == null {\n  exit 2\n}\n\
+let shown = label ?? \"none\"\n\
+assert shown.trim() == \"kept\"\n\
+assert other != null\n";
+
+fn driver_guard_comparison(program: &FullProgram) -> (usize, usize) {
+    let comparison = program.store.tags.iter().position(|tag| *tag == FullTag::BoolLiteralCompareSlot).expect("the guard compares a slot with null");
+    (comparison, program.store.data[comparison].range().bounds(program.store.extra.len()).unwrap().start)
+}
+
+#[test]
+fn a_driver_optional_read_after_an_early_exit_step_needs_the_guard_to_prove_non_null() {
+    let program = checked_program("driver-early-exit-optional.xsh", DRIVER_EARLY_EXIT_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+    let (_, op) = driver_guard_comparison(&program);
+    let not_equal = program.store.binary_ops.iter().position(|operation| *operation == crate::syntax::node::BinaryOp::Ne).unwrap();
+    assert_ne!(program.store.extra[op] as usize, not_equal);
+    let mut flipped = program.clone();
+    flipped.store.extra[op] = not_equal as u32;
+    assert_eq!(
+        FullVerifier::verify(&flipped).unwrap_err().message,
+        "checked optional field receiver has no non-null branch proof",
+    );
+}
+
+#[test]
+fn a_driver_optional_read_after_an_early_exit_step_needs_the_guard_to_test_its_slot() {
+    let program = checked_program("driver-early-exit-slot.xsh", DRIVER_EARLY_EXIT_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+    let (_, op) = driver_guard_comparison(&program);
+    let guarded = program.store.extra[op + 1];
+    let other = program.store.driver_slots.iter().filter(|slot| slot.slot != guarded).map(|slot| slot.slot).max().expect("the program declares another slot");
+    let mut forged = program.clone();
+    forged.store.extra[op + 1] = other;
+    assert!(FullVerifier::verify(&forged).is_err());
 }

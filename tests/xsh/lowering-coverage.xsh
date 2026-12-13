@@ -415,3 +415,95 @@ for _ in range(2) {
   )?
   assert "compact.indexed-build" not in output.stderr, output.stderr
 }
+
+test test_loop_local_optional_index_narrowed_for_an_indexed_write_keeps_its_slot_contract { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var groups: List[Int] = [10, 20]
+for row in [20, 30] {
+  var matched: Int? = null
+  for i in range(groups.len()) {
+    if matched == null and groups[i] == row {
+      matched = i
+    }
+  }
+  if matched != null {
+    groups[matched] = row + 1
+  }
+}
+print f"{groups[0]} {groups[1]}"
+""",
+    status: 0,
+    stdout: ["10 21\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_guard_narrows_an_immutable_optional_for_later_steps { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let label: Str? = "kept"
+if label == null {
+  exit 2
+}
+let shown = fp"{label ?? "none"}"
+print shown.display()
+let upper = label ?? ""
+print upper.trim()
+""",
+    status: 0,
+    stdout: ["kept\nkept\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_guard_narrows_a_rewritten_var_for_later_steps { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var dir: Str? = null
+var expecting: Str? = null
+for arg in ["--keep", "5", "logs"] {
+  if expecting != null {
+    expecting = null
+  } else if arg == "--keep" {
+    expecting = "keep"
+  } else {
+    dir = arg
+  }
+}
+if expecting != null or dir == null {
+  eprint "usage"
+  exit 2
+}
+let root = fp"{dir ?? ""}"
+print root.display()
+print root.name()
+""",
+    status: 0,
+    stdout: ["logs\nlogs\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_top_level_early_exit_guard_narrows_an_optional_path_for_a_method_receiver { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var bundle: Path? = p"/tmp/bundle"
+for i in range(2) {
+  if i == 1 {
+    bundle = p"/tmp/second"
+  }
+}
+if bundle == null {
+  exit 4
+}
+let kept = bundle ?? p"/tmp/none"
+print kept.display()
+let home = bundle.display()
+print $home
+""",
+    status: 0,
+    stdout: ["/tmp/second\n/tmp/second\n"],
+  )?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
