@@ -1,2 +1,12 @@
 #!/bin/sh
-exec python3 -E -s "$(dirname "$0")/harness/codemode.py" "$@"
+here=$(dirname "$0")
+case ${1-} in
+references | judges | isolation | verify-guide | prompt | failures | luna-plan | luna-smoke | luna-trials)
+    exec xsh "$here/harness_xsh/codemode.xsh" -- "$@"
+    ;;
+luna-report)
+    shift
+    exec xsh "$here/harness_xsh/luna_report.xsh" -- "$@"
+    ;;
+esac
+exec "$here/codemode-py" "$@"
