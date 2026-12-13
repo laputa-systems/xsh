@@ -1,0 +1,79 @@
+{
+  "id": "pre3-alert-ack",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "bounded-parallel-work",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Clear the stale alerts. The program takes two arguments: `TODAY`, a calendar date written `YYYY-MM-DD`, and `DAYS`, a positive decimal integer. Both are always well formed.\n\nRead the open alerts with `alerts_list` (`svc.alertsList` in TypeScript). It takes an `offset` and a `limit`; always pass `limit` 4. Ask for offset 0, then 4, then 8, and so on, and stop after the first page that holds fewer than 4 alerts (an empty page included). Read every page before acting on any alert. Each alert is `{id, severity, raised}`, where `raised` is a date written `YYYY-MM-DD`.\n\nAn alert is stale when its age is more than `DAYS`: the age is the number of calendar days from its `raised` date to `TODAY` (so an alert raised on `TODAY` has age 0, and one raised after `TODAY` has a negative age). An alert whose age is exactly `DAYS` is not stale. Act on each stale alert once:\n\n- when its `severity` is exactly `critical`, escalate it with `alerts_escalate` (`svc.alertsEscalate`), passing its id;\n- otherwise acknowledge it with `alerts_ack` (`svc.alertsAck`), passing its id.\n\nNever call anything for an alert that is not stale. Acknowledgements and escalations change the service and are not idempotent: never repeat one for an alert, even after a failure. A failed call does not stop the others. Run these calls concurrently, acknowledgements and escalations counted together: never more than 3 in flight at a time, and while more than 3 are still waiting to start, 3 should be in flight.\n\nPrint one line to standard output: a JSON object `{\"acked\": [ID, ...], \"escalated\": [{\"id\": ID, \"ticket\": TICKET}, ...], \"failed\": [{\"id\": ID, \"action\": ACTION, \"kind\": KIND}, ...]}`. `acked` lists the alerts whose acknowledgement succeeded, `escalated` those whose escalation succeeded (with the ticket id the service returned), and `failed` the alerts whose call failed, with `ACTION` equal to `ack` or `escalate` and `KIND` the failure kind's name (such as `Conflict`). Each list follows the order in which the alerts were listed, whatever order the calls finished in. Exit with status 0 when nothing failed, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "leap",
+    "failures",
+    "quiet"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Alert": {
+      "type": "{id: Str, severity: Str, raised: Str}",
+      "doc": "One open alert. `raised` is a date written YYYY-MM-DD."
+    },
+    "Ack": {
+      "type": "{id: Str, state: Str}",
+      "doc": "An acknowledged alert."
+    },
+    "Escalation": {
+      "type": "{alert: Str, ticket: Str}",
+      "doc": "An escalated alert and the ticket opened for it."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "alerts.list",
+      "effect": "read",
+      "input": {
+        "offset": "Int",
+        "limit": "Int"
+      },
+      "output": "List[Alert]",
+      "description": "Lists open alerts: at most `limit` of them, starting at position `offset`."
+    },
+    {
+      "id": "alerts.ack",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Ack",
+      "description": "Acknowledges one alert."
+    },
+    {
+      "id": "alerts.escalate",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Escalation",
+      "description": "Escalates one alert to a ticket."
+    }
+  ],
+  "xsh_api": [
+    "api:time.from_calendar",
+    "method:Str.split",
+    "method:Str.parse_int",
+    "language:core.results",
+    "language:stream.par-map",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
