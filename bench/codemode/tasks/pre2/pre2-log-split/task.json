@@ -1,0 +1,36 @@
+{
+  "id": "pre2-log-split",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "atomic-write",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Split the log `/work/app.log` into one file per day in `/work/days`.\n\nThe log is UTF-8 text. Its lines end with `\\n`; the text after the last `\\n` is a line when it is not empty. A line is timestamped when it begins with a timestamp, which is text matching the regular expression `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}`: nothing else about it is checked (`2026-13-45T99:99:99` is a timestamp) and whatever follows it does not matter. The day of a timestamped line is its first 10 characters, `YYYY-MM-DD`. Every other line, an empty line included, is a continuation line and belongs to the day of the closest timestamped line before it; a continuation line before the first timestamped line belongs to no day. A line that does not begin with a timestamp is a continuation line even when it contains one further on, or is indented, or has a space instead of the `T`.\n\nFor every day that has lines, write `/work/days/DAY.log` with the lines of that day in their order in the log, each followed by `\\n`. A line is written exactly as it is in the log, `\\r` and non-ASCII characters included. The log need not be sorted: it can go back to an earlier day, and then the file of that day takes the lines from both places. Lines that belong to no day are not written; count them, and when the count is above 0 print one line `orphaned N` to standard error, where `N` is the count. Print nothing to standard error otherwise.\n\n`/work/days` may not exist yet: create it, even when no day is found. It may hold files from earlier runs. An entry of it that is not the file of a day found in this run is left alone. A day file that already exists and whose content is exactly what would be written is left untouched: it is not rewritten, so its inode does not change. Any other day file is written atomically, so that a reader sees the old content or the new content and never a part of it: write the new content to a temporary file in `/work/days` and rename it over the day file, and leave no temporary file behind. Do not change `/work/app.log`.\n\nPrint to standard output one line for each day found, in ascending order of day: `written DAY N` when the day file was created or replaced, or `unchanged DAY N` when it was left untouched, where `N` is the number of lines of that day. Then print one line `W written, U unchanged`, where `W` is the number of `written` lines and `U` the number of `unchanged` lines. Exit with status 0.",
+  "variants": [
+    "public",
+    "ragged",
+    "rerun",
+    "bare"
+  ],
+  "exit_codes": [
+    0
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.split",
+    "method:Str.byte_slice",
+    "method:Regex.matches",
+    "language:core.regex-literals",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Path.mkdir",
+    "method:Path.write_atomic"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
