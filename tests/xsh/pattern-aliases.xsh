@@ -71,6 +71,41 @@ witness()
   assert output.stdout == ""
 }
 
+test test_pattern_alternatives_continue_after_a_trailing_pipe { |ctx|
+  let output = test.run_script(
+    ctx,
+    r"""
+proc witness() [error] {
+  let flat = match [7, 9] {
+    [value, 1] | [1, value] | [value, 9] => value
+    else => 0
+  }
+  let split = match [7, 9] {
+    [value, 1] |
+    [1, value] | # comment after the pipe
+    [value, 9] => value
+    else => 0
+  }
+  assert flat == 7
+  assert split == flat
+  let grouped = match [3, 4] {
+    (
+      [value, 1] |
+      [1, value] |
+      [3, value]
+    ) as original => value + original.len()
+    else => 0
+  }
+  assert grouped == 6
+}
+witness()
+""",
+  )?
+  let {success: assertion_condition, stderr: assertion_message, ..} = output
+  assert assertion_condition, assertion_message
+  assert output.stdout == ""
+}
+
 test test_pattern_aliases_work_in_iflet_and_whilelet {
   if let (Added(file) | Changed(file)) as original = Changed("selected") {
     assert file == "selected"
