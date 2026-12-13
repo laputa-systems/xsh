@@ -246,4 +246,3 @@ mod tests {
         assert_eq!(method_effects(MethodReceiver::Str, false), []);
     }
 }
-
