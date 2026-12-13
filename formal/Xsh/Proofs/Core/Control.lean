@@ -799,16 +799,18 @@ theorem keyed_refines {world : World Declaration Identity Source} (context : Con
   · exact exec_refl _
 
 
-private theorem countedRangeItems_refines {world : World Declaration Identity Source}
+omit [DecidableEq Declaration] in
+private theorem countedRangeItems_refines [_declarationEq : DecidableEq Declaration]
+    {world : World Declaration Identity Source}
     (fuel extra : Nat) (frame : Frame world) (start stop : Int) :
     Valued.Refines (countedRangeItems fuel frame start stop)
       (countedRangeItems (fuel + extra) frame start stop) := by
   unfold countedRangeItems
   by_cases fits : (stop - start).natAbs ≤ fuel
   · have larger : (stop - start).natAbs ≤ fuel + extra := by omega
-    simp only [if_pos fits, if_pos larger]
+    simp only [ite_eq_left fits, ite_eq_left larger]
     exact valued_refl _
-  · rw [if_neg fits]
+  · rw [ite_eq_right fits]
     exact Or.inl rfl
 
 private theorem evaluateRangeBounds_refines {world : World Declaration Identity Source}
@@ -1981,7 +1983,9 @@ structure Persisting {world : World Declaration Identity Source} (machine : Mach
   arms : ∀ frame value arms, Keeps frame.store (runMatch machine fuel frame value arms)
   matchValues : ∀ frame value arms, VKeeps frame.store (matchValue machine fuel frame value arms)
 
-private theorem countedRangeItems_persists {world : World Declaration Identity Source}
+omit [DecidableEq Declaration] in
+private theorem countedRangeItems_persists [_declarationEq : DecidableEq Declaration]
+    {world : World Declaration Identity Source}
     (limit : Nat) (frame : Frame world) (start stop : Int) :
     VKeeps frame.store (countedRangeItems limit frame start stop) := by
   unfold countedRangeItems
@@ -3203,7 +3207,9 @@ structure Restoring {world : World Declaration Identity Source} (machine : Machi
   arms : ∀ frame value arms, Restores frame (runMatch machine fuel frame value arms)
   matchValues : ∀ frame value arms, VRestores frame (matchValue machine fuel frame value arms)
 
-private theorem countedRangeItems_restores {world : World Declaration Identity Source}
+omit [DecidableEq Declaration] in
+private theorem countedRangeItems_restores [_declarationEq : DecidableEq Declaration]
+    {world : World Declaration Identity Source}
     (limit : Nat) (frame : Frame world) (start stop : Int) :
     VRestores frame (countedRangeItems limit frame start stop) := by
   unfold countedRangeItems
