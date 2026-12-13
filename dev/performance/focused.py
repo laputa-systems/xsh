@@ -144,8 +144,7 @@ def _source_snapshot(root):
     check.require(root == root.resolve() and root.is_dir(), 'source root must be an existing nonsymlink directory')
     check.require(check.git(root, 'rev-parse', '--show-toplevel') == str(root),
                   'source root must be a Git repository root')
-    names = check.gate_source.git(os.fsencode(root), b'ls-files', b'-z', b'--cached', b'--others',
-                                  b'--exclude-standard', timeout=15)
+    names = check.git_output(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
     result = {}
     for name in sorted(set(names.split(b'\0')) - {b''}):
         relative = os.fsdecode(name)
@@ -179,10 +178,10 @@ def _source_revision(config):
     return actual
 
 
-def _gate_source_digest(root):
+def _gate_source_digest(root, xsh):
     try:
         result = subprocess.run(
-            [sys.executable, '-B', str(root / 'dev/gate_source.py')],
+            [str(xsh), str(root / 'dev/gate_source.xsh')],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -264,7 +263,7 @@ def _product_snapshot(path):
 def _assert_unchanged(config, source, source_digest, revision, product, fixture_root, fixtures, fixture_owner):
     check.require(_source_revision(config) == revision, 'source commit or tree changed during focused check')
     check.require(_source_snapshot(config.source_root) == source, 'tested source changed during focused check')
-    check.require(_gate_source_digest(config.source_root) == source_digest,
+    check.require(_gate_source_digest(config.source_root, config.xsh) == source_digest,
                   'gate source selection changed during focused check')
     current_product = _product_snapshot(config.xsh)
     check.require(current_product == product, 'tested product changed during focused check')
@@ -511,7 +510,7 @@ def _qualify(config, case_name, lease_owner):
     output = _output_path(config)
     revision = _source_revision(config)
     source = _source_snapshot(config.source_root)
-    source_digest = _gate_source_digest(config.source_root)
+    source_digest = _gate_source_digest(config.source_root, config.xsh)
     check.require(source_digest == config.source_digest, 'source differs from gate selection')
     product = _product_snapshot(config.xsh)
     check.require(product['record']['sha256'] == config.product_digest

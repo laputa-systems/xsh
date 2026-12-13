@@ -89,6 +89,7 @@ test test_seq_negative_zero_and_tiny_exponents { |ctx|
   assert seq_out(ctx, ["-0", "0.1", "0.1"])? == "-0.0\n0.1\n"
   assert seq_out(ctx, ["1", "-1", "-0"])? == "1\n0\n"
   assert seq_out(ctx, ["1e-9223372036854775808"])? == "", "a value that underflows is zero"
+  assert seq_out(ctx, ["-0x1.fp-9223372036854775808", "1"])? == "-0\n1\n"
   assert seq_out(ctx, ["-1e-922337203685477580800000000", "1"])? == "-0\n1\n"
 }
 

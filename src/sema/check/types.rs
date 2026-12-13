@@ -567,6 +567,12 @@ impl Checker {
                 _ => false,
             };
             let unvalidated = Self::validated_mismatch_note(expected, actual);
+            let unwrap_help = match actual {
+                Type::Result(ok, _) if !expected.is_result() && ok.matches_expected(expected) => {
+                    Some(Self::result_unwrap_help(None, ok))
+                }
+                _ => None,
+            };
             let (expected, actual) = self.mismatch_labels(expected, actual);
             let mut unmet_exports = unmet_exports.into_iter();
             // A branching expression takes the type of a branch, and each
@@ -602,6 +608,9 @@ impl Checker {
                     "a union value is a {expected} only after `value is {expected}` or a `name is {expected}` match arm proves it"
                 ));
             }
+            if let Some(help) = unwrap_help {
+                diagnostic = diagnostic.with_fix_hint(FixHint::new(help));
+            }
             if member_collection {
                 diagnostic = diagnostic.with_note(
                     "a List is invariant in its element type; build the list with the union element type, for example `[item for item in items]` where the union list is expected",
@@ -614,6 +623,108 @@ impl Checker {
         } else {
             self.defer_static_module_contracts(expected, actual, span);
         }
+    }
+
+    pub(super) fn operand_subject(source: &str, span: Span) -> Option<&str> {
+        source
+            .get(span.range())
+            .map(|text| text.trim().trim_start_matches('$'))
+            .filter(|text| !text.is_empty())
+    }
+
+    pub(super) fn reject_context_scope_input(
+        &mut self,
+        span: Span,
+        message: &str,
+        input: &Type,
+        subject: Option<&str>,
+        kind: crate::syntax::arena::ContextScopeKind,
+    ) {
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(DiagnosticCode::CheckContextScopeInput)
+            .with_label(Label::primary(span, message));
+        if let Type::Result(ok, _) = input
+            && (ok.accepts_context_scope_input(kind)
+                || (kind == crate::syntax::arena::ContextScopeKind::Env
+                    && matches!(ok.unvalidated(), Type::ErasedRecord | Type::Record(_) | Type::Map(..))))
+        {
+            diagnostic = diagnostic.with_fix_hint(FixHint::new(Self::result_unwrap_help(subject, ok)));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    pub(super) fn result_unwrap_help(subject: Option<&str>, ok: &Type) -> String {
+        let fallback = match ok.unvalidated() {
+            Type::Int => "0",
+            Type::Float => "0.0",
+            Type::Str => "\"\"",
+            Type::Bool => "false",
+            _ => "fallback",
+        };
+        let (propagate, recover) = match subject {
+            Some(subject) => (format!("{subject}?"), format!("{subject} ?? {fallback}")),
+            None => ("?".to_string(), format!("?? {fallback}")),
+        };
+        format!("unwrap it with `{propagate}` (propagate), `{recover}` (recover), or `match`")
+    }
+
+    pub(super) fn report_field_access_on_result(&mut self, receiver: &Type, subject: Option<&str>, span: Span) {
+        let Type::Result(ok, _) = receiver else {
+            return;
+        };
+        let label = match subject {
+            Some(subject) => format!("`{subject}` is a {receiver}, not a record"),
+            None => format!("this value is a {receiver}, not a record"),
+        };
+        self.diagnostics.push(
+            Diagnostic::error("field access requires a record-like value")
+                .with_code(DiagnosticCode::CheckFieldAccess)
+                .with_label(Label::primary(span, label))
+                .with_fix_hint(FixHint::new(Self::result_unwrap_help(subject, ok))),
+        );
+    }
+
+    pub(super) fn report_result_operand_misuse(
+        &mut self,
+        source: &str,
+        left: (&Type, Span),
+        right: (&Type, Span),
+    ) -> bool {
+        let ((result_ty, span), other) = match (left.0, right.0) {
+            (Type::Result(..), other) if !other.is_result() => ((left.0, left.1), other),
+            (other, Type::Result(..)) if !other.is_result() => ((right.0, right.1), other),
+            _ => return false,
+        };
+        let Type::Result(ok, _) = result_ty else {
+            return false;
+        };
+        let against_null = *other == Type::Null;
+        if result_ty.contains_inference()
+            || other.contains_inference()
+            || !(against_null || other.matches_expected(ok))
+        {
+            return false;
+        }
+        let text = Self::operand_subject(source, span);
+        let subject = text.unwrap_or("this value");
+        let (header, label) = if against_null {
+            (
+                format!("`{subject}` is a {result_ty}, not an optional"),
+                "a Result is never null; it holds a value or an error",
+            )
+        } else {
+            (
+                format!("`{subject}` is a {result_ty}, not a plain {ok}"),
+                "this is a Result, not its value",
+            )
+        };
+        self.diagnostics.push(
+            Diagnostic::error(header)
+                .with_code(DiagnosticCode::CheckTypeMismatch)
+                .with_label(Label::primary(span, label))
+                .with_fix_hint(FixHint::new(Self::result_unwrap_help(text, ok))),
+        );
+        true
     }
 
     /// Reports `check.union-narrow` and returns true when `ty` is a union. A

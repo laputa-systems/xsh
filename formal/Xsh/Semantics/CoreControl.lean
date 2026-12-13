@@ -873,7 +873,7 @@ def annotate {world : World Declaration Identity Source} (text : String) : Value
   | .exec (.failed (.runtime error) last) => .exec (.failed (.runtime (withContext text error)) last)
   | other => other
 
-/-- `env.PATH` (SPEC 13.6): the `PATH` value the overlay or the host gives,
+/-- `env.PATH` (SPEC 10.5): the `PATH` value the overlay or the host gives,
 empty when it is unset, split at every `:` as Rust's `split_paths` does on
 Unix, so an empty value is one empty entry. -/
 def environmentPaths {world : World Declaration Identity Source} (machine : Machine world) (overlay : Overlay) :
@@ -1561,12 +1561,22 @@ mutual
     | (pattern, guard, body) :: rest => (pattern, guard, expectReturns rewrite body) :: expectReturnArms rewrite rest
 end
 
+/-- Whether a declared result type is `Unit`. -/
+def declaresUnit (spelling : Xsh.Syntax.RawName → String) : Option Xsh.Syntax.TypeExpr → Bool
+  | some (.named name) => spelling name = "Unit"
+  | _ => false
+
 /-- A function body whose tail and `return` operands take the declared result
-type as their expected type (SPEC 5.3). -/
+type as their expected type (SPEC 5.3). The tail of a body declared `Unit` is
+in statement position (SPEC 8.1, 9.3): it runs as a statement, so a
+`Result[Unit]` failure there fails the call, and the body then returns
+`Unit`. -/
 def expectBody (spelling : Xsh.Syntax.RawName → String) (declarations : List Xsh.Syntax.Statement) (result : Option Xsh.Syntax.TypeExpr) :
     List Xsh.Syntax.Statement → List Xsh.Syntax.Statement
   | [] => []
-  | [.expression tail] => [.expression (expectTarget spelling declarations result tail)]
+  | [.expression tail] =>
+    if declaresUnit spelling result then [.expression tail, .returnValue none]
+    else [.expression (expectTarget spelling declarations result tail)]
   | statement :: rest => expectReturn (expectTarget spelling declarations result) statement :: expectBody spelling declarations result rest
 
 /-- Parameters whose defaults take the parameter's annotation as their
@@ -2552,6 +2562,10 @@ inductive EnvFunction where
   | regexCompile
   /-- `fs.cwd()`. -/
   | cwd
+  /-- `time.millis(count)` (SPEC 4.3). -/
+  | timeMillis
+  /-- `time.seconds(count)` (SPEC 4.3). -/
+  | timeSeconds
 
 /-- `env.name(...)` when `env` is not shadowed by a local or a binding. -/
 def envFunction {world : World Declaration Identity Source} (machine : Machine world) (frame : Frame world)
@@ -2562,6 +2576,12 @@ def envFunction {world : World Declaration Identity Source} (machine : Machine w
         (frame.locals.lookup module).isNone ∧ (frame.environment.cellOf module).isOk = false then some .regexCompile
     else if machine.context.spelling module = "fs" ∧ machine.context.spelling method = "cwd" ∧
         (frame.locals.lookup module).isNone ∧ (frame.environment.cellOf module).isOk = false then some .cwd
+    else if machine.context.spelling module = "time" ∧ (frame.locals.lookup module).isNone ∧
+        (frame.environment.cellOf module).isOk = false then
+      match machine.context.spelling method with
+      | "millis" => some .timeMillis
+      | "seconds" => some .timeSeconds
+      | _ => none
     else if machine.context.spelling module = "env" ∧ (frame.locals.lookup module).isNone ∧
         (frame.environment.cellOf module).isOk = false then
       match machine.context.spelling method with
@@ -2618,6 +2638,13 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
     (directory : NativePath) (function : EnvFunction) (supplied : List (Supplied Declaration Identity Source)) :
     Result Declaration Identity Source (Value Declaration Identity Source) :=
   match function, envArguments supplied with
+  | .timeMillis, _ | .timeSeconds, _ =>
+    -- A computed count becomes a Duration by clamping a negative count to
+    -- zero and saturating (`DurationOps.timeMillis`, `timeSeconds`).
+    match function, supplied with
+    | .timeMillis, [.positional (.scalar (.integer count))] => .value (.scalar (.duration (DurationOps.timeMillis count.val)))
+    | .timeSeconds, [.positional (.scalar (.integer count))] => .value (.scalar (.duration (DurationOps.timeSeconds count.val)))
+    | _, _ => .unsupported
   | .entries, _ =>
     if !supplied.isEmpty then .unsupported else
       .value (.ok (.list ((environmentMap (overlay ++ machine.hostVariables)).toList.map fun (name, value) =>
@@ -2693,17 +2720,16 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
 
 def asciiDigits (chars : List Char) : Bool := chars.all fun char => '0' ≤ char ∧ char ≤ '9'
 
-/-- `Str.parse_int()`: trimmed, one leading `-` then one `+` removed, an
-optional `0x`, `0o` or `0b` base prefix in either case, and every `_` removed,
-then Rust's `i64::from_str_radix`. -/
+/-- `Str.parse_int()`: trimmed, one optional `-` or `+`, an optional `0x`, `0o`
+or `0b` base prefix in either case, then digits of that base with every `_`
+removed. The sign is read with the digits, so `Int`'s least value is read, and
+a second sign is not a digit. -/
 def parseIntText (text : String) : Except String Int :=
   let trimmed := trimWhitespace text.toList
-  let (negative, signed) := match trimmed with
+  let (negative, unsigned) := match trimmed with
     | '-' :: rest => (true, rest)
+    | '+' :: rest => (false, rest)
     | rest => (false, rest)
-  let unsigned := match signed with
-    | '+' :: rest => rest
-    | rest => rest
   let (base, digits) := match unsigned with
     | '0' :: 'x' :: rest | '0' :: 'X' :: rest => (16, rest)
     | '0' :: 'o' :: rest | '0' :: 'O' :: rest => (8, rest)
@@ -2712,11 +2738,11 @@ def parseIntText (text : String) : Except String Int :=
   let cleaned := digits.filter (· != '_')
   if cleaned.isEmpty then .error "expected integer"
   else
-    match int64FromRadix base cleaned with
+    match digitsValue base cleaned with
     | some value =>
-      if negative then
-        if -9223372036854775808 ≤ -value then .ok (-value) else .error s!"invalid integer `{text}`"
-      else .ok value
+      let signed : Int := if negative then -(value : Int) else value
+      if -9223372036854775808 ≤ signed ∧ signed ≤ 9223372036854775807 then .ok signed
+      else .error s!"invalid integer `{text}`"
     | none => .error s!"invalid integer `{text}`"
 
 /-- Each run of one repeated character that `squeezed` admits collapsed to one. -/
@@ -4842,11 +4868,73 @@ def hoist {world : World Declaration Identity Source} (machine : Machine world) 
         { bound with closures }
     | _ => none
 
-/-- A script: its top-level functions hoisted, then its statements in order. -/
+/-- The value a script's final top-level statement leaves when it ends
+normally (SPEC 3.1, 8.1): the final statement is in value position, and an
+expression there keeps its value, which `runStatement` discards; a bare block
+keeps none. -/
+def finalValue {world : World Declaration Identity Source} (machine : Machine world) :
+    Nat → Frame world → Xsh.Syntax.Statement → Exec world → Option (Value Declaration Identity Source)
+  | inner + 1, frame, .expression value, .normal _ =>
+    match value with
+    | .valueBlock _ => none
+    | _ =>
+      match runValue machine inner frame value with
+      | .value result _ => some result
+      | .exec _ => none
+  | _, _, _, _ => none
+
+/-- A script's top-level statements, in order, as `runStatements` runs them,
+with the value of the final statement kept beside the outcome. -/
+def runTopLevel {world : World Declaration Identity Source} (machine : Machine world) :
+    Nat → Frame world → List Xsh.Syntax.Statement → Exec world × Option (Value Declaration Identity Source)
+  | 0, _, _ => (.outOfFuel, none)
+  | _ + 1, frame, [] => (.normal frame, none)
+  | fuel + 1, frame, statement :: rest =>
+    match rest with
+    | [] =>
+      let ran := runStatement machine fuel frame statement
+      (ran, finalValue machine fuel frame statement ran)
+    | _ :: _ =>
+      match runStatement machine fuel frame statement with
+      | .normal next => runTopLevel machine fuel next rest
+      | other => (other, none)
+
+/-- A script and the value of its final statement (SPEC 3.1, 8.7): its
+top-level functions hoisted, then its statements in order in the script's own
+scope, whose deferred actions run as the script ends, newest first, each
+`errdefer` only when the script leaves with an error (a failure, or an `exit`
+with a nonzero status or after a cleanup failure). -/
+def runScriptWith {world : World Declaration Identity Source} (machine : Machine world) (fuel : Nat)
+    (frame : Frame world) (body : List Xsh.Syntax.Statement) :
+    Exec world × Option (Value Declaration Identity Source) :=
+  match hoist machine frame body with
+  | some hoisted =>
+    let ran := runTopLevel machine fuel hoisted body
+    (runDeferred machine fuel ran.1 (pendingOf ran.1), ran.2)
+  | none => (.internal .malformedTarget frame, none)
+
+/-- A script: its top-level functions hoisted, then its statements in order,
+then its own deferred actions. -/
 def runScript {world : World Declaration Identity Source} (machine : Machine world) (fuel : Nat)
     (frame : Frame world) (body : List Xsh.Syntax.Statement) : Exec world :=
-  match hoist machine frame body with
-  | some hoisted => runStatements machine fuel hoisted body
-  | none => .internal .malformedTarget frame
+  (runScriptWith machine fuel frame body).1
+
+/-- The status a script exits with (SPEC 3.1, 8.3, 8.9): an `exit`'s status;
+`3`, with a traceback, for a failure that reaches the top level, including a
+cleanup failure that became primary; after a normal end, the final statement's
+`Int` when it is from 0 to 255, `3` (the runtime `exit-status` traceback)
+for any other `Int`, and `0` for any other value or none. The final `Int` is
+read after the script's deferred actions run, so it never runs an `errdefer`.
+Any other outcome is not an end of the script. -/
+def scriptStatus {world : World Declaration Identity Source} :
+    Exec world × Option (Value Declaration Identity Source) → Option Nat
+  | (.exited status _, _) => some status
+  | (.failed _ _, _) => some 3
+  | (.normal _, some value) =>
+    match value.eraseNominal with
+    | .scalar (.integer code) => if 0 ≤ code.val ∧ code.val ≤ 255 then some code.val.toNat else some 3
+    | _ => some 0
+  | (.normal _, none) => some 0
+  | _ => none
 
 end Xsh.Semantics.CoreControl

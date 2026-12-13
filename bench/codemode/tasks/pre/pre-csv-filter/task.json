@@ -1,0 +1,37 @@
+{
+  "id": "pre-csv-filter",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-transformation",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Filter the rows of `/work/data.csv` and write the matching rows to `/work/out.csv`. The program's arguments are predicates; a row is kept when it satisfies every predicate (with no arguments, every row is kept).\n\nThe input is CSV text in UTF-8 with `\\n` line endings. Its first record is the header, whose column names are unique. A field is either plain text up to the next `,` or line end (spaces are part of it), or starts with `\"` and runs to the closing `\"`, where `\"\"` inside stands for one `\"` and commas and newlines are ordinary text. Every record has as many fields as the header. A record ends with `\\n`.\n\nA predicate argument has the form `COLUMN OP VALUE` written without spaces added: `COLUMN` is the text before the first of the characters `=`, `!`, `<`, `>`; `OP` is the longest of `>=`, `<=`, `!=`, `>`, `<`, `=` that starts there; `VALUE` is everything after `OP`, possibly empty. `COLUMN` must be exactly one of the header's column names. `=` and `!=` compare the row's field with `VALUE` as text, exactly. `>`, `>=`, `<` and `<=` compare numbers: `VALUE` must be a decimal number, an optional `-` followed by digits, optionally followed by `.` and more digits, and a field counts as a number only when it has that same form (so an empty field, `+7`, `1e3`, `8.` and ` 5` are not numbers); a row whose field is not a number does not satisfy the predicate, and `007` is the number 7.\n\nCheck every argument before writing anything. An argument that has no `OP`, names a column the header does not have, or uses `>`, `>=`, `<` or `<=` with a `VALUE` that is not a decimal number is a usage error: print a message to standard error, print nothing to standard output, change nothing under `/work`, and exit with status 2.\n\nOtherwise write `/work/out.csv`: the header record and then each kept record, in input order, as CSV text with `\\n` after every record, quoting a field only when it contains `,`, `\"` or a newline (the file is compared after being parsed as CSV). Replace `/work/out.csv` atomically, so a reader sees either the previous complete file or the new complete one, never a partial file: build the new content in a separate file inside `/work` and rename it over `/work/out.csv`, leaving no other file behind. Print the number of kept records, not counting the header, as a decimal number on one line to standard output. Exit with status 0.",
+  "variants": [
+    "public",
+    "ops",
+    "empty",
+    "unknown",
+    "badvalue"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:csv.read",
+    "api:csv.encode",
+    "method:Path.write_atomic",
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "method:Str.parse_float",
+    "language:stream.all",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

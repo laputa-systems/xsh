@@ -1,0 +1,19 @@
+{
+  "id": "pre-secret-rotate",
+  "split": "pre",
+  "track": "shared",
+  "families": ["local-service-orchestration", "input-failures", "persistent-effects"],
+  "origin": "new (preregistered pre split)",
+  "description": "Rotate a list of secrets through the vault service and record their new versions.\n\n`/work/secrets.txt` lists secret names, one per line. Surrounding spaces and tabs on a line are ignored; a line that is then empty, or starts with `#`, is skipped. A name is valid when the whole name consists of a lowercase letter followed by at most 31 lowercase letters, digits, `_` or `-` characters. A name that appears on several lines counts once, at its first line. If `/work/secrets.txt` does not exist, write a message to standard error, write nothing to standard output, change nothing, and exit with status 2.\n\nGo through the distinct names in file order. A name that is not valid is not sent to the service and counts as failed with the kind `InvalidName`. Every valid name is rotated exactly once with `secrets_rotate` (`svc.secretsRotate` in TypeScript), which returns the secret's new version number. A rotation that fails is not retried, counts as failed with the failure kind's name, and does not stop the remaining names.\n\n`/work/versions.json` is a JSON object mapping secret names to their latest known version (an integer); it may not exist, which counts as an empty object. When at least one rotation succeeded, replace it with the same object in which every successfully rotated name maps to its new version (added when absent), all other entries unchanged. Publish it atomically: write the new text to a temporary file inside `/work`, then rename that file over `/work/versions.json`, leaving no temporary file behind. When no rotation succeeded, do not touch `/work/versions.json` at all: do not rewrite it, and do not create it.\n\nPrint one line to standard output for each distinct name in file order: `rotated NAME VERSION` for a success, or `failed NAME KIND` for a failure. Exit with status 4 when at least one name failed, and with status 0 otherwise.",
+  "variants": ["public", "partial", "all-fail", "fresh", "missing"],
+  "exit_codes": [0, 2, 4],
+  "timeout_s": 60,
+  "types": {
+    "Rotation": {"type": "{name: Str, version: Int}", "doc": "A rotated secret with its new version number."}
+  },
+  "capabilities": [
+    {"id": "secrets.rotate", "effect": "write", "idempotent": false, "input": {"name": "Str"}, "output": "Rotation", "description": "Rotates one secret and returns its new version."}
+  ],
+  "xsh_api": ["method:Path.exists", "method:Path.read_text", "method:Str.lines", "method:Str.trim", "method:Str.starts_with", "language:core.regex-literals", "method:Regex.matches", "method:Map.get", "method:Map.set", "api:json.read", "language:core.schema-validation", "api:json.encode", "method:Path.write_atomic", "language:core.results", "language:core.exit"],
+  "ts_modules": ["node:fs"]
+}

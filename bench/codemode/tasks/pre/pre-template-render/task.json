@@ -1,0 +1,42 @@
+{
+  "id": "pre-template-render",
+  "split": "pre",
+  "track": "native",
+  "families": [
+    "small-reusable-script",
+    "file-inventory",
+    "paths",
+    "input-failures",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Render the templates under `/work/templates` into `/work/out`. A template is a regular file whose name ends in `.tmpl`, found at any depth below `/work/templates`, hidden names included. Symbolic links, directories and files with other names are not templates; a directory whose name ends in `.tmpl` is not a template, but the templates inside it are. `/work/vars.json` is a JSON object whose values are strings or integers.\n\nA placeholder is a piece of text matching the regular expression `\\{\\{[ \\t]*([A-Za-z_][A-Za-z0-9_]*)[ \\t]*\\}\\}`, found by scanning from left to right for non-overlapping matches; its variable is the name it contains. All other text, including braces that do not form a placeholder, is copied unchanged: templates are UTF-8 text and their line endings are kept as they are. A placeholder is replaced by its variable's value, a string as it is and an integer in decimal (with a minus sign when negative). The replacement is inserted literally and is not scanned again for placeholders. A variable is missing when its name is not a key of the object; a variable whose value is the empty string is not missing.\n\nCheck every template before writing anything. If any placeholder names a missing variable, create, change and delete nothing, print to standard error one line `PATH: missing NAME` for each distinct pair of a template and a variable missing from it, and nothing else, and exit with status 2. `PATH` is the template's path relative to `/work/templates`, `.tmpl` suffix included. Order the lines by `PATH` in byte order and, for one template, by the first appearance of each variable in it.\n\nOtherwise write the output of each template to `/work/out/` followed by its relative path without the final `.tmpl`, creating missing directories, replacing a file that is already there and leaving every other file in `/work/out` alone. An output file has the same permission bits as its template. Then print `rendered N` to standard output, where `N` is the number of templates, and exit with status 0.",
+  "variants": [
+    "public",
+    "literal",
+    "missing",
+    "tree"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.read",
+    "api:fs.walk",
+    "method:Path.read_text",
+    "method:Path.relative_to",
+    "method:Regex.find",
+    "method:Regex.captures",
+    "method:Str.byte_slice",
+    "method:Path.mkdir",
+    "method:Path.write",
+    "method:Path.chmod",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:path"
+  ]
+}

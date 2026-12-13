@@ -299,6 +299,8 @@ pure parse_hex(body: Str, neg: Bool) -> Num {
   return bad("float") when power > EXP_LIMIT
 
   let fracs = if exponent == "" and body.find(".") == null { 0 } else { -1 }
+  return finite(neg, "0", 0, 0, fracs) when power < -EXP_LIMIT
+
   var shift = power - 4 * parts[2].byte_len()
   var bits = ""
   let digits = parts[1] + parts[2]
@@ -329,7 +331,7 @@ pure parse_hex(body: Str, neg: Bool) -> Num {
     shift += bits.byte_len() - keep
   }
 
-  return finite(neg, "0", 0, 0, fracs) when mantissa == "0" or power < -EXP_LIMIT
+  return finite(neg, "0", 0, 0, fracs) when mantissa == "0"
   return finite(neg, mul_pow(mantissa, 2, shift), 0, 0, fracs) when shift >= 0
 
   finite(neg, mul_pow(mantissa, 5, -shift), -shift, 0, fracs)
@@ -354,18 +356,19 @@ pure parse_number(raw: Str) -> Num {
   let parsed: Int? = if parts[3] == "" { 0 } else { exponent_value(parts[3]) }
   let overflow = parsed == null
   let exp = parsed ?? 0
-  let huge = overflow or exp > EXP_LIMIT or exp < -EXP_LIMIT
 
-  return bad("float") when huge and ! parts[3].starts_with("-")
+  return bad("float") when exp > EXP_LIMIT or (overflow and ! parts[3].starts_with("-"))
 
   # Digit counts as GNU derives them from the text: the sign counts as an
   # integral digit, `.5` counts a leading zero, and an exponent that does not
   # fit 64 bits counts as 0.
-  let counted = if overflow { 0 } else { exp }
-  let ints = (if neg { 1 } else { 0 }) + (if whole == "" { 1 } else { whole.byte_len() }) + (if counted > 0 { counted } else { 0 })
-  let fracs = if counted < fraction.byte_len() { fraction.byte_len() - counted } else { 0 }
+  let ints = (if neg { 1 } else { 0 }) + (if whole == "" { 1 } else { whole.byte_len() }) + (if exp > 0 { exp } else { 0 })
+  # Any representable exponent below the limit already saturates the precision.
+  return finite(neg, "0", 0, ints, EXP_LIMIT) when exp < -EXP_LIMIT
 
-  return finite(neg, "0", 0, ints, if fracs > EXP_LIMIT { EXP_LIMIT } else { fracs }) when huge
+  let fracs = if exp < fraction.byte_len() { fraction.byte_len() - exp } else { 0 }
+
+  return finite(neg, "0", 0, ints, if fracs > EXP_LIMIT { EXP_LIMIT } else { fracs }) when overflow
 
   finite(neg, whole + fraction, fraction.byte_len() - exp, ints, fracs)
 }

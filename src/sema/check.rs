@@ -373,6 +373,9 @@ pub use removed_fs::call_receiver_text;
 mod effect_bounds;
 #[path = "check/infer_effects.rs"]
 mod infer_effects;
+#[cfg(test)]
+#[path = "check/effect_solver_conformance.rs"]
+mod effect_solver_conformance;
 #[path = "check/infer_param.rs"]
 mod infer_param;
 #[path = "check/infer_return.rs"]

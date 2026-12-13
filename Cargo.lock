@@ -1116,9 +1116,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-deser-yaml"
-version = "0.10.3"
+version = "0.10.4"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "13356e9707ab94528784fddce22269516d92f19659136ff06627d99f1ff40ad6"
+checksum = "7c988e19c074fdc3e93ac861e4434dbb8755306affc160356be0897fb114c516"
 dependencies = [
  "itoa",
  "laputa-deser-core",
@@ -2656,6 +2656,7 @@ dependencies = [
  "xsh-net",
  "xsh-registry",
  "xsh-root",
+ "zeroize",
 ]
 
 [[package]]
@@ -2728,6 +2729,8 @@ dependencies = [
  "rustls-pemfile",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "tempfile",
+ "xsh-root",
 ]
 
 [[package]]

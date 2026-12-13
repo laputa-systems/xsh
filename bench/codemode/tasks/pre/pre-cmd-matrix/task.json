@@ -1,0 +1,13 @@
+{
+  "id": "pre-cmd-matrix",
+  "split": "pre",
+  "track": "native",
+  "families": ["process-invocation", "json", "small-reusable-script"],
+  "origin": "new (preregistered pre split)",
+  "description": "`/work/matrix.json` is a JSON array of commands. Each command is an object `{\"name\": NAME, \"argv\": [PROGRAM, ARG, ...], \"timeout_ms\": MS}`, where `MS` is a positive integer number of milliseconds.\n\nRun the commands one after another, in order: start a command only after the previous one has finished or been stopped. Start each program directly with exactly its `argv` items as arguments, never through a shell, so every item reaches the program unchanged, empty ones included. Capture its standard output as text; its standard error is not part of the result. A command that is still running `MS` milliseconds after it was started is stopped.\n\nWrite `/work/matrix-results.json`, a JSON array with one object per command, in order: `{\"name\": NAME, \"exit\": STATUS, \"timed_out\": FLAG, \"first_line\": TEXT}`. For a command that exited on its own, `STATUS` is its exit status as an integer and `FLAG` is `false`. `TEXT` is the first line of the command's standard output: its text up to the first `\\n`, without that `\\n`; the whole output when it contains no `\\n`, and an empty string when the output is empty or starts with `\\n`. A command that was stopped because of its timeout has `\"exit\": null`, `\"timed_out\": true` and `\"first_line\": \"\"`. A command whose program cannot be started at all has `\"exit\": null`, `\"timed_out\": false` and `\"first_line\": \"\"`; the remaining commands still run.\n\nExit with status 4 when at least one command timed out, and with status 0 otherwise, whatever the other commands' exit statuses were.",
+  "variants": ["public", "quoting", "stuck", "clean", "empty"],
+  "exit_codes": [0, 4],
+  "timeout_s": 60,
+  "xsh_api": ["api:json.read", "language:core.schema-validation", "language:run.capture---text", "method:Status.exit_code", "method:Str.lines", "language:facet.Timeout", "api:json.encode", "method:Path.write", "language:core.exit"],
+  "ts_modules": ["node:fs", "node:child_process"]
+}

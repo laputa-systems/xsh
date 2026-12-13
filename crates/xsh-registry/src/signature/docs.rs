@@ -292,6 +292,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("yaml", "compose") => Some((
+            "Compose a YAML 1.2 stream into one list of positioned YamlNode records per document.",
+            "Index zero is the root. Aliases reuse the original index and span. Mapping entries retain order, duplicate and complex keys and merge keys. Scalar text precedes type resolution. Block scalar spans start at the indicator. CodecError carries the problem message, line and column.",
+            &["yaml", "text", "order"],
+        )),
+        ("json", "declared_keys") => Some((
+            "List the decoded member names of a JSON object in source order.",
+            "Validates the whole document. The optional path contains literal object keys and defaults to the root. A missing key or non-object yields CodecError.Schema.",
+            &["json", "text", "order"],
+        )),
         ("toml", "declared_keys") => Some((
             "List the keys of one TOML table in the order the document declares them.",
             "Decodes the whole document with the limits, syntax and duplicate-key errors of toml.decode. path selects the table, the root when empty. A key created implicitly by a deeper header or dotted key counts where it first appears. A missing component, or one naming a non-table or an array of tables, fails with CodecError.Schema and value_path.",
@@ -382,9 +392,14 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
         )),
+        ("fs", "lock_identity") => Some((
+            "Reads the device and inode of a live lock's file or directory.",
+            "dev and ino come from the locked descriptor and can be compared with FsRoot.stat. A released lock or a lock from another evaluator fails with fs-lock.",
+            &["filesystem", "locking", "ownership"],
+        )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata, while identity is hidden. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
@@ -494,7 +509,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("ssh", "connect") => Some((
             "Connects, verifies the host key, and authenticates one SSH user.",
-            "Options: host, port, user, timeout_ms; exactly one of host_key (a SHA256 fingerprint) or known_hosts (a Path); exactly one of key (an unencrypted Ed25519 OpenSSH key file) or agent (the agent socket Path) with agent_identity (the SHA256 fingerprint of the Ed25519 identity to sign with). Unknown, changed, revoked and malformed trust fail before authentication. The agent is used only to sign and is never forwarded. The returned SshSession is an opaque owned handle that no program can build, show or serialise; close it or let its scope release it. timeout_ms bounds peer silence, and connecting, authenticating and each key exchange also have a whole-operation deadline (30 seconds or timeout_ms if longer); signals end them as SshError.Canceled.",
+            "Options: host, port, user, timeout_ms; exactly one of host_key (a SHA256 fingerprint) or known_hosts (a Path); exactly one of key (an unencrypted Ed25519 OpenSSH key file) or agent (the agent socket Path) with agent_identity (the SHA256 fingerprint of the Ed25519 identity to sign with). timeout_ms defaults to 10000. Options and trust material are checked before any connection is made; unknown, changed, revoked and malformed trust fail before any credential is read or the agent is contacted, and known_hosts is never written. A key file readable by group or others, not a regular file, or larger than 64 KiB is SshError.Key. The agent is asked only to sign for agent_identity and is never forwarded. The returned SshSession is an opaque owned handle that no program can build, show or serialise; close it or let its scope release it. timeout_ms bounds peer silence, and connecting, authenticating and each key exchange also have a whole-operation deadline (30 seconds or timeout_ms if longer); signals end them as SshError.Canceled.",
             &["ssh", "connect", "trust", "session"],
         )),
         ("ssh", "connect_all") => Some((
@@ -504,7 +519,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("ssh", "exec") => Some((
             "Runs one remote command string over an SSH session.",
-            "Returns the exit code, signal, missing-completion flag, and captured stdout and stderr; a returned result means the command was submitted. A nonzero exit or signal is a result; a channel closed without either has missing = true and exit_code -1, never zero. Options: timeout_ms (whole command; none means only cancellation ends a silent command), max_output (applied to each captured stream; a stream sent to a file is not captured and not limited), env (a Record of Str values sent as SSH env requests before the command; servers accept only the names they allow, commonly LANG and LC_*, and a refused one is SshError.Rejected with the command not run), stdin (Bytes), stdin_path, stdout_path, stderr_path; when both stdin and stdin_path are given the bytes are sent first and then the file, so a framing header can precede a streamed payload. After any failure the session is unusable. An SshError carries certainty: ssh.Certainty.NotSubmitted means retrying is safe, ssh.Certainty.Submitted means the command may have run.",
+            "Returns the exit code, signal, missing-completion flag, and captured stdout and stderr; a returned result means the command was submitted. A nonzero exit or signal is a result; a channel closed without either has missing = true and exit_code -1, never zero. Options: timeout_ms (whole command; none means only cancellation ends a silent command; a timed-out command is sent no signal), max_output (default 16 MiB, applied to each captured stream; a stream sent to a file is not captured and not limited), env (a Record of Str values sent as SSH env requests before the command; servers accept only the names they allow, commonly LANG and LC_*, and a refused one is SshError.Rejected with the command not run), stdin (Bytes), stdin_path, stdout_path, stderr_path; when both stdin and stdin_path are given the bytes are sent first and then the file, so a framing header can precede a streamed payload. A command string containing NUL is SshError.Options. A signal cancels a running command as SshError.Canceled: the client sends it TERM and waits up to 2 seconds for its exit report, which does not prove the command stopped. One command runs per session; another call while it runs is SshError.Busy and is never queued. A failure found before the request starts on the connection (invalid options or env names, NUL, SshError.Busy, SshError.Local for a path option that cannot be opened) leaves the session usable. Any failure after that, SshError.Rejected included, leaves it unusable: ssh.info reports usable = false and later calls fail with SshError.Unusable and ssh.Certainty.NotSubmitted. An SshError carries certainty: ssh.Certainty.NotSubmitted means retrying is safe, ssh.Certainty.Submitted means the command may have run.",
             &["ssh", "exec", "remote", "stream"],
         )),
         ("ssh", "info") => Some((
@@ -519,7 +534,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("ssh", "close") => Some((
             "Closes an SSH session.",
-            "Closing is explicit release; the owning scope closes a session that is still open. Closing the connection does not prove that remote descendants ended.",
+            "Closing is explicit release; the owning scope closes a session that is still open. Fails with SshError.Busy while a command runs on the session and SshError.Session once it is closed. Closing the connection does not prove that remote descendants ended.",
             &["ssh", "session", "cleanup"],
         )),
         ("net", "validate_root_bundle") => Some((
@@ -536,6 +551,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts an owned HTTP request and returns its NetJob handle.",
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
+        )),
+        ("net", "download_at") => Some((
+            "Streams an atomic download to a relative file in an open FsRoot.",
+            "The destination parent must exist. Request options match net.download. Pass dest as the relative path argument. Atomic publication is required. Completion waits for publication or cleanup.",
+            &["net", "http", "download", "root"],
         )),
         ("net", "request_many" | "download_many") => Some((
             "Executes a bounded batch of network operations with ordered results.",

@@ -168,6 +168,13 @@ pub(crate) fn step(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn is_fifo(fd: BorrowedFd<'_>) -> bool {
+    rustix::fs::fstat(fd).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
+    })
+}
+
 // Darwin implements FIFOs on socket buffers and does not wake `poll` or
 // `kqueue` readers when a writer blocks in one write larger than the buffer
 // (seen on macOS 27.2); a new poll still reports the data. Waits that include
@@ -177,10 +184,17 @@ fn fifo_slice(fds: &[BorrowedFd<'_>], interests: &[PollInterest]) -> Option<Dura
     const SLICE: Duration = Duration::from_millis(20);
     fds.iter().zip(interests)
         .filter(|(_, interest)| !interest.requested.is_empty())
-        .any(|(fd, _)| rustix::fs::fstat(fd).is_ok_and(|stat| {
-            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
-        }))
+        .any(|(fd, _)| is_fifo(*fd))
         .then_some(SLICE)
+}
+
+// A wait that polls one descriptor still needs a slice on Darwin: a FIFO whose
+// writer blocked mid-write and one whose last writer closed both wake only on a
+// new poll or not at all.
+#[cfg(target_os = "macos")]
+pub(crate) fn fifo_poll_slice(fd: BorrowedFd<'_>) -> Option<Duration> {
+    const SLICE: Duration = Duration::from_millis(20);
+    is_fifo(fd).then_some(SLICE)
 }
 
 // Darwin's poll and kqueue report neither readable nor hangup on a FIFO whose
@@ -191,10 +205,7 @@ fn fifo_slice(fds: &[BorrowedFd<'_>], interests: &[PollInterest]) -> Option<Dura
 pub(crate) fn fifo_readiness_missed_by_poll(fd: BorrowedFd<'_>) -> Option<PollFlags> {
     use std::os::fd::AsRawFd;
     let raw = fd.as_raw_fd();
-    let fifo = rustix::fs::fstat(fd).is_ok_and(|stat| {
-        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
-    });
-    if !fifo || raw >= libc::FD_SETSIZE as libc::c_int {
+    if !is_fifo(fd) || raw >= libc::FD_SETSIZE as libc::c_int {
         return None;
     }
     let mut readable = vec![rustix::event::FdSetElement::default(); rustix::event::fd_set_num_elements(1, raw + 1)];
@@ -216,10 +227,7 @@ pub(crate) fn fifo_readiness_missed_by_poll(fd: BorrowedFd<'_>) -> Option<PollFl
 // terminate the process.
 #[cfg(target_os = "macos")]
 fn fifo_writer_without_reader(fd: BorrowedFd<'_>) -> bool {
-    let fifo = rustix::fs::fstat(fd).is_ok_and(|stat| {
-        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
-    });
-    fifo && matches!(rustix::io::write(fd, &[]), Err(Errno::PIPE))
+    is_fifo(fd) && matches!(rustix::io::write(fd, &[]), Err(Errno::PIPE))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -229,6 +237,11 @@ fn fifo_writer_without_reader(_: BorrowedFd<'_>) -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn fifo_readiness_missed_by_poll(_: BorrowedFd<'_>) -> Option<PollFlags> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn fifo_poll_slice(_: BorrowedFd<'_>) -> Option<Duration> {
     None
 }
 

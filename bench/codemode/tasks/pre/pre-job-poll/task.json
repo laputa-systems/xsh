@@ -1,0 +1,21 @@
+{
+  "id": "pre-job-poll",
+  "split": "pre",
+  "track": "shared",
+  "families": ["local-service-orchestration", "json", "input-failures"],
+  "origin": "new (preregistered pre split)",
+  "description": "Submit one job to the job service and wait for it to finish. The program's two arguments are the job name and the polling budget `MAX_POLLS`, a positive decimal integer.\n\nSubmit the job once with `jobs_submit` (`svc.jobsSubmit` in TypeScript), passing the name; it returns the job's `id`. Never submit a job twice. If the submission fails, write the failure kind's name to standard error, write nothing to standard output, and exit with status 5.\n\nThen poll with `jobs_status` (`svc.jobsStatus`), passing the id. It answers with the job's `state`, one of `queued`, `running`, `done` or `failed`, and a `detail` text that may be null. Make at most `MAX_POLLS` status calls in all, and stop at the first answer whose state is `done` or `failed`. Wait 100 milliseconds between one status call finishing and the next one starting; do not wait before the first call or after the last. A status call that fails with a transient kind (`Timeout`, `Unavailable` or `RateLimited`) still counts as one of the `MAX_POLLS` calls, tells nothing about the job, and polling goes on. A status call that fails with any other kind stops everything at once: write the kind's name to standard error, write nothing to standard output, and exit with status 5.\n\nOtherwise print one line to standard output: a JSON object with the fields `id` (the job's id), `state` and `detail` (both from the last status call that answered; `\"unknown\"` and `null` when no call answered) and `polls` (the number of status calls made). Exit with status 0 when `state` is `done`, and with status 4 otherwise, which covers a failed job and a budget used up before the job finished.",
+  "variants": ["public", "failed", "exhausted", "outage", "denied"],
+  "exit_codes": [0, 4, 5],
+  "timeout_s": 60,
+  "types": {
+    "Job": {"type": "{id: Str}", "doc": "A submitted job."},
+    "JobStatus": {"type": "{id: Str, state: Str, detail: Str?}", "doc": "A job's current state: queued, running, done or failed, with an optional detail text."}
+  },
+  "capabilities": [
+    {"id": "jobs.submit", "effect": "write", "idempotent": false, "input": {"name": "Str"}, "output": "Job", "description": "Submits a job by name and returns its id."},
+    {"id": "jobs.status", "effect": "read", "input": {"id": "Str"}, "output": "JobStatus", "description": "Reads a job's current status."}
+  ],
+  "xsh_api": ["language:cli.xsh-SCRIPT", "language:core.results", "api:time.sleep", "api:json.encode", "language:core.exit"],
+  "ts_modules": ["node:timers/promises"]
+}
