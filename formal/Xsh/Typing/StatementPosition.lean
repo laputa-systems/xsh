@@ -44,10 +44,17 @@ def classify (site : Site) (ty : TypeClass) (form : Form := .ordinary) : Verdict
     | _, .other =>
       if site == .unitTail || site == .resultUnitTail then .unitMismatch else .ignoredResult
 
+/-- The checker error a verdict reports. A Bool statement is discarded like a
+    Unit one; it reports only the `check.bool-statement` warning
+    (`Verdict.warning`), which asks whether an `assert` was meant. -/
 def Verdict.diagnostic : Verdict → String
-  | .boolStatement => "check.bool-statement"
   | .ignoredResult => "check.ignored-result"
   | .unitMismatch => "check.type-mismatch"
+  | _ => "-"
+
+/-- The checker warning a verdict reports. -/
+def Verdict.warning : Verdict → String
+  | .boolStatement => "check.bool-statement"
   | _ => "-"
 
 theorem ordinary_statement_verdicts :

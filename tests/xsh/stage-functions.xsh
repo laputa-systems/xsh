@@ -1,3 +1,9 @@
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 test test_stage_functions_keep_alias_captures_configuration_order_and_nested_item_context { |ctx|
   let output = test.expect(
     ctx,
@@ -81,16 +87,15 @@ true
 }
 
 test test_named_each_bool_callback_has_no_source_fix { |ctx|
-  let rejected = test.run_xsh(
-    ctx,
-    r"""pure positive(item: Int) -> Bool { item > 0 }
+  let source = r"""pure positive(item: Int) -> Bool { item > 0 }
 let _ = [1] |> each(positive)
-""",
-  )?
-  assert rejected.status == 2, rejected.stderr
-  assert "err[check.bool-statement]" in rejected.stderr, rejected.stderr
-  assert "Bool expression statement is not an assertion" in rejected.stderr, rejected.stderr
-  assert "help:" not in rejected.stderr, rejected.stderr
+"""
+  let ran = test.run_xsh(ctx, source)?
+  assert ran.status == 0, ran.stderr
+  let linted = bool_statement_lint(ctx, "each_bool", source)?
+  assert "warn[check.bool-statement]" in linted, linted
+  assert "Bool expression statement discards its value" in linted, linted
+  assert "help:" not in linted, linted
 }
 
 test test_named_each_int_callback_has_no_discard_fix { |ctx|

@@ -1,3 +1,9 @@
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 test test_assert_failure_stops_script { |ctx|
   let output = test.expect(
     ctx,
@@ -30,7 +36,8 @@ print f"{value} {dynamic().require(Bool)?} {wrapped()?} {wrapped_any()?.require(
 """
 }
 
-test test_bool_statements_and_unit_tails_are_rejected { |ctx|
+test test_bool_statements_and_unit_tails_are_discarded_with_a_warning { |ctx|
+  var case = 0
   for source in [
     """1 == 2
 print "unreachable"
@@ -48,9 +55,6 @@ check()?
 """,
     """[1, 2] |> each { |item| item > 0 }
 """,
-    """let flag = true
-flag
-""",
     """true
 """,
     """proc check() { defer { 1 == 1 } }
@@ -61,11 +65,20 @@ let _ = check()
 """,
   ] {
     let output = test.run_script(ctx, source)?
-    assert output.status == 2, source
-    assert output.stdout == ""
-    assert "check.bool-statement" in output.stderr, output.stderr
-    assert "use `assert <expr>` to assert it, or `let _ = <expr>` to discard it" in output.stderr, output.stderr
+    assert output.status == 0, source + output.stderr
+    case += 1
+    let linted = bool_statement_lint(ctx, f"statement{case}", source)?
+    assert "warn[check.bool-statement]" in linted, linted
+    assert "use `assert <expr>` to assert it, or `let _ = <expr>` to discard it" in linted, linted
   }
+  # The statement runs: its effects happen and the script goes on.
+  let ran = test.run_script(ctx, "1 == 2\nprint \"after\"\n")?
+  assert ran.stdout == "after\n", ran.stdout
+  # A bare Bool name alone reads as a command, which is an error.
+  let bare = test.run_script(ctx, "let flag = true\nflag\n")?
+  assert bare.status == 2, bare.stderr
+  assert "err[check.bool-statement]" in bare.stderr, bare.stderr
+  assert "a Bool name alone is not a statement" in bare.stderr, bare.stderr
 }
 
 test test_unit_tail_and_non_tail_asserts_fail { |ctx|
@@ -258,19 +271,17 @@ print "unreachable"
     status: 3,
   )?
   assert literal.stdout == ""
-  test.expect(
-    ctx,
-    """proc check() {
+  let match_tail = """proc check() {
   match 1 {
     1 => true
     else => false
   }
 }
 check()?
-""",
-    status: 2,
-    stderr: ["check.bool-statement"],
-  )?
+"""
+  test.expect(ctx, match_tail, status: 0)?
+  let linted = bool_statement_lint(ctx, "match_tail", match_tail)?
+  assert "warn[check.bool-statement]" in linted, linted
 }
 
 test test_assertion_aliases_dynamic_boundaries_and_integer_status { |ctx|

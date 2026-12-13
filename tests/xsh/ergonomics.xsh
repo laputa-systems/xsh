@@ -1,3 +1,9 @@
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 pure ergonomics_result_flag(outcome: Result[Int]) -> Bool {
   match outcome {
     Ok(_) => {
@@ -161,10 +167,8 @@ assert 3 < 2 and 2 < skipped()
   assert "2" in output.stderr
 }
 
-test test_ergonomics_statement_branch_bool_is_rejected { |ctx|
-  test.expect(
-    ctx,
-    """proc check_branch() [] {
+test test_ergonomics_statement_branch_bool_is_discarded_with_a_warning { |ctx|
+  let source = """proc check_branch() [] {
   if true {
     false
   } else {
@@ -172,10 +176,10 @@ test test_ergonomics_statement_branch_bool_is_rejected { |ctx|
   }
 }
 check_branch()?
-""",
-    status: 2,
-    stderr: ["check.bool-statement"],
-  )?
+"""
+  test.expect(ctx, source, status: 0)?
+  let linted = bool_statement_lint(ctx, "branch", source)?
+  assert "warn[check.bool-statement]" in linted, linted
 }
 
 test test_ergonomics_list_concatenation_does_not_merge_maps { |ctx|

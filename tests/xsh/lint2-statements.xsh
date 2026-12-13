@@ -50,10 +50,9 @@ proc formatted(file: Path) [fs, process, env, error] -> Result[Str] {
 # Requires that the checker rejects `source` for nothing else.
 proc bool_statement_fixed(ctx: TestContext, source: Str, statements: Int) [fs, process, env, error] -> Result[Path] {
   let file = script(ctx, source)?
-  let reported = run.capture --text "xsht" check $file
-  assert reported.status.exited_with(2), reported.stderr
-  assert reported.stderr.split("err[check.bool-statement]").len() - 1 == statements, reported.stderr
-  assert reported.stderr.split("err[").len() - 1 == statements, reported.stderr
+  # A Bool statement is a warning; a bare Bool name, read as a command, an error.
+  let reported = run.capture --text "xsht" lint --only check.bool-statement $file
+  assert reported.stderr.split("[check.bool-statement]").len() - 1 == statements, reported.stderr
   let _ = run.capture --text "xsht" lint --only check.bool-statement --fix $file
   Ok(file)
 }

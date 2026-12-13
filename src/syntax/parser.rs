@@ -100,6 +100,11 @@ pub struct Parser<'a> {
     /// return type of a callable type that is one. A named type there takes
     /// no angle-bracket arguments because `<` is the comparison.
     conversion_type: bool,
+    /// The type being read is a declared type (`declared_type_expr`), where
+    /// `>` may close arguments opened with `[`. Outside declarations a type
+    /// sits inside an expression, whose bracket-counting lookaheads need
+    /// every `[` closed by `]`.
+    declared_type: bool,
 }
 
 /// The binary operator a token spells (with the keyword after it, for
@@ -234,6 +239,7 @@ impl<'a> Parser<'a> {
             pending_type_close: 0,
             type_depth: 0,
             conversion_type: false,
+            declared_type: false,
             diagnostics: Vec::new(),
         }
     }
@@ -1179,6 +1185,10 @@ impl<'a> Parser<'a> {
     pub(in crate::syntax::parser) fn current_span(&self) -> Span {
         self.span_at(self.index)
             .expect("parser index always points at EOF token")
+    }
+
+    pub(in crate::syntax::parser) fn previous_span_is_question(&self) -> bool {
+        self.index > 0 && self.token_table.tag_at(self.index - 1) == Some(TokenTag::Question)
     }
 
     pub(in crate::syntax::parser) fn previous_span(&self) -> Span {

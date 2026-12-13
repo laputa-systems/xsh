@@ -2977,6 +2977,10 @@ impl<'a> Writer<'a> {
                 output.push_str("try ");
                 self.write_block(*block, indent_for_expr(output), output);
             }
+            ArenaExprKind::ValueBlock(_) if grouping::is_unit_literal(self.arena, &self.source, expr_id) => {
+                // The Unit value, written `()`.
+                output.push_str("()");
+            }
             ArenaExprKind::ValueBlock(block) => {
                 // The indentation is that of the line the head starts.
                 let indent = indent_for_expr(output);

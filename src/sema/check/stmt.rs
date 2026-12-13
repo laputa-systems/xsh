@@ -2933,7 +2933,7 @@ impl Checker {
                 ));
             if *left.unvalidated() == Type::Path {
                 diagnostic = diagnostic.with_note(
-                    "operators never join paths; build the path with an `fp\"...\"` literal",
+                    "compound assignment never joins paths; write `target = target / name`",
                 );
             }
             if left.int_range().is_some() {
@@ -3038,6 +3038,22 @@ impl Checker {
     /// Assertion is explicit, so a Bool in statement position is rejected
     /// rather than asserted or silently discarded. Statement use is decided
     /// from the checked type and its consumer, never from a runtime value.
+    /// A bare name bound to a Bool, written alone as a statement, reads as a
+    /// command of that name: it is rejected, since running `ok` as a program
+    /// is never what the name meant.
+    pub(super) fn reject_bool_name_command(&mut self, source: &str, statement: Span) {
+        let mut diagnostic = Diagnostic::error("a Bool name alone is not a statement")
+            .with_code(DiagnosticCode::CheckBoolStatement)
+            .with_label(Label::primary(
+                statement,
+                "use `assert <name>` to assert it, or `let _ = <name>` to discard it",
+            ));
+        if let Some(fix) = bool_statement_assert_fix(source, statement) {
+            diagnostic = diagnostic.with_fix_hint(fix);
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
     pub(super) fn reject_bool_statement(
         &mut self,
         source: &str,
@@ -3064,7 +3080,10 @@ impl Checker {
         if *ty != Type::Bool {
             return false;
         }
-        let mut diagnostic = Diagnostic::error("Bool expression statement is not an assertion")
+        // The statement runs and its value is discarded, as a Unit
+        // statement's is (StatementPosition.lean): the warning asks whether
+        // an assertion was meant.
+        let mut diagnostic = Diagnostic::warning("Bool expression statement discards its value")
             .with_code(DiagnosticCode::CheckBoolStatement)
             .with_label(Label::primary(
                 statement,

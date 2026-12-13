@@ -25,7 +25,7 @@ pure answer() -> Result[Int] { Ok(2) }
 result-unit-construction	-	-
 pure done() -> Result[Unit] { Ok() }
 
-non-tail-body	check.bool-statement	-
+non-tail-body	-	-
 pure answer() -> Int { false; 2 }
 
 block-statement	check.ignored-result	-
@@ -34,7 +34,7 @@ if true { 2 }
 loop-statement	check.ignored-result	-
 for item in [2] { item + 1 }
 
-top-level-bool	check.bool-statement	-
+top-level-bool	-	-
 false
 
 non-final-int	check.ignored-result	-
@@ -79,13 +79,13 @@ answer()
 explicit-discard	-	-
 let _ = false
 
-unit-tail-bool	check.bool-statement	-
+unit-tail-bool	-	-
 proc work() [] -> Unit { false }
 
 unit-tail-data	check.type-mismatch	-
 proc work() [] -> Unit { "data" }
 
-result-unit-tail-bool	check.bool-statement	-
+result-unit-tail-bool	-	-
 proc work() [] -> Result[Unit] { false }
 
 result-unit-tail-forwards	-	-

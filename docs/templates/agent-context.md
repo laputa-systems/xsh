@@ -16,20 +16,26 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
 
 ## Values
 
-- `let` is immutable, `var` reassignable, `const` fixed at check time. Types are
-  inferred; annotate parameters, empty collections and optionals:
+- `let` is immutable, `var` reassignable, `const` fixed at check time; a top-level
+  `const` whose value needs the running program, such as `const home = env.get("HOME")`,
+  is an immutable runtime binding like `let`. Types are inferred; annotate parameters, empty collections and optionals:
   `var seen: List[Str] = []`, `var counts: Map[Int] = {}` (keys are `Str`),
-  `var cursor: Str? = null`.
+  `var cursor: Str? = null`, or `var cursor: Str?`, which starts as `null`; any other
+  binding needs its value.
 - Types: `Str Int Float Bool Duration Path Bytes List[T] Map[V] T?` and records
   `{name: Str, size: Int}`. Name a record type with `type Row = {...}` before putting it
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
   Both branches of an `if` must have the same type. Type arguments may also be written in
-  angle brackets, `List<Str>`, `Map<List<Int>>`, `Result<T>`, with the same meaning.
+  angle brackets, `List<Str>`, `Map<List<Int>>`, `Result<T>`, with the same meaning. In a
+  binding's, a declared function's or a `type` alias's type, `>` may close a `[`:
+  `List[Row>` is `List[Row]`; after `as` or `is` close with `]`.
   A `type` may reuse a standard type name such as `Group`, `User`, `Command` or `Status`;
   in that module the name means yours.
 - A binding or parameter may take a standard module's name, such as `path` or `csv`;
   in its scope the name means the binding, so `path.name()` calls the value's method.
+  A proc, pure or stream may too (`proc process(...)`): a call or value read of the name
+  means the function, and `process.member` still reads the module.
 - `run`, `stream`, `type`, `match`, `retry`, `loop` and `spawn` may name a binding,
   parameter, pattern or assignment target (`let run = ...`, `Ok(run) =>`, `run += 1`). A use is a name when a
   closing bracket, `,`, `;`, a line end, `.field`, `[i]`, `?`, `??`, `|>`, `==`, `!=`, `<`, `>`,
@@ -42,6 +48,9 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   (`https://x` glued to a word stays a word); `xsht fmt` writes them as `#`.
 - Parentheses that change nothing are a lint warning (`check.redundant-parens`): prefer
   `x += a + "\n"` and `if ok and id not in seen` to `(a + "\n")` or `(id not in seen)`.
+  `()` is the Unit value: `Ok(_) => ()`. A Bool expression alone as a statement, such as a
+  call `mark(x)` that returns `Bool`, runs and drops its value; `xsht lint` warns
+  (`check.bool-statement`) in case `assert` was meant.
   `and` binds tighter than `or`; `xsht lint` suggests `(a and b) or c` for `a and b or c`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
   indices with `for i in range(n)`; `0..n` is only a slice bound, as in `xs[1..3]`.
@@ -53,8 +62,11 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   An optional `x` in `f"{x}"` or `fp"{x}"` displays its value; `null` stops the script.
   `print` takes a literal, an f-string, a name or field path of a bound value (`print n`,
   `print row.size`, also `$n`), or a parenthesized expression such as `print (n + 1)`;
-  an unbound bare word prints as itself. `eprint` writes to standard error.
-- Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`; methods include `read_text()`, `lines()`
+  an unbound bare word prints as itself. `eprint` writes to standard error. An Optional
+  prints its value and, like an f-string interpolation, stops with a display-conversion
+  error on `null`.
+- Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`, and `dir / name` for a Path joined with a
+  Str or Path (the same join; `/` on two Strs stays an error); methods include `read_text()`, `lines()`
   (a stream to loop over or pipe), `write(text)`, `write_atomic(text)`, `exists()`,
   `is_dir()`, `name()`, `parent()`, `remove()`, `readlink()`, `relative_to(base)`,
   `display()`. Durations: `100ms`, `2s`. Host queries return `Result`, predicates
@@ -77,9 +89,13 @@ field or method of a `Result` unwraps it as `?` would: `let out = cd (dir) { run
 `v ?? d` is `v`, and `match v { Ok(x) => ..., Err(e) => ... }` takes the `Ok` arm. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
 
 Declare failures as a family, `error FetchError = Busy | Gone(url: Str)`; construct
-`FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. An
+`FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. A
+value-producing `match` covers every case; `Err(other) => Err(other)?` re-raises the rest. An
 imported family is qualified, as in `Err(stock.StockError.Timeout {..})`. `return` works
-only inside a function; a script ends with `exit N`, also `exit 4 unless ok`.
+only inside a function; a script ends with `exit N`, also `exit 4 unless ok`. `if` after
+`exit N`, `fail MSG`, `return VALUE`, `break VALUE` or `continue` guards it like `when`
+(`exit 1 if failed`); after a bare `return` or `break` it begins the value, so write
+`return when done`.
 
 ## External data
 

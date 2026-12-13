@@ -304,13 +304,28 @@ def «binding» : Rule where
   section_ := .declarations
   name := "binding"
   body :=
-    .seq [
-      .alt [
-        .term ⟨.keyword .«let», false⟩,
-        .term ⟨.keyword .«const», false⟩,
-        .term ⟨.keyword .«var», false⟩
+    .alt [
+      .seq [
+        .alt [
+          .term ⟨.keyword .«let», false⟩,
+          .term ⟨.keyword .«const», false⟩,
+          .term ⟨.keyword .«var», false⟩
+        ],
+        .rule "binding_rest"
       ],
-      .rule "binding_rest"
+      .rule "var_without_value"
+    ]
+
+/-- A `var` of an Optional type may omit its value and starts as `null`: `var found: Path?`. -/
+def «var_without_value» : Rule where
+  section_ := .declarations
+  name := "var_without_value"
+  body :=
+    .seq [
+      .term ⟨.keyword .«var», false⟩,
+      .rule "binding_name",
+      .term ⟨.tag .colon, false⟩,
+      .rule "optional_type"
     ]
 
 def «binding_rest» : Rule where
@@ -322,7 +337,7 @@ def «binding_rest» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .colon, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .term ⟨.tag .equals, false⟩,
       .rule "expression_or_run"
@@ -401,7 +416,7 @@ def «type_declaration» : Rule where
         ],
         .rule "record_schema",
         .seq [
-          .rule "type_expr",
+          .rule "declared_type_expr",
           .opt (
             .rule "int_bounds")
         ]
@@ -652,7 +667,7 @@ def «proc_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .rule "block"
     ]
@@ -672,7 +687,7 @@ def «pure_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .rule "block"
     ]
@@ -694,7 +709,7 @@ def «stream_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .rule "block"
     ]
@@ -710,7 +725,7 @@ def «cli_entry» : Rule where
         .term ⟨.tag .ident, false⟩),
       .seq [
         .term ⟨.tag .lParen, false⟩,
-        .rule "parameters",
+        .rule "declared_parameters",
         .term ⟨.tag .rParen, false⟩
       ],
       .opt (
@@ -718,7 +733,7 @@ def «cli_entry» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .opt (
         .seq [
@@ -760,7 +775,7 @@ def «inferred_parameters» : Rule where
   body :=
     .list true false (
       .alt [
-        .rule "parameter",
+        .rule "declared_parameter",
         .seq [
           .opt (
             .seq [
@@ -815,6 +830,50 @@ def «parameter» : Rule where
         ]
       ]
     ]
+
+/-- A parameter of a declared function, whose type is a `declared_type_expr`. -/
+def «declared_parameter» : Rule where
+  section_ := .declarations
+  name := "declared_parameter"
+  body :=
+    .alt [
+      .seq [
+        .rule "binding_name",
+        .seq [
+          .term ⟨.tag .colon, false⟩,
+          .rule "declared_type_expr"
+        ],
+        .opt (
+          .seq [
+            .term ⟨.tag .equals, false⟩,
+            .rule "expression"
+          ])
+      ],
+      .seq [
+        .rule "binding_name",
+        .term ⟨.tag .equals, false⟩,
+        .rule "expression"
+      ],
+      .seq [
+        .seq [
+          .term ⟨.tag .dot, false⟩,
+          .term ⟨.tag .dot, true⟩,
+          .term ⟨.tag .dot, true⟩
+        ],
+        .rule "binding_name",
+        .seq [
+          .term ⟨.tag .colon, false⟩,
+          .rule "declared_type_expr"
+        ]
+      ]
+    ]
+
+def «declared_parameters» : Rule where
+  section_ := .declarations
+  name := "declared_parameters"
+  body :=
+    .list true false (
+      .rule "declared_parameter")
 
 def «effects» : Rule where
   section_ := .declarations
@@ -929,6 +988,16 @@ def «postfix_guard» : Rule where
       .rule "expression"
     ]
 
+/-- `if CONDITION` after a control statement's operand, or after `continue`, means `when CONDITION`: `exit 1 if failed`, `return x if done`, `continue if done`. After a bare `return` or `break`, `if` begins the value. -/
+def «if_guard» : Rule where
+  section_ := .statements
+  name := "if_guard"
+  body :=
+    .seq [
+      .term ⟨.keyword .«if», false⟩,
+      .rule "expression"
+    ]
+
 def «guarded_value» : Rule where
   section_ := .statements
   name := "guarded_value"
@@ -959,7 +1028,11 @@ def «return_statement» : Rule where
       .opt (
         .alt [
           .rule "postfix_guard",
-          .rule "guarded_value"
+          .rule "guarded_value",
+          .seq [
+            .rule "expression_value",
+            .rule "if_guard"
+          ]
         ])
     ]
 
@@ -992,7 +1065,10 @@ def «break_statement» : Rule where
           .seq [
             .rule "expression",
             .opt (
-              .rule "postfix_guard")
+              .alt [
+                .rule "postfix_guard",
+                .rule "if_guard"
+              ])
           ]
         ])
     ]
@@ -1008,7 +1084,10 @@ def «exit_statement» : Rule where
         .line (
           .rule "expression"),
         .opt (
-          .rule "postfix_guard")
+          .alt [
+            .rule "postfix_guard",
+            .rule "if_guard"
+          ])
       ]
     ]
 
@@ -1023,7 +1102,10 @@ def «fail_statement» : Rule where
         .line (
           .rule "expression"),
         .opt (
-          .rule "postfix_guard")
+          .alt [
+            .rule "postfix_guard",
+            .rule "if_guard"
+          ])
       ]
     ]
 
@@ -1057,7 +1139,10 @@ def «continue_statement» : Rule where
     .seq [
       .term ⟨.keyword .«continue», false⟩,
       .opt (
-        .rule "postfix_guard")
+        .alt [
+          .rule "postfix_guard",
+          .rule "if_guard"
+        ])
     ]
 
 def «defer_statement» : Rule where
@@ -2073,6 +2158,10 @@ def «primary» : Rule where
       .rule "record_literal",
       .rule "map_comprehension",
       .rule "block",
+      .seq [
+        .term ⟨.tag .lParen, false⟩,
+        .term ⟨.tag .rParen, false⟩
+      ],
       .seq [
         .term ⟨.tag .lParen, false⟩,
         .group (
@@ -3836,6 +3925,31 @@ def «named_type» : Rule where
         ])
     ]
 
+/-- A type written with a trailing `?`. -/
+def «optional_type» : Rule where
+  section_ := .types
+  name := "optional_type"
+  body :=
+    .seq [
+      .alt [
+        .seq [
+          .alt [
+            .rule "declared_builtin_type",
+            .rule "named_type"
+          ],
+          .opt (
+            .rule "declared_type_arguments")
+        ],
+        .rule "declared_angle_builtin_type",
+        .seq [
+          .rule "named_type",
+          .rule "declared_angle_arguments"
+        ]
+      ],
+      .term ⟨.tag .question, false⟩
+    ]
+
+/-- The close of type arguments opened with `[`: `]`, or `>` with the same meaning (`List[Int>`), which inside the brackets cannot be a comparison. -/
 def «type_arguments» : Rule where
   section_ := .types
   name := "type_arguments"
@@ -3905,6 +4019,195 @@ def «angle_close_two» : Rule where
         .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
         .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
         .seq [.rule "named_type", .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩]
+      ]
+
+def «square_close» : Rule where
+  section_ := .types
+  name := "square_close"
+  body :=
+    .alt [
+        .term ⟨.tag .rBracket, false⟩,
+        .term ⟨.tag .gt, false⟩
+      ]
+
+/-- The type of a binding, a declared function's parameter or result, or a type alias: a `type_expr` whose arguments opened with `[` may also close with `>` (`square_close`), `List[Int>`. In a conversion or a pattern, inside an expression, they close with `]` only. -/
+def «declared_type_expr» : Rule where
+  section_ := .types
+  name := "declared_type_expr"
+  body :=
+    .alt [
+      .rule "callable_type",
+      .seq [
+        .alt [
+          .rule "declared_builtin_type",
+          .rule "named_type"
+        ],
+        .opt (
+          .rule "declared_type_arguments"),
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
+        .alt [
+          .rule "declared_angle_builtin_type",
+          .seq [
+            .rule "named_type",
+            .rule "declared_angle_arguments"
+          ]
+        ],
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ]
+    ]
+
+def «declared_builtin_type» : Rule where
+  section_ := .types
+  name := "declared_builtin_type"
+  body :=
+    .alt [
+      .seq [
+        .term ⟨.word "List", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "Map", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .opt (
+          .seq [
+            .term ⟨.tag .comma, false⟩,
+            .rule "declared_type_expr"
+          ]),
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "Stream", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "Module", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "Result", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .opt (
+          .seq [
+            .term ⟨.tag .comma, false⟩,
+            .rule "declared_type_expr"
+          ]),
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "Union", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .star (
+          .seq [
+            .term ⟨.tag .comma, false⟩,
+            .rule "declared_type_expr"
+          ]),
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "NonEmpty", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .rule "square_close"
+      ],
+      .seq [
+        .term ⟨.word "Set", false⟩,
+        .term ⟨.tag .lBracket, false⟩,
+        .rule "declared_type_expr",
+        .rule "square_close"
+      ],
+      .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .comma, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .comma, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lBracket, false⟩, .star (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"],
+      .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_angle_close_two"]
+    ]
+
+def «declared_type_arguments» : Rule where
+  section_ := .types
+  name := "declared_type_arguments"
+  body :=
+    .alt [
+        .seq [.term ⟨.tag .lBracket, false⟩, .term ⟨.tag .rBracket, false⟩],
+        .seq [.term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .rule "square_close"],
+        .seq [.term ⟨.tag .lBracket, false⟩, .star (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_angle_close_two"]
+      ]
+
+def «declared_angle_builtin_type» : Rule where
+  section_ := .types
+  name := "declared_angle_builtin_type"
+  body :=
+    .alt [
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .comma, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .comma, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .star (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_angle_close_two"]
+      ]
+
+def «declared_angle_arguments» : Rule where
+  section_ := .types
+  name := "declared_angle_arguments"
+  body :=
+    .alt [
+        .seq [.term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.tag .lt, false⟩, .star (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_angle_close_two"]
+      ]
+
+/-- As `angle_close_two`, in a declared type: the `List[Int>>` of `Map[Str, List[Int>>` too. -/
+def «declared_angle_close_two» : Rule where
+  section_ := .types
+  name := "declared_angle_close_two"
+  body :=
+    .alt [
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.rule "named_type", .term ⟨.tag .lt, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.rule "named_type", .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩]
       ]
 
 /-- The type after `as`: a named type takes no angle-bracket arguments there, so `n as Int < limit` stays a comparison. -/
@@ -4590,13 +4893,13 @@ end Production
 def productions : List Rule := [
   Production.«program», Production.«statements», Production.«separator», Production.«block»,
   Production.«block_parameters», Production.«top_level_declaration», Production.«compound_statement», Production.«simple_statement»,
-  Production.«use_statement», Production.«binding», Production.«binding_rest», Production.«binding_target»,
+  Production.«use_statement», Production.«binding», Production.«var_without_value», Production.«binding_rest», Production.«binding_target»,
   Production.«destructure_field», Production.«type_declaration», Production.«int_bounds», Production.«int_bound»,
   Production.«nominal_type_declaration», Production.«record_schema», Production.«schema_field», Production.«module_contract»,
   Production.«contract_entry», Production.«enum_declaration», Production.«error_declaration», Production.«error_variant»,
   Production.«proc_declaration», Production.«pure_declaration», Production.«stream_declaration», Production.«cli_entry»,
-  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter»,
-  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard»,
+  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter», Production.«declared_parameter», Production.«declared_parameters»,
+  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard», Production.«if_guard»,
   Production.«guarded_value», Production.«return_statement», Production.«yield_statement», Production.«break_statement»,
   Production.«exit_statement», Production.«fail_statement», Production.«wait_until_statement», Production.«continue_statement»,
   Production.«defer_statement», Production.«assert_statement», Production.«expression_statement», Production.«guarded_expression_statement»,
@@ -4624,7 +4927,7 @@ def productions : List Rule := [
   Production.«typed_pattern», Production.«primary_pattern», Production.«list_pattern», Production.«list_rest»,
   Production.«record_pattern», Production.«record_pattern_field», Production.«condition_primary_pattern», Production.«condition_payload»,
   Production.«condition_test_pattern», Production.«type_expr», Production.«callable_type», Production.«builtin_type»,
-  Production.«named_type», Production.«type_arguments», Production.«angle_builtin_type», Production.«angle_arguments», Production.«angle_close_two», Production.«conversion_type», Production.«conversion_callable_type», Production.«run_statement», Production.«named_command»,
+  Production.«named_type», Production.«optional_type», Production.«type_arguments», Production.«angle_builtin_type», Production.«angle_arguments», Production.«angle_close_two», Production.«square_close», Production.«declared_type_expr», Production.«declared_builtin_type», Production.«declared_type_arguments», Production.«declared_angle_builtin_type», Production.«declared_angle_arguments», Production.«declared_angle_close_two», Production.«conversion_type», Production.«conversion_callable_type», Production.«run_statement», Production.«named_command»,
   Production.«print_statement», Production.«env_assignment», Production.«command_argument», Production.«call_argument_chain»,
   Production.«codec_schema_argument», Production.«glued_postfix», Production.«word», Production.«dollar_name»,
   Production.«dollar_suffix», Production.«run_form», Production.«run_end», Production.«run_segment»,

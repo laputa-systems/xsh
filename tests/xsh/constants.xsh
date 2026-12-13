@@ -22,12 +22,17 @@ test test_constants_prepare_data_and_keep_aliases {
 test test_constants_reject_runtime_dependencies { |ctx|
   let ordinary = test.run_script(
     ctx,
-    """let source = 1
-const value = source
-print value
+    """proc show() {
+  let source = 1
+  const value = source
+  print value
+}
+show()
 """,
   )?
   assert ! ordinary.success
+  assert "const cannot reference a runtime binding" in ordinary.stderr, ordinary.stderr
+  assert "bind this one with `let`" in ordinary.stderr, ordinary.stderr
   let overflow = test.run_script(
     ctx,
     """const value = 9223372036854775807 + 1
@@ -69,14 +74,14 @@ const b = a
 """,
     """const value = 1 / 0
 """,
-    """const value = args
+    """proc helper() { const value = args }
 """,
     """pure source() -> Int { 1 }
-const value = source()
+proc helper() { const value = source() }
 """,
-    """const value = "x".upper()
+    """proc helper() { const value = "x".upper() }
 """,
-    """const value = p"config".read_text()?
+    """proc helper() { const value = p"config".read_text()? }
 """,
     """proc helper(input: Int) { const value = input }
 """,
@@ -230,8 +235,10 @@ test test_constants_constructor_spreads_use_prepared_visible_fields {
 test test_constants_constructor_spreads_reject_runtime_and_erased_sources { |ctx|
   for source in [
     """type Config = {value: Int}
-let source = {value: 1}
-const config = Config(...source)
+proc build() {
+  let source = {value: 1}
+  const config = Config(...source)
+}
 """,
     """type Config = {value: Int}
 const source: Map[Int] = {value: 1}

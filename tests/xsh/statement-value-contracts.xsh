@@ -1,3 +1,9 @@
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 test explicit_payloads { |ctx|
   let output = test.expect(
     ctx,
@@ -144,7 +150,8 @@ print ${direct is Err(_)} ${result is Err(_)} ${tail is Err(_)}
 """
 }
 
-test unit_consuming_bool_statements_are_rejected { |ctx|
+test unit_consuming_bool_statements_are_discarded_with_a_warning { |ctx|
+  var case = 0
   for source in [
     """proc check() [error] -> Unit { false }
 """,
@@ -156,8 +163,10 @@ test unit_consuming_bool_statements_are_rejected { |ctx|
 """,
   ] {
     let output = test.run_script(ctx, source)?
-    assert output.status == 2, source
-    assert "check.bool-statement" in output.stderr, output.stderr
+    assert output.status == 0, source + output.stderr
+    case += 1
+    let linted = bool_statement_lint(ctx, f"unit{case}", source)?
+    assert "warn[check.bool-statement]" in linted, linted
   }
 }
 

@@ -285,7 +285,7 @@ impl Checker {
                 self.lookup_value_binding_at(name, span),
                 super::ValueBindingLookup::Found(binding) if binding.ty == Type::Bool
             ) {
-                self.reject_bool_statement(source, &Type::Bool, span);
+                self.reject_bool_name_command(source, span);
                 return;
             }
         }
@@ -678,7 +678,7 @@ impl Checker {
 
     fn require_printable(&mut self, ty: &Type, span: Span) {
         if self.reject_dynamic_word(ty, span) {
-        } else if !self.require_value_conversion(ty, ValueConversion::Display, span) {
+        } else if !self.require_value_conversion(Self::interpolated_payload(ty), ValueConversion::Display, span) {
             self.report_conversion(
                 span,
                 ty,

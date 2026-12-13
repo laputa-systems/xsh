@@ -524,7 +524,63 @@ fn angle_brackets_write_type_arguments() {
     ] {
         assert_parser_and_grammar_agree(source, true);
     }
-    assert_parser_and_grammar_agree("let xs: List[Int> = []\n", false);
+    assert_parser_and_grammar_agree("let xs: List<Int] = []\n", false);
+}
+
+#[test]
+fn angle_closes_square_type_arguments() {
+    for source in [
+        "let xs: List[Int> = []\n",
+        "let m: Map[Str, List[Int>> = {}\n",
+        "let m: List<List[Int>> = []\n",
+        "type Pair<A, B> = {first: A, second: B}\nlet p: Pair[Int, Str>? = null\n",
+        "proc f(xs: List[Int>) -> Map[Str, List[Int>> { {} }\n",
+        "type Rows = List[Row>\n",
+        "let big = a > b\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    // Inside an expression a type's `[` closes with `]` only.
+    for source in [
+        "let xs: List[> = []\n",
+        "let ok = x is List[Int>\n",
+        "let n = x as List[Int>\n",
+        "let f: proc(xs: List[Int>) -> Int = g\n",
+    ] {
+        assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+#[test]
+fn if_after_a_control_statement_guards_it() {
+    for source in [
+        "exit 1 if failed\n",
+        "return x if done\n",
+        "return if a { 1 } else { 2 }\n",
+        "break 3 if done\n",
+        "break if a { 1 } else { 2 }\n",
+        "continue if done\n",
+        "fail \"no\" if bad\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn empty_parentheses_are_unit() {
+    for source in ["let u = ()\n", "match r {\n  Ok(_) => ()\n  else => f()\n}\n"] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn an_optional_var_may_omit_its_value() {
+    for source in ["var x: Int?\n", "var xs: List[Str]?\nxs = []\n", "var p: Pair<Int, Str>?\n"] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    for source in ["var x: Int\n", "let x: Int?\n", "const x: Int?\n", "var x\n"] {
+        assert_parser_and_grammar_agree(source, false);
+    }
 }
 
 #[test]

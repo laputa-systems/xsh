@@ -320,8 +320,8 @@ check(5)?
 """
   let root = project(ctx, {"main.xsh": source})?
   let listed = xsht(root, ["lint", "main.xsh"])?
-  assert listed.status.exited_with(2), listed.stderr
-  assert listed.stderr.split("err[check.bool-statement]").len() == 4, listed.stderr
+  assert listed.status.exited_with(1), listed.stderr
+  assert listed.stderr.split("warn[check.bool-statement]").len() == 4, listed.stderr
   assert "help: insert `assert` in a braced match arm -> { assert note(0) < note(n) }" in listed.stderr, listed.stderr
 
   let fixed = xsht(root, ["lint", "--fix", "main.xsh"])?

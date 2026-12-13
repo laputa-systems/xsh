@@ -685,7 +685,17 @@ fn brace_reads_as_record(arena: &AstArena, kind: &ArenaExprKind) -> bool {
 
 /// Whether `expr`, written in `context` with only the parentheses its own
 /// children need, must be parenthesized for the parser to rebuild it.
+/// Whether `expr` is the Unit value written `()`: an empty value block
+/// whose text is the two parentheses. It is a primary that is never grouped.
+pub fn is_unit_literal(arena: &AstArena, source: &str, expr: ExprId) -> bool {
+    matches!(arena.expr(expr).kind, ArenaExprKind::ValueBlock(block)
+        if source.get(arena.span(arena.block(block).span).range()) == Some("()"))
+}
+
 pub fn needs_parens(arena: &AstArena, source: &str, expr: ExprId, context: Context) -> bool {
+    if is_unit_literal(arena, source, expr) {
+        return false;
+    }
     let kind = arena.expr(expr).kind;
     // A pipeline whose last stage is complete continues like a primary at
     // the level where `|>` applies; elsewhere it binds below every operator.
@@ -1362,14 +1372,19 @@ pub fn statement_may_continue(kind: &ArenaStmtKind) -> bool {
     )
 }
 
-/// Whether a grouping diagnostic is a style finding: a redundant parenthesis
-/// or an ungrouped mix of `and` and `or`. Both are warnings that `xsht lint`
-/// reports and fixes; `xsht check` and running a script accept the source.
+/// Whether a checker diagnostic is a style finding: a redundant parenthesis,
+/// an ungrouped mix of `and` and `or`, or a Bool statement whose value is
+/// discarded. Each is a warning that `xsht lint` reports; `xsht check` and
+/// running a script accept the source.
 pub fn is_style_finding(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == crate::diagnostic::Severity::Warning
         && matches!(
             diagnostic.code,
-            Some(DiagnosticCode::CheckRedundantParens | DiagnosticCode::CheckMixedLogical)
+            Some(
+                DiagnosticCode::CheckRedundantParens
+                    | DiagnosticCode::CheckMixedLogical
+                    | DiagnosticCode::CheckBoolStatement
+            )
         )
 }
 
