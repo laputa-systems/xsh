@@ -1,0 +1,69 @@
+{
+  "id": "pre2-ticket-escalate",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Escalate the tickets that have waited too long. The program takes two arguments: `NOW`, a UTC time written `YYYY-MM-DDTHH:MM:SSZ` (a four-digit year; two-digit month `01` to `12`, day `01` to `31`, hour `00` to `23`, minute and second `00` to `59`; the `T` and the `Z` are literal), and `HOURS`, a positive decimal integer written with digits only and no leading zero. Any other number of arguments, or an argument of any other shape, is a usage error: print a message to standard error, print nothing to standard output, call the service not at all, and exit with status 2. A `NOW` of the right shape always names a real time.\n\nRead the tickets with `tickets_page` (`svc.ticketsPage` in TypeScript): ask for the first page with a `null` cursor, then pass each page's `next` cursor, and stop after the page whose `next` is `null`. The log never has more than 20 pages. The list shifts while you read it, so a ticket can appear again on a later page; copies of one ticket (same `id`) are identical, and a ticket is handled once, at its first appearance.\n\nA ticket `{id, state, opened_at, escalated}` must be escalated when its `state` is exactly `open`, its `escalated` flag is false, and its `opened_at` (written like `NOW`) is more than `HOURS` hours before `NOW`: strictly more, so a ticket opened exactly `HOURS` hours before `NOW` stays as it is, and so does a ticket opened after `NOW`. Escalate each such ticket once with `tickets_escalate` (`svc.ticketsEscalate`), passing its id. Never call it for any other ticket. It changes the service and is not idempotent: never repeat it for a ticket, even after a failure. A failed escalation does not stop the others.\n\nPrint one line to standard output: a JSON object `{\"seen\": N, \"escalated\": [ID, ...], \"failed\": [{\"id\": ID, \"kind\": KIND}, ...]}`, where `N` is the number of distinct tickets read, `escalated` lists the ids whose escalation succeeded, `failed` lists the ids whose escalation failed with the failure kind's name as `KIND` (such as `Conflict`), and both lists follow the order in which the tickets first appeared. Exit with status 0 when no escalation failed, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "boundary",
+    "failures",
+    "idle",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Ticket": {
+      "type": "{id: Str, state: Str, opened_at: Str, escalated: Bool}",
+      "doc": "One support ticket. `opened_at` is a UTC time written YYYY-MM-DDTHH:MM:SSZ."
+    },
+    "Page": {
+      "type": "{tickets: List[Ticket], next: Str?}",
+      "doc": "One page of the ticket list. `next` is the cursor of the following page, or null on the last page."
+    },
+    "Escalation": {
+      "type": "{id: Str, level: Int}",
+      "doc": "A ticket that has been escalated, with its new escalation level."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "tickets.page",
+      "effect": "read",
+      "input": {
+        "cursor": "Str?"
+      },
+      "output": "Page",
+      "description": "Reads one page of the ticket list. Pass null for the first page, then the previous page's `next`."
+    },
+    {
+      "id": "tickets.escalate",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Escalation",
+      "description": "Escalates one ticket to the next level."
+    }
+  ],
+  "xsh_api": [
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "api:time.from_calendar",
+    "language:core.membership",
+    "language:core.results",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
