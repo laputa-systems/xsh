@@ -68,8 +68,8 @@ export pure toolchain_sha256(arch: Arch) -> ToolchainPins {
       xsht: "b8a3f8ce679e93498d47321bb3e9501ca5d9cc4c438b0bafa9b38aa840dad101",
     )
     Aarch64 => ToolchainPins(
-      xsh: "8528564e00930a9143d9547baaca67a93c6a85e8c40460eaaf62d02dcdbc6396",
-      xsht: "d9326f9d71aec1bb0f54a3ed871a42e7345814779041bb15e5b84f1701591b73",
+      xsh: "59faa549236922cd47d875f4b254599e0444e0240bf61c7b83383ccffc19d56b",
+      xsht: "1da8c7884bc6e4253e58a1963de6ac41c511f3859bbfc8389c0c3c01e58d22f3",
     )
   }
 }
