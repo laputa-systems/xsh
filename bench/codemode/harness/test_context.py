@@ -82,6 +82,54 @@ class ContextCommandTests(unittest.TestCase):
         self.assertIn("differs from the baseline", output)
 
 
+class PreregisteredPlanTests(unittest.TestCase):
+    @staticmethod
+    def task(index: int, track: str) -> tasks.Task:
+        return tasks.Task(f"pre-{index:02d}", Path("."), {"split": "pre", "track": track}, None)
+
+    def contexts(self) -> dict:
+        registration = manifest.preregistration()["aids"]
+        return {
+            "xsh-luna": {"file": "luna.md", "sha256": registration["xsh"]["sha256"]},
+            "ts": {"file": "typescript-sx.md", "sha256": registration["ts"]["sha256"]},
+        }
+
+    def test_arm_order_alternates_by_task_and_sample(self):
+        selected = [self.task(i, "native") for i in range(4)]
+        cells = manifest.alternating_schedule(selected, ["xsh-luna", "ts"], 3)
+        self.assertEqual([c["order"] for c in cells], list(range(24)))
+        firsts = [(c["task"], c["sample"], c["condition"]) for c in cells[::2]]
+        for task_id, sample, condition in firsts:
+            index = int(task_id.removeprefix("pre-"))
+            self.assertEqual(condition, "xsh-luna" if (index + sample) % 2 == 0 else "ts")
+        pairs = list(zip(cells[::2], cells[1::2]))
+        self.assertTrue(all((a["task"], a["sample"]) == (b["task"], b["sample"]) for a, b in pairs))
+        self.assertTrue(all(a["condition"] != b["condition"] for a, b in pairs))
+
+    def test_design_refuses_wrong_track_counts_and_changed_aids(self):
+        balanced = [self.task(i, "native") for i in range(12)] + [self.task(i, "shared") for i in range(12, 24)]
+        design = manifest.preregistered_design(balanced, self.contexts())
+        self.assertEqual(design["samples"], 3)
+        self.assertEqual(len(design["schedule"]), 24 * 2 * 3)
+        with self.assertRaises(ValueError):
+            manifest.preregistered_design(balanced[:-1], self.contexts())
+        changed = self.contexts()
+        changed["xsh-luna"]["sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            manifest.preregistered_design(balanced, changed)
+
+    def test_margin_readings(self):
+        self.assertEqual(report.margin_reading((-0.05, 0.02), 0.10), "comparable")
+        self.assertEqual(report.margin_reading((-0.30, -0.12), 0.10), "worse")
+        self.assertEqual(report.margin_reading((-0.20, 0.0), 0.10), "inconclusive")
+        self.assertEqual(report.margin_reading((1.1, 1.2), 1.25, ratio=True), "comparable")
+        self.assertEqual(report.margin_reading((1.1, 1.4), 1.25, ratio=True), "not established")
+
+    def test_too_many_excluded_pairs_invalidate_the_decision(self):
+        rows = report.decision_rows([], "xsh-luna", manifest.preregistration(), 8, 72)
+        self.assertIn("The run is invalid", rows[-1])
+
+
 class LunaSmokeTests(unittest.TestCase):
     def setUp(self):
         scratch = RUNS / "tmp"
@@ -220,8 +268,8 @@ class LunaSmokeTests(unittest.TestCase):
         self.assertEqual(self.plan["budget"]["programs"], 3)
         for switch in ("--no-session", "--no-tools", "--no-skills", "--no-context-files", "--no-mcp"):
             self.assertIn(switch, self.plan["isolation"])
-        summary, scored = report.render_luna(self.out, self.plan)
-        self.assertEqual(scored, 0)
+        summary, complete = report.render_luna(self.out, self.plan)
+        self.assertFalse(complete)
         self.assertIn("0 complete pairs of 3 planned", summary)
         self.assertEqual(summary.count(": synthetic"), 6)
         self.assertIn("No scored language results.", summary)

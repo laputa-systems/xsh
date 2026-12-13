@@ -458,8 +458,60 @@ def luna_cell_state(record: trial.TrialRecord, item: dict, plan: dict) -> str:
     return "attested"
 
 
-def render_luna(out: Path, plan: dict) -> tuple[str, int]:
-    lines = ["# Luna Medium static development report", "",
+def margin_reading(bounds: tuple[float, float] | None, margin: float, *, ratio: bool = False) -> str:
+    if bounds is None:
+        return "undefined"
+    low, high = bounds
+    if ratio:
+        return "comparable" if high < margin else "not established"
+    if low > -margin:
+        return "comparable"
+    return "worse" if high < -margin else "inconclusive"
+
+
+def decision_rows(cells: list[Cell], xsh: str, registration: dict, excluded_pairs: int, planned_pairs: int) -> list[str]:
+    limit = registration["design"]["max_excluded_fraction"]
+    rows = [f"Excluded pairs: {excluded_pairs} of {planned_pairs}; the registered limit is {pct(limit)} of pairs.", ""]
+    if excluded_pairs > limit * planned_pairs:
+        return [*rows, "The run is invalid: more pairs were excluded than the preregistration allows. No comparison is read."]
+    a = [c for c in cells if c.condition == xsh]
+    b = [c for c in cells if c.condition == "ts"]
+    tasks = sorted({c.task for c in a} & {c.task for c in b})
+
+    def diff(key: str):
+        def statistic(sample: list[str]) -> float | None:
+            x, y = rate(a, sample, key), rate(b, sample, key)
+            return None if x is None or y is None else x - y
+        return statistic
+
+    def ratio(sample: list[str]) -> float | None:
+        x, y = per_solved(a, sample, strict=True), per_solved(b, sample, strict=True)
+        return None if x is None or not y else x / y
+
+    analysis = registration["analysis"]
+    measures = [analysis["primary"], *(m for m in analysis["secondary"] if "margin" in m)]
+    rows += ["| Measure | Estimate [95% CI] | Margin | Reading |", "|---|---|---|---|"]
+    for measure in measures:
+        key, margin = measure["key"], measure["margin"]
+        if key == "tokens_ratio":
+            value, bounds = ratio(tasks), bootstrap(tasks, ratio)
+            estimate = "undefined" if value is None or bounds is None else f"{value:.2f} [{bounds[0]:.2f}, {bounds[1]:.2f}]"
+            reading = margin_reading(bounds, margin, ratio=True)
+            shown = f"{margin:.2f}x"
+        else:
+            value, bounds = diff(key)(tasks), bootstrap(tasks, diff(key))
+            estimate = f"{pct(value)} {interval(bounds)}"
+            reading = margin_reading(bounds, margin)
+            shown = f"-{pct(margin)}"
+        role = "primary" if measure is analysis["primary"] else "secondary"
+        rows.append(f"| {measure['measure']} ({role}) | {estimate} | {shown} | {reading} |")
+    return rows
+
+
+def render_luna(out: Path, plan: dict, registration: dict | None = None) -> tuple[str, bool]:
+    preregistered = plan["split"] == "pre"
+    title = "# Luna Medium preregistered report" if preregistered else "# Luna Medium static development report"
+    lines = [title, "",
              "Requested OpenAI `gpt-6-luna` at `medium`. Only complete pairs with provider-reported evidence are scored.", ""]
     pairs = defaultdict(list)
     excluded = []
@@ -477,21 +529,34 @@ def render_luna(out: Path, plan: dict) -> tuple[str, int]:
             cells.extend(cell_of(record) for _, record in pair)
         else:
             excluded.extend((item, "unmatched", record) for item, record in pair)
-    lines += [f"{len(cells) // 2} complete pairs of {len(plan['schedule']) // 2} planned.", ""]
+    planned_pairs = len(plan["schedule"]) // 2
+    lines += [f"{len(cells) // 2} complete pairs of {planned_pairs} planned.", ""]
     for item, state, record in excluded:
         usage = "" if record is None else f" ({cell_of(record).tokens.total:,} known tokens)"
         lines.append(f"- {item['cell']}: {state}{usage}")
+    missing = any(state == "missing" for _, state, _ in excluded)
     if not cells:
-        return "\n".join([*lines, "", "No scored language results.", ""]), 0
+        return "\n".join([*lines, "", "No scored language results.", ""]), False
     conditions = list(plan["contexts"])
+    xsh = next(c for c in conditions if c != "ts")
+    complete = len(cells) == len(plan["schedule"])
+    if preregistered:
+        if registration is None:
+            raise ValueError("a preregistered report needs its registration")
+        excluded_pairs = planned_pairs - len(cells) // 2
+        lines += ["", "## Preregistered decision", "",
+                  *decision_rows(cells, xsh, registration, excluded_pairs, planned_pairs), ""]
+        if missing:
+            lines += ["Cells are still missing: the decision is provisional until every cell has run.", ""]
+        complete = not missing and excluded_pairs <= registration["design"]["max_excluded_fraction"] * planned_pairs
     lines += ["", "First-shot correctness is primary. Rates and intervals resample matched tasks.", ""]
     for track, title in ((None, "All tasks"), ("shared", "Shared capabilities"), ("native", "Native scripting")):
         lines += [f"## {title}", "", *condition_rows(cells, conditions, track, strict=True), "",
-                  *paired_rows(cells, [(c, "ts") for c in conditions if c != "ts"], track, strict=True), ""]
+                  *paired_rows(cells, [(xsh, "ts")], track, strict=True), ""]
     lines += ["## Per task", "", *task_rows(cells, conditions), "", "## Repairs", "",
               *repair_rows(cells, conditions), "", "## Accounting", "", *accounting_rows(cells, conditions), "",
               "Tokens per solve include failed cells in complete pairs. Missing token fields make that estimate unavailable.", ""]
-    return "\n".join(lines), len(cells)
+    return "\n".join(lines), complete
 
 
 def render(runs: list[Path], taxonomy_paths: list[Path] | None, thresholds_path: Path | None = None) -> str:

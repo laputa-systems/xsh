@@ -13,7 +13,6 @@ from config import (
     CONTAINER_PIDS,
     HARNESS,
     LANE_BASE,
-    TOOLCHAIN_REVISION,
     LUNA_AUTHOR_TIMEOUT_S,
     LUNA_OUTPUT_TOKEN_LIMIT,
     LUNA_ROUTE,
@@ -22,11 +21,13 @@ from config import (
     NATIVE_ARCH,
     PI,
     PI_ISOLATION,
+    PREREGISTRATION,
     ROOT,
     SYSTEM_PROMPT,
     SX_REVISION,
     THINKING,
     TOOLCHAIN,
+    TOOLCHAIN_REVISION,
     TOOLCHAIN_SHA256,
     TS_BASE_IMAGE,
     TS_TREE_SHA256,
@@ -40,6 +41,7 @@ LUNA_SCHEMA = "codemode-luna-plan/1"
 LUNA_DEV_TASKS = (
     "dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs",
 )
+LUNA_SPLITS = ("dev", "pre")
 LUNA_HARNESS = (
     "bindings.py", "boundary.py", "codemode.py", "config.py", "evaluate.py", "fixtures.py", "manifest.py", "model.py",
     "prompts.py", "report.py", "service.mjs", "tasks.py", "trial.py",
@@ -171,15 +173,73 @@ def load(out: Path) -> dict:
     return manifest
 
 
-def luna_plan(tasks: list[Task]) -> dict:
-    if not tasks or any(task.id not in LUNA_DEV_TASKS or task.data["split"] != "dev" for task in tasks):
-        raise ValueError("the Luna development plan only accepts the registered development tasks")
+def preregistration() -> dict:
+    return json.loads(PREREGISTRATION.read_text())
+
+
+def alternating_schedule(tasks: list[Task], conditions: list[str], samples: int) -> list[dict]:
+    xsh, ts = conditions
+    cells = []
+    for sample in range(samples):
+        for index, task in enumerate(sorted(tasks, key=lambda t: t.id)):
+            order = (xsh, ts) if (index + sample) % 2 == 0 else (ts, xsh)
+            cells += [
+                {"cell": f"{task.id}/{c}/{sample}", "task": task.id, "condition": c, "sample": sample} for c in order
+            ]
+    for order, cell in enumerate(cells):
+        cell["order"] = order
+    return cells
+
+
+def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
+    registration = preregistration()
+    wanted = registration["tasks"]
+    tracks = [task.data["track"] for task in tasks]
+    if any(task.data["split"] != wanted["split"] for task in tasks):
+        raise ValueError(f"the preregistered plan only accepts tasks from the {wanted['split']} split")
+    if (tracks.count("native"), tracks.count("shared")) != (wanted["native"], wanted["shared_capability"]):
+        raise ValueError(
+            f"the preregistration needs {wanted['native']} native and {wanted['shared_capability']} shared tasks, "
+            f"found {tracks.count('native')} and {tracks.count('shared')}"
+        )
+    aids = registration["aids"]
+    found = {contexts[name]["file"]: contexts[name]["sha256"] for name in contexts}
+    for aid in (aids["xsh"], aids["ts"]):
+        name = aid["file"].removeprefix("contexts/")
+        if found.get(name) != aid["sha256"]:
+            raise ValueError(f"{name} differs from the digest the preregistration froze")
+    samples = registration["design"]["samples_per_arm"]
+    return {
+        "purpose": "preregistered",
+        "preregistration": sha256(PREREGISTRATION),
+        "samples": samples,
+        "schedule": alternating_schedule(tasks, list(contexts), samples),
+    }
+
+
+def luna_plan(tasks: list[Task], split: str = "dev") -> dict:
     conditions = prompts.LUNA_CONDITIONS
+    contexts = {
+        name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
+        for name, condition in conditions.items()
+    }
+    if not tasks:
+        raise ValueError("a Luna plan needs at least one task")
+    if split == "dev":
+        if any(task.id not in LUNA_DEV_TASKS or task.data["split"] != "dev" for task in tasks):
+            raise ValueError("the Luna development plan only accepts the registered development tasks")
+        design = {
+            "purpose": "development-only", "samples": 1, "seed": 20261211,
+            "schedule": schedule(tasks, list(conditions), 1, 20261211),
+        }
+    elif split == "pre":
+        design = preregistered_design(tasks, contexts)
+    else:
+        raise ValueError(f"no Luna plan for the {split} split")
     provider, model, reasoning = LUNA_ROUTE
     return {
         "schema": LUNA_SCHEMA,
-        "purpose": "development-only",
-        "split": "dev",
+        "split": split,
         "requested": {"provider": provider, "model": model, "reasoning": reasoning},
         "required_evidence": "provider-response",
         "system": SYSTEM_PROMPT,
@@ -193,15 +253,10 @@ def luna_plan(tasks: list[Task]) -> dict:
         "toolchain_expected": TOOLCHAIN_SHA256[NATIVE_ARCH],
         "images_expected": {"xsh": XSH_IMAGE, "ts_tree": TS_TREE_SHA256[NATIVE_ARCH], "ts_base": TS_BASE_IMAGE},
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
-        "contexts": {
-            name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
-            for name, condition in conditions.items()
-        },
+        "contexts": contexts,
         "tasks": {task.id: task.digest() for task in tasks},
-        "samples": 1,
         "jobs": 1,
-        "seed": 20261211,
-        "schedule": schedule(tasks, list(conditions), 1, 20261211),
+        **design,
     }
 
 
