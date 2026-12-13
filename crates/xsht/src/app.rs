@@ -5,7 +5,7 @@ use crate::xsht::cli::{
     highlight_script, lint_files_timed, refactor_scripts, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
-use crate::xsht::help::{command_help as generated_command_help, root_help};
+use crate::xsht::help::{command_help as generated_command_help, root_help, topic_help};
 use crate::xsht::test::{TestOptions, test_scripts};
 #[cfg(feature = "native-tests")]
 use crate::xsht::test::install_test_cancellation_signal_handlers;
@@ -275,10 +275,11 @@ fn parse_help(args: &[String]) -> Result<Command, String> {
     match args {
         [] => Ok(Command::Help(root_help())),
         [flag] if flag == "-h" || flag == "--help" => Ok(Command::Help(command_help_text("help"))),
-        [command] => help_for_command(command)
+        [name] => help_for_command(name)
+            .or_else(|| topic_help(name))
             .map(Command::Help)
-            .ok_or_else(|| format!("unknown help topic '{command}'")),
-        _ => Err("`xsht help` accepts at most one command".to_string()),
+            .ok_or_else(|| format!("unknown command or help topic '{name}'")),
+        _ => Err("`xsht help` accepts at most one command or topic".to_string()),
     }
 }
 
@@ -878,6 +879,16 @@ mod tests {
             };
             assert_eq!(Some(text), generated_command_help(command.name));
         }
+        for topic in commands::TOPICS {
+            let parsed = parse_tool(vec!["help".to_string(), topic.name.to_string()])
+                .unwrap_or_else(|error| panic!("`xsht help {}`: {error}", topic.name));
+            let Command::Help(text) = parsed else {
+                panic!("`xsht help {}` did not print help", topic.name);
+            };
+            assert_eq!(Some(text), topic_help(topic.name));
+        }
+        assert!(parse_tool(vec!["help".to_string(), "nope".to_string()]).is_err());
+        assert!(parse_tool(vec!["config".to_string()]).is_err());
     }
 
     #[test]
