@@ -3,13 +3,15 @@ extern crate self as xsh;
 
 #[doc(hidden)]
 pub mod product_allocator {
-    #[cfg(feature = "allocator-bun")]
+    // No allocator feature preserves System for seed builds that opt out of
+    // defaults, including the Asterinas boot shell.
+    #[cfg(all(feature = "allocator-bun", target_os = "linux"))]
     pub use xsh_allocator::Global as Allocator;
 
     #[cfg(all(not(feature = "allocator-bun"), feature = "allocator-mimalloc", target_os = "linux"))]
     pub use mimalloc::MiMalloc as Allocator;
 
-    #[cfg(not(any(feature = "allocator-bun", all(feature = "allocator-mimalloc", target_os = "linux"))))]
+    #[cfg(not(all(target_os = "linux", any(feature = "allocator-bun", feature = "allocator-mimalloc"))))]
     pub use std::alloc::System as Allocator;
 }
 

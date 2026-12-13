@@ -7,7 +7,7 @@ publish = false
 autotests = false
 
 [features]
-default = ["allocator-mimalloc", "native-tests"]
+default = ["allocator-bun", "native-tests"]
 allocator-bun = ["xsh/allocator-bun"]
 allocator-mimalloc = ["xsh/allocator-mimalloc"]
 native-tests = ["xsh/native-tests", "xsh/ssh", "xsh-registry/native-tests"]

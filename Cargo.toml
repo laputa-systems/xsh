@@ -69,7 +69,7 @@ path = "src/lib.rs"
 doctest = false
 
 [features]
-default = ["allocator-mimalloc", "native-tests", "net", "ssh", "tools"]
+default = ["allocator-bun", "native-tests", "net", "ssh", "tools"]
 allocator-bun = ["dep:xsh-allocator"]
 allocator-mimalloc = ["dep:libmimalloc-sys", "dep:mimalloc"]
 benchmark = []
@@ -123,7 +123,6 @@ unicode-width = "=0.2.2"
 xsh-net = { path = "crates/xsh-net", optional = true }
 oxish-client = { path = "crates/oxish-client", optional = true }
 xsh-archive = { path = "crates/xsh-archive" }
-xsh-allocator = { path = "crates/xsh-allocator", optional = true }
 xsh-registry = { path = "crates/xsh-registry" }
 xsh-root = { path = "crates/xsh-root" }
 
@@ -146,6 +145,7 @@ zeroize = "1"
 xsh-registry = { path = "crates/xsh-registry" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+xsh-allocator = { path = "crates/xsh-allocator", optional = true }
 libmimalloc-sys = { version = "=0.1.49", optional = true }
 mimalloc = { version = "0.1.52", optional = true }
 
