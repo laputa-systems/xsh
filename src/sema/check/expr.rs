@@ -3093,6 +3093,7 @@ impl Checker {
         let expected = expectation.map(super::types::TypeExpectation::context);
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_expr_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -3112,7 +3113,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             self.warn_flattened_error_handler_arena(arena, arm.value, arm.pattern, &value_ty);
             if let Some(guard) = arm.guard {
                 let guard_ty = self.check_expr_with_schema_arena(
@@ -4067,7 +4070,7 @@ impl Checker {
                 let subject = Self::operand_subject(source, arena.arena.expr_span(base));
                 let nested = self.nested_result_tail_read(arena, base);
                 let initializer = self.result_initializer_read(arena, base);
-                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), initializer.as_ref(), span);
+                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), initializer.map(|initializer| (source, initializer)), span);
                 Type::Unknown
             }
             _ => {

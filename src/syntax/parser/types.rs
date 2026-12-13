@@ -7,28 +7,34 @@ use crate::syntax::token::{Keyword, TokenTag};
 impl<'a> Parser<'a> {
     /// Closes a type argument list. A `>` in place of the `]` is reported
     /// once with its fix and read as the `]`, so the rest of the line still
-    /// parses and reports nothing that follows only from the typo.
+    /// parses and reports nothing that follows only from the typo. The lexer
+    /// reads `>>` and `>=` as one token: the second `>` closes the
+    /// enclosing type arguments, and the `=` begins a binding's value.
     fn expect_type_arguments_close(&mut self, message: &str) {
-        if self.consume(TokenKindMatch::RBracket).is_some() {
+        if self.take_split_type_close(super::SplitTypeClose::Bracket) || self.consume(TokenKindMatch::RBracket).is_some() {
             return;
         }
-        if !self.at(TokenKindMatch::Gt) {
-            self.expect(TokenKindMatch::RBracket, message);
-            return;
-        }
+        let (replacement, rest) = match self.current_tag() {
+            TokenTag::Gt => ("]", None),
+            TokenTag::GtGt => ("]]", Some(super::SplitTypeClose::Bracket)),
+            TokenTag::Ge => ("] =", Some(super::SplitTypeClose::Equals)),
+            _ => {
+                self.expect(TokenKindMatch::RBracket, message);
+                return;
+            }
+        };
         let angle = self.current_span();
-        let help = crate::diagnostic::edited_source_line(self.source, angle, "]").map_or_else(
-            || "close the type arguments with `]`".to_owned(),
-            |line| format!("close the type arguments with `]`: `{line}`"),
-        );
-        self.diagnostics.push(
-            crate::diagnostic::Diagnostic::error("type arguments close with `]`, not `>`")
-                .with_code(crate::diagnostic::DiagnosticCode::ParseExpectedToken)
-                .with_label(crate::diagnostic::Label::primary(angle, "write `]` here"))
-                .with_note("the rule: type arguments are written in square brackets, as in `List[Int]` and `Map[Str, Int]`")
-                .with_fix_hint(crate::diagnostic::FixHint::replacement(angle, help, "]")),
-        );
+        let diagnostic = crate::diagnostic::Diagnostic::error("type arguments close with `]`, not `>`")
+            .with_code(crate::diagnostic::DiagnosticCode::ParseExpectedToken)
+            .with_label(crate::diagnostic::Label::primary(angle, "write `]` here"))
+            .with_note("the rule: type arguments are written in square brackets, as in `List[Int]` and `Map[Str, Int]`")
+            .with_edit(
+                self.source,
+                crate::diagnostic::FixHint::replacement(angle, "close the type arguments with `]`", replacement),
+            );
+        self.diagnostics.push(diagnostic);
         self.bump();
+        self.split_type_close = rest.map(|rest| (angle.end(), rest));
     }
 
     pub(super) fn parse_type_expr(
@@ -126,7 +132,10 @@ impl<'a> Parser<'a> {
                 }
             }
         };
-        if self.consume(TokenKindMatch::LBracket).is_some() {
+        // The rest of a split `>>` or `>=` stands for the next token.
+        let split = self.index > 0
+            && self.split_type_close.is_some_and(|(end, _)| end == self.previous_end());
+        if !split && self.consume(TokenKindMatch::LBracket).is_some() {
             let mut arguments = Vec::new();
             if !self.at(TokenKindMatch::RBracket) {
                 arguments.push(self.parse_type_expr(arena)?);
@@ -138,7 +147,7 @@ impl<'a> Parser<'a> {
             ty =
                 arena.push_applied_type_expr(ty, &arguments, self.span(start, self.previous_end()));
         }
-        if self.consume(TokenKindMatch::Question).is_some() {
+        if !split && self.consume(TokenKindMatch::Question).is_some() {
             let end = self.previous_end();
             ty = arena.push_optional_type_expr(ty, self.span(start, end));
         }

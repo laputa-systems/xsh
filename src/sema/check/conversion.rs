@@ -239,8 +239,11 @@ impl Checker {
         // A missing `error` effect may be reported later, from a deferred
         // check, so its note is attached to that check as well.
         let note = "`as` fails the enclosing function when the conversion fails, as `?` does";
-        let recovered = source
-            .get(span.range())
+        let recovered = self.diagnostics[reported..]
+            .iter()
+            .any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckTryContext))
+            .then(|| source.get(span.range()))
+            .flatten()
             .filter(|written| !written.contains('\n'))
             .and_then(|written| crate::diagnostic::edited_source_line(source, span, &format!("try {{ {written} }} ?? fallback")));
         for diagnostic in &mut self.diagnostics[reported..] {

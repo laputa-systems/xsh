@@ -542,16 +542,26 @@ test test_check_format_json_writes_one_object_per_diagnostic { |ctx|
     assert found.labels[0].style == "primary", lines[0]
     assert found.labels[0].text == "`n` has type Int, never null or an error", lines[0]
     assert found.notes.len() == 1 and found.notes[0].starts_with("the rule: `??`"), lines[0]
-    assert found.helps == ["drop the `?? 0`: `let m = n`"], lines[0]
+    assert found.helps == ["drop the `?? 0`", "the line becomes: `let m = n`"], lines[0]
     assert found.fixes.len() == 1, lines[0]
     let fix = found.fixes[0]
-    assert fix.message == found.helps[0], lines[0]
+    assert fix.message == "drop the `?? 0`", lines[0]
     assert fix.replacement == "", lines[0]
     assert fix.file == "bad.xsh", lines[0]
     assert [fix.start_line, fix.start_column, fix.end_line, fix.end_column] == [2, 10, 2, 15], lines[0]
     let source = "let n = 3\nlet m = n ?? 0\nprint $m\n"
     let fixed = source[0..fix.start_offset] + fix.replacement + source[fix.end_offset..]
     assert fixed == "let n = 3\nlet m = n\nprint $m\n", fixed
+  }
+}
+
+test test_check_format_is_given_once { |ctx|
+  let root = project(ctx, {"ok.xsh": "print ok\n"})?
+  cd (root) {
+    let checked = run.capture --text "xsht" check --format json --format text ok.xsh
+    assert checked.status.exited_with(2), checked.stderr
+    assert checked.stdout == "", checked.stdout
+    assert "`xsht check --format` may be given once" in checked.stderr, checked.stderr
   }
 }
 

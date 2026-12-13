@@ -208,6 +208,27 @@ impl Diagnostic {
 }
 
 impl Diagnostic {
+    /// Adds the edit `fix` and, when the edited line still fits on one line,
+    /// a help that shows that line, so the reader sees the result.
+    pub fn with_edit(mut self, source: &str, fix: FixHint) -> Self {
+        let at = self.fix_hints.len();
+        self.insert_edit(at, source, fix);
+        self
+    }
+
+    /// Inserts the edit `fix`, and the help that shows its edited line, at
+    /// `index` among the fix hints.
+    pub fn insert_edit(&mut self, index: usize, source: &str, fix: FixHint) {
+        let line = fix
+            .span
+            .zip(fix.replacement.as_deref())
+            .and_then(|(span, replacement)| edited_source_line(source, span, replacement));
+        self.fix_hints.insert(index, fix);
+        if let Some(line) = line {
+            self.fix_hints.insert(index + 1, FixHint::new(format!("the line becomes: `{line}`")));
+        }
+    }
+
     /// This diagnostic as one line of JSON (JSON Lines), the record
     /// `xsht check --format json` writes: `code`, `severity`, `message`,
     /// the primary location (`file`, `start_line`, `start_column`,

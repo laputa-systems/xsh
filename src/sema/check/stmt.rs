@@ -4530,6 +4530,7 @@ impl Checker {
     ) {
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -4539,7 +4540,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             if let Some(value) = Self::single_error_handler_value_arena(arena, arm.block) {
                 self.warn_flattened_error_handler_arena(arena, value, arm.pattern, &value_ty);
             }
@@ -5066,7 +5069,11 @@ impl Checker {
         });
         self.boundary.in_pure = pure;
         self.boundary.in_test = def.test_declaration;
-        self.boundary.enclosing_function = Some(super::types::EnclosingFunction::new(source, def.name, body_span, pure, return_ty.clone()));
+        let written_return = (!def.return_ty_defaulted && !return_ty.is_result()
+            && !matches!(return_ty, Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)))
+            .then(|| arena.arena.type_expr_span(def.return_ty));
+        self.boundary.enclosing_function =
+            Some(super::types::EnclosingFunction::new(def.name, body_span, pure, return_ty.clone(), written_return));
         self.boundary.current_effects = if pure {
             None
         } else {
@@ -5245,6 +5252,9 @@ impl Checker {
         }
         self.stream_origin_owner = enclosing_stream_owner;
         self.scopes = saved_capture_scopes;
+        if let Some(function) = self.boundary.enclosing_function.take() {
+            self.cite_enclosing_function(source, &function);
+        }
         self.boundary = enclosing_boundary;
     }
 
@@ -5555,7 +5565,7 @@ impl Checker {
             self.record_inert_local_discard(arena, target, initializer);
         }
         if let ArenaExprOrRun::Expr(expression) = initializer {
-            self.record_nested_result_tail(arena, source, target, expression, &actual);
+            self.record_nested_result_tail(arena, source, target, expression, &actual, ty.is_some() || mutable);
         }
         if let Some(expected) = &expected
             && !contextual_empty_map_initializer_arena(arena, initializer, expected, &actual)
@@ -7747,6 +7757,7 @@ impl Checker {
     ) -> Type {
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -7760,7 +7771,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             if let Some(value) = Self::single_error_handler_value_arena(arena, arm.block) {
                 self.warn_flattened_error_handler_arena(arena, value, arm.pattern, &value_ty);
             }

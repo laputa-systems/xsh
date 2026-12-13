@@ -335,6 +335,9 @@ fn parse_check(args: &[String]) -> Result<Command, String> {
                     .map_err(|message| format!("invalid `xsht check --annotate`: {message}"))?,
             )),
         };
+        if parsed.occurrences("--format").len() > 1 {
+            return Err("`xsht check --format` may be given once".into());
+        }
         let format = match parsed.value("--format") {
             None | Some("text") => CheckFormat::Text,
             Some("json") => CheckFormat::Json,
