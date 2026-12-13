@@ -1,0 +1,38 @@
+{
+  "id": "pre3-crontab-lint",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "text-parsing",
+    "validation",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Check the crontab file `/work/crontab` and report its invalid lines. The file is text with `\\n` line endings; it may be empty. Lines are numbered from 1.\n\nA line is ignored when, trimmed of spaces and tabs, it is empty, starts with `#`, or starts with a variable assignment: a name of letters, digits and `_` that does not begin with a digit, followed immediately by `=`. Every other line is a job line, read as fields separated by one or more spaces or tabs.\n\nIf the first field starts with `@`, it is a macro and must be exactly one of `@reboot`, `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, `@hourly`, otherwise the line is invalid with the reason `unknown macro`. A command (at least one more field) must follow, otherwise the reason is `too few fields`.\n\nOtherwise the line needs six or more fields: five time fields, then the command. With fewer, the reason is `too few fields`. Check the time fields from left to right, each on its own; the first invalid one decides the reason: `bad minute`, `bad hour`, `bad day-of-month`, `bad month` or `bad day-of-week`. No combination of fields is rejected (`31 2` is fine).\n\nA time field is a comma-separated list of non-empty items, all of which must be valid. An item is `*`, a value, or a range `A-B`; `/S` may follow `*` or a range as a step, but a single value takes no step. A number is one or more decimal digits (leading zeros are fine). In the month field a value may also be a name, `jan` to `dec` for 1 to 12, and in the day-of-week field `sun` to `sat` for 0 to 6, in any letter case; names are accepted wherever a value is, range ends included. A range needs `A` less than or equal to `B`, so `mon-sun` is invalid. Limits: minute 0 to 59, hour 0 to 23, day-of-month 1 to 31, month 1 to 12, day-of-week 0 to 7. A step is a number from 1 up to the field's highest limit (59, 23, 31, 12, 7).\n\nPrint one line `LINE: REASON` for every invalid line, in file order, then `invalid=I valid=V`, the numbers of invalid lines and of valid job lines. Exit with status 0 when no line is invalid, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "ranges",
+    "macros",
+    "clean",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.regex-literals",
+    "method:Regex.matches",
+    "method:Str.fields",
+    "method:Str.split",
+    "method:Str.lower",
+    "method:Str.parse_int",
+    "method:Str.trim",
+    "method:Path.read_text",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

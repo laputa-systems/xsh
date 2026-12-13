@@ -34,10 +34,10 @@ def fenced(arm: str, code: str) -> str:
     return f"```{prompts.TAGS[arm][0]}\n{code.rstrip()}\n```\n"
 
 
-def cases(selected: list[Task]) -> list[Case]:
+def cases(selected: list[Task], xsh: str) -> list[Case]:
     found = []
     for task in selected:
-        for condition, spec in prompts.LUNA_CONDITIONS.items():
+        for condition, spec in prompts.luna_conditions(xsh).items():
             arm = spec.arm
             reference = task.reference(arm)
             found.append(Case("known-good", task, condition, 0, (reference,), ("correct",), "the reference is correct"))
@@ -73,7 +73,7 @@ def replay_author(arm: str, replies: tuple[str, ...]) -> trial.LunaAuthor:
 
 
 def run_case(case: Case, out: Path, plan: dict) -> dict:
-    condition = prompts.LUNA_CONDITIONS[case.condition]
+    condition = prompts.luna_condition(case.condition)
     record = trial.run_trial(
         case.task, condition, case.sample, out, model.Backoff(0), plan["contexts"][case.condition]["sha256"],
         luna_author=replay_author(condition.arm, case.replies), synthetic=True,

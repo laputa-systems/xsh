@@ -1,0 +1,66 @@
+{
+  "id": "pre3-ticket-dedupe",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "text-normalization",
+    "idempotence"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Link duplicate tickets of one project in the tracker. The program's only argument is the project name.\n\nRead the project's tickets once with `tickets_list` (`svc.ticketsList` in TypeScript), passing the project name; do not repeat that call. Titles contain only ASCII characters. A ticket whose `duplicate_of` is not `null` is already linked: ignore it completely, as if it were not in the list.\n\nCompute the normalized title of every other ticket, in this order: (1) turn the letters `A` to `Z` into lowercase; (2) delete each of the 32 ASCII punctuation characters ! \" # $ % & ' ( ) * + , - . / : ; < = > ? @ [ \\ ] ^ _ ` { | } ~ (deleted, not replaced by a space, so `e-mail` becomes `email`); (3) treat each run of spaces and tabs as one space and remove the spaces at both ends. A ticket whose normalized title is empty is ignored too. Tickets with the same normalized title are duplicates of each other. In each such group of two or more, the oldest ticket is the one with the smallest `created` (dates written `YYYY-MM-DD`, compared as text); when several share that date, the one whose `id` is smallest in byte order. Every other ticket of the group is a duplicate of the oldest.\n\nLink each duplicate to the oldest ticket of its group with `tickets_link` (`svc.ticketsLink`), passing the duplicate as `ticket` and the oldest as `duplicate_of`. Make the calls one at a time, in ascending byte order of the duplicate's `id`. A link that fails with `Conflict` means someone linked that ticket in the meantime: it counts as skipped. Any other failure is not repeated, counts as failed, and does not stop the run. A link that succeeded is never made again.\n\nPrint one line to standard output: a JSON object with three fields. `linked` is a list of `{\"ticket\": ID, \"of\": ID}` for the links that succeeded, `skipped` is a list of the ids of the skipped duplicates, and `failed` is a list of `{\"ticket\": ID, \"kind\": KIND}` with the failure kind's name, such as `Unavailable`. Each list is in call order. Exit with status 0 when nothing failed, and with status 4 when any link failed.",
+  "variants": [
+    "public",
+    "punct",
+    "linked",
+    "failing",
+    "none"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Ticket": {
+      "type": "{id: Str, title: Str, created: Str, duplicate_of: Str?}",
+      "doc": "One ticket of a project. `created` is a date written YYYY-MM-DD; `duplicate_of` is the id of the ticket this one is already linked to as a duplicate, or null."
+    },
+    "Link": {
+      "type": "{ticket: Str, duplicate_of: Str}",
+      "doc": "A duplicate link that has been made."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "tickets.list",
+      "effect": "read",
+      "input": {
+        "project": "Str"
+      },
+      "output": "List[Ticket]",
+      "description": "Lists every ticket of a project."
+    },
+    {
+      "id": "tickets.link",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "ticket": "Str",
+        "duplicate_of": "Str"
+      },
+      "output": "Link",
+      "description": "Marks a ticket as a duplicate of another ticket."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "method:Regex.replace",
+    "method:Str.lower",
+    "method:Str.fields",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

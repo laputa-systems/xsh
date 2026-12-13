@@ -184,8 +184,8 @@ def start_service(spec: dict, directory: Path) -> Service:
     name = container_name("svc")
     command = [
         *base_flags(name, "none"),
-        "-v", f"{HARNESS / 'service.mjs'}:/svc/service.mjs:ro", "-v", f"{directory / 'spec.json'}:/svc/spec.json:ro",
-        "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/spec.json", "/svc/log/calls.jsonl",
+        "-v", f"{HARNESS / 'service.mjs'}:/svc/service.mjs:ro", "-v", f"{directory}:/svc/in:ro",
+        "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/in/spec.json", "/svc/log/calls.jsonl",
         str(SERVICE_PORT),
     ]
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)

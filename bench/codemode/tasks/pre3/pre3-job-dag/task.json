@@ -1,0 +1,84 @@
+{
+  "id": "pre3-job-dag",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "graph-ordering"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Run the jobs of one pipeline in dependency order. The program's only argument is the pipeline name.\n\nRead the pipeline's job graph once with `jobs_graph` (`svc.jobsGraph` in TypeScript), passing `pipeline`. It lists jobs `{id, needs}` in no particular order; `needs` lists the ids of the jobs that must succeed before this one runs, and an id may appear in it more than once. If a job needs an id that no job has, or the jobs depend on each other in a cycle (a job that needs itself included), print a message to standard error, print nothing to standard output, call nothing else, and exit with status 2.\n\nThe run order is built by repeating this: among the jobs not yet placed whose `needs` are all placed, place the one with the smallest `id`, compared byte by byte (so `job10` comes before `job9`). The order does not depend on how any job ends.\n\nGo through the jobs in that order, one at a time, and finish a job before looking at the next. A job is skipped, with no call made for it, when any job in its `needs` did not succeed (a skipped job did not succeed). Any other job is started with `jobs_trigger` (`svc.jobsTrigger`), passing its `id`, which returns a `run_id`; then wait for the run with `jobs_wait` (`svc.jobsWait`), passing the `run_id`, which returns once the run is over with a `state`. The job succeeded when `state` is `succeeded`; any other state means it failed. A job also failed when its trigger or its wait failed. Trigger each job at most once, do not wait after a failed trigger, and retry nothing.\n\nPrint one line per job, in run order: `ID STATUS`, with `STATUS` one of `succeeded`, `failed` or `skipped`. Exit with status 0 when every job succeeded, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "failing",
+    "ties",
+    "cycle",
+    "dangling"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Job": {
+      "type": "{id: Str, needs: List[Str]}",
+      "doc": "One job of a pipeline and the ids of the jobs that must succeed before it runs."
+    },
+    "Graph": {
+      "type": "{jobs: List[Job]}",
+      "doc": "The jobs of a pipeline, in no particular order."
+    },
+    "Started": {
+      "type": "{run_id: Str}",
+      "doc": "A started run of a job."
+    },
+    "Finished": {
+      "type": "{state: Str}",
+      "doc": "How a run ended: `succeeded`, or another state when it did not succeed."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "jobs.graph",
+      "effect": "read",
+      "input": {
+        "pipeline": "Str"
+      },
+      "output": "Graph",
+      "description": "Reads the job graph of a pipeline."
+    },
+    {
+      "id": "jobs.trigger",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Started",
+      "description": "Starts one run of a job and returns the run."
+    },
+    {
+      "id": "jobs.wait",
+      "effect": "read",
+      "input": {
+        "run_id": "Str"
+      },
+      "output": "Finished",
+      "description": "Waits until a run is over and returns how it ended."
+    }
+  ],
+  "xsh_api": [
+    "language:cli.xsh-SCRIPT",
+    "language:stream.any",
+    "language:stream.all",
+    "language:stream.where",
+    "language:stream.sort-by",
+    "language:core.membership",
+    "language:core.exit",
+    "method:Map.get",
+    "language:core.results"
+  ],
+  "ts_modules": []
+}

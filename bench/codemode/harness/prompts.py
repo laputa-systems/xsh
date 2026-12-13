@@ -8,7 +8,8 @@ import boundary
 from config import CONTEXTS
 from tasks import Task
 
-FENCE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
+# A block closes only at a fence that starts a line, as in CommonMark, so a program may hold ``` in a string.
+FENCE = re.compile(r"```([^\n`]*)\n(.*?)^ {0,3}```", re.DOTALL | re.MULTILINE)
 TAGS = {"xsh": ("xsh",), "ts": ("ts", "typescript", "mts")}
 REPLY = {
     "xsh": "Reply with one XSH program in a ```xsh code block, and nothing else.",
@@ -43,6 +44,7 @@ CONDITIONS = {
     "xsh-luna4": Condition("xsh-luna4", "xsh", "luna-4.md"),
     "xsh-luna5": Condition("xsh-luna5", "xsh", "luna-5.md"),
     "xsh-luna6": Condition("xsh-luna6", "xsh", "luna-6.md"),
+    "xsh-luna7": Condition("xsh-luna7", "xsh", "luna-7.md"),
     "ts": Condition("ts", "ts", None),
 }
 
@@ -52,7 +54,7 @@ AUTHORED_GUIDES = tuple(
 )
 LUNA_TS = Condition("ts", "ts", "typescript-sx.md")
 LUNA_CONDITIONS = {"xsh-luna": CONDITIONS["xsh-luna"], "ts": LUNA_TS}
-EXPLORE_XSH = ("xsh-luna", "xsh-luna2", "xsh-luna3", "xsh-luna4", "xsh-luna5", "xsh-luna6")
+EXPLORE_XSH = ("xsh-luna", "xsh-luna2", "xsh-luna3", "xsh-luna4", "xsh-luna5", "xsh-luna6", "xsh-luna7")
 
 
 def luna_conditions(xsh: str) -> dict[str, Condition]:

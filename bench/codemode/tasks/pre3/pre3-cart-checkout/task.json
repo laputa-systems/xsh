@@ -1,0 +1,84 @@
+{
+  "id": "pre3-cart-checkout",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "compensation",
+    "json"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Check out a shopping cart against the stock service, reserving stock for every line and undoing the reservations if the order cannot be completed.\n\n`/work/cart.json` is a JSON object `{\"order\": STRING, \"lines\": [{\"sku\": STRING, \"quantity\": INTEGER}, ...]}`; quantities are positive. Lines that name the same `sku` are one line: their quantities are added, and the line stays where the sku first appeared. A cart without lines is not checked out: print `empty ORDER`, call the service not at all, and exit with status 0.\n\nGo through the lines in order, one at a time, finishing each call before starting the next. Reserve each line with `stock_reserve` (`svc.stockReserve` in TypeScript), passing the order, the sku and the line's quantity. A failed reservation reserved nothing. Stop at the first line whose reservation fails: later lines are not reserved.\n\nWhen every line is reserved, confirm the order with `orders_confirm` (`svc.ordersConfirm`), passing the order and the ids of the reservations, in line order. If it succeeds, print `confirmed ORDER` and exit with status 0.\n\nWhen a reservation or the confirmation fails, undo everything: release every reservation that was made, the newest first and one at a time, with `stock_release` (`svc.stockRelease`) passing the reservation's id. A release that fails is not repeated and does not stop the others. No call is made for a reservation that was not made, and nothing is released twice. None of the three operations is ever repeated.\n\nPrint the outcome to standard output, one line each, in this order:\n1. `rejected SKU KIND` when the reservation of that sku failed, or `unconfirmed KIND` when the confirmation failed, where `KIND` is the failure kind's name, such as `Conflict`;\n2. then, for each release that failed, in the order the releases were attempted, `leaked RESERVATION KIND` with the reservation's id.\n\nExit with status 4 when everything made was released, and with status 5 when at least one release failed.",
+  "variants": [
+    "public",
+    "short",
+    "leak",
+    "unconfirmed",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Reservation": {
+      "type": "{id: Str, sku: Str, quantity: Int}",
+      "doc": "Stock held for one line of an order."
+    },
+    "Released": {
+      "type": "{id: Str}",
+      "doc": "A reservation that has been released."
+    },
+    "Confirmation": {
+      "type": "{order: Str, status: Str}",
+      "doc": "An order that has been confirmed."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "stock.reserve",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "order": "Str",
+        "sku": "Str",
+        "quantity": "Int"
+      },
+      "output": "Reservation",
+      "description": "Reserves a quantity of one sku for an order."
+    },
+    {
+      "id": "stock.release",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "reservation": "Str"
+      },
+      "output": "Released",
+      "description": "Releases one reservation."
+    },
+    {
+      "id": "orders.confirm",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "order": "Str",
+        "reservations": "List[Str]"
+      },
+      "output": "Confirmation",
+      "description": "Confirms an order that holds the given reservations."
+    }
+  ],
+  "xsh_api": [
+    "language:core.results",
+    "api:json.read",
+    "language:core.schema-validation",
+    "language:core.list-element-assignment",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -65,6 +65,8 @@ test extraction_prefers_the_arm_tag_then_any_fence_then_the_reply {
   assert prompts.extract("\x60\x60\x60Python\nb\n\x60\x60\x60", .Xsh) == prompts.Extracted(code: "b", rule: "first-fence:python")
   assert prompts.extract("  plain  ", .Ts) == prompts.Extracted(code: "plain", rule: "whole-reply")
   assert prompts.extract("\x60\x60\x60TypeScript x\nt\n\x60\x60\x60", .Ts) == prompts.Extracted(code: "t", rule: "fence:typescript")
+  let inner = "\x60\x60\x60xsh\nconst F = \"\x60\x60\x60\"\nprint F\n\x60\x60\x60\n"
+  assert prompts.extract(inner, .Xsh) == prompts.Extracted(code: "const F = \"\x60\x60\x60\"\nprint F", rule: "fence:xsh")
   assert trial.fenced(.Xsh, "print 1  \n\n") == "\x60\x60\x60xsh\nprint 1\n\x60\x60\x60\n"
 }
 
@@ -114,7 +116,7 @@ test a_locked_vault_blocks_the_run_instead_of_every_author_call {
 }
 
 test every_xsh_guide_but_the_baseline_is_authored {
-  assert prompts.authored_guides() == ["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md", "luna-4.md", "luna-5.md", "luna-6.md"]
+  assert prompts.authored_guides() == ["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md", "luna-4.md", "luna-5.md", "luna-6.md", "luna-7.md"]
   assert prompts.explore_xsh(.XshLuna6)
   assert !prompts.explore_xsh(.XshSelected)
 }

@@ -1,0 +1,42 @@
+{
+  "id": "pre3-env-diff",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "configuration-update",
+    "small-reusable-script",
+    "text-parsing"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Compare two environment files, `/work/old.env` and `/work/new.env`, and report how the settings differ. Both are UTF-8 text with `\\n` line endings; either may be empty.\n\nA line is skipped when, trimmed of spaces and tabs, it is empty or starts with `#`. Every other line is a setting and is read like this:\n\n- A leading `export` followed by one or more spaces or tabs is dropped first.\n- `KEY` is the text before the first `=`, trimmed of spaces and tabs. It must be one or more characters, each a letter, a digit, `_`, `.` or `-`. Keys are case-sensitive.\n- `VALUE` is the text after the first `=`, trimmed of spaces and tabs. If it starts with `\"` or `'`, it must also end with that same character and have at least two characters; the setting's value is then the text between the two quotes, exactly as written, with no escapes. Otherwise the value is `VALUE` itself, which may be empty. A `#` after the key is an ordinary character.\n\nA line that does not fit this is malformed. A line whose key already appeared on an earlier setting of the same file is malformed too.\n\nCheck `old.env` first and then `new.env`. If a file has a malformed line, print `FILE:LINE: MESSAGE` to standard error for the first malformed line of the first such file (`FILE` is `old.env` or `new.env`, `LINE` its 1-based line number, `MESSAGE` any text), print nothing to standard output, and exit with status 2.\n\nOtherwise compare the settings by key. A key is added when only `new.env` has it, removed when only `old.env` has it, and changed when both have it with different values. Quoting is not part of a value (`A=1`, `A=\"1\"` and `export A='1'` are the same setting), and the order of lines and the comments never matter.\n\nPrint one line for every added, removed or changed key, sorted by key in ascending byte order (so every uppercase letter sorts before every lowercase letter): `+KEY` for an added key, `-KEY` for a removed one, `~KEY` for a changed one. Then print `added=A removed=R changed=C` with the three counts. Exit with status 0 when no key differs, and with status 4 otherwise. Change no files.",
+  "variants": [
+    "public",
+    "quoting",
+    "identical",
+    "bad-old",
+    "bad-new"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "method:Regex.matches",
+    "method:Str.trim",
+    "method:Str.split",
+    "method:Str.byte_slice",
+    "method:Path.read_text",
+    "method:Map.get",
+    "method:Map.set",
+    "method:Map.keys",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

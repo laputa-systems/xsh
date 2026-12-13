@@ -9,7 +9,8 @@ RUNS = Path(os.environ.get("CODEMODE_RUNS", ROOT / ".work" / "codemode-runs"))
 TOOLCHAIN = Path(os.environ.get("CODEMODE_TOOLCHAIN", RUNS / "toolchain"))
 TASKS = BENCH / "tasks"
 CONTEXTS = BENCH / "contexts"
-PREREGISTRATIONS = {"pre": BENCH / "preregistration.json", "pre2": BENCH / "preregistration-2.json"}
+PREREGISTRATIONS = {"pre": BENCH / "preregistration.json", "pre2": BENCH / "preregistration-2.json",
+                    "pre3": BENCH / "preregistration-3.json"}
 
 XSH_IMAGE = "oci.17166969.xyz/xsh/test@sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6"
 TS_BASE_IMAGE = "node@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5"
@@ -28,16 +29,16 @@ TS_TREE_SHA256 = {
 }
 TOOLCHAIN_SHA256 = {
     "x86_64": {
-        "xsh": "161dcaa4e2880d482b6221af1ced2465a31591e95e0cd7866a02c9eee0dffe72",
-        "xsht": "84376565e9494eb0e2db2f059f19957d28cf5cdbbe47dbf0ade15656b011a756",
+        "xsh": "1113823161f21e7e675928e69e26bba8ad89f0a40b784e76419f9abc91622cbf",
+        "xsht": "b8a3f8ce679e93498d47321bb3e9501ca5d9cc4c438b0bafa9b38aa840dad101",
     },
     "aarch64": {
-        "xsh": "21690bab4b1bab41258b1a483d5d17a2ad4aefa22281753a863aca217735c650",
-        "xsht": "d6aaa5865014f62a24e659cfd185dfe43c57d0022992c8a5975d7c5119f634fc",
+        "xsh": "abdbea6d67500b451a30463daf7d56353e1b3b161d05fc696989ba4edbe729b7",
+        "xsht": "ad6a8f947126495b0c45f35e4f6c30d9e57c4a512a33b08f9c922a79471160ea",
     },
 }
 LANE_BASE = "ded677340"
-TOOLCHAIN_REVISION = "0d432a80c32ed75a4bb25875f7b704adfa53f438"
+TOOLCHAIN_REVISION = "e5f24f65022171410e375b6353622608fc9285c5"
 SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
 
 MASKED_INTERPRETERS = ("/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/perl5.44.0")

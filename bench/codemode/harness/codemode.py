@@ -393,7 +393,8 @@ def smoke_luna(args: argparse.Namespace) -> int:
     selected = luna_tasks(args.split, args.task)
     (out / "smoke-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     rows = []
-    for case in smoke.cases(selected):
+    xsh = next(name for name in plan["contexts"] if name != "ts")
+    for case in smoke.cases(selected, xsh):
         row = smoke.run_case(case, out, plan)
         rows.append(row)
         smoke.write(out, rows)

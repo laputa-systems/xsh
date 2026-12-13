@@ -18,6 +18,7 @@ conditions intact. Its XSH arm, `xsh-luna`, reads `luna.md`.
 | `luna-4.md` | `xsh-luna4` | `luna-3.md` plus binding a failing call's `Result` without `try`, `run.capture` without `try` for output, and map destructuring names, from the first explore runs on `659195fe`; explore split only |
 | `luna-5.md` | `xsh-luna5` | `luna-4.md` plus `Err(e)` binding `Error`, `use svc` before `svc.NAME`, `@job.argv` rejected, and `on (` on the `retry` line, from the `luna-4` explore run; explore split only |
 | `luna-6.md` | `xsh-luna6` | `luna-5.md` plus which calls return a `Result` (`?`, `?.`, `??` and `Ok`/`Err` arms apply only to those; `Path.relative_to` and `-> T` procs do not), print of a bound name, and `]` closing a type argument, from the `pre2` matrix failures; explore split only |
+| `luna-7.md` | `xsh-luna7` | `luna-5.md` with the module-name rule as the checker now has it (a binding may take a module's name when its scope does not read the module) and the `?` a nested scope tail needs, from the `pre2` matrix and explore-7 failures; the `pre3` registration |
 
 `bench/codemode/codemode context` rebuilds `baseline.md` from its rule and fails if the
 committed file differs. It checks `selected.md` against the held-out manifest and

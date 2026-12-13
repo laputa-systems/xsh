@@ -92,7 +92,7 @@ proc request(command: Str, options: PlanOptions) [io, error] -> Result[Request, 
     exit 2
   }
   let split = options.split.require(plan.Split) ?? { |_|
-    usage_error(command, f"argument --split: invalid choice: '{options.split}' (choose from dev, pre, pre2, explore)")
+    usage_error(command, f"argument --split: invalid choice: '{options.split}' (choose from dev, pre, pre2, pre3, explore)")
     exit 2
   }
   let xsh = options.xsh.require(prompts.ConditionName) ?? { |_|
@@ -151,13 +151,14 @@ proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, tim
   plan.verify_images(arch)
   fresh_out(wanted.out)
   let inputs = plan.read_inputs(paths, wanted.split, [], 1, 1, .XshLuna)?
-  let text = plan.luna_plan(inputs, plan.xsh_of(inputs, .XshLuna)?)?
+  let xsh = plan.xsh_of(inputs, .XshLuna)?
+  let text = plan.luna_plan(inputs, xsh)?
   let stored = json.decode(text)?.require(StoredPlan)?
   let selected = plan.luna_tasks(fp"{paths.bench}/tasks", wanted.split, wanted.task)?
   fp"{wanted.out}/smoke-plan.json".write(text)
   let judge = judge_for(paths)
   var rows: List[smoke.Row] = []
-  for found in smoke.cases(selected)? {
+  for found in smoke.cases(selected, xsh)? {
     let condition = prompts.luna_condition(found.condition)
     let ready = ready_task(found.task)?
     let cell = trial.Cell(
