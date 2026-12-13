@@ -25,6 +25,7 @@ import Xsh.Typing.Optional
 import Xsh.Typing.StatementPosition
 import Xsh.Typing.ResultControl
 import Xsh.Typing.GuardControl
+import Xsh.Typing.OrdinaryIteration
 import Xsh.Typing.Union
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate
@@ -75,6 +76,7 @@ import Xsh.Values.LossyUtf8
 import Xsh.Values.Regex
 import Xsh.Values.Digests
 import Xsh.Calls.ArgumentOrder
+import Xsh.Calls.OrdinaryInvocation
 import Xsh.Collect.Block
 import Xsh.Semantics.Argv
 import Xsh.Operators.BooleanShortCircuit
@@ -82,6 +84,7 @@ import Xsh.Semantics.ListAccess
 import Xsh.Semantics.ListExecution
 import Xsh.Lists.Splice
 import Xsh.Iteration.Snapshot
+import Xsh.Iteration.CountedRange
 import Xsh.Loops.ControlFlow
 import Xsh.Matches.Selection
 import Xsh.Patterns.ListMatcher
@@ -128,6 +131,7 @@ import Xsh.Proofs.Core.Exits
 import Xsh.Proofs.Core.StatementCases
 import Xsh.Proofs.Core.ResultControl
 import Xsh.Proofs.Core.GuardControl
+import Xsh.Proofs.Core.OrdinaryIteration
 import Xsh.Proofs.Core.Producers
 import Xsh.Proofs.Core.Pipelines
 import Xsh.Proofs.Core.ParMap

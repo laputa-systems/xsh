@@ -8,6 +8,7 @@ import Xsh.Values.Digests
 import Xsh.Paths.Fields
 import Xsh.Paths.Normalize
 import Xsh.Paths.StdComponents
+import Xsh.Iteration.CountedRange
 
 namespace Xsh.Semantics.CoreControl
 
@@ -682,6 +683,21 @@ def iterationItems (source : Value Declaration Identity Source) : Option (List (
     | .scalar (.bytes bytes) =>
       some (bytes.filterMap fun byte => (validateInt? byte.toNat).map fun value => .scalar (.integer value))
     | _ => none
+
+/-- Resolve an ordinary `for` source. Result-wrapped lists use their own
+    payload snapshot, and an Err leaves before any iteration. -/
+def forSnapshot (source : Value Declaration Identity Source) :
+    Result Declaration Identity Source (List (Value Declaration Identity Source)) :=
+  match source.eraseNominal with
+  | .ok payload =>
+    match listValues payload with
+    | some items => .value items
+    | none => .unsupported
+  | .err error => .failure (.raised error)
+  | _ =>
+    match iterationItems source with
+    | some items => .value items
+    | none => .unsupported
 
 /-- What a `guard let` binds (SPEC 8.6): the `Ok` payload of a `Result`
 subject, or a non-`null` optional value; `none` runs the else block. -/
@@ -3739,6 +3755,38 @@ def collectWith {world : World Declaration Identity Source} (outer : Frame world
   | .internal fault inner => .exec (.internal fault { inner with collected := outer.collected })
   | other => .exec other
 
+/-- Counted ranges in this machine are a bounded, finite direct-loop model.
+    The supplied limit is the caller's fuel. -/
+def countedRangeItems {world : World Declaration Identity Source} (limit : Nat)
+    (frame : Frame world) (start stop : Int) :
+    Outcome world (List (Value Declaration Identity Source)) :=
+  if (stop - start).natAbs ≤ limit then
+    match (Xsh.Iteration.CountedRange.items start stop).mapM validateInt? with
+    | some values => .value (values.map fun value => .scalar (.integer value)) frame
+    | none => .exec .unsupported
+  else .exec .outOfFuel
+
+/-- A direct, unshadowed `range` evaluates its bounds once, left to right.
+    With one bound the initial value is zero. -/
+def evaluateRangeBounds {world : World Declaration Identity Source} (limit : Nat)
+    (evaluate : Frame world → Xsh.Syntax.Expr → Valued world) (frame : Frame world) :
+    List Xsh.Syntax.CallArgument → Outcome world (List (Value Declaration Identity Source))
+  | [.positional stop] =>
+    (evaluate frame stop).bind fun bound next =>
+      match bound.eraseNominal with
+      | .scalar (.integer last) => countedRangeItems limit next 0 last.val
+      | _ => .exec .unsupported
+  | [.positional start, .positional stop] =>
+    (evaluate frame start).bind fun left next =>
+      match left.eraseNominal with
+      | .scalar (.integer first) =>
+        (evaluate next stop).bind fun right last =>
+          match right.eraseNominal with
+          | .scalar (.integer finish) => countedRangeItems limit last first.val finish.val
+          | _ => .exec .unsupported
+      | _ => .exec .unsupported
+  | _ => .exec .unsupported
+
 /-- After one iteration of a `loop` expression: `break` gives the loop its
 value. -/
 def loopStep {world : World Declaration Identity Source} (next : Frame world → Valued world) : Exec world → Valued world
@@ -4516,11 +4564,15 @@ mutual
           consumeProducer frame
             (invokeWith machine (evalExpr machine fuel) (callBlock machine fuel)
               (frame.consuming frame.streams.length target body) closure arguments)
-        | _, _ =>
-          (evalExpr machine fuel frame (.call (.ident producer) arguments)).toExec fun source next =>
-            match iterationItems source with
-            | some items => runFor machine fuel next target items body
-            | none => .unsupported
+        | localValue, closure =>
+          if localValue.isNone && closure.isNone && (machine.context.functions producer).isNone &&
+              !(frame.environment.cellOf producer).isOk && machine.context.spelling producer == "range" then
+            (evaluateRangeBounds fuel (evalExpr machine fuel) frame arguments).toExec fun items next =>
+              runFor machine fuel next target items body
+          else
+            (evalExpr machine fuel frame (.call (.ident producer) arguments)).toExec fun source next =>
+              (fromEval next (forSnapshot source)).toExec fun items ready =>
+                runFor machine fuel ready target items body
       | .forStmt target iterable body =>
         (evalExpr machine fuel frame iterable).toExec fun source next =>
           match pendingStream machine next source with
@@ -4530,9 +4582,8 @@ mutual
                 ((next.consume index).consuming index target body) closure supplied)
           | some (_, none) => .normal next
           | none =>
-            match iterationItems source with
-            | some items => runFor machine fuel next target items body
-            | none => .unsupported
+            (fromEval next (forSnapshot source)).toExec fun items ready =>
+              runFor machine fuel ready target items body
       | .loopStmt body => runLoop machine fuel frame body
       | .breakStmt none => .broke frame
       | .breakStmt (some value) =>

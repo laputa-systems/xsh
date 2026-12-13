@@ -15936,6 +15936,132 @@
       "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
     },
     {
+      "id": "fragment.Xsh.Iteration.CountedRange.equal_bounds",
+      "module": "Xsh.Iteration.CountedRange",
+      "declaration": "Xsh.Iteration.CountedRange.equal_bounds",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Equal bounds produce an empty item sequence.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.CountedRange.absolute_distance",
+      "module": "Xsh.Iteration.CountedRange",
+      "declaration": "Xsh.Iteration.CountedRange.absolute_distance",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A finite range contains one item per unit of distance between its bounds.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.CountedRange.exclusive_end",
+      "module": "Xsh.Iteration.CountedRange",
+      "declaration": "Xsh.Iteration.CountedRange.exclusive_end",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every ordinal in the finite range excludes its end bound.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A single omitted fixed parameter with a checked default takes that default.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.labelled_value_overrides_default",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.labelled_value_overrides_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible labelled argument occupies its parameter slot and suppresses the default.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.formal_result_remains_data",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.formal_result_remains_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A proc data completion retains a substituted Result as the payload of a new outer Ok.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.checked_result_keeps_envelope",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.checked_result_keeps_envelope",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked Result completion retains its success and error types and preserves either Result branch.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Typing.OrdinaryIteration.list_item_projection",
+      "module": "Xsh.Typing.OrdinaryIteration",
+      "declaration": "Xsh.Typing.OrdinaryIteration.list_item_projection",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked List and a Result-wrapped List have the same item type.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Typing.OrdinaryIteration.range_positional_bounds",
+      "module": "Xsh.Typing.OrdinaryIteration",
+      "declaration": "Xsh.Typing.OrdinaryIteration.range_positional_bounds",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A positional Int bound selects the builtin range and a named Int bound is rejected.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.list_snapshot_projection",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.list_snapshot_projection",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Direct and Result-wrapped lists project the same ordered payload as the abstract list snapshot.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.result_error_skips_iterations",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.result_error_skips_iterations",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result error from a named source leaves before any body executes and raises the original error.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.result_list_iterates_snapshot",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.result_list_iterates_snapshot",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A successful Result-wrapped named source supplies its ordered list to the loop.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.continue_uses_saved_suffix",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.continue_uses_saved_suffix",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Continuing from a body uses its resulting frame and the remainder of the captured sequence.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.counted_range_bounds_thread",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.counted_range_bounds_thread",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A direct counted range takes the second bound in the frame produced by the first bound.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Exits.script_exit",
       "module": "Xsh.Proofs.Core.Exits",
       "declaration": "Xsh.Proofs.Core.Exits.script_exit",

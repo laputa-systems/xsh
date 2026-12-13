@@ -2722,12 +2722,12 @@ context frame to an `Err`.
 Conditions are `Bool` or `Status` (true when `status.ok`). There is no
 truthiness. Each branch is its own scope.
 
-`for` iterates a `List`, `Stream`, `Map` (items `{key, value}` in key order),
-`Str` (one-scalar strings), or `Bytes` (byte values as `Int`), including a
-`Result`-wrapped source whose `Err` propagates. The source evaluates once, and
-the loop sees a snapshot: reassigning the source inside the loop does not
-change the iteration. A pipeline as the source is consumed item by item (see
-13.2). The loop binding is immutable.
+See [ordinary iteration checking](../formal/Xsh/Typing/OrdinaryIteration.lean)
+and [list and Result iteration](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
+for direct list sources. The [snapshot model](../formal/Xsh/Iteration/Snapshot.lean)
+also covers `Map` keys in order, `Str` scalars, and `Bytes` as unsigned `Int`
+values. A `Result`-wrapped source propagates its `Err` before the first item.
+A stream or pipeline source is consumed item by item (13.2).
 
 `for index, item in source { ... }` also binds each item's position, counting
 from zero. It is sugar, defined by its expansion, `expandForIndex` in
@@ -2755,11 +2755,11 @@ and [ordinary loop execution](../formal/Xsh/Proofs/Core/GuardControl.lean).
 A stage callback cannot break or continue an enclosing loop; loops created
 inside its own block remain valid targets.
 
-`for _ in range(count) { ... }` runs its block `count` times. The count is an
-`Int` evaluated once before the first iteration, a count of zero runs the block
-no times, and a negative count runs it `-count` times because `range` then
-counts down from zero. `repeat count times { ... }` is `parse.repeat-statement`,
-reported with the `for _ in range(count)` line to write:
+For direct `for` loops, the [counted range](../formal/Xsh/Iteration/CountedRange.lean)
+defines item order and the exclusive end. One bound starts the range at zero.
+The [iteration proofs](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
+cover evaluation of the bounds before the body. `repeat count times { ... }`
+is `parse.repeat-statement`, with a suggested `for _ in range(count)` loop:
 
 ```xsh
 {{.spec.repeat_statement.source}}
@@ -3227,11 +3227,11 @@ final rest parameter `...name` or `...name: List[T]`. A defaulted parameter may 
 when the default alone determines one concrete type; `null` and empty
 containers need annotations.
 
-Defaults are evaluated in the callee's declaration scope, cannot see other
-parameters, and run once per call for each omitted argument, in parameter
-order, after the supplied arguments. A stream producer evaluates its defaults on
-its first pull. Overloads (standard APIs only) are chosen by argument names and
-types.
+Defaults are evaluated in the callee's declaration scope and cannot see other
+parameters. See [ordinary invocation](../formal/Xsh/Calls/OrdinaryInvocation.lean)
+for fixed positional and named slots and [argument order](../formal/Xsh/Calls/ArgumentOrder.lean)
+for evaluation events. A stream producer evaluates its defaults on its first
+pull. Overloads (standard APIs only) are chosen by argument names and types.
 
 A required parameter in a `pure`, `proc`, or `stream` declaration may omit its type
 annotation. The checker infers that type from the declaration body. An explicit
@@ -3665,10 +3665,10 @@ inside containers and records. Its fields remain opaque and need validation
 before typed access. This does not make an `Any` return inferable.
 
 An inferred proc can quantify body-owned type and row variables when its checked
-effect contract is finite. `proc wrap(value) { value }` has the relation
-`forall T. T -> Result[T]`, independent of its callers. Its plain symbolic tail
-always constructs `Ok`; passing `Ok(7)` therefore returns `Ok(Ok(7))`.
-Exported and statically imported procs keep the same relation. Independent
+effect contract is finite. See [ordinary invocation](../formal/Xsh/Calls/OrdinaryInvocation.lean)
+for the result type and value of a formal-data completion, including a formal
+instantiated with a Result. Exported and statically imported procs keep the same
+relation. Independent
 formal variables may generalize alongside mutable captures whose storage has
 one grounded type. Every assignment retains that storage contract across calls.
 Resource-bearing captures and unknown effect contracts cannot enter this
@@ -3683,13 +3683,11 @@ callback execution.
 {{.spec.generic_procs.source}}
 ```
 
-A quantified proc that returns its formal value `T` treats that value as data:
-instantiating `T` with a `Result` preserves the inner value inside the proc's
-outer `Ok`. Returning an actual callable application instead follows that
-application's checked result envelope, including through immutable aliases and
-agreeing conditional branches. Each invocation retains this distinction; merely
-unifying a formal value's type with an application's result does not make the
-formal value an application result.
+Returning an actual callable application follows that application's checked
+result envelope, including through immutable aliases and agreeing conditional
+branches. Each invocation retains this distinction; merely unifying a formal
+value's type with an application's result does not make the formal value an
+application result.
 
 A proc with no return type and a statement body has Unit success type. Its
 error type follows the propagation and failure-only rules above; without known
@@ -4978,7 +4976,7 @@ Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
 `fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
 `List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
-Bare `range(n)` and `range(start, n)` return `Stream[Int]` values that produce
+Bare `range(end)` and `range(start, end)` return `Stream[Int]` values that produce
 each item when it is pulled, so a loop that leaves early holds no items it never
 reached. Bounds are checked, and a range with more items than any list could
 hold fails with a catchable allocation error, before the first item is pulled.

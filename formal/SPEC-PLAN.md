@@ -38,6 +38,15 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- Parts of 9.2 and 9.3, ordinary invocation: `Xsh/Calls/OrdinaryInvocation.lean`
+  gives fixed positional and named slots, default selection, and the types and
+  values of selected completion modes. The Lean-generated
+  `corpora/OrdinaryInvocationCases.txt` is checked by the Rust parser/checker
+  and runtime. This covers direct calls with concrete signatures and the
+  checked formal-data versus Result completion distinction. Callable scheme
+  inference, application-result provenance, and effectful return normalization
+  remain separate.
+
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position
   corpus compares the judgment with checker diagnostics and the script runner.
@@ -55,6 +64,11 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   and local transfers. `Xsh/Proofs/Core/GuardControl.lean` covers wrapper
   selection, binding and loop completion. The checker corpus and native spec
   cases compare concrete diagnostics, types, and runtime observations.
+- **Bounded ordinary iteration (part of 8.6).**
+  `Xsh/Typing/OrdinaryIteration.lean` checks concrete list sources, their
+  Result wrappers and direct range calls. `Xsh/Iteration/CountedRange.lean`
+  defines the finite range sequence. Parser-exported cases replay item order,
+  source and bound evaluation, snapshot stability, and ordinary outcomes.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
