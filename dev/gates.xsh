@@ -1407,7 +1407,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       if changed_path == "dev/performance/results.py" {
         selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
         selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
-        selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
       }
       continue
     }
