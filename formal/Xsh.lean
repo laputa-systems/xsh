@@ -89,6 +89,7 @@ import Xsh.Semantics.ListExecution
 import Xsh.Lists.Splice
 import Xsh.Iteration.Snapshot
 import Xsh.Iteration.CountedRange
+import Xsh.Iteration.FiniteControl
 import Xsh.Loops.ControlFlow
 import Xsh.Matches.Selection
 import Xsh.Patterns.ListMatcher
