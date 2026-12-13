@@ -1,0 +1,39 @@
+{
+  "id": "pre2-ini-merge",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "configuration-update",
+    "small-reusable-script",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Merge `/work/override.ini` onto `/work/base.ini` and write the result to `/work/merged.ini`. Both inputs are text files in an INI style whose lines all end with `\\n`; either may be empty.\n\nClassify each line by its trimmed text (the line without leading and trailing spaces and tabs):\n- blank: the trimmed text is empty;\n- comment: the trimmed text starts with `#` or `;`;\n- header: the trimmed text starts with `[` and ends with `]`, and the text between the brackets, trimmed, is not empty and contains neither `[` nor `]`; that trimmed text is the section name;\n- setting: any other line that contains `=` and whose key, the text before the first `=` trimmed, is not empty and does not start with `[`; its value is the text after the first `=`, trimmed, and may be empty;\n- anything else is malformed.\n\nA setting belongs to the section of the closest header above it. Three more cases are malformed: a setting before the first header of its file, a header whose section name an earlier header of the same file already has, and a setting whose key an earlier setting of the same section of the same file already has. Names and keys are compared exactly, letter case included.\n\nIf either file has a malformed line, read `base.ini` first and then `override.ini`, print one line to standard error for the first malformed line found, in the form `FILE:LINE: MESSAGE` (`FILE` is `base.ini` or `override.ini`, `LINE` is the 1-based number of the line in that file, `MESSAGE` is any text), print nothing to standard output, change nothing in `/work` (not even `merged.ini`), and exit with status 2.\n\nOtherwise start from the lines of `base.ini` and go through the settings of `override.ini` in file order; each one has a section name, a key and a value. Comments and blank lines of `override.ini` are ignored.\n- If `base.ini` has that section and a setting with that key in it, and the setting's value equals the new value, the line stays exactly as it is. If the values differ, the line is replaced by `KEY = VALUE` (with an empty value this is `KEY =`).\n- If `base.ini` has the section but no setting with that key, add the line `KEY = VALUE` right after the last line of the section that is not blank. A section runs from its header up to the line before the next header, or to the end of the file; comments inside it count as its lines. Keys added to one section keep the order of `override.ini`.\n- If `base.ini` lacks the section, append the section at the end of the merged text: a blank line, the header line `[NAME]`, then its settings as `KEY = VALUE` lines in the order of `override.ini`. Sections that `override.ini` introduces are appended in the order of their headers there, and one whose header has no settings is still appended, as a lone header line. No blank line is added when the merged text is still empty at that point.\n\nEvery other line of `base.ini` stays as it was, in its place, byte for byte.\n\nWrite the merged text to `/work/merged.ini` so that a reader never sees a partial file: it holds either what the file held before or the complete new text. Leave no other file in `/work`. Write the file even when the merged text equals `base.ini`. Then print one line to standard output, `updated=U added=A sections=S`: `U` is the number of lines of `base.ini` that were replaced, `A` the number of settings added to sections that `base.ini` already had, and `S` the number of sections appended. Exit with status 0.",
+  "variants": [
+    "public",
+    "tricky",
+    "empty",
+    "bad-base",
+    "bad-override"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "method:Str.byte_slice",
+    "method:Path.write_atomic",
+    "language:core.exit",
+    "language:core.membership",
+    "language:stream.any"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
