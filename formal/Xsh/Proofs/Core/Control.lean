@@ -799,6 +799,31 @@ theorem keyed_refines {world : World Declaration Identity Source} (context : Con
   · exact exec_refl _
 
 
+private theorem countedRangeItems_refines {world : World Declaration Identity Source}
+    (fuel extra : Nat) (frame : Frame world) (start stop : Int) :
+    Valued.Refines (countedRangeItems fuel frame start stop)
+      (countedRangeItems (fuel + extra) frame start stop) := by
+  unfold countedRangeItems
+  by_cases fits : (stop - start).natAbs ≤ fuel
+  · have larger : (stop - start).natAbs ≤ fuel + extra := by omega
+    simp only [if_pos fits, if_pos larger]
+    exact valued_refl _
+  · rw [if_neg fits]
+    exact Or.inl rfl
+
+private theorem evaluateRangeBounds_refines {world : World Declaration Identity Source}
+    (fuel extra : Nat) {evaluate evaluate' : Frame world → Xsh.Syntax.Expr → Valued world}
+    (each : ∀ frame expr, Valued.Refines (evaluate frame expr) (evaluate' frame expr))
+    (frame : Frame world) (args : List Xsh.Syntax.CallArgument) :
+    Valued.Refines (evaluateRangeBounds fuel evaluate frame args)
+      (evaluateRangeBounds (fuel + extra) evaluate' frame args) := by
+  simp only [evaluateRangeBounds]
+  repeat' (first
+    | exact countedRangeItems_refines _ _ _ _ _
+    | exact valued_refl _
+    | refine valued_bind_refines (each _ _) fun _ _ => ?_
+    | split)
+
 set_option hygiene false in
 /-- Close a refinement goal between the same machine step at two fuels, given
 `inner` for the lower fuels. -/
@@ -823,6 +848,7 @@ local macro "close_refines" : tactic => `(tactic| repeat' (first
   | exact inner.retries _ _ _ _
   | exact valued_refl _
   | refine toExec_refines (inner.expr _ _) fun _ _ => ?_
+  | refine toExec_refines (evaluateRangeBounds_refines _ _ inner.expr _ _) fun _ _ => ?_
   | refine toExec_refines (controlValue_refines inner.expr _ _) fun _ _ => ?_
   | refine toExec_refines (outcomeLeave_refines _ (inner.expr _ _)) fun _ _ => ?_
   | refine valued_bind_refines (outcomeLeave_refines _ (inner.expr _ _)) fun _ _ => ?_
@@ -1955,6 +1981,28 @@ structure Persisting {world : World Declaration Identity Source} (machine : Mach
   arms : ∀ frame value arms, Keeps frame.store (runMatch machine fuel frame value arms)
   matchValues : ∀ frame value arms, VKeeps frame.store (matchValue machine fuel frame value arms)
 
+private theorem countedRangeItems_persists {world : World Declaration Identity Source}
+    (limit : Nat) (frame : Frame world) (start stop : Int) :
+    VKeeps frame.store (countedRangeItems limit frame start stop) := by
+  unfold countedRangeItems
+  split
+  · split
+    · exact vkeeps_value _ (persists_refl _)
+    · exact fun _ present => by cases present
+  · exact fun _ present => by cases present
+
+private theorem evaluateRangeBounds_persists {world : World Declaration Identity Source}
+    (limit : Nat) {evaluate : Frame world → Xsh.Syntax.Expr → Valued world}
+    (each : ∀ frame expr, VKeeps frame.store (evaluate frame expr))
+    (frame : Frame world) (args : List Xsh.Syntax.CallArgument) :
+    VKeeps frame.store (evaluateRangeBounds limit evaluate frame args) := by
+  simp only [evaluateRangeBounds]
+  repeat' (first
+    | exact countedRangeItems_persists _ _ _ _
+    | exact fun _ present => by cases present
+    | refine vbind_persists (each _ _) fun _ _ => ?_
+    | split)
+
 set_option hygiene false in
 /-- Close a persistence goal for one machine step, given `inner` for the
 lower fuel. -/
@@ -1985,6 +2033,7 @@ local macro "close_persists" : tactic => `(tactic| repeat' (first
   | exact fromEval_persists _ _
   | exact inner.expr _ _
   | refine toExec_persists (controlValue_persists inner.expr _ _) fun _ _ => ?_
+  | refine toExec_persists (evaluateRangeBounds_persists _ inner.expr _ _) fun _ _ => ?_
   | refine toExec_persists (inner.expr _ _) fun _ _ => ?_
   | refine toExec_persists (selectorsOf_persists inner.expr _ _ _) fun _ _ => ?_
   | refine vbind_persists (threadAll_persists inner.expr _ _) fun _ _ => ?_
@@ -3154,8 +3203,31 @@ structure Restoring {world : World Declaration Identity Source} (machine : Machi
   arms : ∀ frame value arms, Restores frame (runMatch machine fuel frame value arms)
   matchValues : ∀ frame value arms, VRestores frame (matchValue machine fuel frame value arms)
 
+private theorem countedRangeItems_restores {world : World Declaration Identity Source}
+    (limit : Nat) (frame : Frame world) (start stop : Int) :
+    VRestores frame (countedRangeItems limit frame start stop) := by
+  unfold countedRangeItems
+  split
+  · split
+    · exact ⟨rfl, rfl⟩
+    · exact vrestores_none rfl
+  · exact vrestores_none rfl
+
+private theorem evaluateRangeBounds_restores {world : World Declaration Identity Source}
+    (limit : Nat) {evaluate : Frame world → Xsh.Syntax.Expr → Valued world}
+    (each : ∀ frame expr, VRestores frame (evaluate frame expr))
+    (frame : Frame world) (args : List Xsh.Syntax.CallArgument) :
+    VRestores frame (evaluateRangeBounds limit evaluate frame args) := by
+  simp only [evaluateRangeBounds]
+  repeat' (first
+    | exact countedRangeItems_restores _ _ _ _
+    | exact vrestores_none rfl
+    | refine vbind_restores (each _ _) fun _ _ => ?_
+    | split)
+
 set_option hygiene false in
 local macro "close_restores" : tactic => `(tactic| repeat' (first
+  | refine toExec_restores (evaluateRangeBounds_restores _ inner.expr _ _) fun _ _ => ?_
   | refine restageWith_restores _ _ ?_
   | exact valueMethodCall_restores _ inner.expr _ _ _ _
   | exact invokeWith_restores _ _ (callBlock_restores _ _) inner.expr _ _ _
@@ -4087,6 +4159,11 @@ theorem control_restores {world : World Declaration Identity Source} (machine : 
     | whileStmt condition body => exact scopes.whiles frame condition body
     | loopStmt body => exact scopes.loops frame body
     | forStmt target iterable body =>
+      have itemsRestores : ∀ next source, Restores next
+          ((fromEval next (forSnapshot source)).toExec fun items ready =>
+            runFor machine fuel ready target items body) := fun next source =>
+        toExec_restores (fromEval_restores next (forSnapshot source)) fun items ready =>
+          scopes.fors ready target items body
       have plain : ∀ source, Restores frame ((evalExpr machine fuel frame source).toExec fun source next =>
           match pendingStream machine next source with
           | some (index, some (closure, supplied)) =>
@@ -4095,24 +4172,17 @@ theorem control_restores {world : World Declaration Identity Source} (machine : 
                 ((next.consume index).consuming index target body) closure supplied)
           | some (_, none) => .normal next
           | none =>
-            match iterationItems source with
-            | some items => runFor machine fuel next target items body
-            | none => .unsupported) := fun source => by
+            (fromEval next (forSnapshot source)).toExec fun items ready =>
+              runFor machine fuel ready target items body) := fun source => by
         refine toExec_restores (scopes.expr _ _) fun value middle => ?_
         split
         · exact consumeProducer_restores _ (invokeSupplied_restores _ _ (callBlock_restores _ _) _ _ _)
         · exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
-        · split
-          · exact scopes.fors _ target _ body
-          · exact fun _ present => by cases present
+        · exact itemsRestores _ _
       have plainItems : ∀ source, Restores frame ((evalExpr machine fuel frame source).toExec fun source next =>
-          match iterationItems source with
-          | some items => runFor machine fuel next target items body
-          | none => .unsupported) := fun source => by
-        refine toExec_restores (scopes.expr _ _) fun value middle => ?_
-        split
-        · exact scopes.fors _ target _ body
-        · exact fun _ present => by cases present
+          (fromEval next (forSnapshot source)).toExec fun items ready =>
+            runFor machine fuel ready target items body) := fun source =>
+        toExec_restores (scopes.expr _ _) fun value middle => itemsRestores middle value
       cases iterable
       case call callee arguments =>
         cases callee
@@ -4120,7 +4190,10 @@ theorem control_restores {world : World Declaration Identity Source} (machine : 
           simp only [runStatement]
           split
           · exact consumeProducer_restores _ (invokeWith_restores _ _ (callBlock_restores _ _) scopes.expr _ _ _)
-          · exact plainItems _
+          · split
+            · exact toExec_restores (evaluateRangeBounds_restores fuel scopes.expr frame arguments)
+                fun items ready => scopes.fors ready target items body
+            · exact plainItems _
         all_goals exact plain _
       all_goals exact plain _
     | matchStmt subject arms =>
