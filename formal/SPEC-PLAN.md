@@ -295,7 +295,7 @@ now, what its codified source is or should be, and when it can be deleted.
 | `docs/CORE.md` | Deleted | Each applet's `--help` and `##` doc comments, checked by its native tests in `core/tests/` | Done |
 | `docs/ssh.md` | No, hand prose | Its security rules (host key before credential, the threat model's limits) as `oxish-client` tests and a Lean protocol state machine | When each rule has a test; the threat model may stay as rationale |
 | `docs/SYSTEM-REPORT.md`, `docs/BTOP.md` | Deleted | `system-report --help` and `btop --help`; the JSON v1 schema with its constants and doc comments in `core/lib/system_report.xsh`; the native tests in `tests/xsh/system-report.xsh` and `core/tests/test-btop-*.xsh` | Done |
-| `docs/XSHT.md` | No, hand prose | `xsht help` for each command | When everything it states is in `xsht help` |
+| `docs/XSHT.md` | Deleted | `xsht help COMMAND` sections and `xsht help config` (`crates/xsht/src/help_text.rs`), tied to the code by `crates/xsht` tests; Rust doc comments on `CheckedCallableContract` | Done |
 
 These documents define nothing and stay prose: `docs/DESIGN.md` (rationale; it
 will point at the Lean, not at `SPEC.md`), `docs/ARCHITECTURE.md`,

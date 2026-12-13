@@ -124,6 +124,7 @@ enum Selector {
     MethodReceiver(String),
     Record(String),
     Enum(String),
+    Error(String),
     Language(String),
     Search(String),
 }
@@ -356,7 +357,7 @@ const INTRO_SCRIPT: &str = include_str!("../../../docs/snippets/api/hello.xsh");
 
 fn intro_text() -> String {
     format!(
-        "XSH API getting started\n\nWrite this as hello.xsh:\n\n{}\n\nBasic development loop:\n  xsht check hello.xsh\n  xsht fmt hello.xsh\n  xsht lint hello.xsh\n  xsh hello.xsh\n\nAsk for language rules, a module or receiver overview, or one exact API item:\n  xsht api language:core\n  xsht api module:fs\n  xsht api method:Str\n  xsht api api:fs.files\n  xsht api method:Path.read_text\n  xsht api record:FsEntry\n  xsht api enum:archive.Format\n  xsht api search:rooted extraction\n\n`method:Str` lists every method on the Str receiver by purpose; append a member name (method:Str.lower) to read one exact item. Exact API items include purpose, contract, effects, signatures, tags, and a small example when one is useful. Use `xsht api summary` for the complete index and `--format jsonl` for machine-readable output.\n",
+        "XSH API getting started\n\nWrite this as hello.xsh:\n\n{}\n\nBasic development loop:\n  xsht check hello.xsh\n  xsht fmt hello.xsh\n  xsht lint hello.xsh\n  xsh hello.xsh\n\nAsk for language rules, a module or receiver overview, or one exact API item:\n  xsht api language:core\n  xsht api module:fs\n  xsht api method:Str\n  xsht api api:fs.files\n  xsht api method:Path.read_text\n  xsht api record:FsEntry\n  xsht api enum:archive.Format\n  xsht api error:SshError\n  xsht api search:rooted extraction\n\n`method:Str` lists every method on the Str receiver by purpose; append a member name (method:Str.lower) to read one exact item. Exact API items include purpose, contract, effects, signatures, tags, and a small example when one is useful. Use `xsht api summary` for the complete index and `--format jsonl` for machine-readable output.\n",
         INTRO_SCRIPT.trim_end(),
     )
 }
@@ -388,6 +389,7 @@ fn intro_jsonl() -> String {
             "method:Path.read_text".to_string(),
             "record:FsEntry".to_string(),
             "enum:archive.Format".to_string(),
+            "error:SshError".to_string(),
             "search:rooted extraction".to_string(),
         ],
         false,
@@ -427,6 +429,7 @@ fn parse_selector(raw: &str) -> Result<Selector, String> {
         }
         "record" => Ok(Selector::Record(value.to_string())),
         "enum" => Ok(Selector::Enum(value.to_string())),
+        "error" => Ok(Selector::Error(value.to_string())),
         "language" => Ok(Selector::Language(value.to_string())),
         "search" => Ok(Selector::Search(value.to_string())),
         _ => Err(format!(
@@ -488,6 +491,10 @@ fn select(catalog: &[ApiItem], selector: &Selector) -> Vec<ApiItem> {
                     || (!name.contains('.') && item.id.starts_with(&format!("enum.{name}.")))
             })
             .collect(),
+        Selector::Error(name) => error_items()
+            .into_iter()
+            .filter(|item| item.id == format!("error.{name}"))
+            .collect(),
         Selector::Language(language) => catalog
             .iter()
             .filter(|item| {
@@ -521,9 +528,11 @@ fn default_details(selector: &Selector, matches: &[ApiItem]) -> ApiDetails {
         }
         Selector::MethodReceiver(_) => ApiDetails::Basic,
         Selector::Language(_) => ApiDetails::Full,
-        Selector::Api(_, _) | Selector::Method(_, _) | Selector::Record(_) | Selector::Enum(_) => {
-            ApiDetails::Full
-        }
+        Selector::Api(_, _)
+        | Selector::Method(_, _)
+        | Selector::Record(_)
+        | Selector::Enum(_)
+        | Selector::Error(_) => ApiDetails::Full,
     }
 }
 
@@ -738,6 +747,58 @@ fn enum_items() -> Vec<ApiItem> {
                 .collect(),
         })
         .collect()
+}
+
+fn error_items() -> Vec<ApiItem> {
+    use xsh_registry::errors::{builtin_error_families, error_family_summary, error_variant_summary};
+    builtin_error_families()
+        .into_iter()
+        .map(|family| ApiItem {
+            id: format!("error.{}", family.name),
+            kind: "error",
+            summary: error_family_summary(family.name)
+                .map_or_else(|| format!("The {} error family.", family.name), str::to_string),
+            contract: format!(
+                "Fields: {}.",
+                family
+                    .fields
+                    .iter()
+                    .map(|field| format!("{}: {}", field.name, render_error_field_type(&field.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            example: None,
+            effects: vec!["none".to_string()],
+            tags: Vec::new(),
+            signatures: Vec::new(),
+            variants: family
+                .variants
+                .iter()
+                .map(|variant| ApiVariant {
+                    name: variant.name.to_string(),
+                    summary: error_variant_summary(family.name, variant.name)
+                        .unwrap_or_default()
+                        .to_string(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Renders the types that built-in error family fields use. A new field type
+/// needs an arm here; `error_query_lists_every_builtin_error_family` reaches each one.
+fn render_error_field_type(ty: &xsh_registry::types::Type) -> String {
+    use xsh_registry::types::Type as FieldType;
+    match ty {
+        FieldType::Int => "Int".to_string(),
+        FieldType::UInt => "UInt".to_string(),
+        FieldType::Str => "Str".to_string(),
+        FieldType::Path => "Path".to_string(),
+        FieldType::Status => "Status".to_string(),
+        FieldType::Enum(name) => (*name).to_string(),
+        FieldType::Optional(inner) => format!("{}?", render_error_field_type(inner)),
+        other => unreachable!("error field type {other:?} has no rendering"),
+    }
 }
 
 fn language_items() -> Vec<ApiItem> {
@@ -1160,9 +1221,12 @@ fn write_full_text_item(output: &mut String, item: &ApiItem) {
         for variant in &item.variants {
             output.push_str("variant: ");
             output.push_str(&variant.name);
-            output.push_str("\nvariant-purpose: ");
-            output.push_str(&variant.summary);
             output.push('\n');
+            if !variant.summary.is_empty() {
+                output.push_str("variant-purpose: ");
+                output.push_str(&variant.summary);
+                output.push('\n');
+            }
         }
     }
     if !item.tags.is_empty() {

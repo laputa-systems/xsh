@@ -1497,3 +1497,56 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    /// `xsht help test` names each key of the coverage JSON it documents, and
+    /// the report the collector writes has each of them.
+    #[test]
+    fn test_help_names_the_coverage_json_keys_the_report_writes() {
+        let help = crate::xsht::help::command_help("test").expect("test help");
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("branch.xsh");
+        fs::write(&source, "proc pick(flag: Bool) {\n  if flag {\n    print \"yes\"\n  }\n}\npick(true)\n").unwrap();
+        let mut collector = CoverageCollector { include_api: true, root: Some(root.path().to_path_buf()), ..CoverageCollector::default() };
+        collector.register_source_files(std::slice::from_ref(&source));
+        let trace = format!("{{\"kind\":\"core.call\",\"api_id\":\"core.print\",\"source_span\":{{\"file\":\"{}\",\"start_line\":3,\"end_line\":3}}}}\n", source.display());
+        collector.ingest_test("complete", Some(&trace)).unwrap();
+        collector.ingest_test("missing", None).unwrap();
+        assert!(collector.ingest_test("incomplete", Some("{\"kind\":")).is_err());
+        let output = root.path().join("coverage.json");
+        collector.write_json(output.to_str().unwrap()).unwrap();
+        let report = xsh::host::json::parse(&fs::read_to_string(output).unwrap()).unwrap();
+        let named = |key: &str| assert!(help.contains(&format!("`{key}`")), "test help lacks `{key}`");
+
+        for key in ["source_coverage", "source_totals_by_basis", "unavailable_sources", "test_collection", "unobserved_children_possible", "api_hits"] {
+            named(key);
+            assert!(report.get(key).is_some(), "coverage JSON lacks {key}");
+        }
+        let file = &report.get("source_coverage").unwrap().as_seq().unwrap()[0];
+        for key in ["denominator_basis", "category", "executable_line_numbers", "line_tests", "branches", "total_branch_arms", "covered_branch_arms", "fused_branch_points"] {
+            named(key);
+            assert!(file.get(key).is_some(), "coverage source entry lacks {key}");
+        }
+        let branches = file.get("branches").unwrap().as_seq().unwrap();
+        assert!(!branches.is_empty(), "the fixture has an `if`");
+        named("arms");
+        assert!(branches[0].get("arms").is_some());
+        for basis in ["ast", "lines"] {
+            named(basis);
+            assert!(report.get("source_totals_by_basis").unwrap().get(basis).is_some());
+        }
+        named(file.get("category").unwrap().as_str().unwrap());
+        named(file.get("denominator_basis").unwrap().as_str().unwrap());
+        for (id, status) in [("complete", "complete"), ("missing", "missing"), ("incomplete", "incomplete")] {
+            named(status);
+            assert_eq!(report.get("test_collection").unwrap().get(id).and_then(|value| value.as_str()), Some(status));
+        }
+        for key in ["tests", "events"] {
+            named(key);
+            assert!(report.get("api_hits").unwrap().get("core.print").unwrap().get(key).is_some());
+        }
+    }
+}

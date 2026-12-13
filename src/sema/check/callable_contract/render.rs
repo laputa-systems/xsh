@@ -254,6 +254,12 @@ impl BinderNames<'_> {
     }
 }
 
+/// Renders the contract as diagnostic text, with stable bound parameter
+/// names. Each nested callable relationship is expanded once:
+/// `callable#0{...}` defines it and a later `callable#0` refers to it. These
+/// labels and the displayed `forall` notation are not annotation syntax; use
+/// `source_annotation` for that. A binder such as `T0: MapKey` reports the
+/// finite key-domain requirement on that type parameter.
 impl fmt::Display for CheckedCallableContract {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.symbol_owner.with_current(|| {
