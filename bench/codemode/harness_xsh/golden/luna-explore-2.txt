@@ -1,0 +1,82 @@
+# Luna Medium static development report
+
+Requested OpenAI `gpt-6-luna` at `medium`. Only complete pairs with provider-reported evidence are scored.
+
+100 complete pairs of 100 planned.
+
+
+First-shot correctness is primary. Rates and intervals resample matched tasks.
+
+## All tasks
+
+| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] | Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures | Completed but wrong | Mean programs/trial |
+|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-luna2 | 100 | 52.0% [38.0, 65.0] | 85.0% [75.0, 94.0] | 12,299 [9,892, 15,558] | $0.0030 | 26 | 54/152 | 1/152 | 12/152 | 1.52 |
+| ts | 100 | 90.0% [83.0, 96.0] | 94.0% [89.0, 98.0] | 3,993 [3,423, 4,632] | $0.0015 | 20 | 4/105 | 1/105 | 6/105 | 1.05 |
+
+| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] | Tokens per solved, ratio |
+|---|---|---|---|---|
+| xsh-luna2 − ts | 20 | -38.0% [-53.0, -24.0] | -9.0% [-20.0, 1.0] | 3.08 [2.63, 3.71] |
+
+## Shared capabilities
+
+| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] | Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures | Completed but wrong | Mean programs/trial |
+|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-luna2 | 50 | 52.0% [32.0, 72.0] | 90.0% [78.0, 100.0] | 12,238 [8,486, 17,550] | $0.0028 | 26 | 33/81 | 0/81 | 3/81 | 1.62 |
+| ts | 50 | 92.0% [84.0, 98.0] | 98.0% [94.0, 100.0] | 3,559 [2,894, 4,235] | $0.0012 | 18 | 3/53 | 0/53 | 1/53 | 1.06 |
+
+| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] | Tokens per solved, ratio |
+|---|---|---|---|---|
+| xsh-luna2 − ts | 10 | -40.0% [-62.0, -20.0] | -8.0% [-20.0, 2.0] | 3.44 [2.63, 4.56] |
+
+## Native scripting
+
+| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] | Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures | Completed but wrong | Mean programs/trial |
+|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-luna2 | 50 | 52.0% [34.0, 70.0] | 80.0% [62.0, 94.0] | 12,368 [9,672, 16,174] | $0.0031 | 25 | 21/71 | 1/71 | 9/71 | 1.42 |
+| ts | 50 | 88.0% [78.0, 98.0] | 90.0% [82.0, 98.0] | 4,466 [3,585, 5,519] | $0.0018 | 22 | 1/52 | 1/52 | 5/52 | 1.04 |
+
+| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] | Tokens per solved, ratio |
+|---|---|---|---|---|
+| xsh-luna2 − ts | 10 | -36.0% [-54.0, -18.0] | -10.0% [-28.0, 6.0] | 2.77 [2.42, 3.29] |
+
+## Per task
+
+| Task | Track | xsh-luna2 | ts |
+|---|---|---|---|
+| dev-audit-errors | shared | ✓ ✓ ✓ ✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-ci-retry | shared | ✓ ✓ R/✓ R/✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-config-set | native | R/✓ ✓ ✓ ✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-config-sync | shared | ✓ R/✓ ✓ ✓ R/✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-file-inventory | native | ✓ ✓ ✓ ✓ ✓ | ✓ ✓ W ✓ ✓ |
+| dev-host-probes | shared | ✓ R/✓ ✓ ✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-log-bundle | native | W W R/✓ W R/W | W ✓ ✓ R/F/✓ ✓ |
+| dev-parallel-sums | native | ✓ R/✓ ✓ ✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-prune-backups | native | R/✓ R/✓ ✓ ✓ R/✓ | ✓ ✓ ✓ ✓ W |
+| dev-restock | shared | ✓ ✓ R/R/✓ ✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-run-jobs | native | R/W R/R/✓ ✓ R/✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| dev-ticket-import | shared | R/✓ ✓ ✓ W ✓ | ✓ ✓ ✓ ✓ R/✓ |
+| held-catalog-export | shared | R/✓ R/R/R R/✓ R/R/✓ R/R/R | ✓ ✓ ✓ ✓ ✓ |
+| held-dedupe-tree | native | ✓ R/R/W ✓ F/✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| held-deploy-waves | shared | R/R/✓ R/✓ ✓ ✓ ✓ | ✓ W ✓ ✓ R/✓ |
+| held-dns-plan | shared | R/W R/✓ ✓ R/R/W R/✓ | ✓ ✓ ✓ ✓ R/✓ |
+| held-hosts-block | native | W W W ✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| held-log-rotate | native | ✓ ✓ R/R/R R/✓ ✓ | W ✓ W ✓ ✓ |
+| held-migrate | native | R/✓ R/✓ R/✓ R/✓ ✓ | ✓ ✓ ✓ ✓ ✓ |
+| held-payout-verify | shared | R/R/✓ R/✓ R/✓ R/✓ R/R/✓ | ✓ ✓ ✓ ✓ ✓ |
+
+## Repairs
+
+| Condition | Trials repaired | Correct after repair | Rejections then correct | Failures then correct |
+|---|---|---|---|---|
+| xsh-luna2 | 41 | 33 | 32 | 1 |
+| ts | 4 | 4 | 4 | 0 |
+
+## Accounting
+
+| Condition | Model calls | Checks | Program runs | Uncached input | Cache read | Cache write | Output | of which reasoning | Unknown usage fields | Mean first-prompt input | Model s | Program s | Provider interruptions | Duplicate writes | Rejected service inputs | Reported thinking |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-luna2 | 152 | 152 | 364 | 456 | 0 | 719,975 | 324,998 | 242,187 | 0 | 3 | 2,261 | 237 | 0 | 0 | 3 | medium |
+| ts | 105 | 105 | 376 | 44,335 | 0 | 78,193 | 252,856 | 164,084 | 0 | 443 | 1,691 | 223 | 0 | 0 | 0 | medium |
+
+Tokens per solve include failed cells in complete pairs. Missing token fields make that estimate unavailable.
