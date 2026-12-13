@@ -346,15 +346,23 @@ impl<'a> Parser<'a> {
         self.bump();
         let name = self.expect_ident("expected type name")?;
         let mut parameters = Vec::new();
-        if self.consume(TokenKindMatch::LBracket).is_some() {
+        // `type Pair[A, B]` or `type Pair<A, B>`.
+        let angle = self.at(TokenKindMatch::Lt);
+        if self.consume(TokenKindMatch::LBracket).is_some()
+            || self.consume(TokenKindMatch::Lt).is_some()
+        {
             parameters.push(self.expect_ident("expected record type parameter")?);
             while self.consume(TokenKindMatch::Comma).is_some() {
                 parameters.push(self.expect_ident("expected record type parameter")?);
             }
-            self.expect(
-                TokenKindMatch::RBracket,
-                "expected `]` after record type parameters",
-            );
+            if angle {
+                self.expect(TokenKindMatch::Gt, "expected `>` after record type parameters");
+            } else {
+                self.expect(
+                    TokenKindMatch::RBracket,
+                    "expected `]` after record type parameters",
+                );
+            }
         }
         self.expect(TokenKindMatch::Equals, "expected `=` in type definition");
         let body_start = self.index;

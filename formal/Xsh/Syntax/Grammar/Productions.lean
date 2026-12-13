@@ -369,15 +369,27 @@ def «type_declaration» : Rule where
       .term ⟨.keyword .«type», false⟩,
       .term ⟨.tag .ident, false⟩,
       .opt (
-        .seq [
-          .term ⟨.tag .lBracket, false⟩,
-          .term ⟨.tag .ident, false⟩,
-          .star (
-            .seq [
-              .term ⟨.tag .comma, false⟩,
-              .term ⟨.tag .ident, false⟩
-            ]),
-          .term ⟨.tag .rBracket, false⟩
+        .alt [
+          .seq [
+            .term ⟨.tag .lBracket, false⟩,
+            .term ⟨.tag .ident, false⟩,
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .term ⟨.tag .ident, false⟩
+              ]),
+            .term ⟨.tag .rBracket, false⟩
+          ],
+          .seq [
+            .term ⟨.tag .lt, false⟩,
+            .term ⟨.tag .ident, false⟩,
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .term ⟨.tag .ident, false⟩
+              ]),
+            .term ⟨.tag .gt, false⟩
+          ]
         ]),
       .term ⟨.tag .equals, false⟩,
       .alt [
@@ -1822,7 +1834,7 @@ def «conversion_tail» : Rule where
     .star (
       .seq [
         .term ⟨.word "as", false⟩,
-        .rule "type_expr"
+        .rule "conversion_type"
       ])
 
 def «unary» : Rule where
@@ -3058,6 +3070,11 @@ def «test_pattern» : Rule where
           .term ⟨.tag .question, false⟩)
       ],
       .seq [
+        .rule "angle_builtin_type",
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
         .rule "named_type",
         .alt [
           .seq [
@@ -3515,6 +3532,11 @@ def «condition_test_pattern» : Rule where
           .term ⟨.tag .question, false⟩)
       ],
       .seq [
+        .rule "angle_builtin_type",
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
         .rule "named_type",
         .alt [
           .seq [
@@ -3562,6 +3584,17 @@ def «type_expr» : Rule where
         ],
         .opt (
           .rule "type_arguments"),
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ],
+      .seq [
+        .alt [
+          .rule "angle_builtin_type",
+          .seq [
+            .rule "named_type",
+            .rule "angle_arguments"
+          ]
+        ],
         .opt (
           .term ⟨.tag .question, false⟩)
       ]
@@ -3701,6 +3734,83 @@ def «type_arguments» : Rule where
         ]),
       .term ⟨.tag .rBracket, false⟩
     ]
+
+/-- A built-in generic type with its arguments in angle brackets, `List<Int>`: the same arguments as in square brackets. A `>>` token closes an argument and this type together (`angle_close_two`). -/
+def «angle_builtin_type» : Rule where
+  section_ := .types
+  name := "angle_builtin_type"
+  body :=
+    .alt [
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .comma, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .comma, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .star (.seq [.rule "type_expr", .term ⟨.tag .comma, false⟩]), .rule "angle_close_two"],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "angle_close_two"]
+      ]
+
+/-- Type arguments of a named type in angle brackets, `Pair<Int, Str>`. -/
+def «angle_arguments» : Rule where
+  section_ := .types
+  name := "angle_arguments"
+  body :=
+    .alt [
+        .seq [.term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gt, false⟩],
+        .seq [.term ⟨.tag .lt, false⟩, .star (.seq [.rule "type_expr", .term ⟨.tag .comma, false⟩]), .rule "angle_close_two"]
+      ]
+
+/-- A type in angle-bracket form whose closing `>` is written together with the enclosing type's as one `>>` token: the `List<Int>>` of `List<List<Int>>`. -/
+def «angle_close_two» : Rule where
+  section_ := .types
+  name := "angle_close_two"
+  body :=
+    .alt [
+        .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lt, false⟩, .rule "type_expr", .term ⟨.tag .gtGt, false⟩],
+        .seq [.rule "named_type", .term ⟨.tag .lt, false⟩, .rule "type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "type_expr"]), .term ⟨.tag .gtGt, false⟩]
+      ]
+
+/-- The type after `as`: a named type takes no angle-bracket arguments there, so `n as Int < limit` stays a comparison. -/
+def «conversion_type» : Rule where
+  section_ := .types
+  name := "conversion_type"
+  body :=
+    .alt [
+        .rule "conversion_callable_type",
+        .seq [.alt [
+        .rule "builtin_type",
+        .rule "named_type"
+      ], .opt (.rule "type_arguments"), .opt (.term ⟨.tag .question, false⟩)],
+        .seq [.rule "angle_builtin_type", .opt (.term ⟨.tag .question, false⟩)]
+      ]
+
+/-- A callable type after `as`: its return type ends the conversion, so it is a `conversion_type` too. -/
+def «conversion_callable_type» : Rule where
+  section_ := .types
+  name := "conversion_callable_type"
+  body :=
+    .alt [
+        .seq [.term ⟨.keyword .«proc», false⟩, .seq [.term ⟨.tag .lParen, false⟩, .rule "parameters", .term ⟨.tag .rParen, false⟩], .opt (.rule "effects"), .seq [.term ⟨.tag .arrow, false⟩, .rule "conversion_type"]],
+        .seq [.term ⟨.keyword .«pure», false⟩, .seq [.term ⟨.tag .lParen, false⟩, .rule "parameters", .term ⟨.tag .rParen, false⟩], .seq [.term ⟨.tag .arrow, false⟩, .rule "conversion_type"]]
+      ]
 
 def «run_statement» : Rule where
   section_ := .commands
@@ -4390,7 +4500,7 @@ def productions : List Rule := [
   Production.«typed_pattern», Production.«primary_pattern», Production.«list_pattern», Production.«list_rest»,
   Production.«record_pattern», Production.«record_pattern_field», Production.«condition_primary_pattern», Production.«condition_payload»,
   Production.«condition_test_pattern», Production.«type_expr», Production.«callable_type», Production.«builtin_type»,
-  Production.«named_type», Production.«type_arguments», Production.«run_statement», Production.«named_command»,
+  Production.«named_type», Production.«type_arguments», Production.«angle_builtin_type», Production.«angle_arguments», Production.«angle_close_two», Production.«conversion_type», Production.«conversion_callable_type», Production.«run_statement», Production.«named_command»,
   Production.«print_statement», Production.«env_assignment», Production.«command_argument», Production.«call_argument_chain»,
   Production.«codec_schema_argument», Production.«glued_postfix», Production.«word», Production.«dollar_name»,
   Production.«dollar_suffix», Production.«run_form», Production.«run_end», Production.«run_segment»,

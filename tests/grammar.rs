@@ -509,6 +509,24 @@ fn an_unguarded_wildcard_arm_is_a_catch_all() {
 }
 
 #[test]
+fn angle_brackets_write_type_arguments() {
+    for source in [
+        "let xs: List<Int> = []\n",
+        "let m: Map<Str, List<Int>> = {}\n",
+        "let deep: List<List<List<Int>>> = []\n",
+        "let deeper: List<List<List<List<Int>>>> = []\n",
+        "type Pair<A, B> = {first: A, second: B}\nlet p: Pair<Int, List<Str>>? = null\n",
+        "proc f(r: Result<Int>) -> Result<List<Int>> { Ok([r?]) }\n",
+        "let ok = x is List<Int>\n",
+        "let below = n as Int < 4\n",
+        "let below = f as pure () -> Int < g\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    assert_parser_and_grammar_agree("let xs: List[Int> = []\n", false);
+}
+
+#[test]
 fn typed_codec_calls_require_ordered_values_and_a_trailing_type() {
     for source in [
         "let value = codec.decode_as(\"ini\", \"value=1\", ValueField[Union[Int, Float]])\n",

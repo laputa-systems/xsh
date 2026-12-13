@@ -73,11 +73,19 @@ impl<'a> Parser<'a> {
                 span,
             ));
         }
+        // `List<Int>`: only a built-in generic type takes angle-bracket
+        // arguments here, where `<` after a name could be the comparison.
+        let angle_type = offset == 1
+            && self.peek_tag(1) == Some(TokenTag::Lt)
+            && self.current_name().is_some_and(|name| {
+                super::types::BUILTIN_GENERIC_TYPES.contains(&name.as_str().as_str())
+            });
         if self.current_name().is_some()
-            && matches!(
-                self.peek_tag(offset),
-                Some(TokenTag::LBracket | TokenTag::Question)
-            )
+            && (angle_type
+                || matches!(
+                    self.peek_tag(offset),
+                    Some(TokenTag::LBracket | TokenTag::Question)
+                ))
         {
             let start = self.current_start();
             let ty = self.parse_type_expr(arena)?;

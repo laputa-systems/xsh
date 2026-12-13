@@ -1145,7 +1145,10 @@ impl<'a> Parser<'a> {
                         left.id = pending.seal(arena, left.span);
                     }
                     self.bump();
-                    let target = self.parse_type_expr(arena)?;
+                    self.conversion_type = true;
+                    let target = self.parse_type_expr(arena);
+                    self.conversion_type = false;
+                    let target = target?;
                     let span = self.span(left.span.start(), self.previous_end());
                     left = ArenaOnlyExpr {
                         id: arena.push_convert_expr(left.id, target, span),

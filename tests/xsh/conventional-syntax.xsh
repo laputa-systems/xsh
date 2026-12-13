@@ -89,3 +89,31 @@ print $total ${width ?? 0}
   let linted = lint_output(ctx, "redundant_parens_lint", source)
   assert linted.split("warn[check.redundant-parens]").len() - 1 == 2, linted
 }
+
+test test_angle_brackets_write_type_arguments { |ctx|
+  let source = r"""type Pair<A, B> = {first: A, second: B}
+type Row = {a: Int}
+let xs: List<Int> = [1, 2]
+let m: Map<List<Int>> = {"a": [1]}
+let keyed: Map<Str, Int> = {"z": 5}
+let deep: List<List<List<Int>>> = [[[3]]]
+let deeper: List<List<List<List<Int>>>> = [[[[4]]]]
+let p: Pair<Int, List<Str>> = {first: 1, second: ["x"]}
+let same: Pair[Int, List[Str]] = p
+proc wrap(r: Result<Int>) -> Result<List<Int>> { Ok([r?]) }
+let none: List<Int>? = null
+let n = "3"
+let below = n as Int < 4
+let any: Any = [1]
+let rows = json.decode("[{\"a\": 7}]")?.require(List<Row>)?
+print ${xs.len()} ${m["a"][0]} ${keyed["z"]} ${deep[0][0][0]} ${deeper[0][0][0][0]} ${same.second[0]}
+print ${wrap(Ok(2))?[0]} ${none == null} ${below} ${any is List<Int>} ${rows[0].a}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "2 1 5 3 4 x\n2 true true true 7\n", ran.stdout
+  check_clean(ctx, "angle_type_arguments", source)
+  # A close that does not match its opening bracket names the one to write.
+  let mixed = test.run_script(ctx, "let xs: List[Int> = [1]\n")?
+  assert ! mixed.success, mixed.stderr
+  assert "list type arguments opened with `[` close with `]`, not `>`" in mixed.stderr, mixed.stderr
+}

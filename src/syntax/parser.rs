@@ -91,6 +91,15 @@ pub struct Parser<'a> {
     /// The lexer reads a continuation as whitespace wherever it is written;
     /// the ones left here when parsing ends were written outside a command.
     stray_line_continuations: Vec<u32>,
+    /// Angle-bracket type arguments: how many `>` of a `>>` token the
+    /// enclosing type arguments still have to take as their close.
+    pending_type_close: u8,
+    /// How many type expressions enclose the one being parsed.
+    type_depth: u32,
+    /// The next type read is a conversion tail: the type after `as`, or the
+    /// return type of a callable type that is one. A named type there takes
+    /// no angle-bracket arguments because `<` is the comparison.
+    conversion_type: bool,
 }
 
 /// The binary operator a token spells (with the keyword after it, for
@@ -222,6 +231,9 @@ impl<'a> Parser<'a> {
             parenthesized_expr_depth: 0,
             spine_height: 0,
             nesting_exceeded: false,
+            pending_type_close: 0,
+            type_depth: 0,
+            conversion_type: false,
             diagnostics: Vec::new(),
         }
     }
