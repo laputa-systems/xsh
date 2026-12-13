@@ -613,6 +613,7 @@ impl Arena {
     #[inline]
     fn release(&self, span: Span, contents: Contents) {
         let index = self.index_of(span.start);
+        let purge_immediately = Opt::PurgeDelay.get() == 0 && !self.is_pinned;
         let mut clean = 0;
         for part in parts(index, span.slices) {
             let group = &self.groups[part.group];
@@ -629,13 +630,25 @@ impl Arena {
             set_bits(&group.stale, place(contents.nonzero & !contents.resident));
             let dirty = group.dirty.get() & part.mask;
             clean += bits::count(part.mask & !dirty);
-            if Opt::PurgeDelay.get() == 0 && !self.is_pinned {
+            if purge_immediately {
                 self.purge_taken(part.group, group.unpurged() & part.mask);
                 bitmap::purge();
             }
         }
         stats::COMMITTED.sub(clean * SLICE);
         self.put_back(index, span.slices);
+        if purge_immediately {
+            // No dirty slices remain for the later purge pass to revisit. A record
+            // page can be reclaimed once its last slice has been put back.
+            for part in parts(index, span.slices) {
+                let first = index + part.offset;
+                let last = part.group * 64 + bits::width(part.mask) - 1;
+                self.purge_records(first);
+                if last != first {
+                    self.purge_records(last);
+                }
+            }
+        }
     }
 
     /// `mask` has unpurged slices that the caller took and that hold no block.
@@ -1035,9 +1048,11 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_purge_gives_back_records_and_bitmaps() {
         let is_resident = |address: usize| {
-            let (page, mut state) = (core::ptr::without_provenance_mut(address & !4095), 0);
+            let start = address / os::page_size() * os::page_size();
+            let (page, mut state) = (core::ptr::without_provenance_mut(start), 0);
             // SAFETY: the range is one page.
-            unsafe { libc::mincore(page, 1, &raw mut state) == 0 && state & 1 != 0 }
+            assert_eq!(unsafe { libc::mincore(page, 1, &raw mut state) }, 0);
+            state & 1 != 0
         };
         let heap = crate::mi_heap_new().unwrap();
         let blocks = (0..8000).map(|_| crate::mi_heap_malloc(heap, 16_000).addr());
@@ -1051,10 +1066,7 @@ mod tests {
         // SAFETY: the blocks are not used.
         unsafe { crate::mi_heap_destroy(heap) };
         crate::mi_collect(true);
-        assert!(
-            resident().iter().all(|&it| it < places.len() / 4),
-            "{:?}",
-            resident()
-        );
+        let after = resident();
+        assert!(after.iter().all(|&it| it < places.len() / 4), "{after:?}");
     }
 }
