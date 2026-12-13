@@ -2722,12 +2722,12 @@ context frame to an `Err`.
 Conditions are `Bool` or `Status` (true when `status.ok`). There is no
 truthiness. Each branch is its own scope.
 
-`for` iterates a `List`, `Stream`, `Map` (items `{key, value}` in key order),
-`Str` (one-scalar strings), or `Bytes` (byte values as `Int`), including a
-`Result`-wrapped source whose `Err` propagates. The source evaluates once, and
-the loop sees a snapshot: reassigning the source inside the loop does not
-change the iteration. A pipeline as the source is consumed item by item (see
-13.2). The loop binding is immutable.
+See [ordinary iteration checking](../formal/Xsh/Typing/OrdinaryIteration.lean)
+and [list and Result iteration](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
+for direct list sources. The [snapshot model](../formal/Xsh/Iteration/Snapshot.lean)
+also covers `Map` keys in order, `Str` scalars, and `Bytes` as unsigned `Int`
+values. A `Result`-wrapped source propagates its `Err` before the first item.
+A stream or pipeline source is consumed item by item (13.2).
 
 `for index, item in source { ... }` also binds each item's position, counting
 from zero. It is sugar, defined by its expansion, `expandForIndex` in
@@ -2755,11 +2755,11 @@ and [ordinary loop execution](../formal/Xsh/Proofs/Core/GuardControl.lean).
 A stage callback cannot break or continue an enclosing loop; loops created
 inside its own block remain valid targets.
 
-`for _ in range(count) { ... }` runs its block `count` times. The count is an
-`Int` evaluated once before the first iteration, a count of zero runs the block
-no times, and a negative count runs it `-count` times because `range` then
-counts down from zero. `repeat count times { ... }` is `parse.repeat-statement`,
-reported with the `for _ in range(count)` line to write:
+For direct `for` loops, the [counted range](../formal/Xsh/Iteration/CountedRange.lean)
+defines item order and the exclusive end. One bound starts the range at zero.
+The [iteration proofs](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
+cover evaluation of the bounds before the body. `repeat count times { ... }`
+is `parse.repeat-statement`, with a suggested `for _ in range(count)` loop:
 
 ```xsh
 {{.spec.repeat_statement.source}}
@@ -4978,7 +4978,7 @@ Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
 `fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
 `List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
-Bare `range(n)` and `range(start, n)` return `Stream[Int]` values that produce
+Bare `range(end)` and `range(start, end)` return `Stream[Int]` values that produce
 each item when it is pulled, so a loop that leaves early holds no items it never
 reached. Bounds are checked, and a range with more items than any list could
 hold fails with a catchable allocation error, before the first item is pulled.

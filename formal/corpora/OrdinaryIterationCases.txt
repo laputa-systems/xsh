@@ -1,0 +1,69 @@
+# case, checker errors, item expression, item type, checked range call
+
+list-int-item	-	item	Int	-
+for item in [1, 2] { let observed = item; let _ = observed }
+
+list-str-item	-	item	Str	-
+for item in ["a", "b"] { let observed = item; let _ = observed }
+
+list-item-immutable	check.assign-let	-	-	-
+for item in [1, 2] { item = 3 }
+
+result-list-item	-	item	Int	-
+proc inspect(input: Result[List[Int]]) [error] -> Unit { for item in input { let observed = item; let _ = observed } }
+
+result-list-pure-capture	-	-	-	-
+pure inspect(input: Result[List[Int]]) -> Result[Unit] { let caught: Result[Unit] = try { for item in input { let _ = item } }; caught }
+
+result-list-pure-result	-	-	-	-
+pure inspect(input: Result[List[Int]]) -> Result[Unit] { for item in input { let _ = item }; Ok() }
+
+result-list-pure-value	check.try-context	-	-	-
+pure inspect(input: Result[List[Int]]) -> Unit { for item in input { let _ = item } }
+
+result-list-missing-effect	check.effect-violation	-	-	-
+proc inspect(input: Result[List[Int]]) [] -> Result[Unit] { for item in input { let _ = item }; Ok() }
+
+result-list-error-widens	-	-	-	-
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure inspect(input: Result[List[Int], LocalError]) -> Result[Unit] { for item in input { let _ = item }; Ok() }
+
+result-list-error-incompatible	check.try-error	-	-	-
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure inspect(input: Result[List[Int], LocalError]) -> Result[Unit, OtherError] { for item in input { let _ = item }; Ok() }
+
+invalid-int	check.for-iterator	-	-	-
+for item in 1 { let _ = item }
+
+invalid-any	check.dynamic-boundary	-	-	-
+proc inspect(input: Any) -> Unit { for item in input { let _ = item } }
+
+invalid-result-int	check.for-iterator	-	-	-
+for item in Ok(1) { let _ = item }
+
+invalid-nested-result	check.for-iterator	-	-	-
+for item in Ok(Ok([1, 2])) { let _ = item }
+
+invalid-optional-list	check.for-iterator	-	-	-
+pure inspect(input: List[Int]?) -> Unit { for item in input { let _ = item } }
+
+range-count	-	item	Int	+range(4)
+for item in range(4) { let observed = item; let _ = observed }
+
+range-bounds	-	item	Int	+range(3, -1)
+for item in range(3, -1) { let observed = item; let _ = observed }
+
+range-arity	check.arity	-	-	-range()
+for item in range() { let _ = item }
+
+range-named	check.named-arg	-	-	-range(end: 4)
+for item in range(end: 4) { let _ = item }
+
+range-bound-type	check.type-mismatch	-	-	-range(1, "4")
+for item in range(1, "4") { let _ = item }
+
+shadowed-range	-	item	Str	-range(4)
+pure range(count: Int) -> List[Str] { if count > 0 { ["item"] } else { [] } }
+for item in range(4) { let observed = item; let _ = observed }
