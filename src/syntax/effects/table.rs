@@ -1,5 +1,5 @@
 //! The API-to-effect table, generated from
-//! `formal/Xsh/Effects/PrimitiveClassification.lean` by
+//! `formal/Xsh/Effects/ApiClassification.lean` by
 //! `formal/scripts/ExportEffects.lean`. Do not edit: change the Lean
 //! definition and run the script.
 
