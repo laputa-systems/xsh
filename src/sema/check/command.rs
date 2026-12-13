@@ -202,16 +202,48 @@ impl Checker {
         dynamic
     }
 
-    pub(super) fn check_external_splice_type(&mut self, ty: &Type, span: Span) {
+    pub(super) fn check_external_splice_type(&mut self, ty: &Type, span: Span, field_path: Option<(Span, &str)>) {
         if self.reject_dynamic_word(ty, span) {
             return;
         }
         if self.require_value_conversion(ty, ValueConversion::ArgvList, span) { return; }
-        match ty.unvalidated() {
-            Type::List(_) => self.error(span, "splice item cannot convert to argv", DiagnosticCode::CheckArgvConversion),
+        match (ty.unvalidated(), field_path) {
+            (Type::List(_), _) => self.error(span, "splice item cannot convert to argv", DiagnosticCode::CheckArgvConversion),
+            (Type::Record(_) | Type::ErasedRecord, Some((path_span, path))) => {
+                let field = path.rsplit('.').next().unwrap_or(path);
+                let message = "`@` splices a bound name, not a field path";
+                self.diagnostics.push(
+                    Diagnostic::error(message)
+                        .with_code(DiagnosticCode::CheckSpliceTarget)
+                        .with_label(Label::primary(path_span, message))
+                        .with_fix_hint(FixHint::new(format!("bind it first: `let {field} = {path}`, then `@{field}`"))),
+                );
+            }
             _ => self.error(span, "`@` splices require List values", DiagnosticCode::CheckSpliceTarget),
         }
     }
+}
+
+/// The `.field` chain written directly after an `@name` splice in the same
+/// word, as the span and text of the whole `name.field` path.
+fn splice_field_path<'a>(source: &'a str, splice: Span) -> Option<(Span, &'a str)> {
+    let range = splice.range();
+    let rest = source.get(range.end..)?;
+    let mut len = 0;
+    while let Some(tail) = rest[len..].strip_prefix('.') {
+        let ident = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(tail.len());
+        if ident == 0 || tail.starts_with(|c: char| c.is_ascii_digit()) {
+            break;
+        }
+        len += 1 + ident;
+    }
+    if len == 0 {
+        return None;
+    }
+    let path = source.get(range.start + 1..range.end + len)?;
+    Some((Span::new(splice.source_id, range.start, range.end + len), path))
 }
 
 /// Arena-native mirror of every function above, operating on the arena's
@@ -1178,12 +1210,12 @@ impl Checker {
                 let arg_span = arena.arena.span(arg.span);
                 self.record_command_binding_site(*name, arg_span);
                 let ty = self.lookup_expr_ident(*name, arg_span);
-                self.check_external_splice_type(&ty, arg_span);
+                self.check_external_splice_type(&ty, arg_span, splice_field_path(source, arg_span));
             }
             ArenaCommandArgKind::SpliceExpr(expr_id) => {
                 let ty = self.check_expr_arena(arena, source, *expr_id, None);
                 let arg_span = arena.arena.span(arg.span);
-                self.check_external_splice_type(&ty, arg_span);
+                self.check_external_splice_type(&ty, arg_span, None);
             }
         }
     }
