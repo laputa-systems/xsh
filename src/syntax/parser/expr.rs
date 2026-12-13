@@ -2375,11 +2375,16 @@ impl<'a> Parser<'a> {
                 .trim_start();
             format!("{name}: {value}")
         };
+        let bare = name.to_string();
         self.diagnostics.push(
             Diagnostic::error("a field label that is an identifier is written without quotes")
                 .with_code(DiagnosticCode::ParseQuotedFieldLabel)
                 .with_label(Label::primary(label, "write the label bare"))
-                .with_note(format!("write `{rewritten}`")),
+                .with_note(format!("write `{rewritten}`"))
+                .with_note(format!(
+                    "the rule: a label that is an identifier is written bare and still names the key \"{bare}\"; quotes are only for labels that are not identifiers, such as `\"a-b\": 1`"
+                ))
+                .with_edit(self.source, FixHint::replacement(label, "write the label bare", bare)),
         );
     }
 

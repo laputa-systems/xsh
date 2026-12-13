@@ -52,6 +52,25 @@ test a_muse_tool_call_or_failure_is_not_a_reply { |ctx|
   assert silent.error == "muse exited 1: no login" and status(.MuseEmber, silent) == "provider-unavailable"
 }
 
+test a_muse_model_access_failure_backs_off_as_provider_unavailable { |ctx|
+  let text = fp"{ctx.file.parent()}/muse-unavailable.jsonl".read_text()?
+  let stderr = "run ended with Failed: model \x60muse-ember-1.1\x60 does not exist or you lack access"
+  let found = model.muse_reply_from(text, stderr, 1, 1.5)
+  assert found.stop_reason == "failed" and found.provider_interruption and found.text == ""
+  assert "does not exist or you lack access" in (found.error ?? "")
+  assert status(.MuseEmber, found) == "provider-unavailable"
+}
+
+test a_backoff_past_its_budget_fails_and_releases_its_lock {
+  tempdir scratch {
+    let shared = model.new_backoff(fp"{scratch}/backoff.json", 60)?
+    assert model.interrupted(shared, "gone")? == 60
+    assert model.interrupted(shared, "gone") is Err(_)
+    model.succeeded(shared)?
+    assert model.interrupted(shared, "gone") is Err(_)
+  }?
+}
+
 test the_muse_call_sets_the_system_prompt_and_no_tools {
   let argv = model.muse_argv(p"/room", p"/capture/prompt.md")?
   assert argv[..3] == ["muse", "exec", "--json"]
@@ -92,9 +111,10 @@ test the_report_names_the_muse_route {
   let route = luna.Route(provider: "meta", model: "muse-ember-1.1", reasoning: "medium")
   let item = luna.Item(cell: "t/ts/0", task: "t", condition: "ts", sample: 0)
   let stored = luna.Plan(
-    route: .MuseEmber, requested: route, required_evidence: "provider-response", budget: luna.Budget(programs: 3),
+    route: .MuseEmber, requested: route, required_evidence: "provider-response", budget: luna.Budget(3),
     contexts: {}, tasks: {t: "d"}, schedule: [item], conditions: ["xsh-luna", "ts"],
   )
   let rendered = luna.render(stored, [luna.Found(item:, record: null)], null)?
   assert rendered.text.starts_with("# muse-ember-1.1 medium exploratory report (route muse-ember)\n\nRequested meta \x60muse-ember-1.1\x60 at \x60medium\x60 through muse exec.")
+  assert "- t/ts/0: missing\n\n1 cells have no trial record yet: luna-trials has not reached them" in rendered.text
 }

@@ -1021,3 +1021,298 @@ test test_splice_field_path_rewrite_checks_and_runs { |ctx|
   assert ran.status.exited_with(0), ran.stderr
   assert ran.stdout.trim() == "spliced-ok", ran.stdout
 }
+
+# A diagnostic that names the offending value's type, points at where that
+# type comes from, states the rule and offers the edit with the line it makes.
+type ShownLabel = {style: Str, text: Str}
+type ShownFix = {message: Str, start_offset: Int, end_offset: Int, replacement: Str}
+type Shown = {code: Str, message: Str, labels: List[ShownLabel], notes: List[Str], helps: List[Str], fixes: List[ShownFix]}
+
+proc check_json(ctx: TestContext, name: Str, source: Bytes) [fs, process, error] -> Result[List[Shown]] {
+  let file = test.temp_file(ctx, name: name, contents: source)?
+  let checked = run.capture --text "xsht" check --format json $file
+  var found: List[Shown] = []
+  for line in checked.stdout.lines() {
+    found = found.push(json.decode(line)?.require(Shown)?)
+  }
+  found
+}
+
+# origin: the secondary label that says where the type comes from, or null
+# when the diagnostic has none. becomes: the line the edit makes.
+type Explained = {name: Str, source: Str, code: Str, cause: Str, origin: Str?, note: Str, fix: Str, becomes: Str}
+
+pure explained_mistakes() -> List[Explained] {
+  [
+    {
+      name: "try_on_proc_call",
+      source: r"""proc date_ns(date: Str) -> Int {
+  date.byte_len()
+}
+let today = date_ns("x")?
+print $today
+""",
+      code: "check.try-result",
+      cause: "this call has type Int, not Result",
+      origin: "`date_ns` returns Int",
+      note: "`date_ns` is declared `proc date_ns(date: Str) -> Int` at line 1; a proc's failures propagate to its caller on their own",
+      fix: "drop the `?`",
+      becomes: "let today = date_ns(\"x\")",
+    },
+    {
+      name: "try_on_plain_value",
+      source: "let n = 3\nlet m = n?\nprint $m\n",
+      code: "check.try-result",
+      cause: "this value has type Int, not Result",
+      origin: null,
+      note: "the rule: `?` unwraps a Result",
+      fix: "drop the `?`",
+      becomes: "let m = n",
+    },
+    {
+      name: "try_in_uncalled_pure_function",
+      source: r"""pure first(xs: List[Str]) -> Str {
+  let n = "3".parse_int()?
+  xs[n]
+}
+""",
+      code: "check.try-context",
+      cause: "`?` requires a Result-returning context",
+      origin: "`first` returns Str, not a Result",
+      note: "`first` is declared `pure first(xs: List[Str]) -> Str` at line 1",
+      fix: "declare the return a Result so the failure reaches the caller",
+      becomes: "pure first(xs: List[Str]) -> Result[Str] {",
+    },
+    {
+      name: "try_under_string_default_with_arrow_and_brace",
+      source: r"""pure g(sep: Str = "->{") -> Int {
+  let n = "3".parse_int()?
+  n
+}
+""",
+      code: "check.try-context",
+      cause: "`?` requires a Result-returning context",
+      origin: "`g` returns Int, not a Result",
+      note: "`g` is declared `pure g(sep: Str = \"->{\") -> Int` at line 1",
+      fix: "declare the return a Result so the failure reaches the caller",
+      becomes: "pure g(sep: Str = \"->{\") -> Result[Int] {",
+    },
+    {
+      name: "try_under_non_ascii_header",
+      source: r"""pure g(sep: Str = "éü") -> Int {
+  let n = "3".parse_int()?
+  n
+}
+""",
+      code: "check.try-context",
+      cause: "`?` requires a Result-returning context",
+      origin: "`g` returns Int, not a Result",
+      note: "`g` is declared `pure g(sep: Str = \"éü\") -> Int` at line 1",
+      fix: "declare the return a Result so the failure reaches the caller",
+      becomes: "pure g(sep: Str = \"éü\") -> Result[Int] {",
+    },
+    {
+      name: "fallback_after_non_ascii",
+      source: "let label = \"größe\"\nlet n = label.byte_len()\nlet m = n ?? 0\nprint $m\n",
+      code: "check.result-fallback",
+      cause: "`n` has type Int, never null or an error",
+      origin: null,
+      note: "the rule: `??` supplies a value when a Result holds an error or an Optional holds null",
+      fix: "drop the `?? 0`",
+      becomes: "let m = n",
+    },
+    {
+      name: "ok_pattern_in_last_arm",
+      source: "let n = 3\nmatch n {\n  1 => print one\n  Ok(v) => print $v\n}\n",
+      code: "check.pattern-type",
+      cause: "the matched value has type Int, not Result",
+      origin: null,
+      note: "the rule: `Ok(...)` and `Err(...)` match the two cases of a Result",
+      fix: "match the value itself",
+      becomes: "v => print $v",
+    },
+    {
+      name: "null_safe_field_on_record",
+      source: r"""let r = {a: "é"}
+print ${r?.a}
+""",
+      code: "check.null-safe-field",
+      cause: "the receiver has type Record, never null or an error",
+      origin: null,
+      note: "the rule: `?.` reads a field only when",
+      fix: "read the field with `.`",
+      becomes: r"print ${r.a}",
+    },
+    {
+      name: "field_of_unpropagated_call",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let rec = get()
+let name = rec.name
+print ${name}
+""",
+      code: "check.field-access",
+      cause: "`rec` is a Result[Record, Error], not a record",
+      origin: "the Result comes from `get()`",
+      note: "the rule: a field is read from a record",
+      fix: "add `?` where the Result is produced, so `rec` holds the value",
+      becomes: "let rec = get()?",
+    },
+    {
+      name: "detached_else",
+      source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n",
+      code: "parse.detached-else",
+      cause: "a newline before `else` ends the `if` statement",
+      origin: null,
+      note: "the rule: a newline ends the `if` statement at its `}`",
+      fix: "join `else` to the closing `}`",
+      becomes: "} else {",
+    },
+    {
+      name: "quoted_label",
+      source: r"""let r = {"jan": "é", b: 2}
+print ${r.jan}
+""",
+      code: "parse.quoted-field-label",
+      cause: "write the label bare",
+      origin: null,
+      note: "still names the key \"jan\"",
+      fix: "write the label bare",
+      becomes: "let r = {jan: \"é\", b: 2}",
+    },
+    {
+      name: "angle_bracket_type_arguments",
+      source: "var xs: List[Int> = []\nprint \${xs.len()}\n",
+      code: "parse.expected-token",
+      cause: "write `]` here",
+      origin: null,
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`",
+      becomes: "var xs: List[Int] = []",
+    },
+    {
+      name: "angle_brackets_lexed_as_shift",
+      source: "var xs: List[List[Int>> = []\nprint \${xs.len()}\n",
+      code: "parse.expected-token",
+      cause: "write `]` here",
+      origin: null,
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`",
+      becomes: "var xs: List[List[Int]] = []",
+    },
+    {
+      name: "angle_bracket_lexed_with_equals",
+      source: "var xs: List[Int>= []\nprint \${xs.len()}\n",
+      code: "parse.expected-token",
+      cause: "write `]` here",
+      origin: null,
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`",
+      becomes: "var xs: List[Int] = []",
+    },
+  ]
+}
+
+proc assert_explained(ctx: TestContext, mistake: Explained) [fs, process, error] {
+  let file = test.temp_file(ctx, name: mistake.name + ".xsh", contents: bytes.from_text(mistake.source))?
+  let checked = run.capture --text "xsht" check $file
+  let report = mistake.name + ":\n" + checked.stderr
+  assert ! checked.status.exited_with(0), report
+  let headers = [line for line in checked.stderr.lines() if line.starts_with("err[") or line.starts_with("warn[")]
+  assert headers.len() == 1 and headers[0].starts_with("err[" + mistake.code + "]"), report
+  assert [line for line in checked.stderr.lines() if line.starts_with("help: ") and line.ends_with(" ")] == [], report
+  let found = check_json(ctx, mistake.name + "_json.xsh", bytes.from_text(mistake.source))?
+  assert found.len() == 1 and found[0].code == mistake.code, report
+  let shown = found[0]
+  assert [label.text for label in shown.labels if label.style == "primary"] == [mistake.cause], report
+  let origins = [label.text for label in shown.labels if label.style == "secondary"]
+  match mistake.origin {
+    null => assert origins == [], report
+    else => assert origins == [mistake.origin ?? ""], report
+  }
+  assert [note for note in shown.notes if mistake.note in note].len() == 1, report
+  assert shown.fixes.len() == 1 and shown.fixes[0].message == mistake.fix, report
+  assert "the line becomes: `" + mistake.becomes + "`" in shown.helps, report
+}
+
+test test_diagnostics_name_the_type_its_origin_the_rule_and_the_fix { |ctx|
+  for mistake in explained_mistakes() {
+    assert_explained(ctx, mistake)
+  }
+}
+
+pure code_counts(found: List[Shown]) -> Map[Str, Int] {
+  var counts: Map[Str, Int] = {}
+  for diagnostic in found {
+    counts = counts.set(diagnostic.code, (counts.get(diagnostic.code) ?? 0) + 1)
+  }
+  counts
+}
+
+# Each explicit edit, applied by its byte offsets on its own, clears the
+# diagnostic that offered it and adds no other.
+test test_every_explicit_fix_checks_once_applied { |ctx|
+  var programs = [{name: mistake.name, source: bytes.from_text(mistake.source)} for mistake in explained_mistakes()]
+  for extra in [
+    {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
+    {name: "crlf_try_on_plain_value", source: "let n = 3\nlet m = n?\nprint $m\n".replace("\n", with: "\r\n")},
+    {name: "map_angle_bracket", source: "var m: Map[Str, Int> = {}\nprint \${m.len()}\n"},
+    {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
+    {name: "field_of_ok_value", source: "let rec = Ok({name: \"a\"})\nprint \${rec.name}\n"},
+  ] {
+    programs = programs.push({name: extra.name, source: bytes.from_text(extra.source)})
+  }
+  for program in programs {
+    let found = check_json(ctx, program.name + ".xsh", program.source)?
+    let before = code_counts(found)
+    var fixes = 0
+    for diagnostic in found {
+      for fix in diagnostic.fixes {
+        fixes += 1
+        let fixed = bytes.concat([program.source[0..fix.start_offset], bytes.from_text(fix.replacement), program.source[fix.end_offset..]])
+        let after = code_counts(check_json(ctx, f"{program.name}_fixed_{fixes}.xsh", fixed)?)
+        let report = program.name + ": " + fix.message + "\nbefore: " + json.encode(before)? + "\nafter: " + json.encode(after)?
+        assert (after.get(diagnostic.code) ?? 0) < (before.get(diagnostic.code) ?? 0), report
+        assert [code for code in after.keys() if (after.get(code) ?? 0) > (before.get(code) ?? 0)] == [], report
+      }
+    }
+    assert fixes >= 1, program.name
+  }
+}
+
+# Where an edit would not check, or the type came from an earlier error, the
+# diagnostic offers no edit and never shows the type left by that error.
+type Unedited = {name: Str, source: Str, code: Str, help: Str?}
+
+test test_no_edit_where_it_would_not_check { |ctx|
+  let unedited: List[Unedited] = [
+    {name: "pattern_on_unknown_type", source: "proc read_page() -> Result[nosuch.Page] { return 1 }\nlet answer = match read_page() {\n  Ok(answer) => answer\n  Err(error) => { exit 4 }\n}\nprint \${answer.pages}\n", code: "check.pattern-type", help: null},
+    {name: "fallback_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  let q = read_page() ?? 0\n  q\n}\n", code: "check.result-fallback", help: null},
+    {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
+    {name: "fallback_after_parenthesised_left", source: "let n = 3\nlet m = (n + 1) ?? 0\nprint $m\n", code: "check.result-fallback", help: "drop `??` and its fallback `0`"},
+    {name: "fallback_before_parenthesised_right", source: "let n = 3\nlet m = n ?? (n + 1)\nprint $m\n", code: "check.result-fallback", help: "drop `??` and its fallback `n + 1`"},
+    {name: "fallback_inside_parentheses", source: "let n = 3\nlet m = (n ?? 0) + 1\nprint $m\n", code: "check.result-fallback", help: "drop `??` and its fallback `0`"},
+    {name: "try_on_parenthesised_value", source: "let n = 3\nlet m = (n + 1)?\nprint $m\n", code: "check.try-result", help: "drop the `?`"},
+    {name: "try_in_function_returning_a_callable", source: "pure adder(s: Str) -> pure(v: Int) -> Int {\n  let n = s.parse_int()?\n  { |v| v + n }\n}\n", code: "check.try-context", help: "or declare `proc adder(...)`: a proc's failures propagate to its caller"},
+    {name: "try_in_called_pure_function", source: "pure first(xs: List[Str]) -> Str {\n  let n = \"3\".parse_int()?\n  xs[n]\n}\nprint \${first([\"a\"])}\n", code: "check.try-context", help: "declare the return `Result[Str]` so the failure reaches the caller; each call then holds a Result to unwrap with `?` or `??`"},
+    {name: "ok_pattern_before_else", source: "let n = 3\nmatch n {\n  Ok(v) => print $v\n  else => print other\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
+    {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
+    {name: "ok_pattern_in_if_let", source: "let n = 3\nif let Ok(v) = n {\n  print $v\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
+    {name: "field_of_annotated_result", source: "type Rec = {name: Str}\nproc get() -> Result[Rec, Error] { return {name: \"a\"} }\nlet rec: Result[Rec] = get()\nprint \${rec.name}\n", code: "check.field-access", help: null},
+    {name: "field_of_result_in_pure_function", source: "type Rec = {name: Str}\npure get() -> Result[Rec] { Ok({name: \"a\"}) }\npure h() -> Str {\n  let rec = get()\n  rec.name\n}\nprint \${h()}\n", code: "check.field-access", help: null},
+    {name: "field_of_result_from_if", source: "type Rec = {name: Str}\nproc get() -> Result[Rec, Error] { return {name: \"a\"} }\nlet rec = if true { get() } else { get() }\nprint \${rec.name}\n", code: "check.field-access", help: null},
+  ]
+  for mistake in unedited {
+    let found = check_json(ctx, mistake.name + ".xsh", bytes.from_text(mistake.source))?
+    let encoded = json.encode(found)?
+    let report = mistake.name + ": " + encoded
+    let targeted = [diagnostic for diagnostic in found if diagnostic.code == mistake.code]
+    assert targeted.len() >= 1, report
+    assert [diagnostic for diagnostic in targeted if diagnostic.fixes != []] == [], report
+    assert ! ("<invalid>" in encoded), report
+    match mistake.help {
+      null => {}
+      else => assert [diagnostic for diagnostic in targeted if (mistake.help ?? "") in diagnostic.helps] != [], report
+    }
+  }
+}
