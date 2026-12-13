@@ -893,6 +893,24 @@ print $doubled
       fix: r"""-> (["a"] |> len())""",
     },
     {
+      name: "splice_of_field_path",
+      source: r"""let job = {argv: ["echo", "hi"]}
+run @job.argv
+""",
+      code: "check.splice-target",
+      cause: "`@` splices a bound name, not a field path",
+      fix: "bind it first: `let argv = job.argv`, then `@argv`",
+    },
+    {
+      name: "splice_of_record",
+      source: r"""let job = {argv: ["echo", "hi"]}
+run @job
+""",
+      code: "check.splice-target",
+      cause: "`@` splices require List values",
+      fix: "",
+    },
+    {
       name: "pipeline_bare_value_stage",
       source: r"""let size = ["a"] |> where . == "a" |> len
 print $size
@@ -919,4 +937,13 @@ test test_result_compared_with_null_names_the_result_once_per_comparison { |ctx|
   assert "expected Result[Int, Error], found" not in report, report
   let hints = [line for line in report.lines() if line.starts_with("help: unwrap it with `parsed?` (propagate), `parsed ?? 0` (recover), or `match`")]
   assert hints.len() == 2, report
+}
+
+test test_splice_field_path_rewrite_checks_and_runs { |ctx|
+  let file = test.temp_file(ctx, name: "splice_bound.xsh", contents: bytes.from_text("let job = {argv: [\"echo\", \"spliced-ok\"]}\nlet argv = job.argv\nrun @argv\n"))?
+  let checked = run.capture --text "xsht" check $file
+  assert checked.status.exited_with(0), checked.stderr
+  let ran = run.capture --text "xsh" $file
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout.trim() == "spliced-ok", ran.stdout
 }
