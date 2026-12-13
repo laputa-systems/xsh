@@ -297,7 +297,7 @@ The second slice judges recorded programs. `evaluate.xsh`, `boundary.xsh` and `b
 port `evaluate.py`, `boundary.py` and `bindings.py` with `tasks.prepare_program` and the
 snapshot of `fixtures.py`; `parity.xsh` holds the repair prompt, its section sizes and the
 continuation rule of `trial.py`. Task fixtures stay Python: `fixture_host.py` runs a task's
-`setup` and `judge` for the XSH judge. The author call is not ported.
+`setup` and `judge` for the XSH judge.
 
 ```sh
 xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/luna-pre --out <runs>/port-judge-NAME \
@@ -315,6 +315,20 @@ entries are listed apart and fail nothing. `replay_judge.xsh` requires each run 
 `judge-golden/RUN.txt` to re-judge with no other difference and the same summary.
 `python_rejudge.py` re-judges with the Python harness into the same layout, so `--judged`
 compares Python's own re-judge with the records.
+
+The third slice plans and runs trials. `plan.xsh`, `prompts.xsh`, `tasks.xsh`, `model.xsh`,
+`trial.xsh` and `smoke.xsh` port `luna-plan`, the Luna author call with its budgets,
+attestation and backoff, the trial loop, `luna-trials` and `luna-smoke`. `pyjson.xsh` writes
+Python's `json.dumps(indent=2)` layout and key order, and `pyrandom.xsh` adds
+`random.shuffle`. A plan written by `codemode.xsh` equals Python's except for its `harness`
+map, which pins the XSH harness files, so Python's `luna-report` refuses it; score such a run
+with `luna_report.xsh`.
+
+```sh
+xsh bench/codemode/harness_xsh/codemode.xsh -- luna-plan --split dev --out <runs>/port-trials-NAME
+xsh bench/codemode/harness_xsh/codemode.xsh -- luna-smoke --split pre --out <runs>/port-trials-NAME
+xsh bench/codemode/harness_xsh/codemode.xsh -- luna-trials --out <runs>/port-trials-NAME --jobs 4
+```
 
 ## Tasks
 

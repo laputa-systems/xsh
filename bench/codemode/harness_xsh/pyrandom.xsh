@@ -1,5 +1,5 @@
 ##! CPython's random.Random for integer seeds: MT19937 seeded through init_by_array,
-##! random() as genrand_res53, and choices() without weights.
+##! random() as genrand_res53, choices() without weights, and shuffle().
 
 const STATE_SIZE = 624
 const SHIFT_SIZE = 397
@@ -71,6 +71,17 @@ pure temper(word: Int) -> Int {
   xor(y, y / 262144)
 }
 
+type Twister = {state: List[Int], index: Int}
+
+type Drawn = {twister: Twister, word: Int}
+
+pure draw(twister: Twister) -> Drawn {
+  let fresh = twister.index >= STATE_SIZE
+  let state = if fresh { twist(twister.state) } else { twister.state }
+  let index = if fresh { 0 } else { twister.index }
+  Drawn(Twister(state:, index: index + 1), temper(state[index]))
+}
+
 ## The first `count` values of random.Random(seed).random().
 export pure random_floats(seed: Int, count: Int) -> Result[List[Float], Error] {
   var state = seeded_state(seed)?
@@ -93,6 +104,47 @@ export pure random_floats(seed: Int, count: Int) -> Result[List[Float], Error] {
     }
   }
   Ok(values)
+}
+
+pure bit_length(value: Int) -> Int {
+  var bits = 0
+  var rest = value
+  while rest > 0 {
+    rest = rest / 2
+    bits += 1
+  }
+  bits
+}
+
+pure power_of_two(bits: Int) -> Int {
+  var value = 1
+  for _ in range(bits) {
+    value = value * 2
+  }
+  value
+}
+
+## The order random.Random(seed).shuffle(items) leaves `count` items in, as their original indices:
+## Fisher-Yates from the end, each pick _randbelow(i + 1) from getrandbits of its bit length.
+export pure shuffled_indices(seed: Int, count: Int) -> Result[List[Int], Error] {
+  var order = [index for index in range(count)]
+  return Ok(order) when count < 2
+  var twister = Twister(seeded_state(seed)?, STATE_SIZE)
+  for step in range(count - 1) {
+    let i = count - 1 - step
+    let bound = i + 1
+    let drop = power_of_two(32 - bit_length(bound))
+    var pick = bound
+    while pick >= bound {
+      let drawn = draw(twister)
+      twister = drawn.twister
+      pick = drawn.word / drop
+    }
+    let held = order[i]
+    order[i] = order[pick]
+    order[pick] = held
+  }
+  Ok(order)
 }
 
 ## The indices random.Random(seed) picks over `count` successive draws of choices(population),
