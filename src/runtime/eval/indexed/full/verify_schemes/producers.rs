@@ -3792,8 +3792,8 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(writers.len())?;
         let writers = writers.clone();
         // Inductive hypothesis: the slot holds its initializer's type while its writers are
-        // typed. The Slot obligation below proves every writer against that type; a failed
-        // derivation returns None and the caller overwrites this entry with it.
+        // typed. The Slot obligation below proves every writer against that type. When the
+        // derivation returns None the caller overwrites this entry; an error aborts verification.
         self.binding_types.insert((decoder.owner, binding, slot), Some(Arc::clone(&initial)));
         let mut initialized = false;
         for writer in writers {
