@@ -112,10 +112,11 @@ print ${wrap(Ok(2))?[0]} ${none == null} ${below} ${any is List<Int>} ${rows[0].
   let ran = test.expect(ctx, source, status: 0)?
   assert ran.stdout == "2 1 5 3 4 x\n2 true true true 7\n", ran.stdout
   check_clean(ctx, "angle_type_arguments", source)
-  # A close that does not match its opening bracket names the one to write.
-  let mixed = test.run_script(ctx, "let xs: List[Int> = [1]\n")?
+  # A `]` closing `<` names the close to write (`>` closing `[` is accepted:
+  # conventional-r2.xsh).
+  let mixed = test.run_script(ctx, "let xs: List<Int] = [1]\n")?
   assert ! mixed.success, mixed.stderr
-  assert "list type arguments opened with `[` close with `]`, not `>`" in mixed.stderr, mixed.stderr
+  assert "list type arguments opened with `<` close with `>`, not `]`" in mixed.stderr, mixed.stderr
 }
 
 test test_try_before_an_expression_yields_its_result { |ctx|

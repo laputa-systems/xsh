@@ -26,6 +26,18 @@ impl<'a> Parser<'a> {
         ty
     }
 
+    /// A declared type: a binding's, a declared function's parameter or
+    /// result, or a type alias. Its `[` arguments may close with `>`.
+    pub(super) fn parse_declared_type_expr(
+        &mut self,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<TypeExprId> {
+        let outer = std::mem::replace(&mut self.declared_type, true);
+        let ty = self.parse_type_expr(arena);
+        self.declared_type = outer;
+        ty
+    }
+
     /// `[` or `<` opening the type arguments of `after`.
     fn open_type_arguments(&mut self, after: &str) -> Option<(TypeArguments, Span)> {
         let span = self.current_span();
@@ -53,15 +65,17 @@ impl<'a> Parser<'a> {
     }
 
     /// The `]` or `>` closing type arguments opened at `open`. A `>>`
-    /// closes these and the enclosing angle-bracket arguments together; a
-    /// close that does not match the opening bracket is reported with the
-    /// one to write.
+    /// closes these and the enclosing arguments together. In a declared type
+    /// a `>` or `>>` also closes arguments opened with `[` (`List[Int>`):
+    /// inside type arguments it cannot be a comparison. A close that does not
+    /// match the opening bracket elsewhere is reported with the one to write.
     fn close_type_arguments(&mut self, arguments: TypeArguments, open: Span, what: &str) {
-        if arguments == TypeArguments::Angle && self.pending_type_close > 0 {
+        if self.pending_type_close > 0 && (arguments == TypeArguments::Angle || self.declared_type) {
             self.pending_type_close -= 1;
             return;
         }
         let tag = self.current_tag();
+        let angle_closes = arguments == TypeArguments::Angle || self.declared_type;
         let (expected, mismatched) = match arguments {
             TypeArguments::Angle => (">", tag == TokenTag::RBracket),
             TypeArguments::Square => (
@@ -70,15 +84,15 @@ impl<'a> Parser<'a> {
             ),
         };
         match (arguments, tag) {
-            (TypeArguments::Angle, TokenTag::Gt) => {
-                self.bump();
-            }
-            (TypeArguments::Angle, TokenTag::GtGt) => {
-                self.bump();
-                self.pending_type_close += 1;
-            }
             (TypeArguments::Square, TokenTag::RBracket) => {
                 self.bump();
+            }
+            (_, TokenTag::Gt) if angle_closes => {
+                self.bump();
+            }
+            (_, TokenTag::GtGt) if angle_closes => {
+                self.bump();
+                self.pending_type_close += 1;
             }
             _ if mismatched => {
                 let close = self.current_span();
@@ -249,6 +263,19 @@ impl<'a> Parser<'a> {
         conversion: bool,
     ) -> Option<TypeExprId> {
         let start = self.current_start();
+        // A callable type's parameters and result are not declared types.
+        let declared = std::mem::replace(&mut self.declared_type, false);
+        let callable = self.parse_callable_type_parts(arena, conversion, start);
+        self.declared_type = declared;
+        callable
+    }
+
+    fn parse_callable_type_parts(
+        &mut self,
+        arena: &mut ArenaProgramBuilder<'_>,
+        conversion: bool,
+        start: usize,
+    ) -> Option<TypeExprId> {
         let pure = self.at_keyword(Keyword::Pure);
         self.bump();
         self.expect(

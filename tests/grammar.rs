@@ -524,8 +524,35 @@ fn angle_brackets_write_type_arguments() {
     ] {
         assert_parser_and_grammar_agree(source, true);
     }
-    assert_parser_and_grammar_agree("let xs: List[Int> = []\n", false);
+    assert_parser_and_grammar_agree("let xs: List<Int] = []\n", false);
 }
+
+#[test]
+fn angle_closes_square_type_arguments() {
+    for source in [
+        "let xs: List[Int> = []\n",
+        "let m: Map[Str, List[Int>> = {}\n",
+        "let m: List<List[Int>> = []\n",
+        "type Pair<A, B> = {first: A, second: B}\nlet p: Pair[Int, Str>? = null\n",
+        "proc f(xs: List[Int>) -> Map[Str, List[Int>> { {} }\n",
+        "type Rows = List[Row>\n",
+        "let big = a > b\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    // Inside an expression a type's `[` closes with `]` only.
+    for source in [
+        "let xs: List[> = []\n",
+        "let ok = x is List[Int>\n",
+        "let n = x as List[Int>\n",
+        "let f: proc(xs: List[Int>) -> Int = g\n",
+    ] {
+        assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+
+
 
 #[test]
 fn try_takes_any_expression() {

@@ -25,7 +25,9 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
   Both branches of an `if` must have the same type. Type arguments may also be written in
-  angle brackets, `List<Str>`, `Map<List<Int>>`, `Result<T>`, with the same meaning.
+  angle brackets, `List<Str>`, `Map<List<Int>>`, `Result<T>`, with the same meaning. In a
+  binding's, a declared function's or a `type` alias's type, `>` may close a `[`:
+  `List[Row>` is `List[Row]`; after `as` or `is` close with `]`.
   A `type` may reuse a standard type name such as `Group`, `User`, `Command` or `Status`;
   in that module the name means yours.
 - A binding or parameter may take a standard module's name, such as `path` or `csv`;

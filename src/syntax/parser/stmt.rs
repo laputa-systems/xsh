@@ -426,7 +426,7 @@ impl<'a> Parser<'a> {
             self.diagnostics.push(diagnostic);
             ArenaTypeDefBody::TagUnion(variants)
         } else {
-            ArenaTypeDefBody::Alias(self.parse_type_expr(arena)?)
+            ArenaTypeDefBody::Alias(self.parse_declared_type_expr(arena)?)
         };
         // `range` is a word only here, directly after an aliased type.
         let bounds = if matches!(body, ArenaTypeDefBody::Alias(_)) && self.at_ident("range") {
@@ -1031,7 +1031,7 @@ impl<'a> Parser<'a> {
         self.bump();
         let target = self.parse_binding_target_arena_only("expected binding name", arena)?;
         let ty = if self.consume(TokenKindMatch::Colon).is_some() {
-            Some(self.parse_type_expr(arena)?)
+            Some(self.parse_declared_type_expr(arena)?)
         } else {
             None
         };
@@ -1159,7 +1159,12 @@ impl<'a> Parser<'a> {
             };
             let (annotation, default_id, end) =
                 if self.consume(TokenKindMatch::Colon).is_some() {
-                    let Some(annotation) = self.parse_type_expr(arena) else {
+                    let annotation = if context == ParameterAnnotationContext::CallableDeclaration {
+                        self.parse_declared_type_expr(arena)
+                    } else {
+                        self.parse_type_expr(arena)
+                    };
+                    let Some(annotation) = annotation else {
                         break;
                     };
                     let (default_id, end) = if self.consume(TokenKindMatch::Equals).is_some() {
@@ -1339,7 +1344,7 @@ impl<'a> Parser<'a> {
             None
         };
         let (return_ty, return_ty_defaulted) = if self.consume(TokenKindMatch::Arrow).is_some() {
-            (self.parse_type_expr(arena)?, false)
+            (self.parse_declared_type_expr(arena)?, false)
         } else if proc_def {
             (result_unit_type_expr(arena, self.current_span()), true)
         } else {
@@ -1395,7 +1400,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKindMatch::RParen, "expected `)` after parameters");
         let effects = self.parse_effect_list();
         let (return_ty, return_ty_defaulted) = if self.consume(TokenKindMatch::Arrow).is_some() {
-            (self.parse_type_expr(arena)?, false)
+            (self.parse_declared_type_expr(arena)?, false)
         } else {
             (arena.push_named_type_expr(Name::intern("Unit"), self.current_span()), true)
         };

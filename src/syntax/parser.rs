@@ -100,6 +100,11 @@ pub struct Parser<'a> {
     /// return type of a callable type that is one. A named type there takes
     /// no angle-bracket arguments because `<` is the comparison.
     conversion_type: bool,
+    /// The type being read is a declared type (`declared_type_expr`), where
+    /// `>` may close arguments opened with `[`. Outside declarations a type
+    /// sits inside an expression, whose bracket-counting lookaheads need
+    /// every `[` closed by `]`.
+    declared_type: bool,
 }
 
 /// The binary operator a token spells (with the keyword after it, for
@@ -234,6 +239,7 @@ impl<'a> Parser<'a> {
             pending_type_close: 0,
             type_depth: 0,
             conversion_type: false,
+            declared_type: false,
             diagnostics: Vec::new(),
         }
     }
