@@ -70,7 +70,7 @@ test test_prefix_not_names_bang_and_infix_not_in_parses { |ctx|
 }
 
 test test_integer_division_spellings_point_at_slash { |ctx|
-  for source in ["let quotient = 7 // 2\n", "let quotient = 7 div 2\n"] {
+  for source in ["let quotient = 7//2\n", "let quotient = 7 div 2\n"] {
     let stderr = rejection(ctx, source)?
     assert "err[parse.unsupported-integer-division]" in stderr, stderr
     assert "use `/` on Int operands" in stderr, stderr
@@ -78,6 +78,8 @@ test test_integer_division_spellings_point_at_slash { |ctx|
   }
 
   test.expect(ctx, "let quotient = 7 / 2\nprint \$quotient\n", status: 0, stdout: ["3"])?
+  # After a blank, `//` starts a line comment, so this divides nothing.
+  test.expect(ctx, "let quotient = 7 // 2\nprint \$quotient\n", status: 0, stdout: ["7"])?
 }
 
 test test_signal_hook_requires_effects_and_a_duration_option { |ctx|
