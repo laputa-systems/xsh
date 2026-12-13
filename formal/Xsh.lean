@@ -76,6 +76,7 @@ import Xsh.Values.LossyUtf8
 import Xsh.Values.Regex
 import Xsh.Values.Digests
 import Xsh.Calls.ArgumentOrder
+import Xsh.Calls.OrdinaryInvocation
 import Xsh.Collect.Block
 import Xsh.Semantics.Argv
 import Xsh.Operators.BooleanShortCircuit
