@@ -754,6 +754,25 @@ impl Checker {
                 DiagnosticCode::CheckPipelineCpumax,
             );
         }
+        let options = || segments.iter().flat_map(|segment| arena.arena.run_options(segment.options));
+        let status_head = matches!(segments[0].kind, RunKind::Plain | RunKind::Status);
+        let redirections = || {
+            segments.iter().flat_map(|segment| arena.arena.run_tail_operands(segment.tail)).filter_map(|operand| match operand {
+                ArenaRunTailOperand::Redirection(id) => Some(arena.arena.redirection(*id)),
+                ArenaRunTailOperand::Argument(_) => None,
+            })
+        };
+        if status_head && !run.captured {
+            // A status form fails with its `RunError` when its timeout
+            // expires or a redirection cannot open its file or descriptor.
+            let timeouts = options()
+                .filter(|option| option.kind == crate::syntax::grammar::RunOption::Timeout)
+                .map(|option| (arena.arena.expr_span(option.value), "a status form's process timeout"));
+            let redirects = redirections().map(|redirection| (arena.arena.span(redirection.span), "a status form's redirection"));
+            for (span, reason) in timeouts.chain(redirects) {
+                self.record_run_completion_error(span, reason);
+            }
+        }
         match segments[0].kind {
             RunKind::Plain | RunKind::Status => {
                 if run.propagate {
@@ -761,6 +780,11 @@ impl Checker {
                         &Type::run_statement_result(),
                         run_span,
                     )
+                } else if run.captured && (options().any(|option| matches!(option.kind,
+                    crate::syntax::grammar::RunOption::Accept | crate::syntax::grammar::RunOption::Timeout))
+                    || redirections().next().is_some())
+                {
+                    Type::run_statement_result()
                 } else {
                     Type::Status
                 }
@@ -899,15 +923,7 @@ impl Checker {
                 let actual = self.check_expr_arena(arena, source, expression, Some(&expected));
                 let span = arena.arena.expr_span(expression);
                 self.expect_type(&expected, &actual, span);
-                self.require_effect(
-                    Effect::Error,
-                    span,
-                    "explicit process completion validation",
-                );
-                self.record_statement_error(
-                    &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
-                    span,
-                );
+                self.record_run_completion_error(span, "explicit process completion validation");
                 self.check_static_accepted_exit_codes(arena, expression);
             }
         }
