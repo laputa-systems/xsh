@@ -644,6 +644,9 @@ pub struct CheckOutput {
     /// `Result` but whose patterns are `Ok`/`Err` constructors: the value
     /// is matched as `Ok(value)`, and lowering wraps it so.
     pub plain_result_subjects: BTreeSet<Span>,
+    /// `?` written on a value that is neither a `Result`, an Optional nor
+    /// dynamic: the operand is the value, and lowering drops the `?`.
+    pub plain_propagations: BTreeSet<Span>,
     /// `expr?` in a control position of a condition where `expr` is a
     /// `Result[Bool]`: the position propagates without the `?`.
     pub redundant_condition_propagations: BTreeSet<Span>,
@@ -803,6 +806,7 @@ impl CheckOutput {
         module.projections.publish(&mut self.projections);
         module.propagating_conditions.publish(&mut self.propagating_conditions);
         module.plain_result_subjects.publish(&mut self.plain_result_subjects);
+        module.plain_propagations.publish(&mut self.plain_propagations);
         module.statically_resolved_call_spans.publish(&mut self.statically_resolved_call_spans);
         module.api_calls.publish(&mut self.api_calls);
         module.inferred_variants.publish(&mut self.inferred_variants);
@@ -2073,6 +2077,7 @@ pub struct Checker {
     discardable_bindings: BTreeSet<Span>,
     propagating_conditions: BTreeSet<Span>,
     plain_result_subjects: BTreeSet<Span>,
+    plain_propagations: BTreeSet<Span>,
     redundant_condition_propagations: BTreeSet<Span>,
     unvalidated_command_vectors: BTreeMap<Span, Type>,
     membership_migration_spans: BTreeSet<Span>,
@@ -2372,6 +2377,7 @@ impl Checker {
             discardable_bindings: self.discardable_bindings,
             propagating_conditions: self.propagating_conditions,
             plain_result_subjects: self.plain_result_subjects,
+            plain_propagations: self.plain_propagations,
             redundant_condition_propagations: self.redundant_condition_propagations,
             unvalidated_command_vectors: self.unvalidated_command_vectors,
             membership_migration_spans: self.membership_migration_spans,
@@ -2514,6 +2520,7 @@ impl Checker {
             discardable_bindings: BTreeSet::new(),
             propagating_conditions: BTreeSet::new(),
             plain_result_subjects: BTreeSet::new(),
+            plain_propagations: BTreeSet::new(),
             redundant_condition_propagations: BTreeSet::new(),
             unvalidated_command_vectors: BTreeMap::new(),
             membership_migration_spans: BTreeSet::new(),

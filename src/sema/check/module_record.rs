@@ -1175,6 +1175,7 @@ mod tests {
                 assert_eq!(actual.bodies.path_literals, expected.bodies.path_literals);
                 assert_eq!(actual.bodies.propagating_conditions, expected.bodies.propagating_conditions);
                 assert_eq!(actual.bodies.plain_result_subjects, expected.bodies.plain_result_subjects);
+                assert_eq!(actual.bodies.plain_propagations, expected.bodies.plain_propagations);
                 assert_eq!(actual.bodies.proven_nonnull_fallback_receivers, expected.bodies.proven_nonnull_fallback_receivers);
                 assert_eq!(actual.bodies.optional_binding_conditions, expected.bodies.optional_binding_conditions);
             });
@@ -1233,7 +1234,7 @@ mod tests {
             selected_function_references, argument_bindings, statement_positions, handler_input_types, inferred_variants,
             record_constructor_fields, inferred_variant_patterns, error_constructors, collect_yields, typed_callable_calls,
             from_end_indexes, conversions, resource_scopes, resource_transfers, text_patterns);
-        same_sets!(projections, proven_nonnull_fallback_receivers, propagating_conditions, plain_result_subjects, statically_resolved_calls, path_literals,
+        same_sets!(projections, proven_nonnull_fallback_receivers, propagating_conditions, plain_result_subjects, plain_propagations, statically_resolved_calls, path_literals,
             optional_binding_conditions, optional_binding_guards);
         let (actual_types, expected_types) = (&actual.resolved_type_expressions, &expected.resolved_type_expressions);
         assert_eq!(format!("{:?}", actual_types.annotations.iter().collect::<std::collections::BTreeMap<_, _>>()),

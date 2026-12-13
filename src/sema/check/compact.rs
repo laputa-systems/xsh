@@ -99,6 +99,8 @@ pub struct CompactBodyFacts {
     pub propagating_conditions: FxHashSet<ExprId>,
     /// Pattern subjects that are not `Result`s, matched as `Ok(value)`.
     pub plain_result_subjects: FxHashSet<ExprId>,
+    /// `?` expressions whose operand is a plain value, which is their value.
+    pub plain_propagations: FxHashSet<ExprId>,
     pub requirement_targets: FxHashMap<ExprId, super::RequirementTarget>,
     /// Registered method and module function calls keyed by call expression;
     /// a stage callable's plan is keyed by its callee.
@@ -244,6 +246,7 @@ fn expression_fact_sources(checked: &super::CheckOutput) -> FxHashSet<crate::sou
     span_set_sources(&checked.proven_nonnull_fallback_receivers, &mut sources);
     span_set_sources(&checked.propagating_conditions, &mut sources);
     span_set_sources(&checked.plain_result_subjects, &mut sources);
+    span_set_sources(&checked.plain_propagations, &mut sources);
     span_key_sources(&checked.api_calls, &mut sources);
     span_key_sources(&checked.selected_function_calls, &mut sources);
     span_set_sources(&checked.statically_resolved_call_spans, &mut sources);
@@ -372,6 +375,7 @@ pub(super) struct BodyFactRows {
     proven_nonnull_fallback_receivers: Vec<ExprId>,
     propagating_conditions: Vec<ExprId>,
     plain_result_subjects: Vec<ExprId>,
+    plain_propagations: Vec<ExprId>,
     api_calls: RowMatches<ExprId>,
     selected_function_calls: RowMatches<ExprId>,
     statically_resolved_calls: Vec<ExprId>,
@@ -498,6 +502,7 @@ impl BodyFactRows {
                 .collect(),
             propagating_conditions: checked.propagating_conditions.iter().flat_map(|&span| matching(span)).collect(),
             plain_result_subjects: checked.plain_result_subjects.iter().flat_map(|&span| matching(span)).collect(),
+            plain_propagations: checked.plain_propagations.iter().flat_map(|&span| matching(span)).collect(),
             api_calls: RowMatches::collect(checked.api_calls.keys(), |&span| matching(span)),
             selected_function_calls,
             statically_resolved_calls: checked
@@ -710,6 +715,7 @@ impl CompactBodyFacts {
         self.proven_nonnull_fallback_receivers.extend(rows.proven_nonnull_fallback_receivers.iter().copied());
         self.propagating_conditions.extend(rows.propagating_conditions.iter().copied());
         self.plain_result_subjects.extend(rows.plain_result_subjects.iter().copied());
+        self.plain_propagations.extend(rows.plain_propagations.iter().copied());
         insert(&mut self.api_calls, &rows.api_calls, &checked.api_calls);
         insert(&mut self.selected_function_calls, &rows.selected_function_calls, &checked.selected_function_calls);
         self.statically_resolved_calls.extend(rows.statically_resolved_calls.iter().copied());
@@ -936,6 +942,7 @@ mod tests {
             assert_eq!(facts.proven_nonnull_fallback_receivers.contains(&id), checked.proven_nonnull_fallback_receivers.contains(&span));
             assert_eq!(facts.propagating_conditions.contains(&id), checked.propagating_conditions.contains(&span));
             assert_eq!(facts.plain_result_subjects.contains(&id), checked.plain_result_subjects.contains(&span));
+            assert_eq!(facts.plain_propagations.contains(&id), checked.plain_propagations.contains(&span));
             compare!(facts.api_calls.get(&id), checked.api_calls.get(&span));
             compare!(facts.selected_function_calls.get(&id), checked.selected_function_calls.get(&span));
             assert_eq!(facts.statically_resolved_calls.contains(&id), checked.statically_resolved_call_spans.contains(&span));

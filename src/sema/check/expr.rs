@@ -1382,6 +1382,7 @@ impl Checker {
                     self.discardable_values.insert(expr.span);
                 }
                 if self.plain_postfix_operand(&ty) {
+                    self.plain_propagations.insert(expr.span);
                     ty
                 } else {
                 let propagated = self.check_propagation(&ty, expr.span);

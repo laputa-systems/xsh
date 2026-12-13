@@ -5604,7 +5604,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 push_build_row!(self, expr, BuildExprRow::Slice { base, start, end, span })
             }
             // `?` on a plain value is the value.
-            ArenaExprKind::Try(value) if facts.expression_types().get(&value).and_then(SchemeType::closed_ground_type).is_some_and(|ty| !ty.unvalidated().is_result()) => {
+            ArenaExprKind::Try(value) if self.bodies.plain_propagations.contains(&expression) => {
                 self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?
             }
             ArenaExprKind::Try(value) => {
@@ -8549,6 +8549,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::Ident(..) | ArenaExprKind::Item | ArenaExprKind::List(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::Record(..) | ArenaExprKind::If { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::NullSafeField { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::Capture(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(..) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
         };
         let Some(source) = source else { return Some(()) };
+        // A `?` on a plain value lowers to its operand, which records its own inputs.
+        if self.bodies.plain_propagations.contains(&id) { return Some(()); }
         if guarded_call
             && matches!(self.scratch.borrow().expressions.get(lowered.index()), Some(BuildExprRow::MatchExpr { .. }))
         {
@@ -9804,7 +9806,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             )),
             // `?` on a plain value is the value.
-            ArenaExprKind::Try(expr) if self.checked_expr_type(expr).is_some_and(|ty| !ty.unvalidated().is_result()) => {
+            ArenaExprKind::Try(expr) if self.bodies.plain_propagations.contains(&id) => {
                 self.lower_expr(expr, slots, current_function, item_slot)
             }
             ArenaExprKind::Try(expr) => {
