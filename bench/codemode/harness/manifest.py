@@ -41,7 +41,9 @@ LUNA_SCHEMA = "codemode-luna-plan/1"
 LUNA_DEV_TASKS = (
     "dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs",
 )
-LUNA_SPLITS = ("dev", "pre")
+LUNA_SPLITS = ("dev", "pre", "explore")
+EXPLORE_SPLITS = ("dev", "held")
+EXPLORE_SEED = 20261213
 LUNA_HARNESS = (
     "bindings.py", "boundary.py", "codemode.py", "config.py", "evaluate.py", "fixtures.py", "manifest.py", "model.py",
     "prompts.py", "report.py", "service.mjs", "tasks.py", "trial.py",
@@ -217,7 +219,7 @@ def preregistered_design(tasks: list[Task], contexts: dict) -> dict:
     }
 
 
-def luna_plan(tasks: list[Task], split: str = "dev") -> dict:
+def luna_plan(tasks: list[Task], split: str = "dev", *, samples: int = 1, jobs: int = 1) -> dict:
     conditions = prompts.LUNA_CONDITIONS
     contexts = {
         name: {"file": condition.context, "sha256": prompts.context_digest(condition)}
@@ -234,6 +236,13 @@ def luna_plan(tasks: list[Task], split: str = "dev") -> dict:
         }
     elif split == "pre":
         design = preregistered_design(tasks, contexts)
+    elif split == "explore":
+        if any(task.data["split"] not in EXPLORE_SPLITS for task in tasks):
+            raise ValueError(f"an exploratory plan only takes tasks from {', '.join(EXPLORE_SPLITS)}")
+        design = {
+            "purpose": "exploratory", "samples": samples, "seed": EXPLORE_SEED,
+            "schedule": schedule(tasks, list(conditions), samples, EXPLORE_SEED),
+        }
     else:
         raise ValueError(f"no Luna plan for the {split} split")
     provider, model, reasoning = LUNA_ROUTE
@@ -255,7 +264,7 @@ def luna_plan(tasks: list[Task], split: str = "dev") -> dict:
         "harness": {name: sha256(HARNESS / name) for name in LUNA_HARNESS},
         "contexts": contexts,
         "tasks": {task.id: task.digest() for task in tasks},
-        "jobs": 1,
+        "jobs": jobs if split == "explore" else 1,
         **design,
     }
 
