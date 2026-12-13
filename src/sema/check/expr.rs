@@ -1330,7 +1330,7 @@ impl Checker {
                     return Type::Invalid;
                 }
                 let projection_source = self.guarded_field_source_arena(arena, id);
-                let ty = self.check_field_arena(arena, source, *base, *name, expr.span, expected, projection_source);
+                let ty = self.check_field_arena(arena, source, id, *base, *name, expr.span, expected, projection_source);
                 view.unwrap_or(ty)
             }
             ArenaExprKind::NullSafeField { base, name } => {
@@ -3920,10 +3920,12 @@ impl Checker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_field_arena(
         &mut self,
         arena: &ArenaProgram,
         source: &str,
+        field: ExprId,
         base: ExprId,
         name: Name,
         span: Span,
@@ -4073,6 +4075,9 @@ impl Checker {
                 Type::Unknown
             }
             _ => {
+                if let Some(ty) = self.check_item_method_shorthand(arena, source, field, expected) {
+                    return ty;
+                }
                 self.error(
                     span,
                     "field access requires a record-like value",
@@ -4081,6 +4086,28 @@ impl Checker {
                 Type::Unknown
             }
         }
+    }
+
+    /// `.name` on the item of a stage or block, where the item is not
+    /// record-like, calls its zero-argument method `name`: `xs |> map .trim`
+    /// is `xs |> map .trim()`. The parser pushed that call beside the field;
+    /// checking it records the method plan lowering reads there. `None` when
+    /// the item has no such method; the caller then reports the field access.
+    fn check_item_method_shorthand(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        field: ExprId,
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        let call = arena.arena.item_method_shorthand_call(field)?;
+        let reported = self.diagnostics.len();
+        let ty = self.check_expr_arena(arena, source, call, expected);
+        if self.diagnostics[reported..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) {
+            self.diagnostics.truncate(reported);
+            return None;
+        }
+        Some(ty)
     }
 
     pub(super) fn optional_field_error(&mut self, inner: &Type, name: &str, span: Span) -> Type {

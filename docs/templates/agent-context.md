@@ -108,7 +108,8 @@ such as GNU and BusyBox.
 `|>` passes a list or stream through stages and yields a `List`: `where .size > 1`,
 `map .name`, `sort()`, `sort-by(desc: true) .date`, `take(n)`, `drop(n)`,
 `unique-by .id`, `count()`, `sum()`, `all { .ok }`, `any { . > 8 }`, `group-by .kind`,
-`fold(init) { |acc, x| ... }`. A stage block reads its item as `.`; name it
+`fold(init) { |acc, x| ... }`. `map .trim` on an item that is not a record calls its
+zero-argument method, as `map .trim()`. A stage block reads its item as `.`; name it
 (`{ |row| ... }`) when nesting. `par-map(jobs: 3) { |x| ... }` runs at most 3 blocks at
 once and keeps input order. Stage options are always named: `par-map(jobs: 3)`, never
 `par-map(3)`. Also: `[x.id for x in xs if x.ok]`, `x in xs`, `xs[1..]`,

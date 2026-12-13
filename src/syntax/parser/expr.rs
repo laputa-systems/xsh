@@ -1799,9 +1799,21 @@ impl<'a> Parser<'a> {
                 let item_id = arena.push_item_expr(span);
                 if self.current_member_name().is_some() {
                     let name = self.expect_member_name("expected field name after `.`")?;
+                    let name_start = self.previous_start();
                     let span = self.span(span.start(), self.previous_end());
+                    let id = arena.push_field_expr(item_id, name, span);
+                    // `.name` on an item that is not record-like calls its
+                    // zero-argument method. The checker elaborates to this call,
+                    // pushed right after the field and spanned on the name.
+                    if self.current_tag() != TokenTag::LParen
+                        && name.as_str().starts_with(|first: char| first.is_ascii_lowercase())
+                    {
+                        arena.begin_call_args();
+                        let args = arena.finish_call_args();
+                        arena.push_call_expr(id, args, self.span(name_start, span.end()));
+                    }
                     Some(ArenaOnlyExpr {
-                        id: arena.push_field_expr(item_id, name, span),
+                        id,
                         span,
                         bare_ident: None,
                     })

@@ -90,3 +90,35 @@ print f"{job.argv[0]} {other.argv[0]}"
   assert output.status.ok, output.stderr
   assert output.stdout == "ls pwd\n", output.stdout
 }
+
+test test_a_stage_item_name_calls_its_zero_argument_method { |ctx|
+  # `.name` on a stage item that is not record-like is `.name()`; on a
+  # record it stays the field.
+  let output = test.expect(
+    ctx,
+    r"""let words = ["  a ", " bb", ""]
+print ((words |> map .trim).join(","))
+print (json.encode(words |> map .trim |> map .byte_len)?)
+print (json.encode([[1, 2], [3]] |> map .len)?)
+print (json.encode(words |> where .is_empty)?)
+print (json.encode([fp"/tmp/x.txt"] |> map .name)?)
+print ((["q"] |> map { .upper }).join(","))
+let rows = [{name: "disk"}]
+print ((rows |> map .name).join(","))
+pure shout(xs: List[Str]) -> List[Str] { xs |> map .upper }
+print (shout(["hi"]).join(","))
+""",
+    status: 0,
+  )?
+  assert output.stdout == "a,bb,\n[1,2,0]\n[2,1]\n[\"\"]\n[\"x.txt\"]\nQ\ndisk\nHI\n", output.stdout
+}
+
+test test_a_stage_item_name_without_a_method_is_a_field_error { |ctx|
+  for case in [
+    {source: "let xs = [\"a\"] |> map .nosuch\n", code: "check.field-access"},
+    {source: "let xs = [{name: \"a\"}] |> map .trim\n", code: "check.unknown-field"},
+    {source: "let xs = [\"a\"] |> map .split\n", code: "check.field-access"},
+  ] {
+    test.expect(ctx, case.source, status: 2, stderr: [f"[{case.code}]"])?
+  }
+}

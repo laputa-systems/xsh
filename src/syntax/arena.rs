@@ -5942,6 +5942,17 @@ impl AstArena {
         self.expr_tags[id.index()]
     }
 
+    /// The zero-argument call `.name()` that the parser pushes right after an
+    /// uncalled `.name` on the stage item. The checker elaborates the field to
+    /// it when the item is not record-like: `xs |> map .trim`.
+    pub fn item_method_shorthand_call(&self, field: ExprId) -> Option<ExprId> {
+        let ArenaExprKind::Field { base, .. } = self.expr_kind(field) else { return None; };
+        if !matches!(self.expr_kind(base), ArenaExprKind::Item) { return None; }
+        let call = ExprId::from_index(field.index() + 1);
+        if call.index() >= self.expr_tags.len() { return None; }
+        matches!(self.expr_kind(call), ArenaExprKind::Call { callee, args } if callee == field && args.is_empty()).then_some(call)
+    }
+
     pub fn expr_kind(&self, id: ExprId) -> ArenaExprKind {
         let tag = self.expr_tags[id.index()];
         let data = self.expr_data[id.index()];

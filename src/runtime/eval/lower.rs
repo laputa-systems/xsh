@@ -5250,6 +5250,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
         body: &mut Vec<BuildStmtId>,
     ) -> Option<BuildExprId> {
+        if let Some(call) = self.item_method_shorthand(expression) {
+            if facts.expression_types().contains_key(&expression) { visited.insert(expression); }
+            return self.lower_scheme_expression(call, slots, current_function, facts, visited, lowered_types, body);
+        }
         if slots.propagated_condition != Some(expression) && self.bodies.propagating_conditions.contains(&expression) {
             let outer = slots.propagated_condition.replace(expression);
             let operand = self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, body);
@@ -6337,6 +6341,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             "generic body is outside the supported parameter projection path".to_string(),
         ));
         None
+    }
+
+    /// The method call the checker elaborated `.name` on a stage item to,
+    /// when the item is not record-like (`Checker::check_item_method_shorthand`).
+    fn item_method_shorthand(&self, field: ExprId) -> Option<ExprId> {
+        let call = self.program.arena.item_method_shorthand_call(field)?;
+        self.bodies.expr_types.contains_key(&call).then_some(call)
     }
 
     fn block_scheme_lowering_expr(&mut self, expression: ExprId) -> Option<BuildExprId> {
@@ -8861,6 +8872,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
+        if let Some(call) = self.item_method_shorthand(id) {
+            return self.lower_expr(call, slots, current_function, item_slot);
+        }
         // The checker decided that this condition operand's `Result[Bool]`
         // propagates. It is the operand under a `?`, and nothing here decides
         // that again.
