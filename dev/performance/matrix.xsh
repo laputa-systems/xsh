@@ -49,7 +49,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "preparation and checking",
     name: "frontend-inference",
-    location: "dev/performance/inference_workloads.py:334",
+    location: "dev/performance/inference_workloads.xsh:343",
     activity: "XSH checker and imported modules; representative of checking core and Laputa pm",
     regime: "52 generated annotated and reduced cases, 64–512 units, chains, records, diamonds and generics",
     oracle: "inference_measurement.validate_output checks status, exact stdout, stderr and effects; depth 512 expects a semantic rejection",
@@ -73,7 +73,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "preparation and checking",
     name: "prepared-closure-{static,dynamic}",
-    location: "dev/performance/closure_rows.py:29",
+    location: "dev/performance/closure_rows.xsh:23",
     activity: "short commands over a 40-module import closure and 64 module.load plugins under the prepared-entry cache",
     regime: "generated 8-leaf, 16-intermediate, 16-command diamond closure at 24 helpers per module; cache off, empty miss, primed hit, value-edited leaf and comment-edited leaf",
     oracle: "closure_fixture computes the exact record (and every plugin record plus the aggregate) from the seeded specification; each sample also proves its cache state from the cache directory before and after the run",
@@ -85,7 +85,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "preparation and checking",
     name: "tooling-check",
-    location: "dev/performance/qualified_bench.py:28",
+    location: "dev/performance/qualified_bench.xsh:15",
     activity: "xsht check on core/lib/search.xsh, dhcp_frame.xsh and text_input.xsh",
     regime: "fixed three-file corpus; sequential",
     oracle: "tooling_complete requires zero status, empty stdout and a check summary for each file; it does not compare semantic facts",
@@ -241,7 +241,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "parallel work",
     name: "kbuild-parallel-archive-analysis",
-    location: "dev/performance/laputa_plan.py:41",
+    location: "dev/performance/laputa_plan.xsh:58",
     activity: "Laputa packages/linux/kbuild-archive-analysis-worker.xsh archive planning",
     regime: "three object inputs, serial versus two workers",
     oracle: "native test compares archives, links, generated and missing objects; its archive equality rejects a dropped archive. Task ordering, arguments and dependencies are not mutation-calibrated",
@@ -265,7 +265,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "parallel work",
     name: "worker-dag-{jobs-1,jobs-4}",
-    location: "dev/performance/worker_dag.py:173",
+    location: "dev/performance/worker_dag.xsh:217",
     activity: "an XSH driver in the shape of Laputa pm/execute.xsh starting a fresh XSH worker per uncached task under the prepared-entry cache",
     regime: "16-task graph of 8 leaves, 4 pairs, 2 quarters, a final and an independent task over a generated 34-module closure; cache off, empty shared cache, primed hit, all outputs current, four outputs missing and an edited import, each at jobs 1 and 4",
     oracle: "an independent Python model of every output and receipt plus the exact launched set, dependency order from driver and worker intervals, at most jobs live and observed overlap at jobs 4; cache state proven from the directory before and after; untimed barrier and failed-leaf controls",
