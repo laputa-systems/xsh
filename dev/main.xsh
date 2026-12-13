@@ -212,7 +212,8 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         return Err(usage(f"no recorded full run at {records}; run cargo dev test linux first"))
       }
       let cargo_records = [entry.path.display() for entry in fs.children(fp"{records}/cargo")? if entry.name.starts_with("cargo-")]
-      var argv = ["python3", "-B", "dev/performance/rank.py", "--limit", "15"]
+      let xsh = applet.current_exe()?.display()
+      var argv = [xsh, "dev/performance/cli/rank.xsh", "--", "--limit", "15"]
       if args == ["--record"] {
         let recorded = fp"{records}/commit"
         guard recorded.exists() else {
@@ -221,7 +222,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         let day = time.format(time.now() * 1000000, "%Y-%m-%d", utc: true)?
         argv += ["--json", fp"{ctx.root}/bench/test-suite-health-{day}.json".display(), "--label", recorded.read_text()?.trim()]
       }
-      return stages.execute(stages.command("test-health", ctx.target.triple, "python3",
+      return stages.execute(stages.command("test-health", ctx.target.triple, xsh,
         [@argv, native_events.display(), @cargo_records], ctx.root, {}))
     }
     "check" => {
