@@ -324,8 +324,9 @@ pub const CONTEXTUAL_NAMES: [Keyword; 7] = [
     Keyword::Spawn,
 ];
 
-/// The members after `run.` that begin a run form rather than read a field.
-pub const RUN_MEMBERS: [&str; 5] = ["status", "text", "bytes", "capture", "stream"];
+/// The members after `run.` that begin a run form rather than read a field;
+/// `builtin` begins the removed qualifier the parser diagnoses.
+pub const RUN_MEMBERS: [&str; 6] = ["status", "text", "bytes", "capture", "stream", "builtin"];
 
 /// Whether `next`, the token after the contextual name `keyword` (with
 /// `after` the one after it), ends that name's use as a value: a closing
