@@ -354,6 +354,31 @@ print ${{responses[0]?.body.utf8()?}} ${{responses[1]?.body.utf8()?}} ${{respons
 
 #[cfg(feature = "net")]
 #[test]
+fn net_module_download_at_streams_into_a_retained_root() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("cache")).unwrap();
+    let server = LocalHttpServer::spawn(2);
+    let source = format!(r#"
+let root = fs.open_root(Path({root}))?
+let first = net.download_at(root, p"cache/asset", {{url: "{url}/hello"}})?
+let second = net.download_at(root, p"cache/asset", {{url: "{url}/hello", overwrite: true, max_body_bytes: 4}})
+match second {{
+  Err(limit) => {{
+    test.error_kind(limit, "net-body-limit")?
+    print ${{first.bytes}}
+  }}
+}}
+"#, root = xsh_string_literal(dir.path().to_str().unwrap()), url = server.url);
+    let output = run_temp_script("rooted-net-download", &source);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(server.join().handled, 2);
+    assert_eq!(output.stdout, b"5\n");
+    assert_eq!(std::fs::read(dir.path().join("cache/asset")).unwrap(), b"hello");
+    assert_eq!(std::fs::read_dir(dir.path().join("cache")).unwrap().count(), 1);
+}
+
+#[cfg(feature = "net")]
+#[test]
 fn net_module_download_many_streams_ordered_files() {
     let server = LocalHttpServer::spawn(2);
     let first = temp_path("net-download-many-first.txt");

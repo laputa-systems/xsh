@@ -58,29 +58,109 @@ pub const TOKEN_STREAM_SPANS: [(&str, &str); 2] = [
     ("pub fn grammar_tokens<'s>", "/// Effect names, from the effect vocabulary."),
 ];
 
+/// The hand-written Lean definition of how the parser reads quoted literals.
+pub const LITERAL_MODULE: &str = "formal/Xsh/Syntax/Grammar/Literal.lean";
+
+/// The spans of the Rust parser that `Literal.lean` defines, like
+/// `LEXER_SPANS`.
+pub const LITERAL_SPANS: [(&str, &str, &str); 6] = [
+    ("src/syntax/literal.rs", "pub fn is_env_string_name(", "pub(crate) struct QuotedLiteral {"),
+    ("src/syntax/literal.rs", "pub(crate) fn interpolation_chunks(", "/// The `{name}` and `{name.field}` interpolations"),
+    ("src/syntax/literal.rs", "fn shorthand_end(", "pub(crate) fn scan_bare_path_at("),
+    ("src/syntax/literal.rs", "/// Removes only source layout", "#[cfg(test)]"),
+    ("src/syntax/parser/literals.rs", "impl<'a> Parser<'a> {", "pub(in crate::syntax::parser) fn parse_interpolation_expr_arena_only_for("),
+    ("src/syntax/parser/expr.rs", "            (TokenTag::String, _) => {", "            (TokenTag::Slash, _)"),
+];
+
+/// The hand-written Lean definition of what number, duration and size
+/// literals stand for and how an f-string part's width spec parses.
+pub const NUMBER_LITERAL_MODULE: &str = "formal/Xsh/Syntax/Grammar/NumberLiteral.lean";
+
+/// The spans of the Rust parser and checker that `NumberLiteral.lean`
+/// defines, like `LEXER_SPANS`.
+pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 7] = [
+    ("src/syntax/node.rs", "/// The digits of a size literal", "    pub fn write(&self, output: &mut String) {"),
+    ("src/syntax/node.rs", "impl FloatLiteral {", "    pub fn write(&self, output: &mut String) {"),
+    ("src/syntax/node.rs", "pub enum DurationUnit {", "    pub fn write(&self, output: &mut String) {"),
+    ("src/syntax/grammar.rs", "/// Size literal suffixes with the number", "/// The size suffix written at"),
+    ("src/syntax/parser/expr.rs", "            (TokenTag::Int, _) => {", "            (TokenTag::String, _) => {"),
+    ("src/syntax/parser/literals.rs", "/// Parses one f-string interpolation body", "/// What a quoted literal in expression position"),
+    ("src/sema/check/expr.rs", "            ArenaExprKind::Int(value) => {", "            ArenaExprKind::Str(value) => {"),
+];
+
+/// The hand-written Lean definition of diagnostic positions and excerpts.
+pub const DIAGNOSTIC_MODULE: &str = "formal/Xsh/Syntax/Diagnostic/Render.lean";
+
+/// The spans of the Rust renderer that `Render.lean` defines, like
+/// `LEXER_SPANS`.
+pub const DIAGNOSTIC_SPANS: [(&str, &str, &str); 5] = [
+    ("src/diagnostic.rs", "impl MachineSpan {", "const SGR_RESET"),
+    ("src/diagnostic.rs", "    pub fn render(&self, diagnostics", "fn severity_sgr("),
+    ("src/diagnostic.rs", "fn underline_width(", "fn non_empty("),
+    ("src/source.rs", "    fn line_starts(&self)", "    pub fn id(&self)"),
+    ("src/source.rs", "    pub fn line_text(", "    pub fn inferred_span_end("),
+];
+
+/// The hand-written Lean definition of documentation blocks.
+pub const DOC_BLOCKS_MODULE: &str = "formal/Xsh/Syntax/Grammar/DocBlocks.lean";
+
+/// The spans of the Rust parser and checker that `DocBlocks.lean` defines,
+/// like `LEXER_SPANS`.
+pub const DOC_BLOCK_SPANS: [(&str, &str, &str); 3] = [
+    ("src/syntax/arena.rs", "    pub fn module_doc_for(", "    pub fn export_doc("),
+    ("src/syntax/arena.rs", "fn doc_comments_for_statements(", "/// The deepest nesting a source file may have"),
+    ("src/sema/check.rs", "    fn check_public_docs(", "    fn callable_effects("),
+];
+
+/// The BLAKE3 digest of `spans` of the repository at `root`, in hex.
+#[cfg(test)]
+fn spans_digest(root: &std::path::Path, spans: &[(&str, &str, &str)]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for (file, start, end) in spans {
+        let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| panic!("read {file}: {error}"));
+        let from = text.find(start).unwrap_or_else(|| panic!("{file} has no text {start:?}"));
+        let to = from + text[from..].find(end).unwrap_or_else(|| panic!("{file} has no text {end:?}"));
+        hasher.update(&text.as_bytes()[from..to]);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 /// The BLAKE3 digest of the Rust text that implements `Lexer.lean`, read
 /// from the repository at `root`, in hex.
 #[cfg(test)]
 pub fn lexer_digest(root: &std::path::Path) -> String {
-    let mut hasher = blake3::Hasher::new();
-    let read = |file: &str| {
-        std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| panic!("read {file}: {error}"))
-    };
-    let mut span = |file: &str, text: &str, start: &str, end: &str| {
-        let from = text.find(start).unwrap_or_else(|| panic!("{file} has no text {start:?}"));
-        let to = from + text[from..].find(end).unwrap_or_else(|| panic!("{file} has no text {end:?}"));
-        hasher.update(&text.as_bytes()[from..to]);
-    };
-    for (file, start, end) in LEXER_SPANS {
-        span(file, &read(file), start, end);
-    }
-    let grammar = read("src/syntax/grammar.rs");
-    for (start, end) in TOKEN_STREAM_SPANS {
-        span("src/syntax/grammar.rs", &grammar, start, end);
-    }
-    let arena = read("src/syntax/arena.rs");
-    span("src/syntax/arena.rs", &arena, "pub const MAX_NESTING_DEPTH", ";");
-    hasher.finalize().to_hex().to_string()
+    let mut spans = LEXER_SPANS.to_vec();
+    spans.extend(TOKEN_STREAM_SPANS.map(|(start, end)| ("src/syntax/grammar.rs", start, end)));
+    spans.push(("src/syntax/arena.rs", "pub const MAX_NESTING_DEPTH", ";"));
+    spans_digest(root, &spans)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `Literal.lean`, read
+/// from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn literal_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &LITERAL_SPANS)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `NumberLiteral.lean`,
+/// read from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn number_literal_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &NUMBER_LITERAL_SPANS)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `Render.lean`, read
+/// from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn diagnostic_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &DIAGNOSTIC_SPANS)
+}
+
+/// The BLAKE3 digest of the Rust text that implements `DocBlocks.lean`, read
+/// from the repository at `root`, in hex.
+#[cfg(test)]
+pub fn doc_blocks_digest(root: &std::path::Path) -> String {
+    spans_digest(root, &DOC_BLOCK_SPANS)
 }
 
 pub const TOKENS_HEADER: &str = "/-! Generated from `src/syntax/token.rs` and `src/syntax/node.rs`.\n\
@@ -415,8 +495,10 @@ pub fn productions_terms(grammar: &Grammar) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LEXER_MODULE, LOOKAHEAD_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, lexer_digest, normalized,
-        productions_terms, tokens_module, transcribed_digest,
+        DIAGNOSTIC_MODULE, DOC_BLOCKS_MODULE, LEXER_MODULE, LITERAL_MODULE, LOOKAHEAD_MODULE,
+        NUMBER_LITERAL_MODULE, PRODUCTIONS_MODULE, TOKENS_MODULE, diagnostic_digest, doc_blocks_digest,
+        lexer_digest, literal_digest, normalized, number_literal_digest, productions_terms, tokens_module,
+        transcribed_digest,
     };
     use crate::syntax::grammar::grammar;
 
@@ -494,6 +576,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lean_literal_names_the_current_rust_literals() {
+        let lean = std::fs::read_to_string(path(LITERAL_MODULE)).unwrap();
+        let digest = literal_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust reading of quoted literals changed (digest {digest}); it implements {LITERAL_MODULE}, so change that definition to match, record the new digest in literalRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
+    #[test]
+    fn lean_number_literal_names_the_current_rust_numbers() {
+        let lean = std::fs::read_to_string(path(NUMBER_LITERAL_MODULE)).unwrap();
+        let digest = number_literal_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust reading of number literals or width specs changed (digest {digest}); it implements {NUMBER_LITERAL_MODULE}, so change that definition to match, record the new digest in numberLiteralRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
+    #[test]
+    fn lean_diagnostic_render_names_the_current_rust_renderer() {
+        let lean = std::fs::read_to_string(path(DIAGNOSTIC_MODULE)).unwrap();
+        let digest = diagnostic_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust diagnostic renderer changed (digest {digest}); it implements {DIAGNOSTIC_MODULE}, so change that definition to match, record the new digest in renderRustDigest and rerun the diagnostic corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
+    #[test]
+    fn lean_doc_blocks_name_the_current_rust_doc_blocks() {
+        let lean = std::fs::read_to_string(path(DOC_BLOCKS_MODULE)).unwrap();
+        let digest = doc_blocks_digest(&path(""));
+        assert!(
+            lean.contains(&format!("\"{digest}\"")),
+            "the Rust documentation blocks changed (digest {digest}); they implement {DOC_BLOCKS_MODULE}, so change that definition to match, record the new digest in docBlocksRustDigest and rerun the lexer corpus (docs/TESTING.md, Grammar proofs)"
+        );
+    }
+
     /// Writes `.work/lexer-corpus.jsonl` for `formal/scripts/LexerCorpus.lean`:
     /// one line per source with what the Rust lexer gives for it.
     #[test]
@@ -528,6 +650,18 @@ mod tests {
         for (index, source) in corpus::EDGES.iter().enumerate() {
             lines.push(corpus::line(&format!("edge:{index}"), source));
         }
+        for (index, source) in corpus::LITERAL_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("literal-edge:{index}"), source));
+        }
+        for (index, source) in corpus::NUMBER_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("number-edge:{index}"), source));
+        }
+        for (index, source) in corpus::FMT_SPEC_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("spec-edge:{index}"), source));
+        }
+        for (index, source) in corpus::DOC_EDGES.iter().enumerate() {
+            lines.push(corpus::line(&format!("doc-edge:{index}"), source));
+        }
         for depth in 124..=132 {
             let fmt = format!("{}x{}", "f\"{".repeat(depth), "}\"".repeat(depth));
             lines.push(corpus::line(&format!("nested-fmt:{depth}"), &fmt));
@@ -540,11 +674,354 @@ mod tests {
         eprintln!("wrote {} corpus sources to {}", lines.len(), out.display());
     }
 
+    /// Writes `.work/diagnostic-corpus.jsonl` for
+    /// `formal/scripts/DiagnosticCorpus.lean`: one line per source with
+    /// diagnostics on it and what the Rust renderer prints for each.
+    #[test]
+    #[ignore = "writes the diagnostic corpus that formal/scripts/DiagnosticCorpus.lean checks"]
+    fn write_lean_diagnostic_corpus() {
+        let root = path("");
+        let mut files = Vec::new();
+        corpus::xsh_files(&root, &mut files);
+        files.sort();
+        let mut lines = Vec::new();
+        let mut sources = Vec::new();
+        for file in &files {
+            let Ok(source) = std::fs::read_to_string(file) else { continue };
+            let name = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+            lines.push(diagnostics::line(&name, &source, diagnostics::Spans::Lines));
+            sources.push((name, source));
+        }
+        let mut random = corpus::Random(0x2545_F491_4F6C_DD1D);
+        for (name, source) in &sources {
+            for mutation in 0..corpus::MUTATIONS {
+                let mutated = corpus::mutate(source, &mut random);
+                lines.push(diagnostics::line(&format!("{name}~{mutation}"), &mutated, diagnostics::Spans::Real));
+            }
+        }
+        for (index, source) in diagnostics::edges().iter().enumerate() {
+            lines.push(diagnostics::line(&format!("edge:{index}"), source, diagnostics::Spans::Every));
+        }
+        let out = path(".work/diagnostic-corpus.jsonl");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, lines.join("\n") + "\n").unwrap();
+        eprintln!("wrote {} corpus sources to {}", lines.len(), out.display());
+    }
+
+    mod diagnostics {
+        use super::corpus::string;
+        use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, FixHint, Label, LabelStyle, Severity};
+        use crate::sema::check::Checker;
+        use crate::source::{SourceId, SourceMap, Span};
+        use crate::syntax::lexer::Lexer;
+        use crate::syntax::parser::Parser;
+        use crate::syntax::token::TokenTag;
+        use std::fmt::Write as _;
+
+        /// Which spans a source's diagnostics carry besides the lexer, parser
+        /// and documentation diagnostics of the source itself.
+        pub enum Spans {
+            Real,
+            /// Labels drawn from the tokens and lines of the source.
+            Lines,
+            /// Labels at every offset of the source.
+            Every,
+        }
+
+        /// Hand-written sources for the window: long lines, wide and
+        /// multibyte characters, tabs, line ends and empty lines.
+        pub fn edges() -> Vec<String> {
+            vec![
+                "let answer =\n".to_owned(),
+                "\u{3b1}\r\n".to_owned(),
+                format!("{}NEEDLE{}", "\u{3b1}".repeat(1000), "\u{3b2}".repeat(1000)),
+                format!("{}\ntail\n", "\u{3b1}".repeat(2000)),
+                format!("\u{3b1}{}", "\r".repeat(2000)),
+                "\tif x {\n\t\treturn 1\n\t}\n".to_owned(),
+                format!("let x = [{}]\n", "1, ".repeat(100)),
+                format!("let s = \"{}\"\n{}", "\u{65e5}\u{672c}\u{8a9e}".repeat(80), "\u{1F600}".repeat(200)),
+                "e\u{301}".repeat(100),
+                "a\r\nb\r\n\r\nc".to_owned(),
+                "x\ry\r\rz\n".to_owned(),
+                String::new(),
+                "no newline at end".to_owned(),
+                "\n\n\n".to_owned(),
+                format!("{}\n{}\n{}\n", "a".repeat(157), "b".repeat(158), "c".repeat(159)),
+                format!("{}\u{1F600}\n{}\u{1F600}", "a".repeat(157), "b".repeat(158)),
+                format!("{}\n{}", "x".repeat(400), "y".repeat(400)),
+                "\u{feff}let x = 1".to_owned(),
+                "a\u{2028}b\n".to_owned(),
+                format!("\"{}\" + 1", "q".repeat(500)),
+                format!("{}let x = 1", " ".repeat(300)),
+                format!("{}\t{}", "\t".repeat(80), "w".repeat(100)),
+            ]
+        }
+
+        /// The source's lines, as the start of each and the end of its text
+        /// without its `\r` and `\n` bytes.
+        fn lines(source: &str) -> Vec<(usize, usize, usize)> {
+            let bytes = source.as_bytes();
+            let mut starts = vec![0];
+            starts.extend(bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n').map(|(index, _)| index + 1));
+            (0..starts.len())
+                .map(|line| {
+                    let start = starts[line];
+                    let end = starts.get(line + 1).copied().unwrap_or(bytes.len());
+                    let mut content = end;
+                    while content > start && matches!(bytes[content - 1], b'\r' | b'\n') {
+                        content -= 1;
+                    }
+                    (start, content, end)
+                })
+                .collect()
+        }
+
+        fn label(primary: bool, start: usize, end: usize, message: Option<&str>) -> Label {
+            Label {
+                style: if primary { LabelStyle::Primary } else { LabelStyle::Secondary },
+                span: Span::new(SourceId::new(0), start, end),
+                message: message.map(str::to_owned),
+            }
+        }
+
+        /// Labels drawn from each line of `source`: one of its tokens, and
+        /// one of its end, its line break, a span from its last token into
+        /// the next line, the whole line, or a span that ends inside a
+        /// character; every token of a line too long for the window.
+        fn line_labels(source: &str) -> Vec<Vec<Label>> {
+            let lexed = Lexer::new(SourceId::new(0), source).lex_compact();
+            let table = &lexed.token_table;
+            let tokens = (0..table.len())
+                .filter(|index| !matches!(table.tag_at(*index), Some(TokenTag::Newline | TokenTag::Eof) | None))
+                .map(|index| (table.start_at(index).expect("token start"), lexed.token_ends[index] as usize))
+                .collect::<Vec<_>>();
+            let mut labels = Vec::new();
+            for (line, (start, content, end)) in lines(source).into_iter().enumerate() {
+                let on_line = tokens.iter().copied().filter(|(first, _)| (start..end.max(start + 1)).contains(first)).collect::<Vec<_>>();
+                let mut line_labels = vec![match on_line.get(line % on_line.len().max(1)) {
+                    Some((first, last)) => label(true, *first, *last, Some("m")),
+                    None => label(true, start, start, None),
+                }];
+                let after = tokens.iter().find(|(first, _)| *first >= end).map_or(source.len(), |(_, last)| *last);
+                line_labels.push(match line % 5 {
+                    0 => label(false, content, content, None),
+                    1 => label(false, content, end, Some("break")),
+                    2 => label(false, on_line.last().map_or(start, |(first, _)| *first), after, None),
+                    3 => label(false, start, content, None),
+                    _ => match source[start..content].char_indices().find(|(_, c)| c.len_utf8() > 1) {
+                        Some((offset, _)) => label(false, start, start + offset + 1, None),
+                        None => label(false, on_line.first().map_or(start, |(first, _)| *first), source.len(), None),
+                    },
+                });
+                if source[start..content].chars().count() > 150 {
+                    line_labels.extend(on_line.iter().map(|(first, last)| label(false, *first, *last, None)));
+                }
+                labels.push(line_labels);
+            }
+            labels
+        }
+
+        /// Diagnostics that carry the labels of eight lines each, with each
+        /// severity, codes, notes and fix hints in turn, and now and then a
+        /// diagnostic with only a span or nothing to point at.
+        fn line_diagnostics(source: &str) -> Vec<Diagnostic> {
+            let mut out = Vec::new();
+            for (group, chunk) in line_labels(source).chunks(8).enumerate() {
+                let mut labels = chunk.concat();
+                let severity = [Severity::Error, Severity::Warning, Severity::Note, Severity::Info][group % 4];
+                if severity == Severity::Note {
+                    for label in &mut labels {
+                        label.style = LabelStyle::Secondary;
+                    }
+                }
+                let first = labels[0].span;
+                let mut diagnostic = Diagnostic::new(severity, "message");
+                if severity == Severity::Error {
+                    diagnostic.code = Some(DiagnosticCode::ParseExpectedExpression);
+                }
+                if group % 3 == 0 {
+                    diagnostic.span = Some(first);
+                }
+                if group % 5 == 0 {
+                    diagnostic.notes.push("a note".to_owned());
+                }
+                if group % 7 == 0 {
+                    diagnostic.fix_hints.push(FixHint::replacement(first, "replace", "x"));
+                    diagnostic.fix_hints.push(FixHint::new("advice"));
+                    diagnostic.fix_hints.push(FixHint::deletion(first, "delete"));
+                }
+                // The renderer sorts labels by span and style with an
+                // unstable sort, so labels that tie may print in any order.
+                let mut seen = Vec::new();
+                labels.retain(|label| {
+                    let key = (label.span.start(), label.span.end(), label.style == LabelStyle::Primary);
+                    let fresh = !seen.contains(&key);
+                    seen.push(key);
+                    fresh
+                });
+                diagnostic.labels = labels;
+                out.push(diagnostic);
+                if group % 50 == 0 {
+                    out.push(Diagnostic::error("only a span").with_span(first));
+                    out.push(Diagnostic::warning("nothing to point at"));
+                }
+            }
+            out
+        }
+
+        /// One diagnostic for each offset of `source` (each 37th of a long
+        /// one), with an empty label there and labels from it over seven
+        /// bytes and to the end.
+        fn every_diagnostics(source: &str) -> Vec<Diagnostic> {
+            let step = if source.len() <= 600 { 1 } else { 37 };
+            (0..=source.len())
+                .step_by(step)
+                .map(|offset| {
+                    let mut diagnostic = Diagnostic::error("at an offset");
+                    diagnostic.labels = vec![
+                        label(true, offset, offset, Some("here")),
+                        label(false, offset, (offset + 7).min(source.len()), None),
+                        label(false, offset, source.len(), Some("to the end")),
+                    ];
+                    diagnostic
+                })
+                .collect()
+        }
+
+        /// `text` without the escape sequences that the renderer's colors
+        /// write. A source may hold an escape byte of its own, so only these
+        /// sequences are removed, from both renderings.
+        fn without_color(text: &str) -> String {
+            const SGR: [&str; 9] = [
+                "\x1b[0m", "\x1b[1;31m", "\x1b[1;33m", "\x1b[1;34m", "\x1b[1;36m", "\x1b[2m", "\x1b[36m",
+                "\x1b[32m", "\x1b[35m",
+            ];
+            SGR.iter().fold(text.to_owned(), |text, sequence| text.replace(sequence, ""))
+        }
+
+        fn machine(out: &mut String, sources: &SourceMap, span: Span) {
+            let start = sources.location(span.source_id, span.start());
+            let end = sources.location(span.source_id, span.end());
+            match (start, end) {
+                (Some(start), Some(end)) => {
+                    let _ = write!(out, "[{},{},{},{}]", start.line, start.column, end.line, end.column);
+                }
+                _ => out.push_str("null"),
+            }
+        }
+
+        fn optional(out: &mut String, text: Option<&str>) {
+            match text {
+                Some(text) => string(out, text),
+                None => out.push_str("null"),
+            }
+        }
+
+        /// One corpus line: the source, its diagnostics, what the Rust
+        /// renderer prints for each without color, the machine span of each
+        /// label, and whether the colored rendering shows the same text.
+        pub fn line(name: &str, source: &str, spans: Spans) -> String {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            let mut diagnostics = parsed.diagnostics;
+            diagnostics.extend(Checker::check_public_module_docs_for(&parsed.arena, parsed.arena.statements));
+            match spans {
+                Spans::Real => {}
+                Spans::Lines => diagnostics.extend(line_diagnostics(source)),
+                Spans::Every => diagnostics.extend(every_diagnostics(source)),
+            }
+            let mut sources = SourceMap::new();
+            let id = sources.add_file("corpus.xsh", source);
+            assert_eq!(id, SourceId::new(0));
+            let mut color = true;
+            let mut line = String::from("{\"name\":");
+            string(&mut line, name);
+            line.push_str(",\"source\":");
+            string(&mut line, source);
+            line.push_str(",\"diagnostics\":[");
+            for (index, diagnostic) in diagnostics.iter().enumerate() {
+                assert!(
+                    diagnostic.span.iter().chain(diagnostic.labels.iter().map(|label| &label.span)).all(|span| span.source_id == id),
+                    "{name}: a diagnostic points into another source"
+                );
+                if index > 0 {
+                    line.push(',');
+                }
+                let plain = DiagnosticRenderer::new().with_color(false).render(std::slice::from_ref(diagnostic), &sources);
+                let colored = DiagnosticRenderer::new().with_color(true).render(std::slice::from_ref(diagnostic), &sources);
+                color &= without_color(&colored) == without_color(&plain);
+                line.push_str("{\"severity\":");
+                string(&mut line, diagnostic.severity.as_str());
+                line.push_str(",\"code\":");
+                optional(&mut line, diagnostic.code.map(DiagnosticCode::name));
+                line.push_str(",\"message\":");
+                string(&mut line, &diagnostic.message);
+                line.push_str(",\"span\":");
+                match diagnostic.span {
+                    Some(span) => {
+                        let _ = write!(line, "[{},{}]", span.start(), span.end());
+                    }
+                    None => line.push_str("null"),
+                }
+                line.push_str(",\"labels\":[");
+                for (index, label) in diagnostic.labels.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    let _ = write!(line, "[{},{},{},", label.style == LabelStyle::Primary, label.span.start(), label.span.end());
+                    optional(&mut line, label.message.as_deref());
+                    line.push(']');
+                }
+                line.push_str("],\"notes\":[");
+                for (index, note) in diagnostic.notes.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    string(&mut line, note);
+                }
+                line.push_str("],\"hints\":[");
+                for (index, hint) in diagnostic.fix_hints.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    line.push('[');
+                    string(&mut line, &hint.message);
+                    line.push(',');
+                    optional(&mut line, hint.replacement.as_deref());
+                    line.push(']');
+                }
+                line.push_str("],\"machine\":[");
+                for (index, label) in diagnostic.labels.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    machine(&mut line, &sources, label.span);
+                }
+                line.push_str("],\"spanMachine\":");
+                match diagnostic.span {
+                    Some(span) => machine(&mut line, &sources, span),
+                    None => line.push_str("null"),
+                }
+                line.push_str(",\"rendered\":");
+                string(&mut line, &plain);
+                line.push('}');
+            }
+            let _ = write!(line, "],\"color\":{color}}}");
+            line
+        }
+    }
+
     mod corpus {
         use crate::diagnostic::DiagnosticCode;
         use crate::source::SourceId;
         use crate::syntax::grammar::grammar_tokens;
         use crate::syntax::lexer::Lexer;
+        use crate::sema::check::Checker;
+        use crate::syntax::arena::{ArenaStmtKind, StmtId};
+        use crate::syntax::node::FormatSpecKind;
+        use crate::syntax::parser::{
+            FmtSpecSplit, LiteralValue, NumberValue, Parser, fmt_spec_records, literal_records,
+            number_records,
+        };
         use crate::syntax::token::{Keyword, TokenTag};
         use std::fmt::Write as _;
         use std::path::{Path, PathBuf};
@@ -607,6 +1084,108 @@ mod tests {
             "\"\"\"\"\"\"\" \"\"\"a\"\"\"\"",
         ];
 
+        /// Hand-written sources for how the parser reads quoted literals:
+        /// escapes, f-string chunks and their diagnostics, path and
+        /// environment strings, and block layout.
+        pub const LITERAL_EDGES: [&str; 32] = [
+            r#"f"${x}" f"${{x}}" f"$5 ${" f"a $name b""#,
+            "f\"{}\" f\"{  }\" f\"{\u{3000}}\" f\"{\t}\" f\"{ x }\"",
+            r#"p"${x}" p"$x" p"\${x}" p"a${" fp"{x}/y""#,
+            r#"b"\u{41}" b"\u" b"\q" b"\x4" b"\xff\x00" b"a\$""#,
+            r#""\x80" "\xc3" "\xc3\xa9" "a\x80b\x81""#,
+            "x = \"\"\"\n  a\n   b\n\n  \"\"\"",
+            "\"\"\"\r\n\t a\r\n\t \r\n\t \"\"\"",
+            "\"\"\"\n  a\n b\n  \"\"\"",
+            "\"\"\"\n a\n \"\"\" x",
+            "r\"\"\"\n  \\n\n  \"\"\"",
+            "f\"\"\"\n  {a +\nb}\n  c\n  \"\"\"",
+            "f\"\"\"\n  {{a}}\n  {b} c\n  \"\"\"",
+            "f\"\"\"\n{x}\n  y\n  \"\"\"",
+            "\"\"\"\n    a\n  \n \n    \"\"\"",
+            "\"\"\"\n\u{a0} a\n \"\"\"",
+            "\"\"\"\na\"\"\"",
+            "\"\"\"\n  a\n  \"\"\"  # c",
+            "fp\"\"\"\n  a\n  \"\"\"",
+            "b\"\"\"\n  a\n  \"\"\"",
+            r#"e"A B" e"""HOME""" e"1x" e"{x}" e"" e"_a1""#,
+            r#"f"a}b" f"{{" f"}}" f"{x # c}" f"{{}}" f"}""#,
+            "f\"{a\nb}\" f\"\"\"{a\nb}\"\"\" f\"{a\r\nb}\"",
+            r#""\u{1F600}" "\u{D800}" "\u{110000}" "\u{}" "\u{zz}" "\u" "\é" "\u{41""#,
+            r#"rx"\d{2}" g"*.{a,b}" g"\*" r"\n""#,
+            r#"f"{f"{x}"}" f"{"}"}" f"{m["k"]}" f"{ {a: 1}.a }""#,
+            r#"f"\{x}" f"\u{7b}x\u{7d}" f"\\{x}""#,
+            r#"p"$" p"\$x" p"\\${x}" p"${a}${b}""#,
+            "\"a\\\nb\" \"a\\\r\nb\"",
+            r#"f"x{y:>4}z" fp"{a}{b}" f"{a}{b}""#,
+            r#""\t\0\r\n\"\\\$" b"\t\0\r\n\"\\""#,
+            "f\"\"\"\n  a {x} b\n   {y}\n  \"\"\"",
+            "\"\"\"\n\t\ta\n\t  b\n\t\"\"\"",
+        ];
+
+        /// Hand-written sources for what number, duration and size
+        /// literals stand for: each bound of each range, malformed tokens,
+        /// and floats that round, overflow and underflow.
+        pub const NUMBER_EDGES: [&str; 9] = [
+            "0 1 42 007 9223372036854775807 9223372036854775808 99999999999999999999999",
+            "0o0 0o7 0o777 0o777777777777777777777 0o1000000000000000000000 0o 0o8 0o7_ 0o7KiB 0o17ms 0o00000000000000000000000001",
+            "1KiB 1MiB 1GiB 1KB 1MB 1GB 0KiB 0007KB 8589934591GiB 8589934592GiB 9223372036854775KB 9223372036854776KB",
+            "99999999999999999999KB 1KBps 1KiBx 4kib 1KiB_ 1GB2 9007199254740993MiB",
+            "0ms 1ms 1s 1m 1h 007s 18446744073709551615ms 18446744073709551616ms 18446744073709551s 18446744073709552s",
+            "307445734561825m 307445734561826m 5124095576030h 5124095576031h 1min 10ms5 99999999999999999999h",
+            "1.0 0.1 1e3 1E+2 1e-2 1.5e3 1e400 5e-324 2e-324 0.0 0e999 1e 1e+ 1.e3 00.5 1.5e3ms",
+            "123456789012345678901234567890.5 2.2250738585072014e-308 1.7976931348623157e308 1.7976931348623159e308 9007199254740993.0",
+            "x.0 a[1] -5 1..3 1..=3 f(1, 2.5, 3s, 4KiB) 0.30000000000000004 4.9406564584124654e-324",
+        ];
+
+        /// Hand-written sources for the width spec of an f-string part.
+        pub const FMT_SPEC_EDGES: [&str; 12] = [
+            r#"f"{x:>4} {x:<4} {x:04} {x:>0004} {x:>1} {x:<007} {x:0001}""#,
+            r#"f"{x:>0} {x:00} {x:0} {x:} {x: >4} {x:>4 } {x:^4} {x:>+4} {x:4}""#,
+            r#"f"{x:>18446744073709551615} {x:>18446744073709551616} {x:099999999999999999999}""#,
+            r#"f"{x::4}" f"{x:>4:5}" f"{x:>4x}" f"{x:0o7}" f"{x:1e3}" f"{x:>-1}""#,
+            r#"f"{a.b(c: 1):>3} {m["k"]:<2} {[1, 2]:>9} { {a: 1}.a :>3} {f"{y:>2}":>5}""#,
+            r#"f"{x y:>3} {x,:>3} {x ?? 1:>3} {(x):>3} {x[1..2]:<3}""#,
+            "f\"\"\"\n  {x\n  :>3}\n  {y:\n<2}\n  \"\"\"",
+            r#"fp"{x:>3}/{y}" fp"{x:0}""#,
+            "f\"{x:>3\u{3000}}\" f\"{x:>\u{663}}\" f\"{x:\u{3000}>3}\" f\"{x:>3\t}\"",
+            r#"f"{if a { b } else { c }:>4}" f"{match x { _ => 1 }:<2}""#,
+            r#"f"{x:>4}{y}" f"{x}{y:<1}" f"{{x:>4}}" f"{x:{y}}""#,
+            r#"f"{x:>4 # c}" f"{"a:b":>4}" f"{x as Int:>4}" f"{-x:03}""#,
+        ];
+
+        /// Hand-written sources for documentation blocks: where a block
+        /// starts, which lines join it, what may stand between a block and
+        /// its declaration, and line ends.
+        pub const DOC_EDGES: [&str; 27] = [
+            "##! m\n## d\nexport let x = 1\n",
+            "## d\nexport let x = 1\n",
+            "#!/usr/bin/env xsh\n##! m\n## d\nexport let x = 1\n",
+            "\n \t\n##! m\n\n## d\nexport let x = 1\n",
+            "\u{3000}\n\u{a0}##! m\n## d\nexport let x = 1\n",
+            "  ##! m\n  ##! n\n## d\n  export let x = 1\n",
+            "##! a\n\n##! b\n## d\nexport let x = 1\n",
+            "##! a\n## d\n\nexport let x = 1\n",
+            "##! a\n## d\n# note\n  \t# n2\n  export let x = 1\n",
+            "##! a\n## d\n### x\nexport let x = 1\n",
+            "##! a\n## d\n## e\n#\n##\nexport let x = 1\n",
+            "##! a\n## d\nlet y = 1\n## e\nexport let x = 1\n",
+            "##! a\n## d\ncli main() {}\n",
+            "##! a\n## d\ncli main() {}\n## e\nexport let x = 1\n## f\n",
+            "##! a\r\n##! b\r\n## d\r\n\r\nexport let x = 1\r\n## e\r\nexport let y = 2",
+            "x = 1 ## not a doc\n##! a\n## d\nexport let x = 1\n",
+            "let z = 1\n##! a\n## d\nexport let x = 1\n",
+            "##! a\nlet z = 1\n##! b\n## d\nexport let x = 1\n",
+            "## d\n##! a\n## e\nexport let x = 1\n",
+            "##! a\n## d\nexport let x = 1; export let y = 2\n",
+            "##! a\n## d\n\t\r\nexport let x = 1\n",
+            "##! a\n## d\rexport let x = 1\n",
+            "##! a\n## d\r\r\nexport let x = 1\n",
+            "##!",
+            "##! a\n##",
+            "##! a\n## d\n# c ## x\n#! y\nexport let x = 1\n## trailing",
+            "##! a\n## d\nexport let x = \"\"\"\n## inside\n\"\"\"\n## e\nexport let y = 2\n",
+        ];
+
         /// A xorshift generator, so the corpus is the same on every run.
         pub struct Random(pub u64);
 
@@ -665,7 +1244,7 @@ mod tests {
             }
         }
 
-        fn string(out: &mut String, text: &str) {
+        pub fn string(out: &mut String, text: &str) {
             out.push('"');
             for c in text.chars() {
                 match c {
@@ -742,8 +1321,184 @@ mod tests {
             } else {
                 line.push_str("null");
             }
+            line.push_str(",\"literals\":[");
+            for (index, record) in literal_records(source).into_iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let _ = write!(line, "[{},", record.start);
+                match record.value {
+                    None => line.push_str("null"),
+                    Some(LiteralValue::Text(text)) => {
+                        line.push_str("[\"text\",");
+                        string(&mut line, &text);
+                        line.push(']');
+                    }
+                    Some(LiteralValue::Name(name)) => {
+                        line.push_str("[\"name\",");
+                        string(&mut line, &name);
+                        line.push(']');
+                    }
+                    Some(LiteralValue::Bytes(bytes)) => {
+                        let bytes = bytes.iter().map(u8::to_string).collect::<Vec<_>>();
+                        let _ = write!(line, "[\"bytes\",[{}]]", bytes.join(","));
+                    }
+                    Some(LiteralValue::Parts(parts)) => {
+                        line.push_str("[\"parts\",[");
+                        for (index, part) in parts.into_iter().enumerate() {
+                            if index > 0 {
+                                line.push(',');
+                            }
+                            match part {
+                                Ok(text) => string(&mut line, &text),
+                                Err(range) => {
+                                    let _ = write!(line, "[{},{}]", range.start, range.end);
+                                }
+                            }
+                        }
+                        line.push_str("]]");
+                    }
+                }
+                line.push_str(",[");
+                for (index, (code, span)) in record.diagnostics.iter().enumerate() {
+                    if index > 0 {
+                        line.push(',');
+                    }
+                    let _ = write!(line, "[\"{code}\",{},{}]", span.start, span.end);
+                }
+                line.push_str("]]");
+            }
+            line.push_str("],\"numbers\":[");
+            for (index, record) in number_records(source).into_iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let (kind, value) = match record.value {
+                    NumberValue::Int(value) => ("int", value.map(i128::from)),
+                    NumberValue::Size(value) => ("size", value.map(i128::from)),
+                    NumberValue::Float(bits) => ("float", bits.map(i128::from)),
+                    NumberValue::Duration(millis) => ("duration", millis.map(i128::from)),
+                };
+                let value = value.map_or_else(|| "null".to_owned(), |value| value.to_string());
+                let _ = write!(line, "[{},\"{kind}\",{value}]", record.start);
+            }
+            line.push_str("],\"specs\":[");
+            for (index, record) in fmt_spec_records(source).into_iter().enumerate() {
+                if index > 0 {
+                    line.push(',');
+                }
+                let _ = write!(line, "[{},", record.start);
+                match record.split {
+                    FmtSpecSplit::Unread => line.push_str("\"unread\""),
+                    FmtSpecSplit::End => line.push_str("\"end\""),
+                    FmtSpecSplit::Trailing => line.push_str("\"trailing\""),
+                    FmtSpecSplit::Spec { colon, spec } => {
+                        let _ = write!(line, "[\"spec\",{colon},");
+                        match spec {
+                            None => line.push_str("null"),
+                            Some(spec) => {
+                                let kind = match spec.kind {
+                                    FormatSpecKind::RightAlign => "right",
+                                    FormatSpecKind::LeftAlign => "left",
+                                    FormatSpecKind::ZeroPad => "zero",
+                                };
+                                let _ = write!(line, "[\"{kind}\",{}]", spec.width);
+                            }
+                        }
+                        line.push(']');
+                    }
+                }
+                line.push(']');
+            }
+            line.push_str("],\"docs\":");
+            // A source the parser panics on (an f-string width near
+            // `usize::MAX` overflows the AST arena) has no documentation
+            // record; the Lean checker counts it as unparsed.
+            let parsed = (!refused)
+                .then(|| {
+                    std::panic::catch_unwind(|| {
+                        let mut out = String::new();
+                        docs(&mut out, source);
+                        out
+                    })
+                    .ok()
+                })
+                .flatten();
+            line.push_str(parsed.as_deref().unwrap_or("null"));
             line.push('}');
             line
+        }
+
+        fn span_pair(out: &mut String, span: crate::source::Span) {
+            let _ = write!(out, "[{},{}]", span.start(), span.end());
+        }
+
+        fn indexed_spans(out: &mut String, statements: &[StmtId], spans: &[(StmtId, crate::source::Span)]) {
+            out.push('[');
+            for (index, (statement, span)) in spans.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let position = statements.iter().position(|candidate| candidate == statement).expect("a top-level statement");
+                let _ = write!(out, "[{position},{},{}]", span.start(), span.end());
+            }
+            out.push(']');
+        }
+
+        fn span_list(out: &mut String, spans: &[crate::source::Span]) {
+            out.push('[');
+            for (index, span) in spans.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                span_pair(out, *span);
+            }
+            out.push(']');
+        }
+
+        /// The parser's top-level statements, the documentation it attaches
+        /// to them and the diagnostics of checking the source as a module.
+        fn docs(out: &mut String, source: &str) {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            let program = &parsed.arena;
+            let statements = program.statement_ids().collect::<Vec<_>>();
+            out.push_str("{\"statements\":[");
+            for (index, statement) in statements.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let statement = program.arena.stmt(*statement);
+                let kind = match statement.kind {
+                    ArenaStmtKind::Export(_) => 0,
+                    ArenaStmtKind::CliMain(_) => 1,
+                    _ => 2,
+                };
+                let _ = write!(out, "[{kind},{},{}]", statement.span.start(), statement.span.end());
+            }
+            out.push_str("],\"module\":");
+            match program.docs.module {
+                Some(span) => span_pair(out, span),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"exports\":");
+            indexed_spans(out, &statements, &program.docs.exports);
+            out.push_str(",\"cli\":");
+            indexed_spans(out, &statements, &program.docs.cli_entries);
+            out.push_str(",\"orphaned\":");
+            span_list(out, &program.docs.orphaned);
+            out.push_str(",\"duplicates\":");
+            span_list(out, &program.docs.duplicate_modules);
+            out.push_str(",\"diagnostics\":[");
+            let diagnostics = Checker::check_public_module_docs_for(program, program.statements);
+            for (index, diagnostic) in diagnostics.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let code = diagnostic.code.map_or("", DiagnosticCode::name);
+                let span = diagnostic.labels.first().map_or(0..0, |label| label.span.range());
+                let _ = write!(out, "[\"{code}\",{},{}]", span.start, span.end);
+            }
+            out.push_str("]}");
         }
     }
 }

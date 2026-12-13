@@ -45,10 +45,7 @@ jobs:
           docker pull --platform linux/arm64 "$image"
 
       - name: Ensure XSH checks, lints and generated docs pass
-        run: python3 dev/ci_container.py lint
-
-      - name: Check lint container failure handling
-        run: python3 -m unittest dev.test_ci_container
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
 
       - uses: laputa-systems/buildlib/forge-save@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
         with:

@@ -9,6 +9,9 @@ use xsh_registry::types::BuiltinTypeName;
 mod composite;
 #[path = "types/resource.rs"]
 mod resource;
+#[cfg(test)]
+#[path = "types/typing_corpus.rs"]
+pub(crate) mod typing_corpus;
 pub use composite::{Composite, RecordFields, SharedCallable, SharedModule};
 pub use xsh_registry::types::BuiltinTypeParameter;
 pub use super::effects::CallableEffects;
@@ -1422,6 +1425,13 @@ impl Type {
     }
 
     pub fn matches_expected(&self, expected: &Type) -> bool {
+        let verdict = self.matches_expected_unrecorded(expected);
+        #[cfg(test)]
+        typing_corpus::record(self, expected, verdict);
+        verdict
+    }
+
+    fn matches_expected_unrecorded(&self, expected: &Type) -> bool {
         if self == expected
             || matches!(
                 (self, expected),

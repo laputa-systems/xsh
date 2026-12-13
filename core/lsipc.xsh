@@ -1,4 +1,7 @@
 #!/bin/xsh
+##! lsipc: list System V and POSIX queues, shared memory and semaphores using
+##! the typed IPC API. `--global` reports resource usage and limits. Selecting one object with
+##! `--id` or `--name` uses pretty output unless another format is chosen.
 use core.lib.ipc_report as report
 use core.lib.sys_ipc as ipc
 use core.lib.text_a2 as text

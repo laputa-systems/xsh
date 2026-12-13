@@ -1,0 +1,70 @@
+{
+  "id": "pre-webhook-replay",
+  "split": "pre",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "persistent-effects"
+  ],
+  "origin": "new (preregistered pre split)",
+  "description": "Replay the failed webhook deliveries listed in `/work/failed.jsonl`.\n\nThe file holds one delivery per line, in the form `{\"id\": STRING, \"endpoint\": STRING, \"attempts\": INTEGER, ...}`; further fields, such as a payload, can follow and must be kept. Ids are unique. A line that is empty or only spaces is removed from the file and counted nowhere. A line that is not a JSON object with a string `id`, a string `endpoint` and an integer `attempts` is malformed. Process the lines in file order.\n\nA malformed line is never replayed. A delivery with `attempts` of 5 or more has been given up on and is not replayed. For every other line, first learn whether its endpoint is paused: `endpoints_state` (`svc.endpointsState` in TypeScript) answers for one endpoint name. Ask about an endpoint only when a delivery for it is about to be replayed, and at most once per endpoint for the whole run, even when the answer is a failure. If the endpoint is paused, or the lookup fails, the delivery is not replayed. A line that is not replayed stays in `/work/failed.jsonl` exactly as it was, byte for byte.\n\nReplay each remaining delivery with `webhooks_replay` (`svc.webhooksReplay`), passing its `id` and `endpoint`, once. A replay changes the service and is not idempotent: never call it twice for a delivery, whatever the answer, and never retry. The delivery is replayed successfully when the call answers with an HTTP `status` from 200 to 299, and also when it fails with the kind `Conflict` (someone else already replayed it). It is gone when the call fails with the kind `NotFound`. In every other case, a different status or any other failure kind, it is still failing.\n\nThen update the files. Append the id of each successfully replayed delivery, one per line, in file order, to `/work/replayed.txt`: the file may already exist, ending with a newline, and its content stays; create it only when there is an id to append. A gone delivery is removed from `/work/failed.jsonl` and recorded nowhere. A still-failing delivery stays in `/work/failed.jsonl` with `attempts` raised by 1 and all its other fields as they were. Rewrite `/work/failed.jsonl` so that it holds the lines that remain, each ending with a newline, in their original order (the file becomes empty when none remain), and replace it atomically: a reader must never see a partial file, and no temporary file may be left behind in `/work`.\n\nPrint `replayed=N dropped=N kept=N` to standard output, with the number of successfully replayed deliveries, of gone deliveries, and of lines left in `/work/failed.jsonl`. Exit with status 0 when `/work/failed.jsonl` ends up empty, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "clean",
+    "malformed",
+    "idle"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "EndpointState": {
+      "type": "{paused: Bool}",
+      "doc": "Whether an endpoint is currently paused."
+    },
+    "Replay": {
+      "type": "{id: Str, status: Int}",
+      "doc": "The result of one replay: the delivery id and the HTTP status the endpoint answered."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "endpoints.state",
+      "effect": "read",
+      "input": {
+        "endpoint": "Str"
+      },
+      "output": "EndpointState",
+      "description": "Reports whether an endpoint is paused. A paused endpoint does not accept replays."
+    },
+    {
+      "id": "webhooks.replay",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str",
+        "endpoint": "Str"
+      },
+      "output": "Replay",
+      "description": "Re-sends one failed webhook delivery to its endpoint and returns the HTTP status the endpoint answered with."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "api:json.decode",
+    "api:json.set",
+    "api:json.encode",
+    "language:core.schema-validation",
+    "method:Path.write_atomic",
+    "method:Path.exists",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

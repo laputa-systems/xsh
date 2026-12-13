@@ -60,7 +60,6 @@ export const policy = Policy(
     Leaving(path: "docs/SPEC-INTERACTIVE.md", ceiling: 513),
     Leaving(path: "docs/XSHT.md", ceiling: 451),
     Leaving(path: "docs/XSHT-FMT.md", ceiling: 70),
-    Leaving(path: "docs/CORE.md", ceiling: 99),
     Leaving(path: "docs/ssh.md", ceiling: 352),
   ],
   exceptions: [],

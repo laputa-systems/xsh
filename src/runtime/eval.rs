@@ -4794,6 +4794,9 @@ impl Evaluator {
         let guard = install_hook_signal_handler(signal.number)
             .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
         self.signal_handler_guards.push(guard);
+        #[cfg(feature = "native-tests")]
+        crate::runtime::process::native_test_pause_signal_hook_arming()
+            .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
         let ignore_pending_primary = signal_snapshot().primary == Some(signal.number);
         self.signal_hooks.insert(
             signal.name.clone(),
@@ -6974,6 +6977,15 @@ impl Evaluator {
             if !cleanup.as_ref().err().is_some_and(|error| error.abort.is_some_and(|signal| signal.force)) {
                 cleanup = self.cleanup_scope_owned_activities(self.current_scope_id(), cleanup);
                 if !self.signal_state.shutdown_force { self.release_owned_capabilities(self.current_scope_id()); }
+            }
+            // A cleanup failure takes precedence over a script-chosen exit (12.3).
+            if traceback.is_none()
+                && abort.is_some_and(|signal: AbortSignal| !signal.force)
+                && self.signal_state.shutdown_status.is_none()
+                && (matches!(cleanup, Ok(Flow::Propagate(_)))
+                    || cleanup.as_ref().err().is_some_and(|error| error.abort.is_none()))
+            {
+                abort = None;
             }
             if (traceback.is_some() || abort.is_some())
                 && let Err(error) = &cleanup

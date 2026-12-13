@@ -8,6 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
+xsh-root = { path = "../xsh-root" }
 async-executor = { package = "laputa-async-executor", version = "=0.3.0", registry = "mycrates" }
 async-io = { package = "laputa-async-io", version = "=0.3.0", registry = "mycrates" }
 async-net = { package = "laputa-async-net", version = "=0.3.0", registry = "mycrates" }
@@ -30,3 +31,6 @@ rustls-pemfile = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustls-platform-verifier = "0.7.0"
+
+[dev-dependencies]
+tempfile = "3"
