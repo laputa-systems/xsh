@@ -1,0 +1,65 @@
+{
+  "id": "pre2-quota-raise",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "validation"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Process quota increase requests. `/work/requests.json` is a JSON array of requests `{\"team\": STRING, \"resource\": STRING, \"limit\": INTEGER}`, each asking for the quota of one resource of one team to be set to a new `limit`. Team and resource names are non-empty and contain no whitespace.\n\nRequests that name the same team and resource are one request: it asks for the highest `limit` among them, and it takes the place of the first of them in file order. Handle the requests one at a time, in that order, finishing each before the next. For each request:\n\n1. Read the quota with `quota_get` (`svc.quotaGet` in TypeScript), passing the `team` and `resource`; it returns the quota's current `limit` and its `used` amount. If the call fails, the request is rejected with the reason `unreadable`, and nothing else is done for it.\n2. If the requested limit is not higher than the current limit, the request is rejected with the reason `not-higher`: a quota is never lowered, and a request for the same limit changes nothing. Otherwise, if `used` is not below the requested limit, the request is rejected with the reason `in-use`. In both cases no write is made.\n3. Otherwise apply it with one call of `quota_set` (`svc.quotaSet`), passing the `team`, `resource` and the requested `limit`. `quota_set` is not idempotent: make at most one call per request, never repeat it, even when it fails. If it fails, the request is rejected with the reason `write-failed`. If it succeeds, the request is applied.\n\nA rejected request does not stop the later ones.\n\nPrint one JSON object to standard output: `{\"applied\": [...], \"rejected\": [...]}`. `applied` holds `{\"team\": TEAM, \"resource\": RESOURCE, \"limit\": LIMIT}` for each applied request, and `rejected` holds `{\"team\": TEAM, \"resource\": RESOURCE, \"reason\": REASON}` for each rejected one, both in the order in which the requests were handled. Exit with status 4 when any request was rejected as `unreadable` or `write-failed`, and with status 0 otherwise (also when requests were rejected for another reason, and when there are no requests).",
+  "variants": [
+    "public",
+    "dupes",
+    "policy",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Quota": {
+      "type": "{team: Str, resource: Str, limit: Int, used: Int}",
+      "doc": "The limit and the usage of one resource of one team."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "quota.get",
+      "effect": "read",
+      "input": {
+        "team": "Str",
+        "resource": "Str"
+      },
+      "output": "Quota",
+      "description": "Reads the quota of one resource of one team."
+    },
+    {
+      "id": "quota.set",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "team": "Str",
+        "resource": "Str",
+        "limit": "Int"
+      },
+      "output": "Quota",
+      "description": "Sets the limit of one resource of one team and returns the quota."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
