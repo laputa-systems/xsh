@@ -124,14 +124,25 @@ export pure extract(reply: Str, arm: luna.Arm) -> Extracted {
   Extracted(code: pytext.strip(reply), rule: "whole-reply")
 }
 
-## prompts.xsh_api_facts: what `xsht api --strict` prints for the task's selectors.
-export proc xsh_api_facts(selectors: List[Str], toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[Str, Error] {
-  return Ok("") when selectors.is_empty()
+## What `xsht api --strict` printed for a task's selectors, or why they do not all resolve.
+export enum ApiFacts { Found(Str), Unresolved(Str) }
+
+## The lookup behind prompts.xsh_api_facts, with the selectors that do not resolve kept apart from other failures.
+export proc lookup_api(selectors: List[Str], toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[ApiFacts, Error] {
+  return Ok(.Found("")) when selectors.is_empty()
   let ran = boundary.run_xsht(["api", "--strict", @selectors], toolchain, API_TIMEOUT)?
   guard ran.exit == 0 else {
-    fail f"xsht api --strict {selectors.join(" ")} exited {ran.exit ?? -1}: {ran.stderr}"
+    return Ok(.Unresolved(f"xsht api --strict {selectors.join(" ")} exited {ran.exit ?? -1}: {ran.stderr}"))
   }
-  Ok(pytext.strip(ran.stdout))
+  Ok(.Found(pytext.strip(ran.stdout)))
+}
+
+## prompts.xsh_api_facts: what `xsht api --strict` prints for the task's selectors.
+export proc xsh_api_facts(selectors: List[Str], toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[Str, Error] {
+  match lookup_api(selectors, toolchain)? {
+    Found(facts) => Ok(facts)
+    Unresolved(problem) => fail problem
+  }
 }
 
 pure behavior() -> Str {

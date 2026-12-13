@@ -335,12 +335,17 @@ export proc verify_images(arch: config.Arch) [process, time, error] {
   guard tree == expected else {
     fail f"{config.TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {arch} {expected}; rebuild bench/codemode/ts"
   }
+  let _ = image_id(config.XSH_IMAGE)?
+}
+
+## manifest.image_id: the ID of a loaded image.
+export proc image_id(reference: Str) [process, error] -> Result[Str, Error] {
   let format = "{{.Id}}"
-  let xsh_image = config.XSH_IMAGE
-  let inspected = run.capture --text docker image inspect $xsh_image --format $format
+  let inspected = run.capture --text docker image inspect $reference --format $format
   guard inspected.status.ok else {
-    fail f"image {config.XSH_IMAGE} is not loaded: {inspected.stderr.trim()}"
+    fail f"image {reference} is not loaded: {inspected.stderr.trim()}"
   }
+  Ok(inspected.stdout.trim())
 }
 
 ## codemode.luna_tasks: the tasks a Luna plan over the split draws from, keeping those \`only\` names.
