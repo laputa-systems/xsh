@@ -1,5 +1,5 @@
 //! The API-to-effect table is defined in Lean, in
-//! `formal/Xsh/Effects/PrimitiveClassification.lean`: the effects that a
+//! `formal/Xsh/Effects/ApiClassification.lean`: the effects that a
 //! standard-library call and a method call require of their caller.
 //! `formal/scripts/ExportEffects.lean` writes the Rust copy (`effects/table.rs`),
 //! and the test here renders that copy back into Lean and requires the result
@@ -11,7 +11,7 @@ use xsh_registry::signature::MethodReceiver;
 mod table;
 
 #[cfg(test)]
-pub const EFFECTS_MODULE: &str = "formal/Xsh/Effects/PrimitiveClassification.lean";
+pub const EFFECTS_MODULE: &str = "formal/Xsh/Effects/ApiClassification.lean";
 
 /// The functions of a module that a row covers (`Functions`).
 #[derive(Clone, Copy, Debug)]
@@ -196,7 +196,7 @@ mod tests {
     use super::*;
     use crate::syntax::grammar::lean::normalized;
 
-    /// The Rust table is generated from `PrimitiveClassification.lean`;
+    /// The Rust table is generated from `ApiClassification.lean`;
     /// rendered back into Lean it must give the same terms.
     #[test]
     fn rust_effect_table_is_generated_from_the_lean_definition() {
@@ -214,7 +214,7 @@ mod tests {
                 text[from..text.ceil_char_boundary((at + 80).min(text.len()))].to_owned()
             };
             panic!(
-                "src/syntax/effects/table.rs differs from {EFFECTS_MODULE}; after `lake build Xsh.Effects.PrimitiveClassification`, run `lean --run formal/scripts/ExportEffects.lean`. Keep the definition in the record form it uses.\nRust: {}\nLean: {}",
+                "src/syntax/effects/table.rs differs from {EFFECTS_MODULE}; after `lake build Xsh.Effects.ApiClassification`, run `lean --run formal/scripts/ExportEffects.lean`. Keep the definition in the record form it uses.\nRust: {}\nLean: {}",
                 window(&rendered),
                 window(&written)
             );
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), RECEIVERS.len());
     }
 
-    /// The facts `PrimitiveClassification.lean` proves, read through the Rust lookup.
+    /// The facts `ApiClassification.lean` proves, read through the Rust lookup.
     #[test]
     fn lookup_agrees_with_the_lean_theorems() {
         assert_eq!(module_call_effects("fs", "read_text"), [Effect::Fs]);

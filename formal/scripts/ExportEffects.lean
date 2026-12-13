@@ -1,15 +1,16 @@
-import Xsh.Effects.PrimitiveClassification
+import Xsh.Effects.ApiClassification
 
 /-!
 Writes the Rust copy of the API-to-effect table, `src/syntax/effects/table.rs`,
-from its Lean definition in `Xsh/Effects/PrimitiveClassification.lean`. Run it
-from the repository root after building `Xsh.Effects.PrimitiveClassification`.
+from its Lean definition in `Xsh/Effects/ApiClassification.lean`. Run it
+from the repository root after building `Xsh.Effects.ApiClassification`.
 The Cargo test
 `syntax::effects::tests::rust_effect_table_is_generated_from_the_lean_definition`
 fails until the copy matches the definition.
 -/
 
-open Xsh.Semantics.Effects
+open Xsh.Semantics.Effects (EffectSet)
+open Xsh.Semantics.Effects.Api
 
 private def usage :=
   "Usage: lean --run formal/scripts/ExportEffects.lean [--check]\n" ++
@@ -70,7 +71,7 @@ private def methodRowText (row : MethodRow) : String :=
 
 private def tableFile : String :=
   "//! The API-to-effect table, generated from\n" ++
-  "//! `formal/Xsh/Effects/PrimitiveClassification.lean` by\n" ++
+  "//! `formal/Xsh/Effects/ApiClassification.lean` by\n" ++
   "//! `formal/scripts/ExportEffects.lean`. Do not edit: change the Lean\n" ++
   "//! definition and run the script.\n\n" ++
   "use super::{Functions, MethodRow, ModuleCallRow};\n" ++

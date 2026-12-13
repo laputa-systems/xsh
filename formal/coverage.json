@@ -5743,6 +5743,15 @@
       "declaration": "Xsh.Semantics.Effects.file_read_requires_filesystem",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.file_read_requires_filesystem",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.file_read_requires_filesystem",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
@@ -5750,6 +5759,15 @@
       "id": "fragment.Xsh.Semantics.Effects.run_requires_process",
       "module": "Xsh.Effects.PrimitiveClassification",
       "declaration": "Xsh.Semantics.Effects.run_requires_process",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.run_requires_process",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.run_requires_process",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
@@ -5761,6 +5779,15 @@
       "declaration": "Xsh.Semantics.Effects.time_now_requires_time",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.time_now_requires_time",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.time_now_requires_time",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
@@ -5768,6 +5795,15 @@
       "id": "fragment.Xsh.Semantics.Effects.socket_connect_requires_process_and_network",
       "module": "Xsh.Effects.PrimitiveClassification",
       "declaration": "Xsh.Semantics.Effects.socket_connect_requires_process_and_network",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.socket_connect_requires_process_and_network",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.socket_connect_requires_process_and_network",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
@@ -5779,6 +5815,15 @@
       "declaration": "Xsh.Semantics.Effects.print_requires_no_effects",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.print_requires_no_effects",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.print_requires_no_effects",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
@@ -5786,6 +5831,15 @@
       "id": "fragment.Xsh.Semantics.Effects.io_bound_permits_run",
       "module": "Xsh.Effects.PrimitiveClassification",
       "declaration": "Xsh.Semantics.Effects.io_bound_permits_run",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.io_bound_permits_run",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.io_bound_permits_run",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
@@ -5797,6 +5851,15 @@
       "declaration": "Xsh.Semantics.Effects.without_net_rejects_socket_connect",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.without_net_rejects_socket_connect",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.without_net_rejects_socket_connect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
@@ -5804,6 +5867,15 @@
       "id": "fragment.Xsh.Semantics.Effects.file_read_fs_to_process_mutation_changes_permission",
       "module": "Xsh.Effects.PrimitiveClassification",
       "declaration": "Xsh.Semantics.Effects.file_read_fs_to_process_mutation_changes_permission",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.file_read_fs_to_process_mutation_changes_permission",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.file_read_fs_to_process_mutation_changes_permission",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
@@ -5815,40 +5887,49 @@
       "declaration": "Xsh.Semantics.Effects.socket_connect_dropped_net_mutation_changes_permission",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
-      "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
+      "scope": "Five named primitive operations, their represented effect requirements, and lexical permission outcomes, including two classification mutation witnesses.",
+      "boundary": "No arbitrary source classification, registry or Rust correspondence, diagnostics, host execution, or full G3 effect proof."
     },
     {
-      "id": "fragment.Xsh.Semantics.Effects.host_reading_modules_require_filesystem",
-      "module": "Xsh.Effects.PrimitiveClassification",
-      "declaration": "Xsh.Semantics.Effects.host_reading_modules_require_filesystem",
+      "id": "fragment.Xsh.Semantics.Effects.Api.socket_connect_dropped_net_mutation_changes_permission",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.socket_connect_dropped_net_mutation_changes_permission",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
     {
-      "id": "fragment.Xsh.Semantics.Effects.uptime_depends_on_the_platform",
-      "module": "Xsh.Effects.PrimitiveClassification",
-      "declaration": "Xsh.Semantics.Effects.uptime_depends_on_the_platform",
+      "id": "fragment.Xsh.Semantics.Effects.Api.host_reading_modules_require_filesystem",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.host_reading_modules_require_filesystem",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
     {
-      "id": "fragment.Xsh.Semantics.Effects.file_backed_bytes_require_filesystem",
-      "module": "Xsh.Effects.PrimitiveClassification",
-      "declaration": "Xsh.Semantics.Effects.file_backed_bytes_require_filesystem",
+      "id": "fragment.Xsh.Semantics.Effects.Api.uptime_depends_on_the_platform",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.uptime_depends_on_the_platform",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
       "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
     },
     {
-      "id": "fragment.Xsh.Semantics.Effects.method_effects_follow_the_receiver",
-      "module": "Xsh.Effects.PrimitiveClassification",
-      "declaration": "Xsh.Semantics.Effects.method_effects_follow_the_receiver",
+      "id": "fragment.Xsh.Semantics.Effects.Api.file_backed_bytes_require_filesystem",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.file_backed_bytes_require_filesystem",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",
+      "boundary": "Rust correspondence is the generated table and its Cargo drift test, not a proof; no language-form effects (run, exit, retry), diagnostics, host execution, or full G3 effect proof."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Api.method_effects_follow_the_receiver",
+      "module": "Xsh.Effects.ApiClassification",
+      "declaration": "Xsh.Semantics.Effects.Api.method_effects_follow_the_receiver",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "The API-to-effect table for module and method calls, including Linux-only rows, read through its first-match lookup, with lexical permission outcomes and two table mutation witnesses.",

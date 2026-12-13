@@ -93,7 +93,7 @@ typing_corpus_is_current` rewrites the corpus.
 
 ## Effect table
 
-[`Xsh/Effects/PrimitiveClassification.lean`](Xsh/Effects/PrimitiveClassification.lean)
+[`Xsh/Effects/ApiClassification.lean`](Xsh/Effects/ApiClassification.lean)
 defines which effects a standard-library call and a method call require
 (`moduleCallRows`, `methodRows`). After changing it, build the module and run
 `scripts/ExportEffects.lean` from the repository root to write

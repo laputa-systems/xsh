@@ -172,6 +172,7 @@ import Xsh.Effects.Solver
 import Xsh.Effects.Lexical
 import Xsh.Effects.DelayedCausality
 import Xsh.Effects.PrimitiveClassification
+import Xsh.Effects.ApiClassification
 import Xsh.Effects.ExpressionBridge
 import Xsh.Effects.CheckerBridge
 import Xsh.Effects.Capture

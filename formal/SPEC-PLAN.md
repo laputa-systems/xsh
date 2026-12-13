@@ -157,7 +157,7 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   change. The spec snippets the blocks showed are deleted; their programs are
   inputs of `crates/xsht/src/sugar_expansion_tests.rs`.
 - **Effect table** (was the effect table of 9.6 and its `bytes` and socket
-  rows). `Xsh/Effects/PrimitiveClassification.lean` defines which effects a
+  rows). `Xsh/Effects/ApiClassification.lean` defines which effects a
   standard-library call and a method call require (`moduleCallRows`,
   `methodRows`), including the Linux-only rows. `scripts/ExportEffects.lean`
   writes `src/syntax/effects/table.rs`, which the checker reads, and a Cargo

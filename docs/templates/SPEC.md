@@ -3973,7 +3973,7 @@ implies `fs`, `net`, `process` and `env` (`allEffects` and `ioCovers` in
 [`Effects/Lexical.lean`](../formal/Xsh/Effects/Lexical.lean)). The effects a
 standard-library call `module.function(...)` or a method call requires are the
 table `moduleCallRows` and `methodRows` in
-[`Effects/PrimitiveClassification.lean`](../formal/Xsh/Effects/PrimitiveClassification.lean),
+[`Effects/ApiClassification.lean`](../formal/Xsh/Effects/ApiClassification.lean),
 including the rows that hold only on Linux; the checker reads the Rust copy
 that `formal/scripts/ExportEffects.lean` generates from it. A pure registry
 overload requires none. These language forms are not in that table yet:
