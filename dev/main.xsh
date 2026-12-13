@@ -11,9 +11,9 @@ use docs as documentation
 use gates
 use images
 use install as installations
+use internal as container_internal
 use lean
 use prose
-use internal as container_internal
 use release as releases
 use stage as stages
 use targets as target_policy
