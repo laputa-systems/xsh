@@ -4651,9 +4651,9 @@ clauses. The checker checks and charges a producer's declared or inferred
 effects at the lexical call that creates its stream, even though its body is
 lazy. When the stream is pulled later, its producer-body effect obligation
 stays attributed to that creation call; pulling inside a `without` region does
-not move it to the consumer. A net-effect stream can therefore be created
-outside `without net` and consumed inside, while creating it inside is
-rejected. Pulling a stream whose producer is unknown, including a `Stream[T]`
+not move it to the consumer. See the
+[producer effect-site model](../formal/Xsh/Effects/ProducerCallback.lean).
+Pulling a stream whose producer is unknown, including a `Stream[T]`
 parameter, can propagate `Error` and requires the `error` effect for iteration,
 comprehensions and delegation. A producer delegating such a parameter must
 declare or infer `error`, even when a particular caller supplies an infallible
@@ -4710,7 +4710,9 @@ definitions:
 
 `formal/scripts/EffectSolverCases.lean` generates a corpus of effect graphs
 and bounds from these definitions, and the Rust tests replay it against the
-checker. Which callees are unknown or unrestricted is not in Lean yet: native
+checker. [Unary callback specialization](../formal/Xsh/Effects/ProducerCallback.lean)
+has its own checker and native corpus. Which callees are unknown or unrestricted
+is not in Lean yet: native
 tests and module-contract entries without a clause are unrestricted, and opaque
 callables and unresolved dependencies have unknown effects.
 
