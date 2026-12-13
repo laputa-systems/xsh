@@ -619,3 +619,21 @@ test test_any_narrowed_to_a_dynamic_list_is_a_loop_source { |ctx|
   )?
   assert output.stdout == "2\n0\n"
 }
+
+test test_record_field_branch_reads_a_null_guarded_optional { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Low = {min: Int}
+var low = Low(min: 5)
+let readings: List[Int?] = [4, null, 7]
+for reading in readings {
+  if reading != null {
+    low = Low(min: if reading < low.min { reading } else { low.min })
+  }
+}
+print $low.min
+""",
+    status: 0,
+  )?
+  assert output.stdout == "4\n"
+}

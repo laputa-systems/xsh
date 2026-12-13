@@ -8153,7 +8153,7 @@ impl<'a> ProducerProof<'a> {
                     };
                     if let (Some(actual), Some(expected)) = (types.get(&value), expected.get(&name))
                         && !self.checked_record_field_fits(decoder, value, actual, expected)? {
-                            if !self.contextual_list_argument(decoder, value, expected)? { return Err(IrVerifyError::new("checked record field disagrees with its contract")); }
+                            if !self.contextual_list_argument(decoder, value, expected)? && !self.branch_verified_record_field(value, actual, expected) { return Err(IrVerifyError::new("checked record field disagrees with its contract")); }
                             self.budget.charge_clone(expected)?;
                             self.expression(decoder.owner, value, Arc::new(expected.clone()), false);
                         }
@@ -8178,6 +8178,11 @@ impl<'a> ProducerProof<'a> {
         }
         if !unresolved.is_empty() { return Err(IrVerifyError::new("checked record field has no producer contract")); }
         Ok(true)
+    }
+
+    fn branch_verified_record_field(&self, value: usize, actual: &Type, expected: &Type) -> bool {
+        matches!(self.store.tags[value], FullTag::ExprIf | FullTag::ExprPatternIf | FullTag::ExprMatch | FullTag::ExprStrMatch | FullTag::ExprTagMatch)
+            && matches!(actual.unvalidated(), Type::Optional(payload) if payload.matches_expected(expected))
     }
 
     fn checked_optional_payload_source(source: &Type, checked: &Type) -> bool {
