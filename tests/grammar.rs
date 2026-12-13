@@ -570,6 +570,9 @@ fn contextual_keywords_are_names_where_no_form_follows() {
         "type + 1\n",
         "let out = run.text ls\n",
         "let job = spawn f()\n",
+        "var run = 1\nrun = 2\n",
+        "var loop = 1\nloop += 2\n",
+        "x = type\n",
     ] {
         assert_parser_and_grammar_agree(source, true);
     }

@@ -53,6 +53,9 @@ impl<'a> Parser<'a> {
         if self.lookahead_is_atomically() {
             return self.parse_atomically_arena_only(start, arena);
         }
+        if self.at_contextual_name_assignment() {
+            return self.parse_assignment_arena_only(start, arena);
+        }
         if self.at_contextual_name_use() {
             return self.parse_expr_statement_arena_only(start, arena);
         }
@@ -1091,7 +1094,7 @@ impl<'a> Parser<'a> {
             let name = self.env_string_name(span);
             return Some(arena.push_assign_target_env(name));
         }
-        let name = self.expect_ident("expected assignment target")?;
+        let name = self.expect_binding_name("expected assignment target")?;
         let mut target_id = arena.push_assign_target_name(name);
         loop {
             if self.at(TokenKindMatch::Dot) && self.peek_tag(1) != Some(TokenTag::Dot) {

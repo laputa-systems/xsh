@@ -29,7 +29,7 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
 - A binding or parameter may take a standard module's name, such as `path` or `csv`,
   but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
 - `run`, `stream`, `type`, `match`, `retry`, `loop` and `spawn` may name a binding,
-  parameter or pattern (`let run = ...`, `Ok(run) =>`). A use is a name when a
+  parameter, pattern or assignment target (`let run = ...`, `Ok(run) =>`, `run += 1`). A use is a name when a
   closing bracket, `,`, `;`, a line end, `.field`, `[i]`, `?`, `??`, `|>`, `==`, `!=`, `<`, `>`,
   `<=`, `>=`, `+`, `*`, `%`, `and` or `or` follows; otherwise the keyword form is read:
   `run.text ...`, `retry [...]`, `loop {`, `match x {`.

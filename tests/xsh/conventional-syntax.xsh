@@ -197,8 +197,12 @@ let kind = match twice(retry) {
 }
 let out = run.text echo $kind
 print $out
+var match = 1
+match += 4
+match = match * 2
+print $match
 """
   let ran = test.expect(ctx, source, status: 0)?
-  assert ran.stdout == "7 ok\ntrue 2 6 2 4 t\n7\nok\nok\na!\ntwelve\n\n", ran.stdout
+  assert ran.stdout == "7 ok\ntrue 2 6 2 4 t\n7\nok\nok\na!\ntwelve\n\n10\n", ran.stdout
   check_clean(ctx, "contextual_names", source)
 }

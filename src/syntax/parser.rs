@@ -658,6 +658,18 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
+        self.assignment_op_at(offset)
+    }
+
+    /// Whether `name = value` or `name OP= value` starts at the cursor with a
+    /// contextual keyword as the name.
+    pub(in crate::syntax::parser) fn at_contextual_name_assignment(&self) -> bool {
+        self.current_keyword()
+            .is_some_and(|keyword| grammar::CONTEXTUAL_NAMES.contains(&keyword))
+            && self.assignment_op_at(1)
+    }
+
+    fn assignment_op_at(&self, offset: usize) -> bool {
         match self.peek_tag(offset) {
             Some(TokenTag::Equals) => true,
             Some(

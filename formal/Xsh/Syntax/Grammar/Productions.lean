@@ -894,6 +894,23 @@ def «assignment» : Rule where
         .rule "guarded_value"
       ],
       .seq [
+        .rule "contextual_name",
+        .alt [
+          .term ⟨.tag .equals, false⟩,
+          .seq [
+            .alt [
+              .term ⟨.tag .plus, false⟩,
+              .term ⟨.tag .minus, false⟩,
+              .term ⟨.tag .star, false⟩,
+              .term ⟨.tag .slash, false⟩,
+              .term ⟨.tag .percent, false⟩
+            ],
+            .term ⟨.tag .equals, true⟩
+          ]
+        ],
+        .rule "guarded_value"
+      ],
+      .seq [
         .term ⟨.tag .envString, false⟩,
         .term ⟨.tag .equals, false⟩,
         .rule "guarded_value"
@@ -3904,6 +3921,7 @@ def «run_statement» : Rule where
   name := "run_statement"
   body :=
     .seq [
+      .not [[⟨.keyword .«run», false⟩, ⟨.tag .equals, false⟩], [⟨.keyword .«run», false⟩, ⟨.tag .plus, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .minus, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .star, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .slash, false⟩, ⟨.tag .equals, true⟩], [⟨.keyword .«run», false⟩, ⟨.tag .percent, false⟩, ⟨.tag .equals, true⟩]],
       .rule "run_form",
       .opt (
         .term ⟨.tag .question, false⟩),

@@ -839,6 +839,23 @@ fn r34_assignment() -> Item {
             Item::Rule("guarded_value"),
         ]),
         Item::Seq(vec![
+            Item::Rule("contextual_name"),
+            Item::Alt(vec![
+                Item::Term(term(Class::Tag(TokenTag::Equals), false)),
+                Item::Seq(vec![
+                    Item::Alt(vec![
+                        Item::Term(term(Class::Tag(TokenTag::Plus), false)),
+                        Item::Term(term(Class::Tag(TokenTag::Minus), false)),
+                        Item::Term(term(Class::Tag(TokenTag::Star), false)),
+                        Item::Term(term(Class::Tag(TokenTag::Slash), false)),
+                        Item::Term(term(Class::Tag(TokenTag::Percent), false)),
+                    ]),
+                    Item::Term(term(Class::Tag(TokenTag::Equals), true)),
+                ]),
+            ]),
+            Item::Rule("guarded_value"),
+        ]),
+        Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::EnvString), false)),
             Item::Term(term(Class::Tag(TokenTag::Equals), false)),
             Item::Rule("guarded_value"),
@@ -3574,6 +3591,7 @@ fn r150_conversion_callable_type() -> Item {
 
 fn r151_run_statement() -> Item {
     Item::Seq(vec![
+        Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Plus), false), term(Class::Tag(TokenTag::Equals), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Equals), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Star), false), term(Class::Tag(TokenTag::Equals), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Slash), false), term(Class::Tag(TokenTag::Equals), true)], vec![term(Class::Keyword(Keyword::Run), false), term(Class::Tag(TokenTag::Percent), false), term(Class::Tag(TokenTag::Equals), true)]]),
         Item::Rule("run_form"),
         Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Question), false)))),
         Item::Star(Box::new(Item::Seq(vec![
