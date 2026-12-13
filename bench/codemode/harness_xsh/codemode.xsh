@@ -225,7 +225,7 @@ proc rerun_spent(out: Path, item: plan.Cell, directory: Path) [fs, error] -> Res
   Ok(fs.children(discarded)? |> any { |entry| entry.name.starts_with(prefix) })
 }
 
-proc run_cell(live: Run, item: plan.Cell) [fs, process, time, error] -> Result[luna.TrialRecord, Error] {
+proc run_cell(live: Run, item: plan.Cell) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
   let ready = live.ready.get(item.task)?
   let cell = trial.Cell(
     ...ready, condition: prompts.luna_condition(item.condition),
@@ -433,8 +433,13 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     }
     let code = read_state(live)?.code
     exit code unless code == 0
+    log_event(out, [event_name("luna-finish")?, pyjson.Member(key: "ran", value: f"{pending.len()}")])
   }?
-  print f"all {pending.len()} Luna cells done; score them with luna-report --out {out}"
+  if pending.is_empty() {
+    print f"no Luna cells pending: every scheduled cell already has a record; score them with luna-report --out {out}"
+  } else {
+    print f"all {pending.len()} Luna cells done; score them with luna-report --out {out}"
+  }
 }
 
 proc task_split(command: Str, split: Str) [io, error] -> tasks.Split {

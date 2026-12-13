@@ -74,7 +74,7 @@ proc replay(replies: List[Str], index: Int, arm: luna.Arm, room: Path) [fs, erro
   Ok(model.Authored(reply:, source: .Fixture))
 }
 
-proc author_call(author: Author, prompt: Str, index: Int, arm: luna.Arm, events: Path) [fs, process, time, error] -> Result[model.Authored, Error] {
+proc author_call(author: Author, prompt: Str, index: Int, arm: luna.Arm, events: Path) [fs, io, process, time, error] -> Result[model.Authored, Error] {
   tempdir room {
     match author {
       Live(live) => model.ask_with_backoff(live.caller, prompt, room, events, live.backoff)?
@@ -107,7 +107,7 @@ pure extension(arm: luna.Arm) -> Str {
 }
 
 ## trial.run_trial with a Luna author: resumes a record, asks for up to three programs, judges each.
-export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, process, time, error] -> Result[luna.TrialRecord, Error] {
+export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
   let {task, condition, ..} = cell
   let directory = trial_directory(cell.out, task.id, condition.name, cell.sample)
   directory.mkdir()
