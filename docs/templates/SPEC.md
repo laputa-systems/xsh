@@ -3118,9 +3118,12 @@ list means exactly one attempt. Inside an attempt, `?` fails the attempt
 rather than the enclosing function and needs no `error` effect; `return`,
 `break`, and `continue` keep their ordinary targets; a stream producer cannot
 `yield` from an attempt (`check.yield`). Each attempt is a scope
-whose defers run before the next attempt or the final result. The optional
-`on (pattern)` selects which errors to retry, using the non-binding pattern
-rules; any other failure returns at once without consuming a delay. The result
+whose defers run before the next attempt or the final result. The
+[ordinary scope model](../formal/Xsh/Proofs/Core/OrdinaryScopes.lean) describes
+how retry carries forward the unwound attempt frame. The linked native cases
+check cleanup order with zero delays. The optional `on (pattern)` selects
+which errors to retry, using the non-binding pattern rules. Any other failure
+returns at once without consuming a delay. The result
 is `Ok(value)` from the first successful attempt or `Err` from the last failed
 one. A non-empty delay list requires the `time` effect. Each attempt emits a
 `retry.attempt` trace event.
@@ -3158,7 +3161,10 @@ identity, payload, and earlier contexts are unchanged. Values returned as data
 are not annotated. The body has the ordinary statement or value-block meaning,
 and `ctx` remains an ordinary identifier outside this form. Use `ctx` to add
 context to the same failure, and `Err(new, cause: old)` to translate into a
-different one.
+different one. The
+[ordinary scope model](../formal/Xsh/Proofs/Core/OrdinaryScopes.lean) covers
+inner-to-outer annotation before capture and the nesting of an `Err` returned
+as data. The native replay compares the error variant, message and labels.
 
 ### 8.9 `exit`
 

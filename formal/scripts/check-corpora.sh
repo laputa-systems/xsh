@@ -24,6 +24,7 @@ corpora=(
   OrdinaryInvocationCases
   OrdinaryIterationCases
   OrdinaryJoinCases
+  OrdinaryScopeCases
   ProfileCases
   ResultControlCases
   StatementCases

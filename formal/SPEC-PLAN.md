@@ -101,6 +101,14 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   Unicode scalars, unsigned octets and Result propagation. The Status replay
   supplies synthetic exit values to ordinary checked functions while keeping
   status acquisition outside the fragment.
+- **Ordinary nested scopes (parts of 8.7–8.8).**
+  `Xsh/Proofs/Core/OrdinaryScopes.lean` relates context annotation to capture
+  and proves that retry uses the frame of an already-unwound attempt.
+  Parser-exported spec cases replay cleanup order, retry triggered by a
+  cleanup failure, and nested Result data. `corpora/OrdinaryScopeCases.txt`
+  compares the final nominal errors, messages, and context order in production.
+  The replay uses unfiltered zero-delay retries; selector and timed behavior
+  remain separate.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
