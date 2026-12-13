@@ -2,7 +2,7 @@ from pathlib import Path
 
 from fixtures import Outcome, Setup, Verdict, calls_to, duplicate_writes, peak_in_flight, rejected_inputs
 
-DELETE_MS = 150
+DELETE_MS = 400
 LIMIT = 3
 
 # Records are (id, created, hold). A delete answers "ok" or a failure kind.

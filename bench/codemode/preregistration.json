@@ -77,7 +77,20 @@
       }
     ],
     "per_task": "every task's per-arm first-shot and within-three rates are reported",
-    "no_claim": "TypeScript parity is never claimed from within-three alone"
+    "no_claim": "TypeScript parity is never claimed from within-three alone",
+    "sensitivity": {
+      "measure": "the primary measure without the four tasks whose fixtures need hidden and gitignored files counted",
+      "exclude_tasks": [
+        "pre-dir-mirror",
+        "pre-largest-files",
+        "pre-symlink-audit",
+        "pre-template-render"
+      ],
+      "reading": "reported with its interval beside the primary; it does not change the decision"
+    }
   },
-  "separate": "interactive sessions and discovery are a separate study"
+  "separate": "interactive sessions and discovery are a separate study",
+  "limitations": [
+    "The XSH arm receives xsht api entries chosen from its reference; the TypeScript arm receives only module names. Some entries name the operation the task needs, which favours XSH."
+  ]
 }

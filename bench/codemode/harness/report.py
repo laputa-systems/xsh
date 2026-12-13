@@ -505,6 +505,12 @@ def decision_rows(cells: list[Cell], xsh: str, registration: dict, excluded_pair
             shown = f"-{pct(margin)}"
         role = "primary" if measure is analysis["primary"] else "secondary"
         rows.append(f"| {measure['measure']} ({role}) | {estimate} | {shown} | {reading} |")
+    sensitivity = analysis["sensitivity"]
+    kept = [t for t in tasks if t not in sensitivity["exclude_tasks"]]
+    primary = diff(analysis["primary"]["key"])
+    bounds = bootstrap(kept, primary)
+    rows.append(f"| {sensitivity['measure']} (sensitivity, {len(kept)} tasks) | {pct(primary(kept))} {interval(bounds)} "
+                f"| -{pct(analysis['primary']['margin'])} | {margin_reading(bounds, analysis['primary']['margin'])} |")
     return rows
 
 
