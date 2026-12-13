@@ -423,6 +423,7 @@ pub enum RuntimeOp {
     IoWriteStderr,
     IoWriteStderrBytes,
     IoFlushStderr,
+    JsonDeclaredKeys,
     JsonDecode,
     JsonEncode,
     JsonEncodeLines,

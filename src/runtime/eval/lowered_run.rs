@@ -6838,7 +6838,7 @@ impl Evaluator {
                 let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "yaml.compose expected Str").with_span(span))?;
                 lowered_runtime_result(crate::modules::codec::yaml_compose(text, span), span)?
             }
-            callable; RuntimeOp::TomlDeclaredKeys if values.len() == 1 || values.len() == 2 => return self.eval_lowered_toml_declared_keys_values(values, span),
+            callable; RuntimeOp::JsonDeclaredKeys | RuntimeOp::TomlDeclaredKeys if values.len() == 1 || values.len() == 2 => return self.eval_lowered_declared_keys_values(op, values, span),
             callable; RuntimeOp::CsvDecode | RuntimeOp::CsvEncode | RuntimeOp::CsvRead | RuntimeOp::CsvWrite => return self.eval_lowered_csv_values(op, values, span),
             callable; RuntimeOp::CodecDecodeAll | RuntimeOp::CodecDecodeAllBytes | RuntimeOp::CodecReadAll | RuntimeOp::CodecEncodeAll | RuntimeOp::CodecEncodeAllBytes => return self.eval_lowered_codec_sequence(op, values, span),
             callable; RuntimeOp::IniDecode | RuntimeOp::IniEncode | RuntimeOp::IniRead | RuntimeOp::IniWrite | RuntimeOp::CodecDecode | RuntimeOp::CodecDecodeBytes | RuntimeOp::CodecEncode | RuntimeOp::CodecEncodeBytes | RuntimeOp::CodecRead | RuntimeOp::CodecWrite | RuntimeOp::CodecFormats | RuntimeOp::YamlDecode | RuntimeOp::YamlEncode | RuntimeOp::YamlRead | RuntimeOp::YamlWrite | RuntimeOp::TomlDecode | RuntimeOp::TomlEncode | RuntimeOp::TomlRead | RuntimeOp::TomlWrite => return self.eval_lowered_codec_values(op, values, span),
