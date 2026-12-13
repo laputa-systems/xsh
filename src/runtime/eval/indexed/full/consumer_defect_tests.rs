@@ -540,3 +540,32 @@ fn a_driver_optional_read_after_a_writer_in_its_root_block_loses_the_early_exit_
         "checked optional field receiver has no non-null branch proof",
     );
 }
+
+const DYNAMIC_CONTAINER_NARROWING: &str = "pure pick(flag: Bool) -> Any { if flag { [\"a\"] } else { 2 } }\n\
+pure size(flag: Bool) -> Int {\n\
+  var total = 0\n\
+  for _ in range(1) {\n\
+    let doc = pick(flag)\n\
+    if doc is List[Any] { total += doc.len() } else if doc is Map[Any] { total += doc.len() }\n\
+  }\n\
+  total\n\
+}\n\
+assert size(true) == 1\n";
+
+#[test]
+fn dynamic_container_narrowing_needs_a_bare_binding_read_as_any() {
+    let program = checked_program("dynamic-container-narrowing.xsh", DYNAMIC_CONTAINER_NARROWING);
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "pick");
+    for forged_return in [
+        Type::Union(vec![Type::List(Box::new(Type::Str)), Type::Int]),
+        Type::Union(vec![Type::Map(Box::new(Type::Str), Box::new(Type::Str)), Type::List(Box::new(Type::Str)), Type::Int]),
+    ] {
+        let forged = reissued(&program, owner, |callable| callable.return_ty = Box::new(forged_return.clone()));
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "ground method has no registered parameter contract",
+            "{forged_return:?}",
+        );
+    }
+}
