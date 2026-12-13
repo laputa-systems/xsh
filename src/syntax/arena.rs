@@ -6803,6 +6803,8 @@ fn range_slice<T>(items: &[T], range: ArenaRange) -> &[T] {
 }
 
 const ARENA_ABSENT: u32 = u32::MAX;
+/// Format specs reserve two bits for alignment in the compact arena.
+pub(super) const MAX_FORMAT_WIDTH: usize = (ARENA_ABSENT >> 2) as usize;
 const ARENA_RUN_FORM_FLAG: u32 = 1 << 31;
 
 #[inline]
@@ -6909,11 +6911,11 @@ fn raw_format_spec(spec: Option<&FormatSpec>) -> u32 {
     let Some(spec) = spec else {
         return ARENA_ABSENT;
     };
-    let width = raw_index(spec.width);
     assert!(
-        width <= ARENA_ABSENT >> 2,
+        spec.width <= MAX_FORMAT_WIDTH,
         "format width exceeded compact arena encoding"
     );
+    let width = raw_index(spec.width);
     let kind = match spec.kind {
         FormatSpecKind::RightAlign => 0,
         FormatSpecKind::LeftAlign => 1,

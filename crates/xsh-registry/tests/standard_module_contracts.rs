@@ -3,7 +3,7 @@
 //! this table keeps each of those rules present in the API data.
 
 use xsh_registry::reference::language_references;
-use xsh_registry::signature::api_spec;
+use xsh_registry::signature::{api_spec, record_docs};
 
 /// Each API item and the phrases its summary or contract must contain.
 const REQUIRED: &[(&str, &[&str])] = &[
@@ -513,6 +513,114 @@ const REQUIRED: &[(&str, &[&str])] = &[
     // Standard streams
     ("module.io", &["EBADF", "unix.redirect_fd and unix.dup_fd can reopen"]),
     ("module.io.flush_stdout", &["EPIPE", "process.set_signal_action(\"PIPE\", \"default\")"]),
+    // Native tests (was language reference section 17)
+    (
+        "module.test",
+        &[
+            "evaluated once per file, before its first test",
+            "fresh evaluator",
+            "its own captured stdout and stderr, environment, mocks, call log and temporary root",
+            "including a failed assert",
+            "reports it as skipped",
+        ],
+    ),
+    ("module.test.skip", &["test-skip"]),
+    (
+        "module.test.timeout",
+        &[
+            "counted from its start",
+            "120s by default",
+            "unless the run disabled timeouts",
+            "raises a canceled error",
+            "defers and other cleanup run",
+            "reported as a timeout failure",
+        ],
+    ),
+    ("module.test.temp_dir", &["removes after the test"]),
+    (
+        "module.test.mock",
+        &[
+            "dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload",
+            "a matcher is a partial record",
+            "default 1",
+            "test-unmatched-mock",
+            "operations without mocks reach the real host",
+        ],
+    ),
+    ("module.test.calls", &["Only calls to operations that have mocks are recorded"]),
+    (
+        "module.test.run_xsh",
+        &["run_xsh refuses xsh options", "test fakes do not cover xsht trace runs"],
+    ),
+    (
+        "module.test.expect",
+        &[
+            "`status` is required",
+            "default to none",
+            "names every mismatch",
+            "status, stdout and stderr in full",
+            "`test.expect(...)?` is a statement",
+        ],
+    ),
+    (
+        "module.test.linux_fake",
+        &[
+            "`test.run_script` and `test.run_xsh`",
+            "no environment variable or xsh option enables it",
+            "`file_project` (a u32)",
+            "test-linux-fake",
+            "linux-fake-log",
+            "arrays of byte values",
+            "linux-ipc-observation without writing a log entry",
+            "linux-fake-unsupported",
+            "still reach the host",
+            // storage_fixture
+            "re-read on every call and the first matching line answers it",
+            "linux-storage-fake",
+            "reported with its line number",
+            "`direction` (none, from_device or to_device; default none)",
+            "which a line needs to match anything",
+            "`cdb`, `data_out`, `sense` and `data` are base64 text",
+            "even when it also has response fields",
+            "calls the function then refused",
+            // netlink_fixture
+            "linux-netlink-fake",
+            "anonymous in-memory files that unix.close_fd releases",
+            "each matched only when present",
+            "1 when the request's is 0",
+            "sequence 1 and port id 4242",
+            "a line without datagrams fails the call with ETIMEDOUT",
+            "bit n is group n+1",
+            "a receive fails with EAGAIN",
+            "set_socket_timeout with `fd` and `timeout_ms`",
+            // network_replay
+            "Calls must arrive in line order",
+            "linux-netlink-replay",
+            "an error number of 1 or 13 is a permission denial",
+            "without the live retry",
+            "exits non-zero with a linux-netlink-replay message",
+        ],
+    ),
+    (
+        "module.test.unix_fake",
+        &[
+            "only the test harness installs it",
+            "shutdown_process_groups",
+            "Every other entry still reaches the host",
+            "test-unix-fake",
+            "unix-fake-log",
+            "`OP [KEY=VALUE]... [?KEY=VALUE]...`",
+            "any setting except `log` and `replay`",
+            "[A-Za-z0-9_.,-] and at most 32 bytes",
+            "a file with no observations are refused",
+            "lines starting with # are skipped",
+            "in either order",
+            "unix-fake-replay",
+            "reap_child_events needs `child_pid`",
+            "other results fall back to the fixed defaults",
+            "A script run under the fake that ends with lines unconsumed exits non-zero",
+        ],
+    ),
     // Templates
     ("module.template", &["read the environment"]),
     (
@@ -542,11 +650,27 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Standard records and the phrases their summary or contract must contain.
+const REQUIRED_RECORDS: &[(&str, &[&str])] =
+    &[("TestContext", &["`name`", "`file`", "`temp_root`", "`core_dir`", "`xsh_bin`"])];
+
 /// Language reference items that carry rules of the standard API.
 const REQUIRED_LANGUAGE: &[(&str, &[&str])] = &[
     ("core.results", &["structured error located at its call site"]),
     ("core.procs", &["by position or by name", "with is a keyword"]),
     ("core.schema-validation", &["unchecked Any receiver must be validated"]),
+    (
+        "core.native-tests",
+        &[
+            "check as Result[Unit]",
+            "may be `_` or omitted",
+            "Without an effect clause a test is unrestricted",
+            "check.test-top-level",
+            "check.test-export",
+            "parse.test-nested",
+            "never executes its tests",
+        ],
+    ),
 ];
 
 #[test]
@@ -565,6 +689,20 @@ fn standard_module_contracts_keep_their_rules() {
         }
     }
     assert!(missing.is_empty(), "missing contract phrases:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn standard_records_keep_their_rules() {
+    let mut missing = Vec::new();
+    for (name, phrases) in REQUIRED_RECORDS {
+        let docs = record_docs(name);
+        for phrase in *phrases {
+            if !docs.summary.contains(phrase) && !docs.contract.contains(phrase) {
+                missing.push(format!("record.{name}: {phrase}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "missing record phrases:\n{}", missing.join("\n"));
 }
 
 #[test]
