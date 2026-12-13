@@ -129,6 +129,34 @@ test test_redundant_optional_fallback_fix_requires_checked_presence_and_inert_da
   }
 }
 
+test test_redundant_optional_fallback_fix_minimizes_only_its_group { |ctx|
+  let file = script(
+    ctx,
+    "pure membership(exit: Int?, codes: List[Int], override: Bool) -> Bool { (exit != null and (exit ?? 0) in codes) or override }\npure accept(exit: Int?, codes: List[Int]) -> Bool { exit != null and membership(exit ?? 0, codes, false) }\n",
+  )?
+  let rule = "lint.redundant-optional-fallback"
+  assert_checked(file)
+  assert findings(file, rule)? == 2
+  let text = fixed(file, rule)?
+  assert "(exit != null and exit in codes) or override" in text, text
+  assert "membership(exit, codes, false)" in text, text
+  assert_checked(file)
+  assert findings(file, rule)? == 0
+}
+
+test test_grouped_redundant_optional_fallback_fix_keeps_adjacent_comment { |ctx|
+  let file = script(
+    ctx,
+    "pure membership(exit: Int?, codes: List[Int]) -> Bool {\n  exit != null and (exit ?? 0) in codes # Keep the gate comment.\n}\n",
+  )?
+  let rule = "lint.redundant-optional-fallback"
+  assert_checked(file)
+  assert findings(file, rule)? == 1
+  let text = fixed(file, rule)?
+  assert "exit != null and exit in codes # Keep the gate comment." in text, text
+  assert_checked(file)
+}
+
 test test_constant_key_projection_identity_require_fix_keeps_boundaries { |ctx|
   let file = script(
     ctx,

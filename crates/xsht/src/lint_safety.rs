@@ -1043,22 +1043,43 @@ impl<'a> Linter<'a> {
         let Some(replacement) = self.source.get(self.arena.expr(left).span.range()) else {
             return;
         };
-        self.diagnostics.push(
-            Diagnostic::new(
-                Severity::Warning,
-                "this Optional receiver is proved present",
-            )
-            .with_code(DiagnosticCode::LintRedundantOptionalFallback)
-            .with_label(Label::secondary(
-                expression.span,
-                "the fallback cannot be reached",
-            ))
-            .with_fix_hint(FixHint::replacement(
-                expression.span,
-                "use the proved present value",
-                replacement,
-            )),
-        );
+        let diagnostic = Diagnostic::new(
+            Severity::Warning,
+            "this Optional receiver is proved present",
+        )
+        .with_code(DiagnosticCode::LintRedundantOptionalFallback)
+        .with_label(Label::secondary(
+            expression.span,
+            "the fallback cannot be reached",
+        ));
+        // Include groups of this exact expression so the normal grouping pass
+        // can remove them if replacing the fallback makes them redundant.
+        // Delimiters like call parentheses are not expression groups.
+        let span = self
+            .paren_groups
+            .iter()
+            .filter(|(grouped, span)| {
+                *grouped == expr && span.source_id == expression.span.source_id
+            })
+            .map(|(_, span)| *span)
+            .max_by_key(|span| span.range().len())
+            .unwrap_or(expression.span);
+        if span != expression.span && super::span_may_contain_comment(self.source, span) {
+            self.diagnostics.push(diagnostic.with_note(
+                "preserve the comments when replacing the grouped fallback by hand",
+            ));
+            return;
+        }
+        let replacement = if span == expression.span {
+            replacement.to_owned()
+        } else {
+            format!("({replacement})")
+        };
+        self.diagnostics.push(diagnostic.with_fix_hint(FixHint::replacement(
+            span,
+            "use the proved present value",
+            replacement,
+        )));
     }
 
     pub(super) fn proven_absence_lookup(&self, expr: ExprId) -> bool {
