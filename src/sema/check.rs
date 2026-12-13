@@ -410,6 +410,8 @@ mod proof;
 mod public_result;
 #[path = "check/resource.rs"]
 mod resource;
+#[cfg(test)]
+mod result_control_tests;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;
