@@ -2527,24 +2527,21 @@ for runtime propagation.
 {{.spec.assert.source}}
 ```
 
-`assert condition[, message]` is the only assertion form.
 See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for the statement type and checks. The condition runs once. When it is false,
-the message (if any) runs, and the assertion propagates
-`AssertionError.Failed(message)` like any other `Err`: it obeys `try` and
-`retry` and runs cleanup.
-The failure report includes the condition text, the left and right operands of
-a failed comparison and the operands
-of `and`/`or` conditions (without evaluating skipped ones). Assertions are
-always enabled and need no test context. A successful assertion narrows like a
-guard (5.4). The [result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
-cover condition and message evaluation order.
+for the statement type and checks, and the
+[result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
+for condition and message evaluation order. The failure report includes the
+condition text and the reached operands of comparisons and `and`/`or`.
+Assertions are always enabled and need no test context. A successful assertion
+narrows like a guard (5.4).
 
 ### 8.3 Propagation with `?`
 
 See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for the operand, effect and error-type checks for `expr?`. On `Ok(v)` it
-yields `v`. On `Err(e)` it leaves the nearest propagation boundary:
+for operand, effect and error-type checks, and the
+[result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
+for payloads, capture and Result return. An `Err(e)` leaves the nearest
+propagation boundary:
 
 | Context | Effect of `?` on `Err` |
 |---|---|
@@ -2553,9 +2550,6 @@ yields `v`. On `Err(e)` it leaves the nearest propagation boundary:
 | a function returning `Result[T, F]` | the function returns `Err(e)` |
 | a proc returning a non-`Result` type | the call itself fails; the failure keeps unwinding through callers until a `try`, `retry`, or the top level captures it |
 | top level | the script prints a traceback and exits `3` |
-
-The [result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
-relate explicit propagation to capture and Result return.
 
 A statement-position `Result[Unit]` cannot propagate in a pure function
 whose return type is not a `Result`, unless a `try` or `retry` captures it
@@ -2652,11 +2646,10 @@ false condition is the whole report.
 
 ### 8.4 Fallback with `??`
 
-`left ?? fallback` yields the `Ok` payload of a `Result`, or a non-null
-optional value; otherwise it evaluates and yields `fallback`. It is lazy and
-right-associative. See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for the operand and payload checks. The [result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
-cover lazy selection and the handler's original error.
+See [fallback evaluation](../formal/Xsh/Results/Fallback.lean) for lazy,
+right-associated selection and the
+[result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
+for the Core completion and handler behavior.
 
 An error handler block receives the error:
 
@@ -2667,7 +2660,7 @@ An error handler block receives the error:
 Use `|name|`, `|_|` to ignore the parameter, or the implicit `.` (6.9),
 as in `load() ?? { .message }`. The binding is immutable.
 See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for handler parameter and tail checks. The handler creates no boundary:
+for operand, handler parameter and tail checks. The handler creates no boundary:
 `return`, `break`, `continue`, and `?` inside it target the enclosing function,
 loop, or capture.
 
