@@ -103,6 +103,35 @@ proc choose(action, value, flag: Bool) { if flag { action(value) } else { value 
 let observed = choose(decorate, "word", false)
 assert observed == Ok("word")
 
+quantified-base-result-plain	-	choose(apply, 7, false)	Result[Int, Error]
+error Local = First | Second
+pure apply(payload: Int) -> Result[Int, Error] { let _ = payload; Err(Local.Second("second")) }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, 7, false)
+assert observed == Ok(7)
+
+quantified-base-result-success	-	choose(apply, 7, true)	Result[Int, Error]
+error Local = First | Second
+pure apply(payload: Int) -> Result[Int, Error] { Ok(payload + 1) }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, 7, true)
+assert observed == Ok(8)
+
+quantified-base-result-error	-	choose(apply, 7, true)	Result[Int, Error]
+error Local = First | Second
+pure apply(payload: Int) -> Result[Int, Error] { let _ = payload; Err(Local.Second("second")) }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, 7, true)
+let expected_error = Local.Second("second")
+assert observed == Err(expected_error)
+
+quantified-base-result-text	-	choose(apply, "word", true)	Result[Str, Error]
+error Local = First | Second
+pure apply(payload: Str) -> Result[Str, Error] { Ok(payload + "!") }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, "word", true)
+assert observed == Ok("word!")
+
 mixed-scalar-mismatch	check.callable-mismatch	-	-
 pure word(payload: Int) -> Str { let _ = payload; "word" }
 proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }

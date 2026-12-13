@@ -4393,8 +4393,10 @@ assert nested == Ok(7)
 
 See [application provenance](../formal/Xsh/Calls/ApplicationProvenance.lean)
 for scheme inference with a value formal and a unary callback, including
-immutable aliases, agreeing conditional branches, and the inferred
-proc completion of a formal value or a returned application.
+immutable aliases and agreeing conditional branches. See
+[ordinary joins](../formal/Xsh/Results/OrdinaryJoins.lean) and its
+[production replay corpus](../formal/corpora/OrdinaryJoinCases.txt)
+for the mixed scalar formal and callback completion cases.
 
 A proc with no return type and a statement body has Unit success type. Its
 error type follows the propagation and failure-only rules above; without known

@@ -16288,6 +16288,15 @@
       "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
     },
     {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.mixed_scalar_base_result_keeps_outer_envelope",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.mixed_scalar_base_result_keeps_outer_envelope",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A mixed scalar formal and base-Error Result callback agree on the enclosing Result; a plain value is wrapped and an application failure keeps its identity.",
+      "boundary": "The checked callback has the base Error domain. Finite source fixtures replay both success routes and a nominal failure through production. Narrower callback error domains and general effect inference are outside this fragment."
+    },
+    {
       "id": "fragment.Xsh.Results.OrdinaryJoins.capture_preserves_nested_success",
       "module": "Xsh.Results.OrdinaryJoins",
       "declaration": "Xsh.Results.OrdinaryJoins.capture_preserves_nested_success",
