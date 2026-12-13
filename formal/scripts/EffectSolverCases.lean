@@ -6,7 +6,7 @@ Writes the effect solver and effect bound corpus that
 `src/sema/check/effect_solver_conformance.rs` replays against the Rust checker.
 
 The graphs are generated from a fixed seed, so the output is deterministic and
-committed as `formal/cases/effect-solver.txt`; CI regenerates it and compares.
+committed as `formal/corpora/EffectSolverCases.txt`; CI regenerates it and compares.
 
 * `graph` blocks give a finite effect graph (every scope is empty) and the
   solution of `JointSolver`: the sweep over `visitsByNode` from

@@ -167,7 +167,7 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 - **Effect rules** (was the clause, inference and `without` rules of 9.6).
   `Xsh/Effects/Bounds.lean` (`scopedCheck`) defines the clause and `without`
   bounds and `Xsh/Effects/JointSolver.lean` the inferred summaries.
-  `scripts/EffectSolverCases.lean` writes `cases/effect-solver.txt`, 400
+  `scripts/EffectSolverCases.lean` writes `corpora/EffectSolverCases.txt`, 400
   generated effect graphs with their solution and 4,032 bound checks; the
   formal job regenerates it and fails when it differs, and the Cargo tests in
   `src/sema/check/effect_solver_conformance.rs` replay it against

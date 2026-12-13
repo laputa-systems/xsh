@@ -108,7 +108,7 @@ LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportEff
 ## Effect solver corpus
 
 [`scripts/EffectSolverCases.lean`](scripts/EffectSolverCases.lean) writes
-[`cases/effect-solver.txt`](cases/effect-solver.txt) from
+[`corpora/EffectSolverCases.txt`](corpora/EffectSolverCases.txt) from
 [`Xsh/Effects/JointSolver.lean`](Xsh/Effects/JointSolver.lean) and
 [`Xsh/Effects/Bounds.lean`](Xsh/Effects/Bounds.lean): 400 effect graphs from a
 fixed seed with each declaration's known effects and unknown chain, and the
@@ -119,7 +119,7 @@ replay every row against `EffectGraph::solve_with_external` and the checker.
 After changing either model, regenerate the corpus:
 
 ```sh
-LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectSolverCases.lean > formal/cases/effect-solver.txt
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectSolverCases.lean > formal/corpora/EffectSolverCases.txt
 ```
 ## Runtime codes
 

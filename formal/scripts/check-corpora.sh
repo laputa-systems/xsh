@@ -13,6 +13,7 @@ corpora=(
   CleanupPolicyCases
   DeadlinePolicyCases
   EffectCases
+  EffectSolverCases
   EffectPredicateCases
   MembershipCases
   MembershipPreparedCases

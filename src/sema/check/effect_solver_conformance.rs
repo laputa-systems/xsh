@@ -1,4 +1,4 @@
-//! Replays `formal/cases/effect-solver.txt`, which
+//! Replays `formal/corpora/EffectSolverCases.txt`, which
 //! `formal/scripts/EffectSolverCases.lean` writes from the Lean effect solver
 //! (`Effects/JointSolver.lean`) and the lexical bounds (`Effects/Bounds.lean`).
 //! CI regenerates the corpus and compares it with the committed file, so these
@@ -21,7 +21,7 @@ use crate::syntax::node::Effect;
 use crate::syntax::parser::Parser;
 use std::collections::BTreeMap;
 
-const CORPUS: &str = include_str!("../../../formal/cases/effect-solver.txt");
+const CORPUS: &str = include_str!("../../../formal/corpora/EffectSolverCases.txt");
 
 fn number(text: &str) -> usize {
     let n: usize = text.parse().unwrap_or_else(|_| panic!("invalid number `{text}`"));

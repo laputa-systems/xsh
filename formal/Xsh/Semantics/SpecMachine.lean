@@ -1,4 +1,5 @@
 import Xsh.Semantics.CoreControl
+import Xsh.Semantics.Conversion
 import Xsh.Syntax.Grammar.NumberLiteral
 
 /-! An executable machine for `CoreControl.runScript`, for the spec cases
@@ -155,6 +156,18 @@ def resolution (spelling : Xsh.Syntax.RawName → String) : Oracles world where
 /-- Compound assignment where the evaluator does not define the operator. -/
 def fallbackOperate : Operate String Unit Unit := fun _ _ _ => .error (unsupported "compound assignment")
 
+private def conversionTarget (spelling : Xsh.Syntax.RawName → String) :
+    Xsh.Syntax.TypeExpr → Option (ValueType String)
+  | .named name =>
+    match spelling name with
+    | "Int" => some (.primitive .integer)
+    | "UInt" => some (.primitive .unsignedInteger)
+    | "Float" => some (.primitive .float)
+    | "Str" => some (.primitive .string)
+    | "Path" => some (.primitive .path)
+    | _ => none
+  | _ => none
+
 /-- The machine for a case program whose names are spelled by `spelling` and
 whose top-level statements are `program`. -/
 def machine (spelling : Xsh.Syntax.RawName → String) (program : List Xsh.Syntax.Statement) :
@@ -174,7 +187,9 @@ def machine (spelling : Xsh.Syntax.RawName → String) (program : List Xsh.Synta
     | some (.scalar (.string text)) => runtimeError "assert" text
     | _ => runtimeError "assert" "assertion failed"
   activationStep := 1
-  conversion := fun _ _ => none
+  conversion := fun value target =>
+    (conversionTarget spelling target).bind fun ty =>
+      Conversion.convert ⟨world.membership, decisions.contracts, ⟨fun _ => none⟩⟩ "SchemaError" errors value ty
   typeOf := fun _ => none
   resultSubject := fun _ _ => true
   callableReference := fun _ => ⟨()⟩
