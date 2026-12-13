@@ -43,6 +43,10 @@ CONDITIONS = {
     "ts": Condition("ts", "ts", None),
 }
 
+AUTHORED_GUIDES = tuple(
+    condition.context for condition in CONDITIONS.values()
+    if condition.arm == "xsh" and condition.context not in (None, "baseline.md")
+)
 LUNA_TS = Condition("ts", "ts", "typescript-sx.md")
 LUNA_CONDITIONS = {"xsh-luna": CONDITIONS["xsh-luna"], "ts": LUNA_TS}
 EXPLORE_XSH = ("xsh-luna", "xsh-luna2", "xsh-luna3")
