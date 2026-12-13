@@ -78,6 +78,7 @@ import Xsh.Values.Digests
 import Xsh.Calls.ApplicationProvenance
 import Xsh.Calls.ArgumentOrder
 import Xsh.Calls.OrdinaryInvocation
+import Xsh.Calls.VariadicLayout
 import Xsh.Collect.Block
 import Xsh.Semantics.Argv
 import Xsh.Operators.BooleanShortCircuit

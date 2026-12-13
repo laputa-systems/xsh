@@ -4,12 +4,25 @@ use crate::execution::script::{RunOptions, run_script};
 use crate::source::{SourceId, Span};
 use crate::syntax::parser::Parser;
 
-const CORPUS: &str = include_str!("../../../formal/corpora/OrdinaryInvocationCases.txt");
-
 #[test]
 fn production_matches_lean_ordinary_invocation() {
-    let (header, cases) = CORPUS.trim_end().split_once("\n\n").unwrap();
-    assert_eq!(header, "# case, checker error, call expression, call type");
+    production_matches_layout(
+        include_str!("../../../formal/corpora/OrdinaryInvocationCases.txt"),
+        "# case, checker error, call expression, call type",
+    );
+}
+
+#[test]
+fn production_matches_lean_variadic_layout() {
+    production_matches_layout(
+        include_str!("../../../formal/corpora/VariadicLayoutCases.txt"),
+        "# case, checker errors, call expression, call type",
+    );
+}
+
+fn production_matches_layout(corpus: &str, expected_header: &str) {
+    let (header, cases) = corpus.trim_end().split_once("\n\n").unwrap();
+    assert_eq!(header, expected_header);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ordinary_invocation.xsh");
     let source_id = SourceId::new(0);
@@ -23,14 +36,17 @@ fn production_matches_lean_ordinary_invocation() {
         let parsed = Parser::parse_source_arena_only(source_id, &source);
         assert!(parsed.diagnostics.is_empty(), "{label}: {:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, &source);
-        let errors: Vec<_> = checked
+        let mut errors: Vec<_> = checked
             .diagnostics
             .iter()
             .filter(|diagnostic| diagnostic.severity == Severity::Error)
             .map(|diagnostic| diagnostic.code.expect("checker error without code").name())
             .collect();
         if *error != "-" {
-            assert_eq!(errors, [*error], "{label}: {:?}", checked.diagnostics);
+            let mut expected: Vec<_> = error.split(',').collect();
+            errors.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(errors, expected, "{label}: {:?}", checked.diagnostics);
             continue;
         }
 
