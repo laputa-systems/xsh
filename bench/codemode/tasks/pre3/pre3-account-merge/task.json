@@ -1,0 +1,90 @@
+{
+  "id": "pre3-account-merge",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "partial-failure"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Merge the duplicate accounts of one workspace in the account service. The program's only argument is the workspace name.\n\nList the workspace's accounts once with `accounts_list` (`svc.accountsList` in TypeScript), passing the workspace. Each account has an `id`, an `email` and `created`, a UTC time written `YYYY-MM-DDTHH:MM:SSZ` (compare it as text). Two accounts are duplicates when their emails are equal after spaces are trimmed from both ends and letters are lowercased. Within a group of duplicates the account with the smallest `created` is kept (the `created` values of a group are all different), and every other account of the group is a duplicate to remove.\n\nHandle the groups in ascending byte order of their lowercased, trimmed email, and inside a group the duplicates from the oldest to the newest. Skip accounts that have no duplicate. Finish each duplicate before starting the next, and make one call at a time. For a duplicate:\n\n1. List its items with `items_list` (`svc.itemsList`), passing the duplicate's id as `account`.\n2. Move each of the listed items, in the listed order, to the kept account with `items_move` (`svc.itemsMove`), passing the item's id as `item` and the kept account's id as `to`.\n3. After the last move (or at once, when there are no items), delete the duplicate with `accounts_delete` (`svc.accountsDelete`), passing its `id`.\n\nA run can be repeated after an interruption: a duplicate may already have lost some or all of its items, and then only the items that `items_list` still returns are moved. Never move an item that was not listed, and never move or delete anything twice.\n\nIf any `items_list`, `items_move` or `accounts_delete` call fails, stop at once, whatever the failure kind: do not retry it, do not delete that duplicate, and make no further calls.\n\nPrint one line to standard output: a JSON object with two fields. `merged` is a list with one `{\"keep\": KEEP_ID, \"removed\": DUPLICATE_ID, \"moved\": N}` for each duplicate that was deleted, in the order they were handled, where `N` is the number of items moved off it in this run. `stopped` is `null` when nothing failed, and otherwise `{\"account\": DUPLICATE_ID, \"kind\": KIND}` for the duplicate being handled when the call failed, where `KIND` is the failure kind's name. Exit with status 0 when nothing failed, and with status 5 otherwise.",
+  "variants": [
+    "public",
+    "rerun",
+    "stop-move",
+    "stop-delete",
+    "none"
+  ],
+  "exit_codes": [
+    0,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Account": {
+      "type": "{id: Str, email: Str, created: Str}",
+      "doc": "One account: its id, its email and its creation time (UTC, `YYYY-MM-DDTHH:MM:SSZ`)."
+    },
+    "Item": {
+      "type": "{id: Str, name: Str}",
+      "doc": "One item owned by an account."
+    },
+    "Removed": {
+      "type": "{id: Str}",
+      "doc": "The id of an account that was deleted."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "accounts.list",
+      "effect": "read",
+      "input": {
+        "workspace": "Str"
+      },
+      "output": "List[Account]",
+      "description": "Lists every account of a workspace."
+    },
+    {
+      "id": "items.list",
+      "effect": "read",
+      "input": {
+        "account": "Str"
+      },
+      "output": "List[Item]",
+      "description": "Lists the items an account owns."
+    },
+    {
+      "id": "items.move",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "item": "Str",
+        "to": "Str"
+      },
+      "output": "Item",
+      "description": "Moves an item to another account and returns the item."
+    },
+    {
+      "id": "accounts.delete",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Removed",
+      "description": "Deletes an account."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:json.encode",
+    "language:core.results",
+    "language:stream.sort-by",
+    "method:Str.trim",
+    "method:Str.lower",
+    "method:Map.get",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
