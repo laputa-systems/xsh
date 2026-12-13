@@ -2439,7 +2439,7 @@ impl<'a> Parser<'a> {
             self.skip_comp_layout();
             let start = self.current_start();
             if self.consume_keyword(Keyword::For).is_some() {
-                let target = self.parse_binding_target_arena_only(
+                let target = self.parse_loop_target_arena_only(
                     "expected binding target in comprehension",
                     arena,
                 )?;

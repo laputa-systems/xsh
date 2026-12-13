@@ -1688,8 +1688,8 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         let keyword = self.bump();
         let target_start = self.current_start();
-        let target_is_name = !self.at(TokenKindMatch::LBrace);
-        let target = self.parse_binding_target_arena_only("expected loop binding name", arena)?;
+        let target_is_name = !self.at(TokenKindMatch::LBrace) && !self.at(TokenKindMatch::LParen);
+        let target = self.parse_loop_target_arena_only("expected loop binding name", arena)?;
         if self.at(TokenKindMatch::Comma) {
             let index_span = self.span(target_start, self.previous_end());
             return self.parse_for_index_arena_only(
@@ -1880,6 +1880,38 @@ impl<'a> Parser<'a> {
         }
         let name = self.expect_ident(message)?;
         Some(arena.push_binding_target_name(name))
+    }
+
+    /// A loop's item target (`loop_target`): a binding target, or the pair
+    /// `(KEY, VALUE)`, which is the record target `{key: KEY, value: VALUE}`
+    /// and so binds the entries of a `Map` in key order.
+    pub(super) fn parse_loop_target_arena_only(
+        &mut self,
+        message: &str,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<BindingTargetId> {
+        if !self.at(TokenKindMatch::LParen) {
+            return self.parse_binding_target_arena_only(message, arena);
+        }
+        let start = self.current_start();
+        self.bump();
+        arena.begin_destructure_fields();
+        for (position, field) in ["key", "value"].into_iter().enumerate() {
+            if position == 1 && self.expect(TokenKindMatch::Comma, "expected `,` between the key and value names").is_none() {
+                arena.discard_destructure_fields();
+                return None;
+            }
+            let name_start = self.current_start();
+            let Some(name) = self.expect_ident(message) else {
+                arena.discard_destructure_fields();
+                return None;
+            };
+            let target = arena.push_binding_target_name(name);
+            arena.push_destructure_field(Name::intern(field), target, self.span(name_start, self.previous_end()));
+        }
+        self.expect(TokenKindMatch::RParen, "expected `)` after the key and value names");
+        let fields = arena.finish_destructure_fields();
+        Some(arena.push_binding_target_record(fields, false, self.span(start, self.previous_end())))
     }
 
     pub(super) fn parse_destructure_target_arena_only(

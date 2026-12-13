@@ -172,3 +172,26 @@ print (label("w"))
   }
   test.expect(ctx, "let items: List[Int]? = [1]\nprint f\"{items}\"\n", status: 2, stderr: ["[check.display-conversion]"])?
 }
+
+test test_a_loop_pair_binds_the_key_and_value_of_each_entry { |ctx|
+  # `(KEY, VALUE)` in a loop or comprehension is `{key: KEY, value: VALUE}`:
+  # a Map yields its entries in key order, as `for {key, value} in m` does.
+  let output = test.expect(
+    ctx,
+    r"""var counts: Map[Int] = {}
+counts["b"] = 2
+counts["a"] = 1
+for {key, value} in counts { print f"{key}={value}" }
+for (name, count) in counts { print f"{name}:{count}" }
+print ([f"{k}{v}" for (k, v) in counts].join(","))
+let numbered = {[2]: "y", [1]: "x"}
+for (number, word) in numbered { print f"{number}-{word}" }
+let rows = [{key: "r", value: 9}]
+for index, (k, v) in rows { print f"{index}{k}{v}" }
+""",
+    status: 0,
+  )?
+  assert output.stdout == "a=1\nb=2\na:1\nb:2\na1,b2\n1-x\n2-y\n0r9\n", output.stdout
+  test.expect(ctx, "for (a, b) in [1, 2] { print a }\n", status: 2, stderr: ["[check.destructure-type]"])?
+  test.expect(ctx, "for (a) in [1] { print a }\n", status: 2, stderr: ["expected `,` between the key and value names"])?
+}

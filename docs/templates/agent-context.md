@@ -115,7 +115,8 @@ zero-argument method, as `map .trim()`. A stage block reads its item as `.`; nam
 (`{ |row| ... }`) when nesting. `par-map(jobs: 3) { |x| ... }` runs at most 3 blocks at
 once and keeps input order. Stage options are always named: `par-map(jobs: 3)`, never
 `par-map(3)`. Also: `[x.id for x in xs if x.ok]`, `x in xs`, `xs[1..]`,
-`xs += [y]`, `m[k] = v`, `m.get(k) ?? 0`, and `for {key, value} in m` in key order.
+`xs += [y]`, `m[k] = v`, `m.get(k) ?? 0`, and `for {key, value} in m` or `for (k, v) in m`
+in key order.
 
 ## Cleanup, retries, timeouts
 
