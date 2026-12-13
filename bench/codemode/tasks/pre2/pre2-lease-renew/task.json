@@ -1,0 +1,70 @@
+{
+  "id": "pre2-lease-renew",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Keep leases from lapsing. The program takes three arguments: `POOL`, the name of a lease pool (any non-empty text); `NOW`, the current time as a whole number of seconds since the epoch (decimal digits only, with no leading zero unless the number is `0`); and `WINDOW`, a positive number of seconds (decimal digits only, no leading zero). Any other number of arguments, or an argument of any other shape, is a usage error: print a message to standard error, print nothing to standard output, call the service not at all, and exit with status 2.\n\nList the pool's leases with `leases_list` (`svc.leasesList` in TypeScript), passing `pool`. Each lease is `{id, expires_at, version}`, where `expires_at` is a number of seconds since the epoch. The listing can repeat a lease: rows with the same `id` are copies of one lease, handled once. A lease needs renewal when `NOW` <= `expires_at` <= `NOW` + `WINDOW` (both ends included). A lease that expires later has time left, and a lease whose `expires_at` is before `NOW` has already lapsed and cannot be renewed; leave both alone.\n\nRenew each lease that needs it with `leases_renew` (`svc.leasesRenew`), passing `pool`, the lease's `id`, and the `version` the lease had when you read it. A renewal changes the service and is not idempotent: never call it again for a lease whose renewal succeeded. If a renewal fails with `Conflict`, the lease changed since you read it. Read that lease again, once, with `leases_get` (`svc.leasesGet`), passing `pool` and `id`, and judge the fresh row by the same rule: if it still needs renewal, renew it once more, passing the fresh row's `version`; if it does not, you are done with it, and that is not a failure. Every other failure is final and ends the work on that lease: a first renewal that fails with any other kind, a failed re-read, or a second renewal that fails (a `Conflict` included). Such a lease has failed, with the failure kind's name. Never repeat a read or a renewal otherwise, and never touch a lease that does not need renewal.\n\nPrint the id of every lease that was renewed (by its first or its second renewal), sorted in byte order, one per line, to standard output. For every failed lease print one line `ID: KIND` to standard error. Exit with status 4 when any lease failed, and with status 0 otherwise.",
+  "variants": [
+    "public",
+    "conflicts",
+    "calm",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Lease": {
+      "type": "{id: Str, expires_at: Int, version: Int}",
+      "doc": "A lease on a resource: when it expires (seconds since the epoch) and the version of its record."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "leases.list",
+      "effect": "read",
+      "input": {
+        "pool": "Str"
+      },
+      "output": "List[Lease]",
+      "description": "Lists every lease of a pool; a lease can appear more than once."
+    },
+    {
+      "id": "leases.get",
+      "effect": "read",
+      "input": {
+        "pool": "Str",
+        "id": "Str"
+      },
+      "output": "Lease",
+      "description": "Reads the current record of one lease."
+    },
+    {
+      "id": "leases.renew",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "pool": "Str",
+        "id": "Str",
+        "version": "Int"
+      },
+      "output": "Lease",
+      "description": "Renews one lease, given the version the caller last read. Fails with Conflict when the lease has changed since that version."
+    }
+  ],
+  "xsh_api": [
+    "language:core.regex-literals",
+    "language:core.membership",
+    "language:core.results",
+    "language:core.exit",
+    "method:Str.is_empty"
+  ],
+  "ts_modules": []
+}

@@ -1,0 +1,36 @@
+{
+  "id": "pre2-access-log-stats",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "json",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Summarize the web server access log `/work/access.log`.\n\nThe file is text whose lines are separated by `\\n`; the text after the last `\\n` is a line when it is not empty. A line of zero characters is ignored: it is neither a request nor malformed. Every other line is a request when it has exactly the form below, with single spaces between the parts, and is malformed otherwise:\n\n`HOST IDENT USER [TIME] \"METHOD TARGET PROTOCOL\" STATUS BYTES`\n\n`HOST`, `IDENT` and `USER` are each one or more characters other than a space. `TIME` is one or more characters other than `]`. `METHOD` is one or more uppercase ASCII letters. `TARGET` is a `/` followed by zero or more characters other than a space and `\"`. `PROTOCOL` is `HTTP/`, one or more decimal digits, a `.`, and one or more decimal digits. `STATUS` is three decimal digits, the first of which is 2, 3, 4 or 5. `BYTES` is one or more decimal digits, or a single `-`. A line that holds bytes that are not valid UTF-8 is malformed.\n\nThe path of a request is its `TARGET` up to, not including, the first `?` (the whole target when it has none); paths are compared exactly as written. The class of a request is the first digit of its status followed by `xx`: `2xx`, `3xx`, `4xx` or `5xx`.\n\nPrint one line to standard output: a JSON object `{\"malformed\": N, \"paths\": {PATH: {\"2xx\": N, \"3xx\": N, \"4xx\": N, \"5xx\": N}, ...}}`. `malformed` is the number of malformed lines. `paths` has one entry for every path that occurs in at least one request, in byte order of the path; each entry holds the four classes in the order shown, with 0 for a class that has no request. Then exit with status 0.\n\nWhen `/work/access.log` cannot be read, print a message to standard error, print nothing to standard output, and exit with status 2.",
+  "variants": [
+    "public",
+    "edges",
+    "empty",
+    "missing"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.bytes_lines",
+    "method:Bytes.utf8",
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "language:stream.group-by",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

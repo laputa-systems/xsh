@@ -1,0 +1,36 @@
+{
+  "id": "pre2-dedupe-lines",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "atomic-write",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Merge the text files named by the program's arguments into `/work/out.txt`, keeping only the first occurrence of each line.\n\nRead the files in argument order (the same path may be given more than once) and the lines of each file in order. Lines end with `\\n`; the last line of a file may lack its `\\n`, and an empty file has no lines. Remove the trailing whitespace (spaces, tabs and `\\r`) from every line; leading whitespace stays. A line that is empty after that is dropped. Two lines are the same when their remaining text is identical, letter case included. Keep a line only when no earlier kept line is the same.\n\nWrite the kept lines to `/work/out.txt` in the order kept, each followed by `\\n`; when no line is kept the file is empty. `/work/out.txt` may already exist and may be read by someone at any moment, so never write it in place: write the new text to a temporary file inside `/work`, then rename that file over `/work/out.txt`, leaving no temporary file behind. Print the number of kept lines as a decimal number on one line to standard output. Exit with status 0.\n\nIf any argument does not name an existing regular file, print a message that names it to standard error, print nothing to standard output, change nothing under `/work` (an existing `/work/out.txt` included), and exit with status 2.",
+  "variants": [
+    "public",
+    "tricky",
+    "missing",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.is_file",
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Regex.replace",
+    "method:Path.write_atomic",
+    "language:core.regex-literals",
+    "language:core.membership",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
