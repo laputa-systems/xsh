@@ -285,7 +285,7 @@ impl Checker {
                 self.lookup_value_binding_at(name, span),
                 super::ValueBindingLookup::Found(binding) if binding.ty == Type::Bool
             ) {
-                self.reject_bool_statement(source, &Type::Bool, span);
+                self.reject_bool_name_command(source, span);
                 return;
             }
         }

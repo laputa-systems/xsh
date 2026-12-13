@@ -1,5 +1,11 @@
 enum ValueChoice { ValueEmpty, ValueNumber(Int) }
 
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 pure value_label(code: Int) -> Str {
   match code {
     0 => "ok"
@@ -125,19 +131,17 @@ test test_bool_value_callbacks_and_retry {
   assert wrapped == false
 }
 
-test test_bool_statement_branch_tails_are_rejected { |ctx|
-  test.expect(
-    ctx,
-    """proc assertion() {
+test test_bool_statement_branch_tails_are_discarded_with_a_warning { |ctx|
+  let source = """proc assertion() {
   if true {
     true
   }
 }
 assertion()
-""",
-    status: 2,
-    stderr: ["check.bool-statement"],
-  )?
+"""
+  test.expect(ctx, source, status: 0)?
+  let linted = bool_statement_lint(ctx, "branch_tail", source)?
+  assert "warn[check.bool-statement]" in linted, linted
   let failed = test.run_script(
     ctx,
     """proc assertion() {

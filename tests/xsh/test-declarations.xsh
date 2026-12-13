@@ -1,3 +1,9 @@
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 test test_declaration_is_checked_without_execution { |ctx|
   let result = test.run_xsh(
     ctx,
@@ -11,16 +17,15 @@ run printf ready
   assert result.stdout == "ready"
 }
 
-test test_declaration_bool_statement_is_rejected { |ctx|
-  let result = test.run_xsh(
-    ctx,
-    """test registered {
+test test_declaration_bool_statement_is_discarded_with_a_warning { |ctx|
+  let source = """test registered {
   1 == 2
 }
-""",
-  )?
-  assert result.status != 0
-  assert "check.bool-statement" in result.stderr, result.stderr
+"""
+  let result = test.run_xsh(ctx, source)?
+  assert result.status == 0, result.stderr
+  let linted = bool_statement_lint(ctx, "registered", source)?
+  assert "warn[check.bool-statement]" in linted, linted
 }
 
 test test_declaration_body_is_checked { |ctx|

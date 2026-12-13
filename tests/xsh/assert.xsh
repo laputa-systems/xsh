@@ -1,3 +1,9 @@
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
 test test_assert_message_runs_only_on_failure { |ctx|
   let result = test.run_script(
     ctx,
@@ -341,7 +347,8 @@ left: [1, 2]""" in messaged.stderr
 
 # A bare Bool statement is rejected before evaluation, with a fix that inserts
 # `assert`; the explicit form reports the failure without a checker error.
-test test_bare_bool_statement_is_rejected_in_favor_of_assert { |ctx|
+test test_bare_bool_statement_is_discarded_and_assert_is_suggested { |ctx|
+  var case = 0
   for condition in ["1 == 2", "1 < 3 and 3 < 2 and 2 < 0", "5 in [1, 2]", "false", "1 == 2 and 1 / 0 == 0"] {
     let bare = test.run_script(
       ctx,
@@ -357,9 +364,14 @@ check()
 check()
 """,
     )?
-    assert bare.status == 2, bare.stderr
-    assert "err[check.bool-statement]" in bare.stderr, bare.stderr
-    assert "insert `assert`" in bare.stderr, bare.stderr
+    assert bare.status == 0, bare.stderr
+    case += 1
+    let linted = bool_statement_lint(ctx, f"bare{case}", """proc check() -> Result[Unit] {
+  """ + condition + """\n}
+check()
+""")?
+    assert "warn[check.bool-statement]" in linted, linted
+    assert "insert `assert`" in linted, linted
     assert explicit.status == 3, explicit.stderr
     assert "err[" not in explicit.stderr, explicit.stderr
     assert "AssertionError.Failed" in explicit.stderr, explicit.stderr

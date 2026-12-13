@@ -8320,6 +8320,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                 ))
             }
+            // A Bool statement discards its value as `let _ = value` does.
+            ArenaStmtKind::Expr(value) if self.checked_expr_type(value) == Some(Type::Bool) => {
+                Some(push_build_row!(
+                    self,
+                    stmt,
+                    BuildStmtRow::LetRecord {
+                        source: self.lower_expr(value, slots, current_function, item_slot)?,
+                        target: LoweredCompTarget::Discard,
+                        span: self.program.arena.stmt_span(id),
+                    }
+                ))
+            }
             ArenaStmtKind::Expr(value) => {
                 let span = self.program.arena.stmt_span(id);
                 let value = self.lower_expr(value, slots, current_function, item_slot)?;

@@ -1372,14 +1372,19 @@ pub fn statement_may_continue(kind: &ArenaStmtKind) -> bool {
     )
 }
 
-/// Whether a grouping diagnostic is a style finding: a redundant parenthesis
-/// or an ungrouped mix of `and` and `or`. Both are warnings that `xsht lint`
-/// reports and fixes; `xsht check` and running a script accept the source.
+/// Whether a checker diagnostic is a style finding: a redundant parenthesis,
+/// an ungrouped mix of `and` and `or`, or a Bool statement whose value is
+/// discarded. Each is a warning that `xsht lint` reports; `xsht check` and
+/// running a script accept the source.
 pub fn is_style_finding(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == crate::diagnostic::Severity::Warning
         && matches!(
             diagnostic.code,
-            Some(DiagnosticCode::CheckRedundantParens | DiagnosticCode::CheckMixedLogical)
+            Some(
+                DiagnosticCode::CheckRedundantParens
+                    | DiagnosticCode::CheckMixedLogical
+                    | DiagnosticCode::CheckBoolStatement
+            )
         )
 }
 

@@ -677,12 +677,13 @@ if root == text { print yes }
       fix: "",
     },
     {
-      name: "bool_statement",
+      name: "bool_name_statement",
       source: r"""let count = 1
-count == 1
+let one = count == 1
+one
 """,
       code: "check.bool-statement",
-      cause: "not an assertion",
+      cause: "a Bool name alone is not a statement",
       fix: "insert `assert`",
     },
     {

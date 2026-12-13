@@ -91,12 +91,12 @@ test test_newline_without_an_operator_ends_the_statement { |ctx|
 test test_line_starting_with_a_statement_token_starts_a_new_statement { |ctx|
   let cases = [
     {line: "-1", carets: "^^", code: "check.ignored-result"},
-    {line: "is_ok(1)", carets: "^^^^^^^^", code: "check.bool-statement"},
+    {line: "twice(1)", carets: "^^^^^^^^", code: "check.ignored-result"},
   ]
   for {line, carets, code} in cases {
     let stderr = check_output(
       ctx,
-      f"pure is_ok(n: Int) -> Bool {{ n == 1 }}\nlet value = 1\n{line}\nlet same: Int = value\n",
+      f"pure twice(n: Int) -> Int {{ n * 2 }}\nlet value = 1\n{line}\nlet same: Int = value\n",
     )?
     assert "[parse." not in stderr, f"{line}: {stderr}"
     assert f"err[{code}]" in stderr, f"{line}: {stderr}"

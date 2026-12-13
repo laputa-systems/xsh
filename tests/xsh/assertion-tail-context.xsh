@@ -1,4 +1,11 @@
-test test_bool_tails_of_unit_bodies_are_rejected { |ctx|
+proc bool_statement_lint(ctx: TestContext, name: Str, source: Str) [fs, process, error] -> Str {
+  let file = test.temp_file(ctx, name: name + ".xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  linted.stderr
+}
+
+test test_bool_tails_of_unit_bodies_are_discarded_with_a_warning { |ctx|
+  var case = 0
   for source in [
     """proc statement_tail() [fs, error] -> Unit { p".".exists()? }
 statement_tail()
@@ -14,9 +21,11 @@ match result_value() { Ok(value) => value == false; Err(_) => false }
 """,
   ] {
     let output = test.run_script(ctx, source)?
-    assert ! output.success, source
-    assert "check.bool-statement" in output.stderr, output.stderr
-    assert "assert <expr>" in output.stderr, output.stderr
+    assert output.success, source + output.stderr
+    case += 1
+    let linted = bool_statement_lint(ctx, f"tail{case}", source)?
+    assert "warn[check.bool-statement]" in linted, linted
+    assert "assert <expr>" in linted, linted
   }
 }
 

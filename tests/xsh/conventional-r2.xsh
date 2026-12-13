@@ -109,3 +109,31 @@ print ${rows?.len() ?? 0}
   assert ! fixed.success, fixed.stderr
   assert "a `let` or `const` binding needs its value" in fixed.stderr, fixed.stderr
 }
+
+test test_a_bool_statement_runs_and_discards_its_value { |ctx|
+  let source = r"""var calls = 0
+proc mark(seen: List[Str], name: Str) -> Bool {
+  calls += 1
+  name in seen
+}
+mark(["a"], "a")
+proc check(n: Int) {
+  n > 0
+  mark([], "b")
+  print f"checked {n}"
+}
+check(2)
+for i in [1, 2] { i == 1 }
+print $calls
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "checked 2\n2\n", ran.stdout
+  check_clean(ctx, "bool_statement", source)
+  let file = test.temp_file(ctx, name: "bool_lint.xsh", contents: bytes.from_text(source))?
+  let linted = run.capture --text "xsht" lint --only check.bool-statement $file
+  assert linted.stderr.split("warn[check.bool-statement]").len() - 1 == 4, linted.stderr
+  # A Bool name alone reads as a command named after it, so it stays an error.
+  let bare = test.run_script(ctx, "let ok = true\nok\n")?
+  assert bare.status == 2, bare.stderr
+  assert "a Bool name alone is not a statement" in bare.stderr, bare.stderr
+}

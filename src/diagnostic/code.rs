@@ -282,7 +282,7 @@ diagnostic_codes! {
         CheckAssignTarget = "check.assign-target", error, "Reject field or index assignment on a value that is not a record, `List`, or `Map`";
         CheckBarePrintIdent = "check.bare-print-ident", error, "Reject a hyphenated bare word, or field access or indexing on an unbound name, in `print` without `$` or quotes";
         CheckBlockParams = "check.block-params", error, "Reject parameters on a block that does not receive any";
-        CheckBoolStatement = "check.bool-statement", error, fixable, "Suggest `assert` for a Bool expression used as a statement, or `let _ =` to discard";
+        CheckBoolStatement = "check.bool-statement", mixed, fixable, "Warn that a Bool expression statement discards its value, suggesting `assert` or `let _ =`; a bare Bool name read as a command is an error";
         CheckBytesChunks = "check.bytes-chunks", error, "Reject a non-positive `size` for a bytes `chunks` stage";
         CheckCallSplice = "check.call-splice", error, "Reject an `@` splice in a call argument position that does not allow one";
         CheckCallTarget = "check.call-target", error, "Reject a call to an unresolved target or a local that shadows a function";
