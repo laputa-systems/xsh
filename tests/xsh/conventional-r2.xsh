@@ -137,3 +137,26 @@ print $calls
   assert bare.status == 2, bare.stderr
   assert "a Bool name alone is not a statement" in bare.stderr, bare.stderr
 }
+
+test test_slash_joins_a_path_with_a_name { |ctx|
+  let source = r"""let root = p"/opt"
+let name = "bin"
+let sub = p"tools"
+let a = root / name
+let b = root / sub / "x"
+pure under(dir: Path, leaf: Str) -> Path { dir / leaf }
+let c = under(root, "share")
+let same = fp"{root}/{name}" == root / name
+print $a $b $c $same
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "/opt/bin /opt/tools/x /opt/share true\n", ran.stdout
+  check_clean(ctx, "path_join", source)
+  # Text stays text: `/` on two Strs is still an error, as is a non-name.
+  let text = test.run_script(ctx, "let a = \"x\"\nlet b = a / \"y\"\n")?
+  assert text.status == 2, text.stderr
+  assert "`/` is not defined for Str" in text.stderr, text.stderr
+  let number = test.run_script(ctx, "let c = p\"/opt\" / 3\n")?
+  assert number.status == 2, number.stderr
+  assert "`/` joins a Path with a Str or Path, found Int" in number.stderr, number.stderr
+}

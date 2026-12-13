@@ -3748,6 +3748,9 @@ impl Checker {
                 let Ok(left_source) = self.resolve_operator_operand(left_ty, left_span) else { return Type::Invalid };
                 let left_validation = left_source.validated().map(|validated| validated.validation());
                 let left_ty = left_source.clone().into_unvalidated();
+                if op == BinaryOp::Div && left_ty == Type::Path {
+                    return self.check_path_join(arena, source, right, right_span);
+                }
                 let right_expected = match &left_ty {
                     Type::List(item) if **item == Type::Unknown => expected,
                     Type::Duration => None,
@@ -3851,7 +3854,7 @@ impl Checker {
                                 ));
                         let note = match left_ty {
                             Type::Path => Some(
-                                "operators never join paths; build the path with an `fp\"...\"` literal",
+                                "only `/` joins paths, as in `root / name`; or build the path with an `fp\"...\"` literal",
                             ),
                             Type::Result(_, _) => {
                                 Some("unwrap the Result with `?` or `??` before using its value")
@@ -3882,6 +3885,22 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// `path / name` joins a Path with a Str or Path name, as
+    /// `fp"{path}/{name}"` does; lowering builds exactly that interpolation.
+    fn check_path_join(&mut self, arena: &ArenaProgram, source: &str, right: ExprId, right_span: Span) -> Type {
+        let right_ty = self.check_expr_arena(arena, source, right, None);
+        let Ok(right_ty) = self.resolve_operator_operand(right_ty, right_span) else { return Type::Invalid };
+        match right_ty.unvalidated() {
+            Type::Str | Type::Path | Type::Unknown | Type::Invalid => {}
+            Type::Any => self.reject_dynamic_use("a path join operand", Some(&Type::Str), right_span),
+            other => {
+                let message = format!("`/` joins a Path with a Str or Path, found {other}");
+                self.error(right_span, &message, DiagnosticCode::CheckOperatorType);
+            }
+        }
+        Type::Path
     }
 
     /// An `Any` arithmetic operand must be validated first. When the other

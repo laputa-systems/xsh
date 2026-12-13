@@ -5716,6 +5716,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     crate::sema::wrapper_operation::WrapperProjection::Result { .. } => push_build_row!(self, expr, BuildExprRow::ResultFallback { left, right }),
                 }
             }
+            ArenaExprKind::Binary { op: BinaryOp::Div, left, right } if facts.expression_types().get(&left).and_then(SchemeType::closed_ground_type).as_ref().map(Type::unvalidated) == Some(&Type::Path) => {
+                let parts = vec![
+                    super::LoweredFmtPart::Expr(self.lower_scheme_lazy_expression(left, slots, current_function, facts, visited, lowered_types)?, self.program.arena.expr_span(left), None),
+                    super::LoweredFmtPart::Text(Arc::from("/")),
+                    super::LoweredFmtPart::Expr(self.lower_scheme_lazy_expression(right, slots, current_function, facts, visited, lowered_types)?, self.program.arena.expr_span(right), None),
+                ];
+                push_build_row!(self, expr, BuildExprRow::PathFmtString { parts, span })
+            }
             ArenaExprKind::Binary { op, left, right } if lowered_binary_op(op) => {
                 let (left, right) = if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && matches!(self.program.arena.expr_kind(left), ArenaExprKind::Null)
@@ -9379,6 +9387,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     span,
                 }
             )),
+            ArenaExprKind::Binary { op: BinaryOp::Div, left, right } if self.checked_expr_type(left).as_ref().map(Type::unvalidated) == Some(&Type::Path) => {
+                let parts = vec![
+                    LoweredFmtPart::Expr(self.lower_expr(left, slots, current_function, item_slot)?, self.program.arena.expr_span(left), None),
+                    LoweredFmtPart::Text(Arc::from("/")),
+                    LoweredFmtPart::Expr(self.lower_expr(right, slots, current_function, item_slot)?, self.program.arena.expr_span(right), None),
+                ];
+                Some(push_build_row!(self, expr, BuildExprRow::PathFmtString { parts, span }))
+            }
             ArenaExprKind::Binary { op, left, right } if lowered_binary_op(op) => {
                 let uint_key = matches!(op, BinaryOp::In | BinaryOp::NotIn)
                     && matches!(self.checked_expr_type(right), Some(Type::Map(key, _)) if *key == Type::UInt);
