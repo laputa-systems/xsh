@@ -554,19 +554,32 @@ impl Arena {
     #[cold]
     #[expect(unsafe_code)]
     fn commit(&self, index: usize, count: usize) -> bool {
+        self.commit_using(index, count, |start, slices| {
+            stats::COMMIT_CALLS.fetch_add(1, Relaxed);
+            // SAFETY: the caller claimed the required and optional slices.
+            unsafe { os::commit(start, slices * SLICE, true) }
+        })
+    }
+
+    fn commit_using(
+        &self,
+        index: usize,
+        count: usize,
+        mut commit: impl FnMut(usize, usize) -> bool,
+    ) -> bool {
         let ahead = self.free_from(index + count, COMMIT_AHEAD);
         let ahead = ahead * usize::from(self.try_take(index + count, ahead));
-        stats::COMMIT_CALLS.fetch_add(1, Relaxed);
-        let (start, size) = (self.start + index * SLICE, (count + ahead) * SLICE);
-        // SAFETY: the slices are in the arena.
-        let is_done = unsafe { os::commit(start, size, true) };
-        for part in parts(index, count + ahead).filter(|_| is_done) {
+        let start = self.start + index * SLICE;
+        let committed = commit_with_ahead(count, ahead, |slices| commit(start, slices));
+        // A failed OS call can have changed some protections. Keep those
+        // slices conservatively uncommitted until a complete call succeeds.
+        for part in parts(index, committed) {
             let group = &self.groups[part.group];
             (group.commit_changed).fetch_xor(self.uncommitted(part), Relaxed);
             group.charge(part.mask);
         }
         self.put_back(index + count, ahead);
-        is_done
+        committed != 0
     }
 
     /// Makes slices that the caller took ready for use, or puts them back.
@@ -771,6 +784,18 @@ pub(crate) fn reserve_at_start() {
 
 fn large_page_size() -> Option<usize> {
     Opt::AllowLargeOsPages.is_on().then_some(2 << 20)
+}
+
+// Prefetching adjacent slices is an optimization. If the larger commit fails,
+// retry only the slices the allocation needs and account for that smaller range.
+fn commit_with_ahead(required: usize, ahead: usize, mut commit: impl FnMut(usize) -> bool) -> usize {
+    if commit(required + ahead) {
+        required + ahead
+    } else if ahead != 0 && commit(required) {
+        required
+    } else {
+        0
+    }
 }
 
 type Taken = (&'static Arena, (usize, usize));
@@ -1003,6 +1028,60 @@ mod tests {
                 }
             }
             assert_eq!(arena.find(longest + 1, Want::Any), None);
+        }
+    }
+
+    #[test]
+    fn a_refused_commit_ahead_still_commits_the_required_slice() {
+        os::init();
+        let size = 2 * GROUP;
+        let start = os::reserve(0, size, false).unwrap();
+        let traits = Traits {
+            is_committed: false,
+            is_pinned: true,
+            is_zero: true,
+            is_exclusive: true,
+        };
+        // SAFETY: this uncommitted mapping is exclusively owned by the arena.
+        let arena = unsafe { Arena::adopt(start, size, traits) }.unwrap();
+        let index = 63;
+        assert!(arena.try_take(index, 1));
+        let mut attempts = Vec::new();
+        assert!(arena.commit_using(index, 1, |start, slices| {
+            assert_eq!(start, arena.start + index * SLICE);
+            assert!(!arena.try_take(index, 1));
+            assert!(!arena.try_take(index + 1, 1));
+            attempts.push(slices);
+            // Simulate the first call changing protections before returning
+            // failure. The retry must still be exactly one slice.
+            let partial = if slices == 1 { 1 } else { 2 };
+            // SAFETY: both attempts access only held slices in the mapping.
+            assert!(unsafe { os::commit(start, partial * SLICE, false) });
+            slices == 1
+        }));
+        assert_eq!(attempts, [1 + COMMIT_AHEAD, 1]);
+        assert!(parts(index, 1).all(|part| arena.uncommitted(part) == 0));
+        assert!(parts(index + 1, COMMIT_AHEAD)
+            .all(|part| arena.uncommitted(part) == part.mask));
+        assert!(!arena.try_take(index, 1));
+        assert!(arena.try_take(index + 1, COMMIT_AHEAD));
+        arena.put_back(index, 1 + COMMIT_AHEAD);
+    }
+
+    #[test]
+    fn commit_ahead_counts_only_successful_slices_and_avoids_redundant_retries() {
+        for (ahead, result, expected_attempts, expected_slices) in [
+            (2, true, &[3][..], 3),
+            (2, false, &[3, 1][..], 0),
+            (0, false, &[1][..], 0),
+        ] {
+            let mut attempts = Vec::new();
+            let committed = commit_with_ahead(1, ahead, |slices| {
+                attempts.push(slices);
+                result
+            });
+            assert_eq!(attempts, expected_attempts);
+            assert_eq!(committed, expected_slices);
         }
     }
 
