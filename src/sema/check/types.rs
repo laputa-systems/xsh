@@ -131,11 +131,7 @@ impl Checker {
             construct,
         );
         let Some((ok, err)) = result_types(ty) else {
-            self.error(
-                span,
-                "`?` can be applied only to Result values",
-                DiagnosticCode::CheckTryResult,
-            );
+            self.reject_try_on_plain_value(ty, span);
             return Type::Unknown;
         };
         if matches!(err.unvalidated(), Type::Any) {
@@ -164,11 +160,7 @@ impl Checker {
             self.inferred_propagations.push((err.clone(), span));
         }
         if !allowed && !inferring {
-            self.error(
-                span,
-                &format!("{construct} requires a Result-returning context"),
-                DiagnosticCode::CheckTryContext,
-            );
+            self.report_try_context(span, &format!("{construct} requires a Result-returning context"));
         }
         if let Some(super::ReturnContext::Function(returned @ Type::Result(_, return_err))) =
             &self.boundary.current_return
@@ -199,11 +191,7 @@ impl Checker {
             return Type::Unknown;
         }
         let Some((ok, err)) = result_types(ty) else {
-            self.error(
-                span,
-                "`?` can be applied only to Result values",
-                DiagnosticCode::CheckTryResult,
-            );
+            self.reject_try_on_plain_value(ty, span);
             return Type::Unknown;
         };
         self.propagating_error_spans.insert(span);
@@ -211,6 +199,26 @@ impl Checker {
             errors.push((WrapperErrorContribution::Explicit(err), span));
         }
         ok
+    }
+
+    /// `check.try-result`: `?` on a value of type `ty`, which holds no
+    /// failure to unwrap.
+    fn reject_try_on_plain_value(&mut self, ty: &Type, span: Span) {
+        let message = "`?` can be applied only to Result values";
+        if self.diagnostics.iter().any(|reported| {
+            reported.code == Some(DiagnosticCode::CheckTryResult)
+                && reported.labels.first().is_some_and(|label| label.span == span)
+        }) {
+            return;
+        }
+        self.diagnostics.push(
+            Diagnostic::error(message)
+                .with_code(DiagnosticCode::CheckTryResult)
+                .with_label(Label::primary(span, format!("this value has type {ty}, not Result")))
+                .with_note(format!(
+                    "the rule: `?` unwraps a Result, giving its value or handing its error to the caller; a value of type {ty} holds no failure to unwrap"
+                )),
+        );
     }
 
     pub(super) fn begin_error_boundary(&mut self) {
@@ -310,7 +318,7 @@ impl Checker {
             .as_ref()
             .is_some_and(|context| !context.accepts_failure())
         {
-            self.error(span, message, DiagnosticCode::CheckTryContext);
+            self.report_try_context(span, message);
         }
     }
 
@@ -697,12 +705,26 @@ impl Checker {
         source: &str,
         target: crate::syntax::arena::BindingTargetId,
         initializer: ExprId,
+        initializer_ty: &Type,
     ) {
-        if let Some(tail) = NestedResultTail::of_initializer(arena, source, initializer)
-            && let Some(binding) = self.resolved_bindings.target(target)
-        {
+        let Some(binding) = self.resolved_bindings.target(target) else {
+            return;
+        };
+        if let Some(tail) = NestedResultTail::of_initializer(arena, source, initializer) {
             self.nested_result_tails.insert(binding, tail);
+        } else if initializer_ty.is_result()
+            && let Some(origin) = ResultInitializer::of(arena, source, initializer)
+        {
+            self.result_initializers.insert(binding, origin);
         }
+    }
+
+    pub(super) fn result_initializer_read(&self, arena: &ArenaProgram, read: ExprId) -> Option<ResultInitializer> {
+        if !matches!(arena.arena.expr_kind(read), ArenaExprKind::Ident(_)) {
+            return None;
+        }
+        let binding = self.resolved_bindings.expressions.get(&read)?;
+        self.result_initializers.get(binding).cloned()
     }
 
     fn with_result_unwrap_help(
@@ -722,6 +744,7 @@ impl Checker {
         receiver: &Type,
         subject: Option<&str>,
         nested: Option<&NestedResultTail>,
+        initializer: Option<&ResultInitializer>,
         span: Span,
     ) {
         let Type::Result(ok, _) = receiver else {
@@ -733,8 +756,14 @@ impl Checker {
         };
         let diagnostic = Diagnostic::error("field access requires a record-like value")
             .with_code(DiagnosticCode::CheckFieldAccess)
-            .with_label(Label::primary(span, label));
-        self.diagnostics.push(Self::with_result_unwrap_help(diagnostic, nested, subject, ok));
+            .with_label(Label::primary(span, label))
+            .with_note("the rule: a field is read from a record; a Result holds a record or an error, so unwrap it first");
+        let diagnostic = Self::with_result_unwrap_help(diagnostic, nested, subject, ok);
+        let diagnostic = match initializer {
+            Some(initializer) => initializer.attach(diagnostic, subject),
+            None => diagnostic,
+        };
+        self.diagnostics.push(diagnostic);
     }
 
     pub(super) fn report_result_operand_misuse(
@@ -1432,6 +1461,275 @@ mod identical_expectation_tests {
     }
 }
 
+/// The source line that holds a declaration, cut at the `{` of its body:
+/// `proc date_ns(date: Str) -> Int`. A diagnostic quotes it to say where a
+/// type comes from. `None` when `span` is not in `source`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct DeclarationHeader {
+    pub(super) text: String,
+    pub(super) span: Span,
+    pub(super) line: usize,
+}
+
+impl DeclarationHeader {
+    pub(super) fn at(source: &str, span: Span) -> Option<Self> {
+        let start = span.start();
+        source.get(start..span.end())?;
+        let line_start = source[..start].rfind('\n').map_or(0, |newline| newline + 1);
+        let line_end = source[start..].find('\n').map_or(source.len(), |newline| start + newline);
+        let line_text = &source[line_start..line_end];
+        let cut = line_text.find('{').unwrap_or(line_text.len());
+        let written = &line_text[..cut];
+        let text = written.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let lead = written.len() - written.trim_start().len();
+        let header_start = line_start + lead;
+        Some(Self {
+            text: text.to_owned(),
+            span: Span::new(span.source_id, header_start, header_start + text.len()),
+            line: source[..line_start].matches('\n').count() + 1,
+        })
+    }
+}
+
+/// The named function whose body is being checked, so a diagnostic about a
+/// failure with nowhere to go can name it and its declared return.
+#[derive(Clone, Debug)]
+pub(super) struct EnclosingFunction {
+    name: Name,
+    pure: bool,
+    return_ty: Type,
+    header: Option<DeclarationHeader>,
+    /// The written return type, and the header with it wrapped in `Result`.
+    result_return: Option<(Span, String, String)>,
+}
+
+impl EnclosingFunction {
+    pub(super) fn new(source: &str, name: Name, body: Span, pure: bool, return_ty: Type) -> Self {
+        let header = (source.get(body.start()..body.start() + 1) == Some("{"))
+            .then(|| DeclarationHeader::at(source, Span::new(body.source_id, body.start(), body.start())))
+            .flatten()
+            .filter(|header| header.text.contains(&format!("{name}(")));
+        let result_return = header.as_ref().and_then(|header| {
+            let arrow = header.text.rfind("->")?;
+            let after = &header.text[arrow + 2..];
+            let written = after.trim();
+            if written.is_empty() || written.starts_with("Result[") {
+                return None;
+            }
+            let start = header.span.start() + arrow + 2 + (after.len() - after.trim_start().len());
+            let replacement = format!("Result[{written}]");
+            let edited = format!("{}{replacement}", &header.text[..start - header.span.start()]);
+            Some((Span::new(header.span.source_id, start, start + written.len()), replacement, edited))
+        });
+        Self { name, pure, return_ty, header, result_return }
+    }
+}
+
+impl Checker {
+    /// The function a `?` here would leave, when the current return
+    /// context is that function's own.
+    fn enclosing_function_context(&self) -> Option<&EnclosingFunction> {
+        let function = self.boundary.enclosing_function.as_ref()?;
+        match &self.boundary.current_return {
+            Some(super::ReturnContext::Function(returned)) if *returned == function.return_ty => Some(function),
+            _ => None,
+        }
+    }
+
+    fn report_try_context(&mut self, span: Span, message: &str) {
+        if self.diagnostics.iter().any(|reported| {
+            reported.code == Some(DiagnosticCode::CheckTryContext)
+                && reported.message == message
+                && reported.labels.first().is_some_and(|label| label.span == span)
+        }) {
+            return;
+        }
+        let diagnostic = self.try_context_diagnostic(span, message);
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// `check.try-context`: names the enclosing function and its declared
+    /// return, and offers declaring that return a `Result`.
+    fn try_context_diagnostic(&self, span: Span, message: &str) -> Diagnostic {
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(DiagnosticCode::CheckTryContext)
+            .with_label(Label::primary(span, message));
+        let Some(function) = self.enclosing_function_context() else {
+            return diagnostic.with_note(
+                "the rule: `?` and a failing `as` hand a failure to the caller, so they need a function that returns a Result, a `proc`, or an enclosing `try`",
+            );
+        };
+        let (name, returned) = (function.name, &function.return_ty);
+        let kind = if function.pure { "pure function" } else { "function" };
+        let declared = match &function.header {
+            Some(header) => {
+                diagnostic = diagnostic.with_label(Label::secondary(
+                    header.span,
+                    format!("`{name}` returns {returned}, not a Result"),
+                ));
+                format!("the enclosing {kind} is declared `{}` at line {}", header.text, header.line)
+            }
+            None => format!("the enclosing {kind} is `{name}`"),
+        };
+        diagnostic = diagnostic
+            .with_note(format!("{declared}; it returns {returned}, not a Result, so a failure here has nowhere to go"))
+            .with_note("the rule: `?` and a failing `as` hand a failure to the caller, so they need a function that returns a Result, a `proc`, or an enclosing `try`");
+        if let Some((written, replacement, edited)) = &function.result_return {
+            diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
+                *written,
+                format!("declare the return a Result so the failure reaches the caller: `{edited}`"),
+                replacement.clone(),
+            ));
+        }
+        if function.pure {
+            diagnostic = diagnostic.with_fix_hint(FixHint::new(format!(
+                "or declare `proc {name}(...)`: a proc's failures propagate to its caller"
+            )));
+        }
+        diagnostic
+    }
+
+    /// Explains `?` written after `inner`: on a plain value it names where
+    /// the value's type comes from and offers dropping the `?`; where no
+    /// failure may leave the function it offers recovering in place.
+    pub(super) fn explain_written_try(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        reported: usize,
+        try_span: Span,
+        inner: ExprId,
+        inner_ty: &Type,
+    ) {
+        let question = Span::new(try_span.source_id, try_span.end().saturating_sub(1), try_span.end());
+        if source.get(question.range()) != Some("?") {
+            return;
+        }
+        let inner_span = arena.arena.expr_span(inner);
+        let written = source.get(inner_span.range()).map(str::trim).filter(|text| !text.is_empty() && !text.contains('\n'));
+        let callee = match arena.arena.expr_kind(inner) {
+            ArenaExprKind::Call { callee, .. } => match arena.arena.expr_kind(callee) {
+                ArenaExprKind::Ident(name) => Some((arena.arena.expr_span(callee), name)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let declaration = callee.and_then(|(callee_span, name)| {
+            let target = self.selected_function_calls.get(&inner_span).or_else(|| self.selected_function_calls.get(&callee_span))?;
+            let body = arena.arena.span(arena.arena.block(arena.arena.function_def(target.definition).body).span);
+            (body.source_id == try_span.source_id && source.get(body.start()..body.start() + 1) == Some("{"))
+                .then(|| DeclarationHeader::at(source, Span::new(body.source_id, body.start(), body.start())))
+                .flatten()
+                .filter(|header| header.text.contains(&format!("{name}(")))
+                .map(|header| (name, header, target.namespace.is_none() && self.procs.contains_key(&target.name)))
+        });
+        let drop_help = crate::diagnostic::edited_source_line(source, question, "").map_or_else(
+            || "drop the `?`".to_owned(),
+            |line| format!("drop the `?`: `{line}`"),
+        );
+        let binding = Self::let_binding_name(source, inner_span);
+        let ty = self.type_constraints.resolve(inner_ty).unwrap_or_else(|_| inner_ty.clone());
+        for diagnostic in &mut self.diagnostics[reported..] {
+            match diagnostic.code {
+                Some(DiagnosticCode::CheckTryResult) => {
+                    let mut enriched = diagnostic.clone();
+                    if callee.is_some()
+                        && let Some(label) = enriched.labels.first_mut()
+                    {
+                        label.message = Some(format!("this call has type {ty}, not Result"));
+                    }
+                    if let Some((name, header, proc)) = &declaration {
+                        let why = if *proc {
+                            format!("a proc's failures propagate to its caller on their own, so a call to it has type {ty}")
+                        } else {
+                            format!("it returns {ty}, not a Result, so there is no failure to unwrap")
+                        };
+                        enriched = enriched
+                            .with_label(Label::secondary(header.span, format!("`{name}` returns {ty}")))
+                            .with_note(format!("`{name}` is declared `{}` at line {}; {why}", header.text, header.line));
+                    }
+                    *diagnostic = enriched.with_fix_hint(FixHint::deletion(question, drop_help.clone()));
+                }
+                Some(DiagnosticCode::CheckTryContext) => {
+                    let mut enriched = diagnostic.clone();
+                    if let Some(written) = written {
+                        let recovered = crate::diagnostic::edited_source_line(source, question, " ?? fallback")
+                            .unwrap_or_else(|| format!("{written} ?? fallback"));
+                        enriched = enriched.with_fix_hint(FixHint::new(format!(
+                            "or recover here with a fallback value: `{recovered}`"
+                        )));
+                        if let Some(binding) = binding {
+                            enriched = enriched.with_fix_hint(FixHint::new(format!(
+                                "or handle the failure here: `guard let {binding} = {written} else {{ return ... }}`"
+                            )));
+                        }
+                    }
+                    *diagnostic = enriched;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `check.result-fallback`: `??` after a value of type `ty`, which is
+    /// never null and never an error, so the fallback can never be used.
+    pub(super) fn reject_fallback_on_plain_value(&mut self, source: &str, ty: &Type, left: Span, right: Span) {
+        let message = "`??` requires a Result or Optional value";
+        let subject = Self::operand_subject(source, left).map_or_else(|| "this value".to_owned(), |subject| format!("`{subject}`"));
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(DiagnosticCode::CheckResultFallback)
+            .with_label(Label::primary(left, format!("{subject} has type {ty}, never null or an error")))
+            .with_note(format!(
+                "the rule: `??` supplies a value when a Result holds an error or an Optional holds null; a value of type {ty} always holds its value, so the fallback is never used"
+            ));
+        let fallback = Span::new(left.source_id, left.end(), right.end());
+        if let Some(written) = source.get(fallback.range()).map(str::trim).filter(|text| !text.contains('\n')) {
+            let help = crate::diagnostic::edited_source_line(source, fallback, "").map_or_else(
+                || format!("drop the `{written}`"),
+                |line| format!("drop the `{written}`: `{line}`"),
+            );
+            diagnostic = diagnostic.with_fix_hint(FixHint::deletion(fallback, help));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// `check.null-safe-field`: `?.` after a value of type `ty`, which is
+    /// never null, so the field is read with `.`.
+    pub(super) fn reject_null_safe_field_on_plain_value(&mut self, source: &str, ty: &Type, base: Span, span: Span) {
+        let message = "`?.` requires an Optional or Result value";
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(DiagnosticCode::CheckNullSafeField)
+            .with_label(Label::primary(span, format!("the receiver has type {ty}, never null or an error")))
+            .with_note(format!(
+                "the rule: `?.` reads a field only when an Optional is not null or a Result is not an error; a value of type {ty} is always present, so read the field with `.`"
+            ));
+        let operator = source
+            .get(base.end()..span.end())
+            .and_then(|between| between.find("?."))
+            .map(|offset| Span::new(span.source_id, base.end() + offset, base.end() + offset + 2));
+        if let Some(operator) = operator {
+            let help = crate::diagnostic::edited_source_line(source, operator, ".").map_or_else(
+                || "use `.`".to_owned(),
+                |line| format!("use `.`: `{line}`"),
+            );
+            diagnostic = diagnostic.with_fix_hint(FixHint::replacement(operator, help, "."));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// The name `let NAME = ` binds when `value` is that binding's whole
+    /// initializer on one line.
+    fn let_binding_name(source: &str, value: Span) -> Option<&str> {
+        let line_start = source.get(..value.start())?.rfind('\n').map_or(0, |newline| newline + 1);
+        let before = source[line_start..value.start()].trim();
+        let name = before.strip_prefix("let ").or_else(|| before.strip_prefix("var "))?.strip_suffix('=')?.trim();
+        (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ScopeForm {
     Cd,
@@ -1475,6 +1773,43 @@ impl ScopeForm {
     }
 }
 
+/// The initializer of a binding that holds a Result unwrapped, when adding
+/// `?` at its end makes the binding hold the value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ResultInitializer {
+    written: String,
+    span: Span,
+    edited: Option<String>,
+}
+
+impl ResultInitializer {
+    const LONGEST_WRITTEN: usize = 60;
+
+    fn of(arena: &ArenaProgram, source: &str, initializer: ExprId) -> Option<Self> {
+        if matches!(arena.arena.expr_kind(initializer), ArenaExprKind::Try(_) | ArenaExprKind::Capture(_)) {
+            return None;
+        }
+        let span = arena.arena.expr_span(initializer);
+        let written = source.get(span.range())?.trim();
+        if written.is_empty() || written.contains('\n') || written.len() > Self::LONGEST_WRITTEN {
+            return None;
+        }
+        let edited = crate::diagnostic::edited_source_line(source, Span::at(span.source_id, span.end()), "?");
+        Some(Self { written: written.to_owned(), span, edited })
+    }
+
+    fn attach(&self, diagnostic: Diagnostic, subject: Option<&str>) -> Diagnostic {
+        let held = subject.map_or_else(|| "the binding".to_owned(), |subject| format!("`{subject}`"));
+        let help = match &self.edited {
+            Some(line) => format!("add `?` where the Result is produced, so {held} holds the value: `{line}`"),
+            None => format!("add `?` after `{}`, so {held} holds the value", self.written),
+        };
+        diagnostic
+            .with_label(Label::secondary(self.span, format!("the Result comes from `{}`", self.written)))
+            .with_fix_hint(FixHint::replacement(Span::at(self.span.source_id, self.span.end()), help, "?"))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum NestedTailExpr {
     Scope(ScopeForm),
@@ -1486,6 +1821,9 @@ pub(super) struct NestedResultTail {
     outer: ScopeForm,
     inner: NestedTailExpr,
     tail_end: Span,
+    /// The line that ends the tail, with the `?` added, when it says more
+    /// than `}?`.
+    edited: Option<String>,
 }
 
 impl NestedResultTail {
@@ -1514,7 +1852,9 @@ impl NestedResultTail {
                 NestedTailExpr::Written(written.to_owned())
             }
         };
-        Some(Self { outer, inner, tail_end: Span::new(span.source_id, span.end() - 1, span.end()) })
+        let edited = crate::diagnostic::edited_source_line(source, Span::at(span.source_id, span.end()), "?")
+            .filter(|line| line != "}?");
+        Some(Self { outer, inner, tail_end: Span::new(span.source_id, span.end() - 1, span.end()), edited })
     }
 
     fn help(&self) -> String {
@@ -1533,8 +1873,12 @@ impl NestedResultTail {
 
     pub(super) fn attach(&self, diagnostic: Diagnostic) -> Diagnostic {
         let insertion = Span::at(self.tail_end.source_id, self.tail_end.end());
+        let help = match &self.edited {
+            Some(line) => format!("{}: `{line}`", self.help()),
+            None => self.help(),
+        };
         diagnostic
             .with_label(Label::secondary(self.tail_end, "add `?` here"))
-            .with_fix_hint(FixHint::replacement(insertion, self.help(), "?"))
+            .with_fix_hint(FixHint::replacement(insertion, help, "?"))
     }
 }

@@ -1381,7 +1381,9 @@ impl Checker {
                 {
                     self.discardable_values.insert(expr.span);
                 }
+                let reported = self.diagnostics.len();
                 let propagated = self.check_propagation(&ty, expr.span);
+                self.explain_written_try(arena, source, reported, expr.span, *inner, &ty);
                 if matches!(propagated, Type::Function(_))
                     && let Some(projection) = self
                         .projections
@@ -3468,11 +3470,7 @@ impl Checker {
                     self.proven_nonnull_fallback_receivers.insert(left_span);
                     left_ty.clone()
                 } else {
-                    self.error(
-                        left_span,
-                        "`??` requires a Result or Optional value",
-                        DiagnosticCode::CheckResultFallback,
-                    );
+                    self.reject_fallback_on_plain_value(source, &left_ty, left_span, right_span);
                     self.check_expr_arena(arena, source, right, None);
                     return Type::Unknown;
                 };
@@ -4068,7 +4066,8 @@ impl Checker {
             receiver @ Type::Result(_, _) => {
                 let subject = Self::operand_subject(source, arena.arena.expr_span(base));
                 let nested = self.nested_result_tail_read(arena, base);
-                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), span);
+                let initializer = self.result_initializer_read(arena, base);
+                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), initializer.as_ref(), span);
                 Type::Unknown
             }
             _ => {
@@ -4288,12 +4287,8 @@ impl Checker {
                 return Type::Unknown;
             }
             Type::Unknown => return Type::Unknown,
-            _ => {
-                self.error(
-                    span,
-                    "`?.` requires an Optional or Result value",
-                    DiagnosticCode::CheckNullSafeField,
-                );
+            plain => {
+                self.reject_null_safe_field_on_plain_value(source, &plain, arena.arena.expr_span(base), span);
                 return Type::Unknown;
             }
         };

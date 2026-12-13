@@ -1,6 +1,6 @@
 use super::stream_origins::{StreamOrigins, StreamProjection};
 use super::{Binding, Checker, FxHashSet, Name, Span, Type, result_types};
-use super::{Diagnostic, Label};
+use super::{Diagnostic, FixHint, Label};
 use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaChild, ArenaPatternKind, ArenaProgram, PatternId};
 
@@ -431,6 +431,45 @@ impl Checker {
         }
     }
 
+    /// `check.pattern-type`: an `Ok` or `Err` pattern on a value of type
+    /// `value_ty`, which is not a Result. `payload` is the span of the
+    /// pattern inside the constructor's parentheses.
+    fn reject_result_pattern_on_plain_value(
+        &mut self,
+        source: &str,
+        value_ty: &Type,
+        span: Span,
+        constructor: Name,
+        payload: Option<Span>,
+    ) {
+        let mut diagnostic = Diagnostic::error("constructor patterns require a Result value")
+            .with_code(DiagnosticCode::CheckPatternType)
+            .with_label(Label::primary(span, format!("the matched value has type {value_ty}, not Result")))
+            .with_note(format!(
+                "the rule: `Ok(...)` and `Err(...)` match the two cases of a Result; a value of type {value_ty} is always the plain value, so match it directly or bind it"
+            ));
+        let payload_text = payload
+            .and_then(|payload| source.get(payload.range()))
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && !text.contains('\n'));
+        diagnostic = match (constructor.as_str() == "Ok", payload_text) {
+            (true, Some(payload)) => {
+                let help = crate::diagnostic::edited_source_line(source, span, payload).map_or_else(
+                    || format!("bind the value itself: `{payload}`"),
+                    |line| format!("bind the value itself: `{line}`"),
+                );
+                diagnostic.with_fix_hint(FixHint::replacement(span, help, payload))
+            }
+            (true, None) => diagnostic.with_fix_hint(FixHint::new(
+                "match the value directly, as in `else => ...` or a literal pattern",
+            )),
+            (false, _) => diagnostic.with_fix_hint(FixHint::new(format!(
+                "remove this arm: a value of type {value_ty} is never an error"
+            ))),
+        };
+        self.diagnostics.push(diagnostic);
+    }
+
     /// Checks what a `.Name` pattern binds after its variant failed to
     /// resolve, so the names it introduces are still defined.
     fn check_unresolved_variant_subpatterns(
@@ -531,11 +570,7 @@ impl Checker {
                             );
                         }
                     } else if !matches!(value_ty, Type::Any | Type::Unknown) {
-                        self.error(
-                            span,
-                            "constructor patterns require a Result value",
-                            DiagnosticCode::CheckPatternType,
-                        );
+                        self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, None);
                     }
                     return;
                 }
@@ -890,11 +925,14 @@ impl Checker {
                 }
                 let Some((ok_ty, err_ty)) = result_types(value_ty) else {
                     if !matches!(value_ty, Type::Any | Type::Unknown) {
-                        self.error(
-                            span,
-                            "constructor patterns require a Result value",
-                            DiagnosticCode::CheckPatternType,
-                        );
+                        let payload = arg.map(|arg| arena.arena.span(arena.arena.pattern(arg).span));
+                        self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, payload);
+                        // The payload pattern still binds, as the plain value
+                        // for `Ok`, so its names report nothing further.
+                        if let Some(arg) = *arg {
+                            let payload_ty = if name.as_str() == "Ok" { value_ty.clone() } else { Type::Unknown };
+                            self.check_pattern_arena(arena, source, arg, &payload_ty, &StreamOrigins::opaque());
+                        }
                     }
                     return;
                 };

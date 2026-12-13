@@ -1021,3 +1021,188 @@ test test_splice_field_path_rewrite_checks_and_runs { |ctx|
   assert ran.status.exited_with(0), ran.stderr
   assert ran.stdout.trim() == "spliced-ok", ran.stdout
 }
+
+# A diagnostic that names the offending value's type, points at where that
+# type comes from, states the rule and offers the edited line as its fix.
+type Explained = {name: Str, source: Str, code: Str, cause: Str, origin: Str, note: Str, fix: Str}
+
+proc assert_explained(ctx: TestContext, mistake: Explained) [fs, process, error] {
+  let file = test.temp_file(ctx, name: mistake.name + ".xsh", contents: bytes.from_text(mistake.source))?
+  let checked = run.capture --text "xsht" check $file
+  let report = mistake.name + ":\n" + checked.stderr
+  assert ! checked.status.exited_with(0), report
+  let headers = [line for line in checked.stderr.lines() if line.starts_with("err[") or line.starts_with("warn[")]
+  assert headers.len() == 1, report
+  assert headers[0].starts_with("err[" + mistake.code + "]"), report
+  assert mistake.cause in checked.stderr, report
+  assert mistake.origin in checked.stderr, report
+  let notes = [line for line in checked.stderr.lines() if line.starts_with("note: ") and mistake.note in line]
+  assert notes.len() == 1, report
+  let hints = [line for line in checked.stderr.lines() if line.starts_with("help: ") and mistake.fix in line]
+  assert hints.len() == 1, report
+}
+
+test test_diagnostics_name_the_type_its_origin_the_rule_and_the_fix { |ctx|
+  for mistake in [
+    {
+      name: "try_on_proc_call",
+      source: r"""proc date_ns(date: Str) -> Int {
+  date.byte_len()
+}
+let today = date_ns("x")?
+print $today
+""",
+      code: "check.try-result",
+      cause: "this call has type Int, not Result",
+      origin: "`date_ns` returns Int",
+      note: "`date_ns` is declared `proc date_ns(date: Str) -> Int` at line 1; a proc's failures propagate to its caller on their own",
+      fix: "drop the `?`: `let today = date_ns(\"x\")`",
+    },
+    {
+      name: "try_on_plain_value",
+      source: r"""let n = 3
+let m = n?
+print $m
+""",
+      code: "check.try-result",
+      cause: "this value has type Int, not Result",
+      origin: "",
+      note: "the rule: `?` unwraps a Result",
+      fix: "drop the `?`: `let m = n`",
+    },
+    {
+      name: "try_in_pure_function",
+      source: r"""pure first(xs: List[Str]) -> Str {
+  let n = "3".parse_int()?
+  xs[n]
+}
+print ${first(["a"])}
+""",
+      code: "check.try-context",
+      cause: "`?` requires a Result-returning context",
+      origin: "`first` returns Str, not a Result",
+      note: "the enclosing pure function is declared `pure first(xs: List[Str]) -> Str` at line 1",
+      fix: "declare the return a Result so the failure reaches the caller: `pure first(xs: List[Str]) -> Result[Str]`",
+    },
+    {
+      name: "try_in_pure_function_recovers_in_place",
+      source: r"""pure first(xs: List[Str]) -> Str {
+  let n = "3".parse_int()?
+  xs[n]
+}
+print ${first(["a"])}
+""",
+      code: "check.try-context",
+      cause: "`?` requires a Result-returning context",
+      origin: "`first` returns Str, not a Result",
+      note: "the rule: `?` and a failing `as` hand a failure to the caller",
+      fix: "`guard let n = \"3\".parse_int() else { return ... }`",
+    },
+    {
+      name: "conversion_in_pure_function",
+      source: r"""pure minute(text: Str) -> Int? {
+  let fields = text.split(" ")
+  let year = fields[0] as Int
+  year
+}
+print ${minute("1") ?? 0}
+""",
+      code: "check.try-context",
+      cause: "`?` requires a Result-returning context",
+      origin: "`minute` returns Int?, not a Result",
+      note: "`as` fails the enclosing function when the conversion fails",
+      fix: "`let year = try { fields[0] as Int } ?? fallback`",
+    },
+    {
+      name: "fallback_on_plain_value",
+      source: r"""let n = 3
+let m = n ?? 0
+print $m
+""",
+      code: "check.result-fallback",
+      cause: "`n` has type Int, never null or an error",
+      origin: "",
+      note: "the rule: `??` supplies a value when a Result holds an error or an Optional holds null",
+      fix: "drop the `?? 0`: `let m = n`",
+    },
+    {
+      name: "ok_pattern_on_plain_value",
+      source: r"""let n = 3
+match n {
+  Ok(v) => print $v
+  else => print other
+}
+""",
+      code: "check.pattern-type",
+      cause: "the matched value has type Int, not Result",
+      origin: "",
+      note: "the rule: `Ok(...)` and `Err(...)` match the two cases of a Result",
+      fix: "bind the value itself: `v => print $v`",
+    },
+    {
+      name: "null_safe_field_on_record",
+      source: r"""let r = {a: 1}
+print ${r?.a}
+""",
+      code: "check.null-safe-field",
+      cause: "the receiver has type",
+      origin: "",
+      note: "the rule: `?.` reads a field only when",
+      fix: r"use `.`: `print ${r.a}`",
+    },
+    {
+      name: "field_of_unpropagated_call",
+      source: r"""type Rec = {name: Str}
+proc get() -> Result[Rec, Error] { return {name: "a"} }
+let rec = get()
+let name = rec.name
+print ${name}
+""",
+      code: "check.field-access",
+      cause: "`rec` is a Result[Record, Error], not a record",
+      origin: "the Result comes from `get()`",
+      note: "the rule: a field is read from a record",
+      fix: "add `?` where the Result is produced, so `rec` holds the value: `let rec = get()?`",
+    },
+    {
+      name: "detached_else_shows_joined_line",
+      source: r"""let x = 1
+if x > 0 {
+  print yes
+}
+else {
+  print no
+}
+""",
+      code: "parse.detached-else",
+      cause: "on the same line as the `}`",
+      origin: "",
+      note: "the rule: a newline ends the `if` statement at its `}`",
+      fix: "join `else` to the closing `}`: `} else {`",
+    },
+    {
+      name: "quoted_label_shows_bare_line",
+      source: r"""let r = {"jan": 1, b: 2}
+print ${r.jan}
+""",
+      code: "parse.quoted-field-label",
+      cause: "write the label bare",
+      origin: "",
+      note: "still names the key \"jan\"",
+      fix: "write the label bare: `let r = {jan: 1, b: 2}`",
+    },
+    {
+      name: "angle_bracket_type_arguments",
+      source: r"""var xs: List[Int> = []
+print ${xs.len()}
+""",
+      code: "parse.expected-token",
+      cause: "type arguments close with `]`, not `>`",
+      origin: "write `]` here",
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`: `var xs: List[Int] = []`",
+    },
+  ] {
+    assert_explained(ctx, mistake)
+  }
+}

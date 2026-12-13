@@ -5,6 +5,32 @@ use crate::syntax::arena::ArenaCallableTypeExpr;
 use crate::syntax::token::{Keyword, TokenTag};
 
 impl<'a> Parser<'a> {
+    /// Closes a type argument list. A `>` in place of the `]` is reported
+    /// once with its fix and read as the `]`, so the rest of the line still
+    /// parses and reports nothing that follows only from the typo.
+    fn expect_type_arguments_close(&mut self, message: &str) {
+        if self.consume(TokenKindMatch::RBracket).is_some() {
+            return;
+        }
+        if !self.at(TokenKindMatch::Gt) {
+            self.expect(TokenKindMatch::RBracket, message);
+            return;
+        }
+        let angle = self.current_span();
+        let help = crate::diagnostic::edited_source_line(self.source, angle, "]").map_or_else(
+            || "close the type arguments with `]`".to_owned(),
+            |line| format!("close the type arguments with `]`: `{line}`"),
+        );
+        self.diagnostics.push(
+            crate::diagnostic::Diagnostic::error("type arguments close with `]`, not `>`")
+                .with_code(crate::diagnostic::DiagnosticCode::ParseExpectedToken)
+                .with_label(crate::diagnostic::Label::primary(angle, "write `]` here"))
+                .with_note("the rule: type arguments are written in square brackets, as in `List[Int]` and `Map[Str, Int]`")
+                .with_fix_hint(crate::diagnostic::FixHint::replacement(angle, help, "]")),
+        );
+        self.bump();
+    }
+
     pub(super) fn parse_type_expr(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
@@ -22,7 +48,7 @@ impl<'a> Parser<'a> {
             "List" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `List`");
                 let inner = self.parse_type_expr(arena)?;
-                self.expect(TokenKindMatch::RBracket, "expected `]` after list type");
+                self.expect_type_arguments_close("expected `]` after list type");
                 let end = self.previous_end();
                 arena.push_list_type_expr(inner, self.span(start, end))
             }
@@ -34,21 +60,21 @@ impl<'a> Parser<'a> {
                 } else {
                     (None, first)
                 };
-                self.expect(TokenKindMatch::RBracket, "expected `]` after map type");
+                self.expect_type_arguments_close("expected `]` after map type");
                 let end = self.previous_end();
                 arena.push_typed_map_type_expr(key, inner, self.span(start, end))
             }
             "Stream" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `Stream`");
                 let inner = self.parse_type_expr(arena)?;
-                self.expect(TokenKindMatch::RBracket, "expected `]` after stream type");
+                self.expect_type_arguments_close("expected `]` after stream type");
                 let end = self.previous_end();
                 arena.push_stream_type_expr(inner, self.span(start, end))
             }
             "Module" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `Module`");
                 let inner = self.parse_type_expr(arena)?;
-                self.expect(TokenKindMatch::RBracket, "expected `]` after module type");
+                self.expect_type_arguments_close("expected `]` after module type");
                 let end = self.previous_end();
                 arena.push_module_type_expr(inner, self.span(start, end))
             }
@@ -60,7 +86,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                self.expect(TokenKindMatch::RBracket, "expected `]` after result type");
+                self.expect_type_arguments_close("expected `]` after result type");
                 let end = self.previous_end();
                 arena.push_result_type_expr(ok, err, self.span(start, end))
             }
@@ -70,27 +96,21 @@ impl<'a> Parser<'a> {
                 while self.consume(TokenKindMatch::Comma).is_some() {
                     members.push(self.parse_type_expr(arena)?);
                 }
-                self.expect(TokenKindMatch::RBracket, "expected `]` after union members");
+                self.expect_type_arguments_close("expected `]` after union members");
                 let end = self.previous_end();
                 arena.push_union_type_expr(&members, self.span(start, end))
             }
             "Set" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `Set`");
                 let inner = self.parse_type_expr(arena)?;
-                self.expect(
-                    TokenKindMatch::RBracket,
-                    "expected `]` after the element type of `Set`",
-                );
+                self.expect_type_arguments_close("expected `]` after the element type of `Set`");
                 let end = self.previous_end();
                 arena.push_set_type_expr(inner, self.span(start, end))
             }
             "NonEmpty" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `NonEmpty`");
                 let inner = self.parse_type_expr(arena)?;
-                self.expect(
-                    TokenKindMatch::RBracket,
-                    "expected `]` after the element type of `NonEmpty`",
-                );
+                self.expect_type_arguments_close("expected `]` after the element type of `NonEmpty`");
                 let end = self.previous_end();
                 arena.push_non_empty_type_expr(inner, self.span(start, end))
             }
@@ -114,10 +134,7 @@ impl<'a> Parser<'a> {
                     arguments.push(self.parse_type_expr(arena)?);
                 }
             }
-            self.expect(
-                TokenKindMatch::RBracket,
-                "expected `]` after type arguments",
-            );
+            self.expect_type_arguments_close("expected `]` after type arguments");
             ty =
                 arena.push_applied_type_expr(ty, &arguments, self.span(start, self.previous_end()));
         }

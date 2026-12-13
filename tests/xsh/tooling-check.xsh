@@ -497,6 +497,64 @@ test test_check_explicit_directory_does_not_expand_parent_config_includes { |ctx
   }
 }
 
+type JsonLabel = {style: Str, file: Str, start_line: Int, start_column: Int, end_line: Int, end_column: Int, text: Str}
+type JsonFix = {
+  message: Str,
+  file: Str,
+  start_line: Int,
+  start_column: Int,
+  end_line: Int,
+  end_column: Int,
+  start_offset: Int,
+  end_offset: Int,
+  replacement: Str,
+}
+type JsonDiagnostic = {
+  code: Str,
+  severity: Str,
+  message: Str,
+  file: Str,
+  start_line: Int,
+  start_column: Int,
+  end_line: Int,
+  end_column: Int,
+  labels: List[JsonLabel],
+  notes: List[Str],
+  helps: List[Str],
+  fixes: List[JsonFix],
+}
+
+test test_check_format_json_writes_one_object_per_diagnostic { |ctx|
+  let root = project(ctx, {"bad.xsh": "let n = 3\nlet m = n ?? 0\nprint $m\n"})?
+  cd (root) {
+    let checked = run.capture --text "xsht" check --format json bad.xsh
+    assert checked.status.exited_with(2), checked.stderr
+    assert diagnostics(checked.stderr) == "", checked.stderr
+    let lines = checked.stdout.lines()
+    assert lines.len() == 1, checked.stdout
+    let found = json.decode(lines[0])?.require(JsonDiagnostic)?
+    assert found.code == "check.result-fallback", lines[0]
+    assert found.severity == "error", lines[0]
+    assert found.message == "`??` requires a Result or Optional value", lines[0]
+    assert found.file == "bad.xsh", lines[0]
+    assert [found.start_line, found.start_column, found.end_line, found.end_column] == [2, 9, 2, 10], lines[0]
+    assert found.labels.len() == 1, lines[0]
+    assert found.labels[0].style == "primary", lines[0]
+    assert found.labels[0].text == "`n` has type Int, never null or an error", lines[0]
+    assert found.notes.len() == 1 and found.notes[0].starts_with("the rule: `??`"), lines[0]
+    assert found.helps == ["drop the `?? 0`: `let m = n`"], lines[0]
+    assert found.fixes.len() == 1, lines[0]
+    let fix = found.fixes[0]
+    assert fix.message == found.helps[0], lines[0]
+    assert fix.replacement == "", lines[0]
+    assert fix.file == "bad.xsh", lines[0]
+    assert [fix.start_line, fix.start_column, fix.end_line, fix.end_column] == [2, 10, 2, 15], lines[0]
+    let source = "let n = 3\nlet m = n ?? 0\nprint $m\n"
+    let fixed = source[0..fix.start_offset] + fix.replacement + source[fix.end_offset..]
+    assert fixed == "let n = 3\nlet m = n\nprint $m\n", fixed
+  }
+}
+
 test test_check_summary_groups_directory_failures_by_code { |ctx|
   let root = project(ctx, {"project/parse.xsh": "let value =\n", "project/lower.xsh": result_match_handler})?
   cd (root) {

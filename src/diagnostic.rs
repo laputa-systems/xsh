@@ -207,6 +207,124 @@ impl Diagnostic {
     }
 }
 
+impl Diagnostic {
+    /// This diagnostic as one line of JSON (JSON Lines), the record
+    /// `xsht check --format json` writes: `code`, `severity`, `message`,
+    /// the primary location (`file`, `start_line`, `start_column`,
+    /// `end_line`, `end_column`), `labels`, `notes`, `helps` (every help
+    /// message) and `fixes` (each help that is an explicit edit: the span it
+    /// replaces and the `replacement` text). Lines and columns are 1-based;
+    /// a missing value is `null`.
+    pub fn to_json_line(&self, sources: &SourceMap) -> String {
+        let machine = self.to_machine(sources);
+        let primary = self
+            .labels
+            .iter()
+            .find(|label| label.style == LabelStyle::Primary)
+            .or_else(|| self.labels.first())
+            .map(|label| label.span)
+            .or(self.span)
+            .and_then(|span| MachineSpan::from_span(sources, span));
+        let mut json = JsonObject::default();
+        json.field("code", &machine.code.as_deref().map_or_else(|| "null".to_owned(), json_string));
+        json.field("severity", &json_string(&machine.severity));
+        json.field("message", &json_string(&machine.message));
+        json.span_fields(primary.as_ref());
+        let labels = machine.labels.iter().map(|label| {
+            let mut object = JsonObject::default();
+            object.field("style", &json_string(&label.style));
+            object.span_fields(Some(&label.span));
+            object.field("text", &label.message.as_deref().map_or_else(|| "null".to_owned(), json_string));
+            object.finish()
+        });
+        json.field("labels", &json_array(labels));
+        json.field("notes", &json_array(machine.notes.iter().map(|note| json_string(note))));
+        json.field("helps", &json_array(machine.fix_hints.iter().map(|hint| json_string(&hint.message))));
+        let fixes = machine.fix_hints.iter().filter_map(|hint| {
+            let (span, replacement) = (hint.span.as_ref()?, hint.replacement.as_deref()?);
+            let mut object = JsonObject::default();
+            object.field("message", &json_string(&hint.message));
+            object.span_fields(Some(span));
+            object.field("start_offset", &span.start_offset.to_string());
+            object.field("end_offset", &span.end_offset.to_string());
+            object.field("replacement", &json_string(replacement));
+            Some(object.finish())
+        });
+        json.field("fixes", &json_array(fixes));
+        json.finish()
+    }
+}
+
+#[derive(Default)]
+struct JsonObject {
+    text: String,
+}
+
+impl JsonObject {
+    fn field(&mut self, name: &str, value: &str) {
+        self.text.push(if self.text.is_empty() { '{' } else { ',' });
+        self.text.push_str(&json_string(name));
+        self.text.push(':');
+        self.text.push_str(value);
+    }
+
+    fn span_fields(&mut self, span: Option<&MachineSpan>) {
+        let number = |value: Option<usize>| value.map_or_else(|| "null".to_owned(), |value| value.to_string());
+        self.field("file", &span.map_or_else(|| "null".to_owned(), |span| json_string(&span.file)));
+        self.field("start_line", &number(span.map(|span| span.start_line)));
+        self.field("start_column", &number(span.map(|span| span.start_column)));
+        self.field("end_line", &number(span.map(|span| span.end_line)));
+        self.field("end_column", &number(span.map(|span| span.end_column)));
+    }
+
+    fn finish(mut self) -> String {
+        if self.text.is_empty() {
+            self.text.push('{');
+        }
+        self.text.push('}');
+        self.text
+    }
+}
+
+fn json_array(items: impl Iterator<Item = String>) -> String {
+    let items: Vec<String> = items.collect();
+    format!("[{}]", items.join(","))
+}
+
+fn json_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            control if u32::from(control) < 0x20 => quoted.push_str(&format!("\\u{:04x}", u32::from(control))),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The source line that `span` starts on through the line it ends on, with
+/// `replacement` in place of the span's text and outer whitespace trimmed.
+/// A fix's help shows this so the reader sees the corrected line. `None`
+/// when the span is outside `source` or the edited text still spans lines.
+pub fn edited_source_line(source: &str, span: Span, replacement: &str) -> Option<String> {
+    let (start, end) = (span.start(), span.end());
+    if start > end || source.get(start..end).is_none() {
+        return None;
+    }
+    let line_start = source[..start].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = source[end..].find('\n').map_or(source.len(), |newline| end + newline);
+    let edited = format!("{}{replacement}{}", &source[line_start..start], &source[end..line_end]);
+    let edited = edited.trim();
+    (!edited.is_empty() && !edited.contains('\n')).then(|| edited.to_owned())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MachineDiagnostic {
     pub severity: String,
@@ -642,6 +760,41 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::{Diagnostic, DiagnosticCode, DiagnosticRenderer, FixHint, Label, Severity};
     use crate::source::{SourceMap, Span};
+
+    #[test]
+    fn edited_source_line_shows_the_lines_the_edit_touches() {
+        let source = "if x {\n  a\n}\nelse {\n  b\n}\n";
+        let id = crate::source::SourceId::new(0);
+        let gap = Span::new(id, 12, 13);
+        assert_eq!(super::edited_source_line(source, gap, " ").as_deref(), Some("} else {"));
+        assert_eq!(super::edited_source_line(source, Span::new(id, 9, 10), "b").as_deref(), Some("b"));
+        assert_eq!(super::edited_source_line(source, Span::new(id, 40, 41), ""), None);
+    }
+
+    #[test]
+    fn json_line_holds_location_labels_notes_helps_and_fixes() {
+        let mut sources = SourceMap::new();
+        let id = sources.add_file("a\"b.xsh", "let m = n ?? 0\n");
+        let fallback = Span::new(id, 9, 14);
+        let diagnostic = Diagnostic::error("`??` requires a Result or Optional value")
+            .with_code(DiagnosticCode::CheckResultFallback)
+            .with_label(Label::primary(Span::new(id, 8, 9), "`n` has type Int"))
+            .with_label(Label::secondary(Span::new(id, 0, 3), ""))
+            .with_note("line one\nline two\t\u{1}")
+            .with_fix_hint(FixHint::new("advice only"))
+            .with_fix_hint(FixHint::deletion(fallback, "drop the `?? 0`"));
+        assert_eq!(
+            diagnostic.to_json_line(&sources),
+            concat!(
+                r#"{"code":"check.result-fallback","severity":"error","message":"`??` requires a Result or Optional value","#,
+                r#""file":"a\"b.xsh","start_line":1,"start_column":9,"end_line":1,"end_column":10,"#,
+                r#""labels":[{"style":"primary","file":"a\"b.xsh","start_line":1,"start_column":9,"end_line":1,"end_column":10,"text":"`n` has type Int"},"#,
+                r#"{"style":"secondary","file":"a\"b.xsh","start_line":1,"start_column":1,"end_line":1,"end_column":4,"text":null}],"#,
+                r#""notes":["line one\nline two\t\u0001"],"helps":["advice only","drop the `?? 0`"],"#,
+                r#""fixes":[{"message":"drop the `?? 0`","file":"a\"b.xsh","start_line":1,"start_column":10,"end_line":1,"end_column":15,"start_offset":9,"end_offset":14,"replacement":""}]}"#,
+            )
+        );
+    }
 
     #[test]
     fn renders_source_context_without_terminal_color() {

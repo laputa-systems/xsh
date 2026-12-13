@@ -1841,12 +1841,15 @@ impl<'a> Parser<'a> {
                 keyword,
                 "a newline before `else` ends the `if` statement",
             ));
+            diagnostic = diagnostic.with_note(
+                "the rule: a newline ends the `if` statement at its `}`, and no statement begins with `else`",
+            );
             if self.source[gap.range()].trim().is_empty() {
-                diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
-                    gap,
-                    "join `else` to the closing `}`",
-                    " ",
-                ));
+                let help = crate::diagnostic::edited_source_line(self.source, gap, " ").map_or_else(
+                    || "join `else` to the closing `}`".to_owned(),
+                    |line| format!("join `else` to the closing `}}`: `{line}`"),
+                );
+                diagnostic = diagnostic.with_fix_hint(FixHint::replacement(gap, help, " "));
             }
             self.diagnostics.push(diagnostic);
             for _ in 0..offset {

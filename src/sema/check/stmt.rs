@@ -5066,6 +5066,7 @@ impl Checker {
         });
         self.boundary.in_pure = pure;
         self.boundary.in_test = def.test_declaration;
+        self.boundary.enclosing_function = Some(super::types::EnclosingFunction::new(source, def.name, body_span, pure, return_ty.clone()));
         self.boundary.current_effects = if pure {
             None
         } else {
@@ -5554,7 +5555,7 @@ impl Checker {
             self.record_inert_local_discard(arena, target, initializer);
         }
         if let ArenaExprOrRun::Expr(expression) = initializer {
-            self.record_nested_result_tail(arena, source, target, expression);
+            self.record_nested_result_tail(arena, source, target, expression, &actual);
         }
         if let Some(expected) = &expected
             && !contextual_empty_map_initializer_arena(arena, initializer, expected, &actual)

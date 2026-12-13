@@ -243,6 +243,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         args: "[PATH...]",
         usage: &[&[
             UsagePart::Opt("--summary"),
+            UsagePart::Opt("--format"),
             UsagePart::Opt("--annotate"),
             UsagePart::Opt("--compare-with"),
             UsagePart::Opt("--candidate-root"),
@@ -266,6 +267,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 arg: OptionArg::Flag,
                 repeatable: false,
                 description: "Append diagnostic counts by code",
+            },
+            OptionSpec {
+                names: &["--format"],
+                arg: OptionArg::value_or_equals("FORMAT").in_usage("text|json"),
+                repeatable: false,
+                description: "Diagnostic output: text on stderr (default) or JSON Lines on stdout",
             },
             OptionSpec {
                 names: &["--annotate"],
@@ -949,7 +956,7 @@ mod tests {
         assert_eq!(
             usage("check"),
             [
-                "xsht check [--summary] [--annotate[=default|signatures|locals|all|CLASS,...]] [--compare-with ORIGINAL_ROOT] [--candidate-root CANDIDATE_ROOT] [PATH...]"
+                "xsht check [--summary] [--format text|json] [--annotate[=default|signatures|locals|all|CLASS,...]] [--compare-with ORIGINAL_ROOT] [--candidate-root CANDIDATE_ROOT] [PATH...]"
             ]
         );
         assert_eq!(
