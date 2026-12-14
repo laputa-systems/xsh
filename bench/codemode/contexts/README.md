@@ -28,7 +28,7 @@ context. Run `cargo dev docs check` to verify the published generated guide.
 
 ## Baseline selection rule
 
-`baseline.md` is built mechanically by `harness/contexts.py` from the lane base
+`baseline.md` is built mechanically by `harness_xsh/contexts.xsh` from the lane base
 `ded677340` and the `xsht` frozen at that base. The current toolchain is newer, so
 `context` reproduces `baseline.md` only on the historical toolchain pinned at `1f6157832`:
 
