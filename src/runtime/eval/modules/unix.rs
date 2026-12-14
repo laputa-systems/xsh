@@ -389,6 +389,6 @@ impl Evaluator {
 
 fn signal_from_i32(signal: i32) -> Option<rprocess::Signal> {
     NonZeroI32::new(signal)
-        // SAFETY: structure(none): reads no prepared IR; the number comes from a script Signal value and the kernel refuses a number it does not define.
+        // SAFETY: structure(none): reads no prepared IR. Nothing here establishes rustix's precondition that the number names a signal outside the libc-reserved range: https://github.com/laputa-systems/xsh/issues/262
         .map(|signal| unsafe { rprocess::Signal::from_raw_nonzero_unchecked(signal) })
 }
