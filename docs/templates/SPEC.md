@@ -2811,7 +2811,8 @@ falls through to the code after it, which would then no longer run on a
 timeout.
 
 `return`, `break`, `continue`, `yield`, `exit`, and `fail` accept a postfix
-guard:
+guard. After the operand of `return`, `break`, `exit` or `fail`, and after
+`continue`, `if` is `when`; after a bare `return` or `break` it begins the value:
 
 ```xsh
 {{.spec.guard_modifiers.source}}

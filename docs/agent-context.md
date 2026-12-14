@@ -68,7 +68,10 @@ field or method of a `Result` unwraps it as `?` would: `let out = cd (dir) { run
 Declare failures as a family, `error FetchError = Busy | Gone(url: Str)`; construct
 `FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. An
 imported family is qualified, as in `Err(stock.StockError.Timeout {..})`. `return` works
-only inside a function; a script ends with `exit N`, also `exit 4 unless ok`.
+only inside a function; a script ends with `exit N`, also `exit 4 unless ok`. `if` after
+`exit N`, `fail MSG`, `return VALUE`, `break VALUE` or `continue` guards it like `when`
+(`exit 1 if failed`); after a bare `return` or `break` it begins the value, so write
+`return when done`.
 
 ## External data
 

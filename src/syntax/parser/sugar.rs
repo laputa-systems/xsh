@@ -171,6 +171,17 @@ fn strip_enclosing_parens(text: &str) -> &str {
 }
 
 impl Parser<'_> {
+    /// Whether a postfix guard follows a control statement's operand, or a
+    /// `continue`: `when`, `unless`, or `if`, which means `when` (`exit 1 if
+    /// failed`). After an operand `if` cannot continue the expression; after
+    /// a bare `return` or `break` it begins the value, so only `when` and
+    /// `unless` guard those.
+    pub(super) fn at_postfix_guard(&self) -> bool {
+        self.at_keyword(Keyword::When)
+            || self.at_keyword(Keyword::Unless)
+            || self.at_keyword(Keyword::If)
+    }
+
     /// Parses the `when CONDITION` or `unless CONDITION` that follows `inner`,
     /// the statement the parser just registered.
     pub(super) fn parse_guarded_stmt_arena_only(
@@ -181,8 +192,8 @@ impl Parser<'_> {
     ) -> Option<()> {
         let keyword = self.current_span();
         let negate = self.consume_keyword(Keyword::Unless).is_some();
-        if !negate {
-            self.expect_keyword(Keyword::When, "expected `when` or `unless`");
+        if !negate && self.consume_keyword(Keyword::If).is_none() {
+            self.expect_keyword(Keyword::When, "expected `when`, `if` or `unless`");
         }
         let condition = self.parse_expr_id_arena_only(arena)?;
         let end = self.expect_terminator();
@@ -488,7 +499,7 @@ impl Parser<'_> {
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<()> {
         let inner = self.parse_fail_form_arena_only(start, true, arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }
         Some(())
@@ -516,7 +527,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        let guarded = self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless);
+        let guarded = self.at_postfix_guard();
         let end = if guarded || !own_statement {
             self.previous_end()
         } else {

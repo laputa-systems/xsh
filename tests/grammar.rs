@@ -1554,6 +1554,21 @@ fn empty_parentheses_are_unit() {
 }
 
 #[test]
+fn if_after_a_control_statement_guards_it() {
+    for source in [
+        "exit 1 if failed\n",
+        "return x if done\n",
+        "return if a { 1 } else { 2 }\n",
+        "break 3 if done\n",
+        "break if a { 1 } else { 2 }\n",
+        "continue if done\n",
+        "fail \"no\" if bad\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn a_type_name_before_a_range_is_not_a_qualified_name() {
     assert_parser_and_grammar_agree("let v = c[y as T ..]\n", true);
     assert_parser_and_grammar_agree("let v = c[y as T.U ..]\n", true);
