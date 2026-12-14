@@ -58,8 +58,8 @@ impl Evaluator {
             RuntimeOp::NetListen => self.net_listen(&mut values, span)?,
             RuntimeOp::NetConnect => self.net_connect(&mut values, span)?,
             RuntimeOp::NetTcpAccept => self.net_tcp_accept(&values, span)?,
-            RuntimeOp::NetTcpRead => self.net_tcp_read(&values, span)?,
-            RuntimeOp::NetTcpWrite => self.net_tcp_write(&values, span)?,
+            RuntimeOp::NetTcpRecv => self.net_tcp_recv(&values, span)?,
+            RuntimeOp::NetTcpSend => self.net_tcp_send(&values, span)?,
             RuntimeOp::NetTcpShutdown => self.net_tcp_shutdown(&values, span)?,
             RuntimeOp::NetUdpBind => self.net_udp_bind(&values, span)?,
             RuntimeOp::NetUdpSendTo => self.net_udp_send_to(&values, span)?,
@@ -157,15 +157,15 @@ impl Evaluator {
         })
     }
 
-    fn net_tcp_read(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
-        let max_bytes = lowered_int_arg(values.get(1).cloned(), "read", span)?;
+    fn net_tcp_recv(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let max_bytes = lowered_int_arg(values.get(1).cloned(), "recv", span)?;
         let max_bytes = usize::try_from(max_bytes).ok().filter(|max| *max > 0).ok_or_else(|| {
-            RuntimeError::new("invalid-argument", "read max_bytes must be positive").with_span(span)
+            RuntimeError::new("invalid-argument", "recv max_bytes must be positive").with_span(span)
         })?;
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("read", span));
+            return Ok(closed("recv", span));
         };
-        let deadline = deadline(values.get(2), "read", span)?;
+        let deadline = deadline(values.get(2), "recv", span)?;
         let mut buffer = vec![0; max_bytes.min(MAX_READ)];
         let read = self.wait_socket(deadline, span, |evaluator, slice| {
             let mut stream = evaluator.connection(index)?;
@@ -184,20 +184,20 @@ impl Evaluator {
                 buffer.truncate(count);
                 lowered_result_ok(LoweredValue::Bytes(buffer.as_slice().into()))
             }
-            Waited::TimedOut => failed("read", SocketFailure::Timeout, "no bytes arrived in time", span),
-            Waited::Failed(error) => failed("read", SocketFailure::Io, error, span),
+            Waited::TimedOut => failed("recv", SocketFailure::Timeout, "no bytes arrived in time", span),
+            Waited::Failed(error) => failed("recv", SocketFailure::Io, error, span),
         })
     }
 
-    fn net_tcp_write(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+    fn net_tcp_send(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
         let data = match values.get(1) {
-            Some(value) => super::lowered_bytes_arg(value, "write", span)?.to_vec(),
-            None => return Err(RuntimeError::new("arity", "write expected data").with_span(span)),
+            Some(value) => super::lowered_bytes_arg(value, "send", span)?.to_vec(),
+            None => return Err(RuntimeError::new("arity", "send expected data").with_span(span)),
         };
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("write", span));
+            return Ok(closed("send", span));
         };
-        let deadline = deadline(values.get(2), "write", span)?;
+        let deadline = deadline(values.get(2), "send", span)?;
         let mut sent = 0;
         let written = self.wait_socket(deadline, span, |evaluator, slice| {
             let mut stream = evaluator.connection(index)?;
@@ -217,8 +217,8 @@ impl Evaluator {
         })?;
         Ok(match written {
             Waited::Ready(()) => lowered_result_ok(LoweredValue::Unit),
-            Waited::TimedOut => failed("write", SocketFailure::Timeout, format!("sent {sent} of {} bytes", data.len()), span),
-            Waited::Failed(error) => failed("write", SocketFailure::Io, error, span),
+            Waited::TimedOut => failed("send", SocketFailure::Timeout, format!("sent {sent} of {} bytes", data.len()), span),
+            Waited::Failed(error) => failed("send", SocketFailure::Io, error, span),
         })
     }
 
