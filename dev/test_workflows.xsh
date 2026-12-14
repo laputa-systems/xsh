@@ -396,7 +396,7 @@ proc allocator_shipping_probe(ctx: context.Context) [fs, process, env, error, io
   let triple = ctx.target.triple
   let paired = fp"{ctx.target_dir}/allocator-dist-pair"
   let environment = targets.distribution_env(
-    triple, env.get_or("RUSTFLAGS", "")?, env.get_or("CFLAGS_aarch64_unknown_linux_musl", "")?,
+    triple, env.get_or("RUSTFLAGS", "")?, env.get_or("CFLAGS_x86_64_unknown_linux_musl", "")?,
     ctx.darwin_deployment_target,
   )?
   let commit = run.capture --text git rev-parse HEAD
@@ -467,7 +467,7 @@ export proc full(
   privileged = false,
   part = All,
 ) [fs, process, env, error, io] -> Result[Unit, Error] {
-  if part == Native and ctx.target.triple == "aarch64-unknown-linux-musl" {
+  if part == Native and ctx.target.triple == "x86_64-unknown-linux-musl" {
     return allocator_shipping_probe(ctx)
   }
   let records = test_records(ctx)
