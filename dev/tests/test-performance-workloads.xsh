@@ -114,15 +114,9 @@ proc rejected(rows: List[Map[Any]], detail: Str, segments: List[Int]? = null) [e
   }
 }
 
-test test_frozen_constants_match_their_python_sources { |ctx|
-  let root = fs.cwd()?
-  let fixtures = fp"{root}/bench/consolidation/fixtures.py"
-  if fixtures.exists() {
-    let text = fixtures.read_text()?
-    assert "PACKAGE_ROW_SHAPES = (2048, 4096, 8192)\n" in text
-    assert "DEMANDING_PACKAGE_ROW_SHAPES = (16384, 32768, 65536)\n" in text
-  }
-
+test test_frozen_constants_match_their_owners { |ctx|
+  assert fixtures.PACKAGE_ROW_SHAPES == workloads.PACKAGE_ROW_SHAPES
+  assert fixtures.DEMANDING_PACKAGE_ROW_SHAPES == workloads.DEMANDING_PACKAGE_ROW_SHAPES
   let expected_environment: Map[Str] = {XSH_PREPARED_CACHE: "off"}
   assert workloads.FRESH_SOURCE_ENVIRONMENT == expected_environment
   let environment = workloads.workload_environment(ctx.temp_root)
@@ -582,7 +576,7 @@ proc fake_equivalent(row: Map[Any], expected: Bytes) [fs, process, env, time, er
   Ok(value_of(row, "stdout_base64") == expected.base64())
 }
 
-# bench/consolidation/run.py's `equivalent`: exit 0, no timeout, the exact
+# `equivalent` of dev/performance/consolidation_harness.xsh: exit 0, no timeout, the exact
 # stdout, and no stderr or effects.
 proc run_equivalent(row: Map[Any], expected: Bytes) [fs, process, env, time, error, io] -> Result[Bool, Error] {
   let stdout = value_of(row, "stdout_base64").require(Str)?.base64_decode()?
