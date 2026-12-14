@@ -122,6 +122,15 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         Type::SqliteDb => {
             output.insert("SqliteDb".to_string());
         }
+        Type::TcpListener => {
+            output.insert("TcpListener".to_string());
+        }
+        Type::TcpConnection => {
+            output.insert("TcpConnection".to_string());
+        }
+        Type::UdpSocket => {
+            output.insert("UdpSocket".to_string());
+        }
         Type::BuiltinParameter(_)
         | Type::Any
         | Type::Unknown
@@ -342,6 +351,9 @@ mod tests {
             | Type::FsLock
             | Type::SshSession
             | Type::SqliteDb
+            | Type::TcpListener
+            | Type::TcpConnection
+            | Type::UdpSocket
             | Type::RelPath
             | Type::Unit => {}
         }

@@ -26,8 +26,8 @@
 //! the order they appear, so equal ids stay equal.
 //!
 //! A pair is left out when the Lean type language cannot express one of its
-//! types: a recovery or inference type, a builtin type parameter and
-//! `SqliteDb`. A pair whose
+//! types: a recovery or inference type, a builtin type parameter,
+//! `SqliteDb` and the socket types. A pair whose
 //! actual holds a statically imported module and whose expected holds a
 //! module contract is left out too: the checker instantiates generalized
 //! exports there, which needs a module origin the Lean type has not got
@@ -208,7 +208,8 @@ impl Encoder {
 
     fn ty(&mut self, ty: &Type, out: &mut String) -> Option<()> {
         let primitive = match ty {
-            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb => {
+            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb
+            | Type::TcpListener | Type::TcpConnection | Type::UdpSocket => {
                 return None;
             }
             Type::Any => "Any",

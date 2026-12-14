@@ -329,7 +329,7 @@ impl Evaluator {
     ) -> Result<LoweredValue, RuntimeError> {
         const OP: &str = "FsRoot.extract";
         let receiver = values.remove(0);
-        let root = lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &receiver, span)?
+        let root = lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &receiver, span)?
             .open_dir_strict(".")
             .map_err(|error| RuntimeError::host("fs-root", &error).with_span(span))?;
         let dest = pathbuf_from_path_value(&lowered_path_arg(values[1].clone(), OP, span)?);

@@ -372,7 +372,7 @@ impl Evaluator {
                     let path = super::lowered_path_arg(values.pop().expect("checked arity"), name, span)?;
                     let path = super::pathbuf_from_path_value(&path);
                     let root = values.pop().expect("checked arity");
-                    let target = super::lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    let target = super::lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|root| root.open_mutation_parent(&path)
                             .map_err(|error| RuntimeError::host("net-dest", &error).with_span(span)));
                     let (parent, leaf) = match target {

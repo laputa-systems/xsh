@@ -6526,6 +6526,9 @@ fn runtime_complete_check_type(
         | Type::FsLock
         | Type::SshSession
         | Type::SqliteDb
+        | Type::TcpListener
+        | Type::TcpConnection
+        | Type::UdpSocket
         | Type::Unit
         => true,
         Type::Optional(_) if source == Some(&Type::Null) => true,

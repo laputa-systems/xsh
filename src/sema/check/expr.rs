@@ -2202,7 +2202,8 @@ impl Checker {
         }
         if matches!(
             expected,
-            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb)
+            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
+                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
         ) {
             for field in fields {
                 match &field.kind {
@@ -4144,6 +4145,12 @@ impl Checker {
                 "segments" => Some(Type::List(Box::new(Type::ErasedRecord))),
                 _ => None,
             },
+            Type::TcpListener => xsh_registry::records::tcp_listener_fields().get(name)
+                .map(crate::modules::signature::convert_type),
+            Type::TcpConnection => xsh_registry::records::tcp_connection_fields().get(name)
+                .map(crate::modules::signature::convert_type),
+            Type::UdpSocket => xsh_registry::records::udp_socket_fields().get(name)
+                .map(crate::modules::signature::convert_type),
             Type::FsLock => xsh_registry::records::fs_lock_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::ProcessHandle => match name {

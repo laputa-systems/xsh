@@ -31,7 +31,7 @@ impl Evaluator {
             items.into_iter().map(|item| match item {
                 LoweredValue::Path(path) => Ok(FilesystemAuthority::Path(self.host_path(&path))),
                 root @ LoweredValue::FsRoot(_) => {
-                    let root = lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)?;
+                    let root = lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)?;
                     rustix::io::fcntl_dupfd_cloexec(root, 3)
                         .map(|descriptor| FilesystemAuthority::Root(Arc::new(descriptor)))
                         .map_err(|error| RuntimeError::host("confinement", &error).with_span(span))
