@@ -359,22 +359,25 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   }
   let stored = json.decode(text)?.require(StoredPlan)?
   let route = plan.stored_route(text)?
-  if route == .Luna {
+  let key = if route == .Luna {
     guard vault_has_key() else {
       eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
       exit 2
     }
-    if !model.vault_key_readable("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S)) {
-      eprint f"Luna trials blocked: vault get {KEY_NAME} did not answer within {VAULT_UNLOCK_S} s; the vault identity is locked, so unlock it (vault get {KEY_NAME}) and rerun"
+    guard let found = model.vault_key("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S))? else {
+      eprint f"Luna trials blocked: vault get {KEY_NAME} returned no key within {VAULT_UNLOCK_S} s; a locked identity waits for its owner, so unlock it (vault get {KEY_NAME}) and rerun"
       exit 2
     }
+    found
+  } else {
+    ""
   }
   let arch = config.native_arch()?
   plan.verify_toolchain(paths.toolchain, arch)
   plan.verify_images(arch)
   let home = env.get("HOME")?
   let caller: model.Caller = match route {
-    config.Luna => .Pi(model.PiCaller(pi: fp"{home}/.local/bin/pi", agent_dir: model.luna_agent_dir(fp"{out}/luna-agent")?))
+    config.Luna => .Pi(model.PiCaller(pi: fp"{home}/.local/bin/pi", agent_dir: model.luna_agent_dir(fp"{out}/luna-agent")?, key:))
     config.MuseEmber => .Muse
   }
   let selected = plan.luna_tasks(fp"{paths.bench}/tasks", stored.split, stored.tasks.keys())?
