@@ -4,7 +4,9 @@
 ##! exact output against the closure oracle, and proves the cache state from
 ##! the cache directory before and after the run and from the runtime's own
 ##! receipt (`XSH_PREPARED_CACHE_RECEIPT`); an executable that writes no
-##! receipt is recorded as proven by the directory alone. Raw samples keep
+##! receipt is recorded as proven by the directory alone. The hit row reads an
+##! entry after its first hit, which may promote the entry in place, so it
+##! measures the entry every later run finds. Raw samples keep
 ##! wall time, CPU, the pair, executable digest, revision, profile, target and
 ##! host load. Peak RSS and user instructions of the child are not observable
 ##! from XSH (XSH-440, XSH-441) and are recorded as null.
@@ -488,6 +490,14 @@ proc prime(state: Runner, item: Arm, variant: Str, root: Path, cache: Path) {
   }
 }
 
+proc settle(state: Runner, item: Arm, variant: Str, root: Path, cache: Path) {
+  let settled = observe(state, item, variant, "hit", root, cache, "none")?
+  let receipted: Str? = if settled.receipt == null { null } else { receipt_state("hit", settled.receipt)? }
+  guard settled.state == "reused" or (settled.state == "stored" and receipted == "reused") else {
+    return Err(ClosureError.Rejected(f"{item.name}/{variant}: the first hit neither reused nor promoted the primed entry ({settled.state})"))
+  }
+}
+
 ## The 1, 5 and 15 minute load averages of the host.
 export proc load_averages() -> Result[List[Float], Error] {
   let fields = p"/proc/loadavg".read_text()?.fields()
@@ -516,6 +526,7 @@ export proc sample(
     if ! primed.exists() {
       let _ = private_directory(primed)?
       prime(state, item, variant, root, primed)
+      settle(state, item, variant, root, primed)
     }
 
     cache = primed
