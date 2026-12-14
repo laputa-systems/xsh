@@ -1,4 +1,4 @@
-##! harness/model.py for Luna: the pi author call with its per-run agent directory, the reply read from
+##! The author calls: the pi call for Luna with its per-run agent directory, the reply read from
 ##! pi's JSON events, the attestation of the provider-reported route and budgets, and the backoff shared
 ##! by concurrent cells. The exploratory muse-ember route asks muse exec instead and reads its JSONL records.
 
@@ -11,6 +11,12 @@ const BACKOFF_SCHEDULE_S = [60, 120, 240, 480, 900, 1200, 1800, 1800]
 const ERROR_TAIL = 800
 const REASON_LIMIT = 500
 const WAIT_STEP = 5s
+const PILOT_UNEXPLAINED_LIMIT = 3
+const PROVIDER_MARKERS = [
+  "429", "rate limit", "rate-limit", "ratelimit", "too many requests", "quota", "overloaded", "503", "502", "504",
+  "timeout", "timed out", "econnreset", "socket hang up", "fetch failed", "network", "unavailable", "insufficient",
+  "limit exceeded", "free tier", "capacity", "api key", "login",
+]
 
 ## The author could not be reached past the backoff budget.
 export error AuthorError = ProviderUnavailable
@@ -301,21 +307,23 @@ pure stderr_file(events: Path) -> Path {
   fp"{events.parent()}/{stem}.stderr.txt"
 }
 
-## model.ask_luna: one stateless pi call in the given room, killed past the per-call budget.
-export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir: Path, key: Str) [fs, process, time, error] -> Result[Authored, Error] {
-  let argv = [
-    pi.display(), "-p", "--mode", "json", @config.PI_ISOLATION, "--agent-dir", agent_dir.display(),
-    "--provider", config.LUNA_PROVIDER, "--model", config.LUNA_MODEL, "--thinking", config.LUNA_REASONING,
-    "--system-prompt", config.SYSTEM_PROMPT,
-  ]
-  room.mkdir()
+type PiRun = {out: Str, err: Str, exit: Int?, wall: Float, timed_out: Bool}
+
+# One pi call: the prompt on stdin in the given working directory, killed past the limit. The events file keeps every
+# line of its output but the streamed message updates.
+proc run_pi(argv: List[Str], prompt: Str, workdir: Path, events: Path, limit: Duration, key: Str?) [fs, process, time, error] -> Result[PiRun, Error] {
+  workdir.mkdir()
+  var overlay: Map[Bytes] = {}
+  if let found = key {
+    overlay["OPENAI_API_KEY"] = bytes.from_text(found)
+  }
   let ran = tempdir capture {
     let stdout = fp"{capture}/stdout"
     let stderr = fp"{capture}/stderr"
     let input = bytes.from_text(prompt.replace("\u{0}", with: "\\u0000"))
     let clock = time.monotonic()?
-    let handle = spawn process.command_argv(argv[0], argv, cwd: room, env: {OPENAI_API_KEY: key}, stdin: input, stdout:, stderr:)?
-    let finished = process.wait_timeout([handle], time.seconds(config.LUNA_AUTHOR_TIMEOUT_S))?
+    let handle = spawn process.command_argv(argv[0], argv, cwd: workdir, env: overlay, stdin: input, stdout:, stderr:)?
+    let finished = process.wait_timeout([handle], limit)?
     if finished == null {
       handle.cancel(signal: "KILL", kill_after: 0ms)
     }
@@ -323,20 +331,47 @@ export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir:
     let out = pytext.decode_replace(stdout.read_bytes()?)?
     events.write(kept_events(out))
     guard let done = finished else {
-      stderr_file(events).write(f"pi ran longer than the {config.LUNA_AUTHOR_TIMEOUT_S} s Luna author budget")
-      let timed_out = Reply(
-        text: "", usage: no_usage(), stop_reason: "timeout", error: f"the author exceeded the {config.LUNA_AUTHOR_TIMEOUT_S} s per-call budget",
-        provider_interruption: false, model: null, provider: null, thinking_level: null, duration_ms: null, wall_seconds: wall,
-        exit: null, content_kinds: [], events: 0,
-      )
-      return Ok(Authored(timed_out, .ProviderResponse))
+      return Ok(PiRun(out:, err: "", exit: null, wall:, timed_out: true))
     }
     let err = pytext.decode_replace(stderr.read_bytes()?)?
-    stderr_file(events).write(err)
     let exit: Int? = if done.status.exited() { done.status.exit_code()? } else { -done.status.signal_number()? }
-    reply_from(out, err, exit, wall)
+    PiRun(out:, err:, exit:, wall:, timed_out: false)
   }?
-  Ok(Authored(ran, .ProviderResponse))
+  Ok(ran)
+}
+
+## model.ask_luna: one stateless pi call in the given room, killed past the per-call budget.
+export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir: Path, key: Str) [fs, process, time, error] -> Result[Authored, Error] {
+  let argv = [
+    pi.display(), "-p", "--mode", "json", @config.PI_ISOLATION, "--agent-dir", agent_dir.display(),
+    "--provider", config.LUNA_PROVIDER, "--model", config.LUNA_MODEL, "--thinking", config.LUNA_REASONING,
+    "--system-prompt", config.SYSTEM_PROMPT,
+  ]
+  let ran = run_pi(argv, prompt, room, events, time.seconds(config.LUNA_AUTHOR_TIMEOUT_S), key)?
+  guard !ran.timed_out else {
+    stderr_file(events).write(f"pi ran longer than the {config.LUNA_AUTHOR_TIMEOUT_S} s Luna author budget")
+    let timed_out = Reply(
+      text: "", usage: no_usage(), stop_reason: "timeout", error: f"the author exceeded the {config.LUNA_AUTHOR_TIMEOUT_S} s per-call budget",
+      provider_interruption: false, model: null, provider: null, thinking_level: null, duration_ms: null, wall_seconds: ran.wall,
+      exit: null, content_kinds: [], events: 0,
+    )
+    return Ok(Authored(timed_out, .ProviderResponse))
+  }
+  stderr_file(events).write(ran.err)
+  Ok(Authored(reply_from(ran.out, ran.err, ran.exit, ran.wall), .ProviderResponse))
+}
+
+## model.ask: one stateless pi call on the pilot route, in the given working directory. A call past the limit is killed
+## and read as pi exiting without a status.
+export proc ask_pilot(pi: Path, prompt: Str, workdir: Path, events: Path) [fs, process, time, error] -> Result[Reply, Error] {
+  let argv = [
+    pi.display(), "-p", "--mode", "json", @config.PI_ISOLATION, "--model", config.PILOT_MODEL, "--thinking", config.PILOT_THINKING,
+    "--system-prompt", config.SYSTEM_PROMPT,
+  ]
+  let ran = run_pi(argv, prompt, workdir, events, time.seconds(config.PILOT_CALL_TIMEOUT_S), null)?
+  let err = if ran.timed_out { f"pi ran longer than {config.PILOT_CALL_TIMEOUT_S} seconds" } else { ran.err }
+  stderr_file(events).write(err)
+  Ok(reply_from(ran.out, err, ran.exit, ran.wall))
 }
 
 pure items(value: Any, path: List[Any]) -> List[Any] {
@@ -597,6 +632,44 @@ export proc ask_with_backoff(caller: Caller, prompt: Str, room: Path, events: Pa
       return Ok(authored)
     }
     let reason = authored.reply.error ?? "unknown"
+    let delay = interrupted(shared, reason)?
+    print f"    {events.parent().name()}: provider unavailable, backing off {delay} s before asking again: {tail(reason, ERROR_TAIL)}"
+    io.flush_stdout()
+  }
+  fail "unreachable"
+}
+
+
+## A provider interruption a pilot call survived, as a trial attempt records it.
+export type Interruption = {at: Float, error: Str?, usage: Usage}
+
+## A pilot reply and the interruptions that came before it.
+export type Piloted = {reply: Reply, interruptions: List[Interruption]}
+
+## model.looks_like_provider: whether an error reads as a provider outage rather than a fault of the call.
+export pure looks_like_provider(text: Str) -> Bool {
+  let lowered = text.lower()
+  PROVIDER_MARKERS |> any { |marker| marker in lowered }
+}
+
+## model.ask_with_backoff: a pilot call that backs off when the provider is interrupted. Three interruptions that do not read
+## as a provider outage end the call with the last reply.
+export proc ask_pilot_with_backoff(pi: Path, prompt: Str, workdir: Path, events: Path, shared: Backoff) [fs, io, process, time, error] -> Result[Piloted, Error] {
+  var interruptions: List[Interruption] = []
+  var unexplained = 0
+  while true {
+    wait_turn(shared)
+    let reply = ask_pilot(pi, prompt, workdir, events)?
+    if !reply.provider_interruption {
+      succeeded(shared)
+      return Ok(Piloted(reply:, interruptions:))
+    }
+    interruptions += [Interruption(time.now().float() / 1000.0, reply.error, reply.usage)]
+    if !looks_like_provider(reply.error ?? "") {
+      unexplained += 1
+      return Ok(Piloted(reply:, interruptions:)) when unexplained >= PILOT_UNEXPLAINED_LIMIT
+    }
+    let reason = reply.error ?? "unknown"
     let delay = interrupted(shared, reason)?
     print f"    {events.parent().name()}: provider unavailable, backing off {delay} s before asking again: {tail(reason, ERROR_TAIL)}"
     io.flush_stdout()

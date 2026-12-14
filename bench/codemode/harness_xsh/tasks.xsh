@@ -1,4 +1,4 @@
-##! harness/tasks.py for the Luna commands: a split's task directories, validated as tasks.validate
+##! The tasks of the Luna commands: a split's task directories, validated as tasks.validate
 ##! does, their references and wrong programs, and the digest a plan pins.
 
 use bindings

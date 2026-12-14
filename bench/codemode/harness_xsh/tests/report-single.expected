@@ -1,0 +1,95 @@
+# Code mode report
+
+- `RUN`: phase dev, split dev, model `m`, thinking requested `medium`, pi 0.1, 2 planned cells, seed 1, created 2026-01-02T03:04:05Z
+
+Recorded cells: 1. Missing or incomplete cells: 1.
+
+- t-one/xsh-selected/0: missing
+
+Discarded after an infrastructure failure and rerun: 1 trials, 2 model calls, 220 tokens (not in the tables below).
+
+Infrastructure or provider failures (kept in the counts as not correct):
+
+- t-one/xsh-baseline/0: ['rejected', 'provider-error']
+
+## All tasks
+
+| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] | Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures | Completed but wrong | Mean programs/trial |
+|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-baseline | 1 | 0.0% [0.0, 0.0] | 0.0% [0.0, 0.0] | undefined n/a | undefined (none solved) | 15 | 1/1 | 0/1 | 0/1 | 2.00 |
+
+| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] | Tokens per solved, ratio |
+|---|---|---|---|---|
+
+## Shared-capability track
+
+| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] | Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures | Completed but wrong | Mean programs/trial |
+|---|---|---|---|---|---|---|---|---|---|---|
+
+| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] | Tokens per solved, ratio |
+|---|---|---|---|---|
+
+## Native track
+
+| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] | Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures | Completed but wrong | Mean programs/trial |
+|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-baseline | 1 | 0.0% [0.0, 0.0] | 0.0% [0.0, 0.0] | undefined n/a | undefined (none solved) | 15 | 1/1 | 0/1 | 0/1 | 2.00 |
+
+| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] | Tokens per solved, ratio |
+|---|---|---|---|---|
+
+Rates average samples within each task, then tasks; intervals bootstrap over tasks. Tokens per solved task divide every recorded token of the condition's trials, failed ones included, by its solved trials; uncached input + cache read + cache write + output (reasoning is inside output). Cost is pi's estimate (`totalFromProvider: false`), not a provider-reported cost.
+
+## Per task
+
+Each cell lists the attempts of each sample: ✓ correct, W completed but wrong, F runtime failure, R rejected by the checker, ∅ no answer, P provider error, I infrastructure error.
+
+| Task | Track | xsh-baseline |
+|---|---|---|
+| t-one | native | R/P |
+
+## Accounting
+
+| Condition | Model calls | Checks | Program runs | Uncached input | Cache read | Cache write | Output | of which reasoning | Unknown usage fields | Mean first-prompt input | Model s | Program s | Provider interruptions | Duplicate writes | Rejected service inputs | Reported thinking |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| xsh-baseline | 2 | 0 | 0 | 200 | 0 | 0 | 20 | 0 | 0 | 100 | 4 | 0 | 0 | 0 | 0 | medium |
+
+## Repairs
+
+| Condition | Trials repaired | Correct after repair | Rejections then correct | Failures then correct |
+|---|---|---|---|---|
+| xsh-baseline | 1 | 0 | 0 | 0 |
+
+| Condition | Diagnostic | Seen before a repair | Gone in the next program |
+|---|---|---|---|
+| xsh-baseline | `check.type-mismatch` | 1 | 1 |
+| xsh-baseline | `check.unknown-method` | 1 | 1 |
+
+## External commands
+
+Literal command heads in each trial's last program (`run CMD` in XSH, `spawn`/`execFile` with a literal program in TypeScript).
+
+| Condition | Final programs that start external commands | Commands (programs using them) |
+|---|---|---|
+| xsh-baseline | 0/1 | none |
+
+## Pre-registered held-out test
+
+No matched xsh-selected and xsh-baseline trials.
+
+## Failure taxonomy
+
+Every program that was not correct, classified by hand (`results/*-taxonomy.json` holds each one with a note).
+
+| Category | xsh-baseline |
+|---|---|
+| syntax/binding | 1 |
+| missing/misunderstood API | 0 |
+| external-data/schema boundary | 0 |
+| result/optional/error handling | 0 |
+| process/argv/path | 0 |
+| stream/concurrency | 0 |
+| cleanup/partial effect | 0 |
+| task logic | 0 |
+| compiler/runtime defect | 0 |
+| harness/provider | 1 |

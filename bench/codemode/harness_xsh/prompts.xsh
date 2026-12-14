@@ -1,4 +1,4 @@
-##! harness/prompts.py for Luna trials: the conditions and their aids, the initial prompt with the task's
+##! The Luna trials' prompts: the conditions and their aids, the initial prompt with the task's
 ##! facts, and the extraction rule.
 
 use bindings
@@ -148,7 +148,8 @@ export proc xsh_api_facts(selectors: List[Str], toolchain: boundary.Toolchain) [
   }
 }
 
-pure behavior() -> Str {
+## prompts.behavior_notes.
+export pure behavior() -> Str {
   [f"- {note}" for note in bindings.behavior_notes()].join("\n")
 }
 

@@ -1,4 +1,4 @@
-##! A shared task's service bindings, svc.xsh and svc.mts, as harness/bindings.py writes them, and the
+##! A shared task's service bindings, svc.xsh and svc.mts, as the harness writes them, and the
 ##! fixture service spec. Capability inputs keep the order task.json declares them in.
 
 use pytext
