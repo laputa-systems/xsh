@@ -1205,6 +1205,25 @@ mod tests {
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_purge_gives_back_records_and_bitmaps() {
+        const CHILD: &str = "XSH_ALLOCATOR_PURGE_RESIDENCY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Other allocator tests can use the same bitmap shelves and
+            // change the process-wide scavenger state. Observe residency in
+            // a process which owns no unrelated allocator test activity.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "arena::tests::a_purge_gives_back_records_and_bitmaps", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .expect("start isolated allocator residency test");
+            assert!(
+                output.status.success() && std::string::String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+                "allocator residency subprocess: {}\n{}\n{}",
+                output.status,
+                std::string::String::from_utf8_lossy(&output.stdout),
+                std::string::String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
         let is_resident = |address: usize| {
             let start = address / os::page_size() * os::page_size();
             let (page, mut state) = (core::ptr::without_provenance_mut(start), 0);
@@ -1225,6 +1244,22 @@ mod tests {
         unsafe { crate::mi_heap_destroy(heap) };
         crate::mi_collect(true);
         let after = resident();
-        assert!(after.iter().all(|&it| it < places.len() / 4), "{after:?}");
+        if after.iter().any(|&it| it >= places.len() / 4) {
+            crate::mi_collect(true);
+            let collected_again = resident();
+            let page_size = os::page_size();
+            let distinct = [0, 1].map(|kind| {
+                places.iter().map(|addresses| addresses[kind] / page_size)
+                    .collect::<std::collections::BTreeSet<_>>().len()
+            });
+            panic!(
+                "post-purge record/bitmap resident samples {after:?} of {}, \
+                 {collected_again:?} after another collect; \
+                 distinct pages {distinct:?}, page size {page_size}, \
+                 scavenger {}, purge delay {}, minimum purge size {}, THP {}",
+                places.len(), Opt::Scavenger.get(), Opt::PurgeDelay.get(),
+                Opt::MinimalPurgeSize.get(), Opt::AllowThp.get(),
+            );
+        }
     }
 }
