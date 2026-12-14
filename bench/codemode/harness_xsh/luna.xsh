@@ -609,10 +609,10 @@ export pure tasks_of(cells: List[Cell]) -> List[Str] {
 }
 
 pure ran(status: Program) -> Bool {
-  status != Rejected and status != NoAnswer
+  status != Rejected
 }
 
-## Whether the first program that ran was correct; a cell that ran none is not.
+## Whether the first attempt the checker accepted was correct; a cell it rejected throughout is not.
 export pure first_executed(cell: Cell) -> Bool {
   let executed = cell.statuses |> where(ran)
   !executed.is_empty() and executed[0] == .Correct
@@ -759,7 +759,7 @@ export pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track:
 ## The first-executed table of one track: a row per condition, then the candidate minus the baseline.
 export pure first_executed_rows(cells: List[Cell], conditions: List[Str], candidate: Str, baseline: Str, track: Track?, draws: List[Float]) -> Result[List[Str], Error] {
   var rows = [
-    "| Condition | Trials | First-executed correct [95% CI] | Trials with no executed program |",
+    "| Condition | Trials | First-executed correct [95% CI] | Trials rejected on every attempt |",
     "|---|---|---|---|",
   ]
   for condition in conditions {
@@ -1037,7 +1037,7 @@ export pure render(plan: Plan, found: List[Found], registration: Registration?, 
     lines += [
       "## First executed program",
       "",
-      "A trial counts when the first program that ran was correct; static rejections before it and replies with no program are repaired for free.",
+      "A trial counts when the first program that ran was correct; static rejections before it are repaired for free.",
       "",
     ]
     for index in range(tracks.len()) {

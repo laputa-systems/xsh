@@ -57,7 +57,9 @@ test the_first_program_that_ran_decides_and_a_static_rejection_before_it_is_free
   assert !first_executed_of(["rejected", "failed", "correct"])?
   assert !first_executed_of(["wrong"])?
   assert !first_executed_of(["rejected", "rejected", "rejected"])?
-  assert first_executed_of(["no-answer", "correct"])?
+  # A reply with no program is the author's miss, not the checker's.
+  assert !first_executed_of(["no-answer", "correct"])?
+  assert !first_executed_of(["rejected", "no-answer", "correct"])?
 }
 
 test first_shot_does_not_forgive_a_static_rejection_but_first_executed_does {
@@ -69,7 +71,7 @@ test first_executed_rows_report_each_condition_and_the_difference {
   let draws = pyrandom.random_floats(7, 4000 * 2)?
   let rows = luna.first_executed_rows(the_cells()?, ["xsh-luna", "ts"], "xsh-luna", "ts", null, draws)?
   assert rows == [
-    "| Condition | Trials | First-executed correct [95% CI] | Trials with no executed program |",
+    "| Condition | Trials | First-executed correct [95% CI] | Trials rejected on every attempt |",
     "|---|---|---|---|",
     "| xsh-luna | 2 | 50.0% [0.0, 100.0] | 0 |",
     "| ts | 2 | 100.0% [100.0, 100.0] | 0 |",
