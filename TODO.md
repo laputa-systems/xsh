@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 467
+Next: 473
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -780,6 +780,28 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-467 · P3 · json.decode turns integral JSON floats into Int, so ports of Python JSON readers need their own decoder
+
+- **Area:** stdlib · json codec
+- **Where:** stdlib json.decode; dev/performance/results.xsh `decode_json`
+- **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` encodes back as `[1,1.5,100]`: `1.0` and `1e2` lose their float-ness, and integers beyond the i64 range fail instead of decoding. The dev/performance ports must reproduce Python's `json.loads` (floats stay floats, `1e-05`, big ints), so `results.decode_json` carries a private decoder, and `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call it. Minimal repro: `let v = json.decode("[1.0, 1.5, 1e2]")?` then `print json.encode(v)?`.
+- **Recommendation:** Decide whether the codec keeps a float tag for numbers written with a fraction or exponent (`Any` already distinguishes Int and Float values) and a bounded big-integer error, then delete `decode_json`. Acceptance: decode then encode keeps `1.0` and `1e2` as floats, with a native test, and the private decoder goes.
+- **Fix with:** architect
+- **Effort:** M
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
+### XSH-470 · P3 · Three argparse-style option parsers live in dev/performance
+
+- **Area:** dev tooling · performance harnesses
+- **Where:** dev/performance/cli_options.xsh, dev/performance/corpus/pycompat.xsh, dev/performance/corpus/arguments.xsh
+- **Problem:** The Python-to-XSH port of dev/performance needed argparse-compatible usage text, prefix abbreviations, `--` folding and error order. It produced three parsers: `cli_options.xsh` (abbreviations, int rules, negative numbers), `corpus/pycompat.xsh` (argparse emulator with no boolean flags or two-value options) and `corpus/arguments.xsh` (booleans and two-value options, no abbreviations). They overlap and drift.
+- **Recommendation:** Merge them into one module (`cli_options.xsh`), cover the union of their features with the existing tests of the three, and switch the entries. Alternatively move the shared part to `cli` generation if the generated interface can match the old usage text.
+- **Fix with:** single-source-of-truth
+- **Effort:** M
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -1294,3 +1316,39 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Add a way to name the current module's own file (for example `module.path()`), so a module can read data files beside it; add a native test importing it from another directory.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
+### XSH-468 · P4 · Float has no sort key, so a pipeline sort of floats is a check error
+
+- **Area:** stdlib · sort
+- **Where:** check.stream-sort
+- **Problem:** `let xs = [1.5, 0.5, 2.5]` then `xs |> sort()` fails with `err[check.stream-sort]: SortKey does not support Float`. dev/performance/core_bench.xsh sorts timing samples and hand-rolls an insertion sort.
+- **Recommendation:** Give Float a total order for sorting (NaN placement documented, as in `sorted()` of Python's `float` with NaN excluded or last) or reject NaN at sort time. Acceptance: `[1.5, 0.5] |> sort()` checks and runs; replace the insertion sort in core_bench.xsh.
+- **Fix with:** architect
+- **Effort:** S
+
+### XSH-469 · P4 · Missing Str and Bytes helpers made the Python ports carry workarounds: lossy decode, trim_end, ord, float precision
+
+- **Area:** stdlib · text
+- **Where:** Str, Bytes and f-string format specs
+- **Problem:** The dev/performance ports hit four gaps. `Bytes` has no lossy UTF-8 decode (`b"a\xffb".decode_lossy()` is unknown), `Str` has no `trim_end`, there is no `ord` (code point of a character), and `f"{x:.4f}"` is rejected (`expected :>N, :<N, or :0N`), so floats are formatted with `.format(precision: 4)`. Each is a small private helper in corpus/pycompat.xsh, corpus/inventory_support.xsh or core_bench.xsh.
+- **Recommendation:** Add the four to the stdlib or document the canonical spelling in `xsht api`. Acceptance: each has an api entry and a test, and the private helpers go.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** S
+
+### XSH-471 · P4 · Container quarantine prepare and resolve is copied into four dev/performance modules
+
+- **Area:** dev tooling · leases
+- **Where:** dev/performance/tokei_case.xsh, laputa_plan.xsh, frontend_run.xsh, focused_case.xsh; dev/leases.xsh
+- **Problem:** Each module carries its own private copy of the lease quarantine prepare and resolve steps around an owned container (cleanup marker, unresolved state, resolution after verified cleanup). `focused_case.xsh` passes its callback state through the environment variable `XSH_FOCUSED_QUARANTINE` because XSH has no anonymous procs.
+- **Recommendation:** Hoist the two steps into `dev/leases.xsh` as exports with the lease file as argument, and make the four modules call them. Acceptance: one definition, the existing native tests of the four still pass.
+- **Fix with:** single-source-of-truth
+- **Effort:** S
+
+### XSH-472 · P4 · dev/performance keeps two Python oracles by design: core_reference.py and oracle_mutants/service_oracle.py
+
+- **Area:** dev tooling · performance harnesses
+- **Where:** dev/performance/core_reference.py, dev/performance/oracle_mutants/service_oracle.py
+- **Problem:** The port of dev/performance to XSH leaves two Python files on purpose. `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against, so Python is the subject of the measurement. `oracle_mutants/service_oracle.py` is a verbatim excerpt of Laputa's Python service oracle (`bench/scenario.py`) that `matrix.xsh` compares byte for byte with its source and that the native matrix test mutates; its format is Python. Neither is glue called from XSH logic: `core_bench.xsh` also runs `python3 -I` once for the comparator's version string.
+- **Recommendation:** Keep both. Revisit when Laputa's service oracle moves to XSH (the excerpt then follows it) and when the comparator set no longer includes Python.
+- **Fix with:** dead-code-archaeology
+- **Effort:** S
+
