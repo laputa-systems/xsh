@@ -1869,9 +1869,9 @@ fn resolve_user_module_observed(
     Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(candidates.into()), identity: None })
 }
 
-/// Where a `use` may load from, in search order: beside the importing file,
-/// then each `XSH_MODULE_PATH` directory, then each project module root.
-/// Every loader, in every binary, searches in this order.
+/// Search beside the importing file, then the environment and project roots.
+/// The importing path itself is not a candidate. Leave symlink aliases to the
+/// normal source identity and cycle checks. Fresh and warm loads use this list.
 #[allow(clippy::single_call_fn)]
 fn resolve_module_path_candidates(
     importer: &Path,
@@ -1893,6 +1893,14 @@ fn resolve_module_path_candidates(
     let mut seen = FxHashSet::default();
     let mut output = Vec::new();
     for path in candidates {
+        if path == importer
+            || (path.file_name() == importer.file_name()
+                && std::path::absolute(importer).is_ok_and(|importer| {
+                    std::path::absolute(&path).is_ok_and(|candidate| candidate == importer)
+                }))
+        {
+            continue;
+        }
         let key = path.to_string_lossy().into_owned();
         if seen.insert(key) {
             output.push(path);
@@ -1913,6 +1921,41 @@ fn module_path_from_base(base: &Path, path: &[Name]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_name_project_import_stays_valid_in_the_workspace_snapshot() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let local = dir.path().join("local");
+            let project = dir.path().join("project");
+            fs::create_dir(&local).unwrap();
+            fs::create_dir(&project).unwrap();
+            let importer = local.join("xsh_194_same_name.xsh");
+            let candidate = project.join("xsh_194_same_name.xsh");
+            let path = vec![Name::intern("xsh_194_same_name")];
+            let roots = [local, project];
+            fs::write(&importer, "use xsh_194_same_name\n").unwrap();
+            fs::write(&candidate, "export const value = 1\n").unwrap();
+
+            let reads = ModuleSourceReads::default();
+            let observed = resolve_user_module_observed(&importer, &path, &roots, &reads, None).unwrap();
+            let UserModuleResolution::Found { path: winner, bytes } = observed.resolution else {
+                panic!("a distinct candidate should win");
+            };
+            assert_eq!(winner, candidate);
+            let snapshot = ImportResolutionSnapshot {
+                key: module_key(&winner),
+                importer,
+                path,
+                candidate: winner,
+                identity: observed.identity.unwrap(),
+                bytes: Some(bytes),
+            };
+            assert!(snapshot.unchanged(&roots, &ModuleSourceReads::default()));
+            fs::write(&candidate, "export const value = 2\n").unwrap();
+            assert!(!snapshot.unchanged(&roots, &ModuleSourceReads::default()));
+        });
+    }
 
     #[test]
     fn manifest_refuses_divergent_import_observations() {
