@@ -40,7 +40,7 @@ dependencies:
         owner_id: 44036562
         repo_id: 192625955
     'laputa-systems/buildlib@ee02e33a7710ff31328c1746de3034c72125c00b':
-        ref: 'ee02e33a7710ff31328c1746de3034c72125c00b'
+        ref: 'gha1/skip-runner-musl-install'
         commit: 'sha1-ee02e33a7710ff31328c1746de3034c72125c00b'
         owner_id: 283495689
         repo_id: 1455604523
