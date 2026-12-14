@@ -471,10 +471,9 @@ impl Checker {
                             self.error(span, "propagated error does not match the inferred Result; declare its return type", DiagnosticCode::CheckTryError);
                             ty = Type::Invalid;
                         }
-                        _ => {
-                            self.error(span, "propagation requires a Result return determined by the body; declare a return annotation", DiagnosticCode::CheckTryContext);
-                            ty = Type::Invalid;
-                        }
+                        // A function whose inferred return is not a `Result`
+                        // fails the way a proc declared `-> T` fails.
+                        _ => {}
                     }
                 }
                 self.function_return_types.insert(body_span, ty.clone());
@@ -583,7 +582,8 @@ impl Checker {
             for (error, span) in errors {
                 match &ty {
                     Type::Result(_, expected) => self.expect_type(expected, &error, span),
-                    _ => self.error(span, "recursive propagation requires a Result return determined by the component", DiagnosticCode::CheckTryContext),
+                    // A non-`Result` component fails the way a proc declared `-> T` fails.
+                    _ => {}
                 }
             }
         }
@@ -766,7 +766,8 @@ impl Checker {
                     Type::Result(_, expected_error) if error.matches_expected(expected_error) => {}
                     Type::Result(_, expected_error) if matches!(expected_error.as_ref(), Type::Inference(_)) => self.expect_type(expected_error, &error, span),
                     Type::Result(_, _) => self.error(span, "propagated error does not match the inferred Result; declare its return type", DiagnosticCode::CheckTryError),
-                    _ => self.error(span, "propagation requires a Result return determined by the body; declare a return annotation", DiagnosticCode::CheckTryContext),
+                    // Outside a `Result` return the failure leaves the procedure as `-> T` does.
+                    _ => {}
                 }
             }
             self.function_return_types.insert(body_span, ty.clone());

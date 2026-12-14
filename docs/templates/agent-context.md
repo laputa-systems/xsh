@@ -24,13 +24,16 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   `{name: Str, size: Int}`. Name a record type with `type Row = {...}` before putting it
   inside `List[...]`, `Map[...]` or `?`: `List[{a: Int}]` does not parse. Build records
   with `Row(name: "a", size: 1)` or `{name: n, size: 1}`; `{name, size}` puns locals.
-  Both branches of an `if` must have the same type.
+  Both branches of an `if` must have the same type. In a binding's, a declared function's
+  or a `type` alias's type, `>` may close a `[`: `List[Row>` is `List[Row]`; after `as` or
+  `is` close with `]`.
 - A binding or parameter may take a standard module's name, such as `path` or `csv`,
   but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
 - Parentheses that change nothing are a check error (`check.redundant-parens`): write
   `x += a + "\n"` and `if ok and id not in seen`, not `(a + "\n")` or `(id not in seen)`.
+  `()` is the Unit value: `Ok(_) => ()`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
   indices with `for i in range(n)`; `0..n` is only a slice bound, as in `xs[1..3]`.
 - A closed choice is an enum written with a leading dot where the parameter's type is
@@ -40,7 +43,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   Lists and records cannot appear in `f"..."`: use `xs.join(",")` or `json.encode(v)?`.
   `print` takes a literal, an f-string, `$name`, or a parenthesized expression such as
   `print (n + 1)`, never a bare name. `eprint` writes to standard error.
-- Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`; methods include `read_text()`, `lines()`
+- Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`, and `dir / name` for a Path joined with a
+  Str or Path (the same join; `/` on two Strs stays an error); methods include `read_text()`, `lines()`
   (a stream to loop over or pipe), `write(text)`, `write_atomic(text)`, `exists()`,
   `is_dir()`, `name()`, `parent()`, `remove()`, `readlink()`, `relative_to(base)`,
   `display()`. Durations: `100ms`, `2s`. Host queries return `Result`, predicates
@@ -55,12 +59,19 @@ the caller; at top level a failure stops the script. `expr ?? fallback` recovers
 `match r { Ok(v) => ..., Err(e) => ... }` (the catch-all arm is `else =>`, never `_ =>`),
 test it with `r is Err(_)`, or bind it with
 `guard let v = r else { continue }`. A `Result[Unit]` call in statement position fails
-its function when it fails. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
+its function when it fails. `?` works in any function or block, `pure` ones included;
+without a `Result` return the failure fails the function as such a statement does. A
+field or method of a `Result` unwraps it as `?` would: `let out = cd (dir) { run.capture
+--text ls }` then `out.stdout`. On a value that cannot fail, `v?` is `v`, `v?.f` is `v.f`,
+`v ?? d` is `v`, and `match v { Ok(x) => ..., Err(e) => ... }` takes the `Ok` arm. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
 
 Declare failures as a family, `error FetchError = Busy | Gone(url: Str)`; construct
 `FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. An
 imported family is qualified, as in `Err(stock.StockError.Timeout {..})`. `return` works
-only inside a function; a script ends with `exit N`, also `exit 4 unless ok`.
+only inside a function; a script ends with `exit N`, also `exit 4 unless ok`. `if` after
+`exit N`, `fail MSG`, `return VALUE`, `break VALUE` or `continue` guards it like `when`
+(`exit 1 if failed`); after a bare `return` or `break` it begins the value, so write
+`return when done`.
 
 ## External data
 

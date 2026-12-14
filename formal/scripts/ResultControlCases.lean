@@ -63,7 +63,10 @@ def cases : List Case :=
     ⟨"fallback-fitting-right", .fallback (result int) (.expression uint),
       "pure retrieve(data: Result[Int], default: UInt) -> Int { data ?? default }",
       some (.expression "data ?? default")⟩,
-    ⟨"fallback-bare", .fallback int (.expression int), "let selected = 1 ?? 2", none⟩,
+    ⟨"fallback-bare", .fallback int (.expression int), "let selected = 1 ?? 2", some (.expression "1 ?? 2")⟩,
+    ⟨"fallback-bare-mismatch", .fallback int (.expression str), "let selected = 1 ?? \"bad\"", none⟩,
+    ⟨"handler-plain", .fallback int (.handler (.explicit 1) int),
+      "let selected = 1 ?? { |failure| failure.message.byte_len() }", some (.handlerParameter "failure")⟩,
     ⟨"fallback-mismatch", .fallback (result int) (.expression str),
       "pure data() -> Result[Int] { Ok(1) }\nlet selected = data() ?? \"bad\"", none⟩,
     ⟨"handler-named", .fallback (.result str localError) (.handler (.explicit 1) str),
@@ -85,7 +88,9 @@ def cases : List Case :=
       "let selected = Ok(1) ?? { |_| \"bad\" }", none⟩,
     ⟨"question-script-result", .question .script (result int),
       "pure data() -> Result[Int] { Ok(1) }\nlet selected = data()?", some (.expression "data()?")⟩,
-    ⟨"question-plain-value", .question .script int, "let selected = 1?", none⟩,
+    ⟨"question-plain-value", .question .script int, "let selected = 1?", some (.expression "1?")⟩,
+    ⟨"question-pure-plain-value", .question (.pureFunction none) int,
+      "pure retrieve(data: Int) -> Int { data? }", some (.expression "data?")⟩,
     ⟨"question-optional", .question .script (.optional int),
       "let data: Int? = null\nlet selected = data?", none⟩,
     ⟨"question-any", .question .script any, "let data: Any = 1\nlet selected = data?", none⟩,
@@ -116,6 +121,7 @@ def spelling : Ty → Option String
   | .primitive .integer => some "Int"
   | .primitive .boolean => some "Bool"
   | .primitive .string => some "Str"
+  | .primitive .error => some "Error"
   | .errorFamily name => some name
   | _ => none
 

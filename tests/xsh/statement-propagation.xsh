@@ -436,11 +436,11 @@ test test_propagation_lints_fix_only_the_redundant_spellings { |ctx|
   assert "lint." not in repeated.stderr
 }
 
-# A pure function fails only through its `Result`. Without one, a propagating
-# statement is rejected like `?`, instead of unwinding out of a function whose
-# signature says it cannot fail.
-test test_pure_statement_propagation_needs_a_result_return { |ctx|
-  let rejected = [
+# A pure function without a `Result` return fails the way a proc declared
+# `-> T` does: a propagating statement unwinds out of it, and its callers see
+# the same type as before.
+test test_pure_statement_propagation_fails_like_a_proc { |ctx|
+  let unwinding = [
     """
 pure length(fail: Bool) -> Int {
   step(fail)
@@ -458,22 +458,24 @@ pure length(fail: Bool) -> Int {
   if fail {
     step(fail)
   }
-  step(false) ?? { |_|
+  step(fail) ?? { |_|
     step(fail)
+    step(false)?
   }
   1
 }
 """,
   ]
-  for body in rejected {
+  for body in unwinding {
     let call = r"""
 print ${length(false)}
+let caught = try { length(true) }
+print ${caught is Err(_)}
+print ${length(true)}
 """
-    let checked = test.run_script(ctx, PRELUDE.replace("proc step", with: "pure step") + body + call)?
-    assert ! checked.success
-    assert checked.status == 2
-    assert "check.try-context" in checked.stderr, checked.stderr
-    assert checked.stdout == ""
+    let source = PRELUDE.replace("proc step", with: "pure step") + body + call
+    let checked = test.expect(ctx, source, status: 3, stderr: ["Step.Bad: stopped"])?
+    assert checked.stdout == "1\ntrue\n", checked.stdout
   }
 
   # A capture gives the failure somewhere to go, and so does a `Result`.
