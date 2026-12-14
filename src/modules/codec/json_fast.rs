@@ -1,4 +1,4 @@
-use super::{DecodeValue, DecodedAtom, Format, decoded_float};
+use super::{DecodeValue, DecodedAtom, decoded_float};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -116,7 +116,7 @@ impl<'a, T: FastRecords> Parser<'a, T> {
         self.pos = end;
         let atom = if float {
             let value = self.text.get(start..end)?.parse::<f64>().ok()?;
-            decoded_float(value, Format::Json).ok()?
+            decoded_float(value).ok()?
         } else if integer_end - digits <= 18 {
             let magnitude = self.bytes[digits..integer_end].iter().fold(0i64, |value, &byte| value * 10 + i64::from(byte - b'0'));
             DecodedAtom::Int(if digits > start { -magnitude } else { magnitude })

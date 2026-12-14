@@ -1,5 +1,7 @@
 type DecodedRow = {index: Int, value: Int, label: Str}
 
+type MetricRow = {peak: Float, count: Int}
+
 pure decode_message(text: Str) -> Str {
   if let Err(error) = json.decode(text) {
     error.message
@@ -19,11 +21,11 @@ test test_json_decode_scalars_keep_integer_and_float_semantics {
   let cases = [
     {text: "0", expected: "0"},
     {text: "-0", expected: "0"},
-    {text: "-0.0", expected: "0"},
-    {text: "1.0", expected: "1"},
-    {text: "1e2", expected: "100"},
-    {text: "1E+2", expected: "100"},
-    {text: "-1.5e1", expected: "-15"},
+    {text: "-0.0", expected: "-0.0"},
+    {text: "1.0", expected: "1.0"},
+    {text: "1e2", expected: "100.0"},
+    {text: "1E+2", expected: "100.0"},
+    {text: "-1.5e1", expected: "-15.0"},
     {text: "0.1", expected: "0.1"},
     {text: "2.5", expected: "2.5"},
     {text: "1e-2", expected: "0.01"},
@@ -31,13 +33,34 @@ test test_json_decode_scalars_keep_integer_and_float_semantics {
     {text: "-9223372036854775808", expected: "-9223372036854775808"},
     {text: "9007199254740993", expected: "9007199254740993"},
     {text: "9223372036854775808.0", expected: "9.223372036854776e+18"},
-    {text: "1e18", expected: "1000000000000000000"},
+    {text: "1e18", expected: "1e+18"},
     {text: "  7  ", expected: "7"},
   ]
   for case in cases {
     let actual = decode_encoded(case.text)
     assert actual == case.expected, f"{case.text}: {actual}"
   }
+}
+
+# The kind of a decoded number follows how it is written, not its value, and
+# survives an encode and decode.
+test test_json_decode_keeps_whole_floats_apart_from_integers {
+  for text in ["2.0", "2147483648.0", "1e2", "-0.0"] {
+    let decoded = json.decode(text)?
+    assert decoded.require(Float) is Ok(_), f"{text} is not a Float"
+    assert decoded.require(Int) is Err(_), f"{text} is an Int"
+    let again = json.decode(json.encode(decoded)?)?
+    assert again.require(Float) is Ok(_), f"{text} does not round-trip"
+  }
+
+  for text in ["2", "2147483648", "-0"] {
+    let decoded = json.decode(text)?
+    assert decoded.require(Int) is Ok(_), f"{text} is not an Int"
+    assert json.encode(decoded)? == f"{text.parse_int()?}", text
+  }
+
+  let row = json.decode(r"""{"peak": 2147483648.0, "count": 3}""")?.require(MetricRow)?
+  assert row.peak == 2147483648.0 and row.count == 3
 }
 
 test test_json_decode_number_failures_name_the_cause {

@@ -252,11 +252,9 @@ struct DecodeSink<'a, T: DecodeValue> {
     slot: Option<Decoded<T>>,
 }
 
-fn decoded_float(value: f64, format: Format) -> Result<DecodedAtom, Error> {
+fn decoded_float(value: f64) -> Result<DecodedAtom, Error> {
     if !value.is_finite() { return Err(Error::new(ErrorKind::OutOfRange, "non-finite number")); }
-    if format == Format::Json && value.fract() == 0.0 && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) && (value as i64) as f64 == value {
-        Ok(DecodedAtom::Int(value as i64))
-    } else { Ok(DecodedAtom::Float(FloatValue::new(value))) }
+    Ok(DecodedAtom::Float(FloatValue::new(value)))
 }
 
 pub(crate) fn charge_scalar_bytes(total: &mut usize, event: &deser::Event<'_>) -> Result<(), Error> {
@@ -311,8 +309,8 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
             Atom::Bool(v) => DecodedAtom::Bool(v),
             Atom::I64(v) => DecodedAtom::Int(v),
             Atom::U64(v) => DecodedAtom::Int(i64::try_from(v).map_err(|_| Error::new(ErrorKind::OutOfRange, "integer exceeds i64"))?),
-            Atom::F64(v) => decoded_float(v, format)?,
-            Atom::F32(v) => decoded_float(f64::from(v), format)?,
+            Atom::F64(v) => decoded_float(v)?,
+            Atom::F32(v) => decoded_float(f64::from(v))?,
             Atom::Str(v) | Atom::Lexical(v) => DecodedAtom::Str(v.as_ref().into()),
             Atom::Bytes(v) if format.supports_bytes() => DecodedAtom::Bytes(v.into_owned()),
             Atom::Ext(v) => {
@@ -320,7 +318,7 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
                     DecodedAtom::Str(datetime.to_string().into())
                 } else if let Some(number) = v.downcast_value_ref::<deser::ext::Number>() {
                     if number.is_integer() { return Err(Error::new(ErrorKind::OutOfRange, "integer exceeds i64")); }
-                    decoded_float(number.value(), format)?
+                    decoded_float(number.value())?
                 } else if let Some(&integer) = v.downcast_ref::<i128>() {
                     DecodedAtom::Int(i64::try_from(integer).map_err(|_| Error::new(ErrorKind::OutOfRange, "integer exceeds i64"))?)
                 } else if let Some(&integer) = v.downcast_ref::<u128>() {
@@ -609,8 +607,11 @@ mod tests {
     fn json_decodes_directly_with_exact_integer_and_float_boundaries() {
         let symbols = crate::symbol::SymbolOwner::new();
         let _scope = symbols.enter();
-        for (input, expected) in [("-9223372036854775808", i64::MIN), ("9223372036854775807", i64::MAX), ("-0.0", 0), ("1e2", 100)] {
+        for (input, expected) in [("-9223372036854775808", i64::MIN), ("9223372036854775807", i64::MAX), ("-0", 0), ("100", 100)] {
             assert!(matches!(decode_json_into::<Value>(input, span()).unwrap(), Value::Int(value) if value == expected), "{input}");
+        }
+        for (input, expected) in [("-0.0", -0.0_f64), ("2.0", 2.0), ("1e2", 100.0), ("1E+2", 100.0), ("2147483648.0", 2_147_483_648.0), ("9223372036854775808.0", 9.223372036854776e18)] {
+            assert!(matches!(decode_json_into::<Value>(input, span()).unwrap(), Value::Float(value) if value.0.to_bits() == expected.to_bits()), "{input}");
         }
         for input in ["1e999", "9223372036854775808", "-9223372036854775809", "18446744073709551616", "99999999999999999999999999999999999999999999999999999999999999"] {
             assert_eq!(decode_json_into::<Value>(input, span()).unwrap_err().variant, "Overflow", "{input}");
