@@ -94,6 +94,11 @@ pub struct Parser<'a> {
     /// A `>>` or `>=` read as a misspelled `]`: the token's end offset,
     /// and what its second character stands for.
     split_type_close: Option<(usize, SplitTypeClose)>,
+    /// The type being read is a declared type (`declared_type_expr`), where
+    /// `>` and `>>` close arguments opened with `[`. Elsewhere a type sits
+    /// inside an expression, whose bracket-counting lookaheads need every
+    /// `[` closed by `]`.
+    declared_type: bool,
 }
 
 /// The second character of a `>>` or `>=` that closed type arguments.
@@ -236,6 +241,7 @@ impl<'a> Parser<'a> {
             nesting_exceeded: false,
             diagnostics: Vec::new(),
             split_type_close: None,
+            declared_type: false,
         }
     }
 

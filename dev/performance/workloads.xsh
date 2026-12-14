@@ -8,9 +8,9 @@
 ##! through a caller's sampler and writes one report.
 ##!
 ##! This is the XSH port of `workloads.py`. The package row shapes are frozen
-##! from `bench/consolidation/fixtures.py` and the fresh-source environment from
-##! `dev/performance/fresh_source.py`; the test checks both against their
-##! sources. The trace reader is `results.trace_records`.
+##! from `dev/performance/consolidation_fixtures.xsh` and the fresh-source
+##! environment from `dev/performance/fresh_source.py`; the test checks the
+##! shapes against the fixtures module. The trace reader is `results.trace_records`.
 use performance.results
 
 ## Items each streaming workload counts at shapes n, 2n and 4n.

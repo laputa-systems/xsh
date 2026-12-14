@@ -1,4 +1,4 @@
-##! harness/guidecheck.py: runs every check of a guide's checks.json and every example of the guide in the
+##! Runs every check of a guide's checks.json and every example of the guide in the
 ##! pinned XSH image, with no network, as the guide states them.
 
 use boundary

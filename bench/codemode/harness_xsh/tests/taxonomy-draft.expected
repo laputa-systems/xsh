@@ -1,0 +1,60 @@
+{
+  "run": "RUN",
+  "attempts": [
+    {
+      "cell": "t-one/ts/0",
+      "attempt": 0,
+      "condition": "ts",
+      "task": "t-one",
+      "status": "provider-error",
+      "codes": [],
+      "category": "harness/provider",
+      "note": ""
+    },
+    {
+      "cell": "t-one/xsh-baseline/0",
+      "attempt": 0,
+      "condition": "xsh-baseline",
+      "task": "t-one",
+      "status": "rejected",
+      "codes": [
+        "check.type-mismatch",
+        "check.unknown-method"
+      ],
+      "category": "result/optional/error handling",
+      "note": ""
+    },
+    {
+      "cell": "t-one/xsh-baseline/0",
+      "attempt": 1,
+      "condition": "xsh-baseline",
+      "task": "t-one",
+      "status": "rejected",
+      "codes": [
+        "check.type-mismatch"
+      ],
+      "category": "result/optional/error handling",
+      "note": ""
+    },
+    {
+      "cell": "t-two/ts/0",
+      "attempt": 0,
+      "condition": "ts",
+      "task": "t-two",
+      "status": "failed",
+      "codes": [],
+      "category": "",
+      "note": ""
+    },
+    {
+      "cell": "t-two/xsh-baseline/0",
+      "attempt": 0,
+      "condition": "xsh-baseline",
+      "task": "t-two",
+      "status": "wrong",
+      "codes": [],
+      "category": "",
+      "note": ""
+    }
+  ]
+}

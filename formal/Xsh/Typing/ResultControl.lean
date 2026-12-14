@@ -50,10 +50,10 @@ def Context.effectErrors : Context → List Diagnostic
   | .procedure false _ => [.effectViolation]
   | _ => []
 
-def Context.contextErrors : Context → List Diagnostic
-  | .pureFunction none | .procedure false none => [.tryContext]
-  | _ => []
-
+/-- Every context may propagate. Outside a `Result` return the failure leaves
+    the function the way a proc declared `-> T` fails, a pure function
+    included, so no context rejects `?` for its return type; only a declared
+    effect clause without `error` does (`effectErrors`). -/
 def checkQuestion (context : Context) (operand : Ty) : Judgment :=
   match operand with
   | .primitive .any => ⟨none, [.dynamicBoundary]⟩
@@ -67,8 +67,10 @@ def checkQuestion (context : Context) (operand : Ty) : Judgment :=
         ⟨some payload, effect ++ [.dynamicBoundary]⟩
       else
         let incompatible := context.targetError.any fun target => !fits "ProcessError" error target
-        ⟨some payload, effect ++ context.contextErrors ++ (if incompatible then [.tryError] else [])⟩
-  | _ => ⟨none, context.effectErrors ++ [.tryResult]⟩
+        ⟨some payload, effect ++ (if incompatible then [.tryError] else [])⟩
+  | .optional _ | .primitive .null => ⟨none, context.effectErrors ++ [.tryResult]⟩
+  -- `?` on a plain value is the value: it cannot fail.
+  | plain => ⟨some plain, []⟩
 
 def checkAssert (context : Context) (condition : Ty) (message : Option Ty) : Judgment :=
   let failure := checkQuestion context (.result (.primitive .unit) (.errorFamily "AssertionError"))
@@ -99,26 +101,44 @@ def checkFallback (left : Ty) (tail : FallbackTail) : Judgment :=
   | .expression right =>
     match left with
     | .result payload _ | .optional payload => ⟨some payload, compare payload right⟩
-    | _ => ⟨none, [.resultFallback]⟩
+    | .primitive .any | .primitive .null => ⟨none, [.resultFallback]⟩
+    -- A plain value is the value; the fallback is checked but never evaluated.
+    | plain => ⟨some plain, compare plain right⟩
   | .handler parameter body =>
     let params := if parameter.accepted then [] else [Diagnostic.fallbackBlockParams]
-    match left with
-    | .result payload _ =>
-      -- A projected handler checks a concrete tail expectation and then the
-      -- handler result. Unit-like expectations are checked only at the latter.
+    -- A projected handler checks a concrete tail expectation and then the
+    -- handler result. Unit-like expectations are checked only at the latter.
+    let handled (payload : Ty) : Judgment :=
       let resultErrors := compare payload body
       let tailErrors := match payload with
         | .primitive .unit | .result (.primitive .unit) _ => []
         | _ => resultErrors
       ⟨some payload, params ++ tailErrors ++ resultErrors⟩
-    | _ => ⟨none, params ++ [.fallbackBlockResult]⟩
+    match left with
+    | .result payload _ => handled payload
+    | .optional _ | .primitive .any | .primitive .null => ⟨none, params ++ [.fallbackBlockResult]⟩
+    -- A plain value's handler never runs; it is checked as the handler of a
+    -- `Result[T, Error]` would be.
+    | plain => handled plain
 
-/-- A handler's parameter type is the Result's error type. An ordinary
-    expression fallback has no handler binding. -/
+/-- A handler's parameter type is the Result's error type, `Error` for a plain
+    value. An ordinary expression fallback has no handler binding. -/
 def handlerInput (left : Ty) : Option Ty :=
   match left with
   | .result _ error => some error
-  | _ => none
+  | .optional _ | .primitive .any | .primitive .null => none
+  | _ => some (.primitive .error)
+
+/-- `?` and `??` on a value that is neither a `Result`, an `Optional`, nor
+    dynamic are that value, and accepted in every context. -/
+theorem plain_value_is_its_own_success :
+    checkQuestion (.pureFunction none) (.primitive .integer) = ⟨some (.primitive .integer), []⟩ ∧
+    checkFallback (.primitive .integer) (.expression (.primitive .integer)) =
+      ⟨some (.primitive .integer), []⟩ ∧
+    (checkFallback (.primitive .integer) (.expression (.primitive .string))).diagnostics = [.typeMismatch] ∧
+    checkFallback (.primitive .integer) (.handler (.explicit 1) (.primitive .integer)) =
+      ⟨some (.primitive .integer), []⟩ ∧
+    (checkQuestion .script (.optional (.primitive .integer))).diagnostics = [.tryResult] := by decide +kernel
 
 theorem capture_uses_payload (payload error : Ty) :
     checkQuestion .capture (.result payload error) = ⟨some payload, []⟩ := rfl

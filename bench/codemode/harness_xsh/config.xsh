@@ -1,4 +1,4 @@
-##! harness/config.py: the pinned images and toolchain, the Luna route, its budgets and the
+##! The pinned images and toolchain, the Luna route, its budgets and the
 ##! directories a run reads and writes.
 
 ## The pinned image every XSH program runs in.
@@ -42,6 +42,21 @@ export const MUSE_ISOLATION = [
   "--preset", "empty", "--disable-web-tools", "--disable-reminders", "--disable-request-user-input", "--disable-shell",
   "--disable-write", "--no-session-log", "--no-foreign-personal-context",
 ]
+
+## The pilot route of the HY4 trials, sessions and context measurements: one model through pi, which takes the
+## provider from the model name.
+export const PILOT_MODEL = "opencode-go/hy4-flash-free"
+## The reasoning effort every pilot call requests.
+export const PILOT_THINKING = "medium"
+## The longest a pilot call may run, in seconds.
+export const PILOT_CALL_TIMEOUT_S = 900
+
+## The commit whose tour the baseline context is built from.
+export const LANE_BASE = "ded677340"
+## The revision the frozen toolchain is built from.
+export const TOOLCHAIN_REVISION = "e5f24f65022171410e375b6353622608fc9285c5"
+## The revision of the SX clean-room guide work.
+export const SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
 
 ## The system prompt of every author call.
 export const SYSTEM_PROMPT = "You write one program that solves the task you are given. Reply with the program only."
@@ -105,7 +120,7 @@ export pure ts_tree_sha256(arch: Arch) -> Str {
 ## port, and the frozen toolchain.
 export type Paths = {bench: Path, harness: Path, port: Path, runs: Path, toolchain: Path}
 
-## The directories config.py derives, from this port's location and CODEMODE_RUNS and CODEMODE_TOOLCHAIN.
+## The directories this harness derives, from this port's location and CODEMODE_RUNS and CODEMODE_TOOLCHAIN.
 export proc paths(port: Path) [env, error] -> Result[Paths, Error] {
   let bench = port.parent()
   let root = bench.parent().parent()

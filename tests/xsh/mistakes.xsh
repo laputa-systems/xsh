@@ -500,23 +500,6 @@ if x > 0:
 test test_xsh_typing_mistakes_name_the_real_cause { |ctx|
   for mistake in [
     {
-      # A `Result[Bool]` condition propagates in a function that can fail,
-      # so the mistake left is writing one where nothing can.
-      name: "fallible_bool_condition",
-      source: r"""pure known(text: Str) -> Result[Bool] {
-  Ok(text != "")
-}
-
-pure present() -> Bool {
-  if known("tmp") { return true }
-  false
-}
-""",
-      code: "check.try-context",
-      cause: "a `Result[Bool]` condition propagates its failure",
-      fix: "",
-    },
-    {
       name: "fallible_int_condition",
       source: r"""if "4".parse_int() { print yes }
 """,
@@ -600,62 +583,16 @@ print ${next}
       fix: "`parsed ?? 0` (recover)",
     },
     {
-      name: "result_field_of_captured_command",
-      source: r"""let out = try run.capture --text echo hi
-let status = out.status
-print ${status}
-""",
-      code: "check.field-access",
-      cause: "`out` is a Result[",
-      fix: "unwrap it with `out?` (propagate)",
-    },
-    {
-      name: "result_field_of_record_call",
-      source: r"""type Rec = {name: Str}
-proc get() -> Result[Rec, Error] { return {name: "a"} }
-let rec = get()
-let name = rec.name
-print ${name}
-""",
-      code: "check.field-access",
-      cause: "`rec` is a Result[Record, Error], not a record",
-      fix: "`rec ?? fallback` (recover)",
-    },
-    {
-      name: "result_field_of_nested_scope_tail",
-      source: r"""let out = cd (p"/tmp") {
-  env ({MIGRATION_ID: "1"}) {
-    run.capture --text echo hi
-  }
-}?
-let stdout = out.stdout
-print ${stdout}
-""",
-      code: "check.field-access",
-      cause: "`out` is a Result[Record, Error], not a record",
-      fix: "the `env` scope is the tail of the `cd` body, so its Result is the body's value; add `?` after its `}`",
-    },
-    {
-      name: "result_field_of_scope_call_tail",
-      source: r"""type Rec = {name: Str}
-proc get() -> Result[Rec, Error] { return {name: "a"} }
-let rec = cd (p"/tmp") { get() }?
-let name = rec.name
-print ${name}
-""",
-      code: "check.field-access",
-      cause: "`rec` is a Result[Record, Error], not a record",
-      fix: "`get()` is the tail of the `cd` body, so its Result is the body's value; add `?` after it",
-    },
-    {
       name: "result_method_of_scope_call_tail",
       source: r"""let count = env ({A: "1"}) { "4".parse_int() }?
 let text = count.byte_len()
 print ${text}
 """,
+      # A method call unwraps one layer of the scope's `Result`; the layer
+      # left is the tail's own `Int`, which has no such method.
       code: "check.unknown-method",
-      cause: "unknown method `byte_len` on Result[Int, Error]",
-      fix: "`\"4\".parse_int()` is the tail of the `env` body",
+      cause: "unknown method `byte_len` on Int",
+      fix: "",
     },
     {
       name: "result_operand_of_scope_call_tail",
@@ -666,16 +603,6 @@ print ${next}
       code: "check.operator-type",
       cause: "`+` is not defined for Result[Int, Error]",
       fix: "is the tail of the `within` body, so its Result is the body's value",
-    },
-    {
-      name: "result_field_of_unpropagated_scope",
-      source: r"""let out = cd (p"/tmp") { run.capture --text echo hi }
-let stdout = out.stdout
-print ${stdout}
-""",
-      code: "check.field-access",
-      cause: "`out` is a Result[Record, Error], not a record",
-      fix: "unwrap it with `out?` (propagate), `out ?? fallback` (recover), or `match`",
     },
     {
       name: "result_in_env_overlay",
@@ -801,7 +728,7 @@ print $rule
 print $target
 """,
       code: "check.operator-type",
-      cause: "operators never join paths",
+      cause: "only `/` joins paths",
       fix: "",
     },
     {
@@ -811,7 +738,7 @@ target += "/x"
 print $target
 """,
       code: "check.operator-type",
-      cause: "operators never join paths",
+      cause: "compound assignment never joins paths",
       fix: "",
     },
     {
@@ -995,24 +922,6 @@ test test_result_compared_with_null_names_the_result_once_per_comparison { |ctx|
   assert hints.len() == 2, report
 }
 
-test test_nested_scope_tail_points_at_the_inner_scope { |ctx|
-  let source = "let out = cd (p\"/tmp\") {\n  env ({A: \"1\"}) {\n    run.capture --text echo hi\n  }\n}?\nlet stdout = out.stdout\nprint $stdout\n"
-  let file = test.temp_file(ctx, name: "nested_scope_tail.xsh", contents: bytes.from_text(source))?
-  let checked = run.capture --text "xsht" check $file
-  let report = checked.stderr
-  assert ! checked.status.exited_with(0), report
-  let lines = report.lines()
-  let marker = [index for index in range(lines.len()) if lines[index] == "    - add `?` here"]
-  assert marker.len() == 1, report
-  assert lines[marker[0] - 1] == "    }", report
-  assert "unwrap it with" not in report, report
-
-  let fixed = "let out = cd (p\"/tmp\") {\n  env ({A: \"1\"}) {\n    run.capture --text echo hi\n  }?\n}?\nlet stdout = out.stdout\nprint $stdout\n"
-  let repaired = test.temp_file(ctx, name: "nested_scope_tail_fixed.xsh", contents: bytes.from_text(fixed))?
-  let rechecked = run.capture --text "xsht" check $repaired
-  assert rechecked.status.exited_with(0), rechecked.stderr
-}
-
 test test_splice_field_path_rewrite_checks_and_runs { |ctx|
   let file = test.temp_file(ctx, name: "splice_bound.xsh", contents: bytes.from_text("let job = {argv: [\"echo\", \"spliced-ok\"]}\nlet argv = job.argv\nrun @argv\n"))?
   let checked = run.capture --text "xsht" check $file
@@ -1042,120 +951,6 @@ type Explained = {name: Str, source: Str, code: Str, cause: Str, origin: Str?, n
 pure explained_mistakes() -> List[Explained] {
   [
     {
-      name: "try_on_proc_call",
-      source: r"""proc date_ns(date: Str) -> Int {
-  date.byte_len()
-}
-let today = date_ns("x")?
-print $today
-""",
-      code: "check.try-result",
-      cause: "this call has type Int, not Result",
-      origin: "`date_ns` returns Int",
-      note: "`date_ns` is declared `proc date_ns(date: Str) -> Int` at line 1; a proc's failures propagate to its caller on their own",
-      fix: "drop the `?`",
-      becomes: "let today = date_ns(\"x\")",
-    },
-    {
-      name: "try_on_plain_value",
-      source: "let n = 3\nlet m = n?\nprint $m\n",
-      code: "check.try-result",
-      cause: "this value has type Int, not Result",
-      origin: null,
-      note: "the rule: `?` unwraps a Result",
-      fix: "drop the `?`",
-      becomes: "let m = n",
-    },
-    {
-      name: "try_in_uncalled_pure_function",
-      source: r"""pure first(xs: List[Str]) -> Str {
-  let n = "3".parse_int()?
-  xs[n]
-}
-""",
-      code: "check.try-context",
-      cause: "`?` requires a Result-returning context",
-      origin: "`first` returns Str, not a Result",
-      note: "`first` is declared `pure first(xs: List[Str]) -> Str` at line 1",
-      fix: "declare the return a Result so the failure reaches the caller",
-      becomes: "pure first(xs: List[Str]) -> Result[Str] {",
-    },
-    {
-      name: "try_under_string_default_with_arrow_and_brace",
-      source: r"""pure g(sep: Str = "->{") -> Int {
-  let n = "3".parse_int()?
-  n
-}
-""",
-      code: "check.try-context",
-      cause: "`?` requires a Result-returning context",
-      origin: "`g` returns Int, not a Result",
-      note: "`g` is declared `pure g(sep: Str = \"->{\") -> Int` at line 1",
-      fix: "declare the return a Result so the failure reaches the caller",
-      becomes: "pure g(sep: Str = \"->{\") -> Result[Int] {",
-    },
-    {
-      name: "try_under_non_ascii_header",
-      source: r"""pure g(sep: Str = "éü") -> Int {
-  let n = "3".parse_int()?
-  n
-}
-""",
-      code: "check.try-context",
-      cause: "`?` requires a Result-returning context",
-      origin: "`g` returns Int, not a Result",
-      note: "`g` is declared `pure g(sep: Str = \"éü\") -> Int` at line 1",
-      fix: "declare the return a Result so the failure reaches the caller",
-      becomes: "pure g(sep: Str = \"éü\") -> Result[Int] {",
-    },
-    {
-      name: "fallback_after_non_ascii",
-      source: "let label = \"größe\"\nlet n = label.byte_len()\nlet m = n ?? 0\nprint $m\n",
-      code: "check.result-fallback",
-      cause: "`n` has type Int, never null or an error",
-      origin: null,
-      note: "the rule: `??` supplies a value when a Result holds an error or an Optional holds null",
-      fix: "drop the `?? 0`",
-      becomes: "let m = n",
-    },
-    {
-      name: "ok_pattern_in_last_arm",
-      source: "let n = 3\nmatch n {\n  1 => print one\n  Ok(v) => print $v\n}\n",
-      code: "check.pattern-type",
-      cause: "the matched value has type Int, not Result",
-      origin: null,
-      note: "the rule: `Ok(...)` and `Err(...)` match the two cases of a Result",
-      fix: "match the value itself",
-      becomes: "v => print $v",
-    },
-    {
-      name: "null_safe_field_on_record",
-      source: r"""let r = {a: "é"}
-print ${r?.a}
-""",
-      code: "check.null-safe-field",
-      cause: "the receiver has type Record, never null or an error",
-      origin: null,
-      note: "the rule: `?.` reads a field only when",
-      fix: "read the field with `.`",
-      becomes: r"print ${r.a}",
-    },
-    {
-      name: "field_of_unpropagated_call",
-      source: r"""type Rec = {name: Str}
-proc get() -> Result[Rec, Error] { return {name: "a"} }
-let rec = get()
-let name = rec.name
-print ${name}
-""",
-      code: "check.field-access",
-      cause: "`rec` is a Result[Record, Error], not a record",
-      origin: "the Result comes from `get()`",
-      note: "the rule: a field is read from a record",
-      fix: "add `?` where the Result is produced, so `rec` holds the value",
-      becomes: "let rec = get()?",
-    },
-    {
       name: "detached_else",
       source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n",
       code: "parse.detached-else",
@@ -1179,23 +974,23 @@ print ${r.jan}
     },
     {
       name: "angle_bracket_type_arguments",
-      source: "var xs: List[Int> = []\nprint \${xs.len()}\n",
+      source: "let v: Any = [1]\nlet ok = v is List[Int>\nprint $ok\n",
       code: "parse.expected-token",
       cause: "write `]` here",
       origin: null,
       note: "the rule: type arguments are written in square brackets",
       fix: "close the type arguments with `]`",
-      becomes: "var xs: List[Int] = []",
+      becomes: "let ok = v is List[Int]",
     },
     {
       name: "angle_brackets_lexed_as_shift",
-      source: "var xs: List[List[Int>> = []\nprint \${xs.len()}\n",
+      source: "let v: Any = [[1]]\nlet ok = v is List[List[Int>>\nprint $ok\n",
       code: "parse.expected-token",
       cause: "write `]` here",
       origin: null,
       note: "the rule: type arguments are written in square brackets",
       fix: "close the type arguments with `]`",
-      becomes: "var xs: List[List[Int]] = []",
+      becomes: "let ok = v is List[List[Int]]",
     },
     {
       name: "angle_bracket_lexed_with_equals",
@@ -1252,10 +1047,8 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   var programs = [{name: mistake.name, source: bytes.from_text(mistake.source)} for mistake in explained_mistakes()]
   for extra in [
     {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
-    {name: "crlf_try_on_plain_value", source: "let n = 3\nlet m = n?\nprint $m\n".replace("\n", with: "\r\n")},
-    {name: "map_angle_bracket", source: "var m: Map[Str, Int> = {}\nprint \${m.len()}\n"},
+    {name: "map_angle_bracket", source: "let v: Any = {}\nlet ok = v is Map[Str, Int>\nprint $ok\n"},
     {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
-    {name: "field_of_ok_value", source: "let rec = Ok({name: \"a\"})\nprint \${rec.name}\n"},
   ] {
     programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
   }
@@ -1286,18 +1079,7 @@ test test_no_edit_where_it_would_not_check { |ctx|
     {name: "pattern_on_unknown_type", source: "proc read_page() -> Result[nosuch.Page] { return 1 }\nlet answer = match read_page() {\n  Ok(answer) => answer\n  Err(error) => { exit 4 }\n}\nprint \${answer.pages}\n", code: "check.pattern-type", help: null},
     {name: "fallback_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  let q = read_page() ?? 0\n  q\n}\n", code: "check.result-fallback", help: null},
     {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
-    {name: "fallback_after_parenthesised_left", source: "let n = 3\nlet m = (n + 1) ?? 0\nprint $m\n", code: "check.result-fallback", help: "drop `??` and its fallback `0`"},
-    {name: "fallback_before_parenthesised_right", source: "let n = 3\nlet m = n ?? (n + 1)\nprint $m\n", code: "check.result-fallback", help: "drop `??` and its fallback `n + 1`"},
-    {name: "fallback_inside_parentheses", source: "let n = 3\nlet m = (n ?? 0) + 1\nprint $m\n", code: "check.result-fallback", help: "drop `??` and its fallback `0`"},
-    {name: "try_on_parenthesised_value", source: "let n = 3\nlet m = (n + 1)?\nprint $m\n", code: "check.try-result", help: "drop the `?`"},
-    {name: "try_in_function_returning_a_callable", source: "pure adder(s: Str) -> pure(v: Int) -> Int {\n  let n = s.parse_int()?\n  { |v| v + n }\n}\n", code: "check.try-context", help: "or declare `proc adder(...)`: a proc's failures propagate to its caller"},
-    {name: "try_in_called_pure_function", source: "pure first(xs: List[Str]) -> Str {\n  let n = \"3\".parse_int()?\n  xs[n]\n}\nprint \${first([\"a\"])}\n", code: "check.try-context", help: "declare the return `Result[Str]` so the failure reaches the caller; each call then holds a Result to unwrap with `?` or `??`"},
-    {name: "ok_pattern_before_else", source: "let n = 3\nmatch n {\n  Ok(v) => print $v\n  else => print other\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
     {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
-    {name: "ok_pattern_in_if_let", source: "let n = 3\nif let Ok(v) = n {\n  print $v\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
-    {name: "field_of_annotated_result", source: "type Rec = {name: Str}\nproc get() -> Result[Rec, Error] { return {name: \"a\"} }\nlet rec: Result[Rec] = get()\nprint \${rec.name}\n", code: "check.field-access", help: null},
-    {name: "field_of_result_in_pure_function", source: "type Rec = {name: Str}\npure get() -> Result[Rec] { Ok({name: \"a\"}) }\npure h() -> Str {\n  let rec = get()\n  rec.name\n}\nprint \${h()}\n", code: "check.field-access", help: null},
-    {name: "field_of_result_from_if", source: "type Rec = {name: Str}\nproc get() -> Result[Rec, Error] { return {name: \"a\"} }\nlet rec = if true { get() } else { get() }\nprint \${rec.name}\n", code: "check.field-access", help: null},
   ]
   for mistake in unedited {
     let found = check_json(ctx, mistake.name + ".xsh", bytes.from_text(mistake.source))?

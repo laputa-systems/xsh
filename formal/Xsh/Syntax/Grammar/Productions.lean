@@ -322,7 +322,7 @@ def «binding_rest» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .colon, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .term ⟨.tag .equals, false⟩,
       .rule "expression_or_run"
@@ -389,7 +389,7 @@ def «type_declaration» : Rule where
         ],
         .rule "record_schema",
         .seq [
-          .rule "type_expr",
+          .rule "declared_type_expr",
           .opt (
             .rule "int_bounds")
         ]
@@ -640,7 +640,7 @@ def «proc_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .rule "block"
     ]
@@ -660,7 +660,7 @@ def «pure_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .rule "block"
     ]
@@ -682,7 +682,7 @@ def «stream_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .rule "block"
     ]
@@ -698,7 +698,7 @@ def «cli_entry» : Rule where
         .term ⟨.tag .ident, false⟩),
       .seq [
         .term ⟨.tag .lParen, false⟩,
-        .rule "parameters",
+        .rule "declared_parameters",
         .term ⟨.tag .rParen, false⟩
       ],
       .opt (
@@ -706,7 +706,7 @@ def «cli_entry» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .arrow, false⟩,
-          .rule "type_expr"
+          .rule "declared_type_expr"
         ]),
       .opt (
         .seq [
@@ -748,7 +748,7 @@ def «inferred_parameters» : Rule where
   body :=
     .list true false (
       .alt [
-        .rule "parameter",
+        .rule "declared_parameter",
         .seq [
           .opt (
             .seq [
@@ -803,6 +803,51 @@ def «parameter» : Rule where
         ]
       ]
     ]
+
+
+/-- A parameter of a declared function, whose type is a `declared_type_expr`. -/
+def «declared_parameter» : Rule where
+  section_ := .declarations
+  name := "declared_parameter"
+  body :=
+    .alt [
+      .seq [
+        .term ⟨.tag .ident, false⟩,
+        .seq [
+          .term ⟨.tag .colon, false⟩,
+          .rule "declared_type_expr"
+        ],
+        .opt (
+          .seq [
+            .term ⟨.tag .equals, false⟩,
+            .rule "expression"
+          ])
+      ],
+      .seq [
+        .term ⟨.tag .ident, false⟩,
+        .term ⟨.tag .equals, false⟩,
+        .rule "expression"
+      ],
+      .seq [
+        .seq [
+          .term ⟨.tag .dot, false⟩,
+          .term ⟨.tag .dot, true⟩,
+          .term ⟨.tag .dot, true⟩
+        ],
+        .term ⟨.tag .ident, false⟩,
+        .seq [
+          .term ⟨.tag .colon, false⟩,
+          .rule "declared_type_expr"
+        ]
+      ]
+    ]
+
+def «declared_parameters» : Rule where
+  section_ := .declarations
+  name := "declared_parameters"
+  body :=
+    .list true false (
+      .rule "declared_parameter")
 
 def «effects» : Rule where
   section_ := .declarations
@@ -900,6 +945,16 @@ def «postfix_guard» : Rule where
       .rule "expression"
     ]
 
+/-- `if CONDITION` after a control statement's operand, or after `continue`, means `when CONDITION`: `exit 1 if failed`, `return x if done`, `continue if done`. After a bare `return` or `break`, `if` begins the value. -/
+def «if_guard» : Rule where
+  section_ := .statements
+  name := "if_guard"
+  body :=
+    .seq [
+      .term ⟨.keyword .«if», false⟩,
+      .rule "expression"
+    ]
+
 def «guarded_value» : Rule where
   section_ := .statements
   name := "guarded_value"
@@ -930,7 +985,11 @@ def «return_statement» : Rule where
       .opt (
         .alt [
           .rule "postfix_guard",
-          .rule "guarded_value"
+          .rule "guarded_value",
+          .seq [
+            .rule "expression_item",
+            .rule "if_guard"
+          ]
         ])
     ]
 
@@ -963,7 +1022,10 @@ def «break_statement» : Rule where
           .seq [
             .rule "expression",
             .opt (
-              .rule "postfix_guard")
+              .alt [
+                .rule "postfix_guard",
+                .rule "if_guard"
+              ])
           ]
         ])
     ]
@@ -979,7 +1041,10 @@ def «exit_statement» : Rule where
         .line (
           .rule "expression"),
         .opt (
-          .rule "postfix_guard")
+          .alt [
+            .rule "postfix_guard",
+            .rule "if_guard"
+          ])
       ]
     ]
 
@@ -994,7 +1059,10 @@ def «fail_statement» : Rule where
         .line (
           .rule "expression"),
         .opt (
-          .rule "postfix_guard")
+          .alt [
+            .rule "postfix_guard",
+            .rule "if_guard"
+          ])
       ]
     ]
 
@@ -1028,7 +1096,10 @@ def «continue_statement» : Rule where
     .seq [
       .term ⟨.keyword .«continue», false⟩,
       .opt (
-        .rule "postfix_guard")
+        .alt [
+          .rule "postfix_guard",
+          .rule "if_guard"
+        ])
     ]
 
 def «defer_statement» : Rule where
@@ -1997,6 +2068,10 @@ def «primary» : Rule where
       .rule "record_literal",
       .rule "map_comprehension",
       .rule "block",
+      .seq [
+        .term ⟨.tag .lParen, false⟩,
+        .term ⟨.tag .rParen, false⟩
+      ],
       .seq [
         .term ⟨.tag .lParen, false⟩,
         .group (
@@ -3695,6 +3770,85 @@ def «type_arguments» : Rule where
       .term ⟨.tag .rBracket, false⟩
     ]
 
+
+def «square_close» : Rule where
+  section_ := .types
+  name := "square_close"
+  body :=
+    .alt [
+      .term ⟨.tag .rBracket, false⟩,
+      .term ⟨.tag .gt, false⟩
+    ]
+
+/-- The type of a binding, a declared function's parameter or result, or a type alias: a `type_expr` whose arguments may also close with `>` (`square_close`), `List[Int>`, or two lists at once with `>>` (`declared_close_two`). A callable type's parameters and result, a conversion's type and a pattern's type are not declared types; inside an expression their arguments close with `]` only. -/
+def «declared_type_expr» : Rule where
+  section_ := .types
+  name := "declared_type_expr"
+  body :=
+    .alt [
+      .rule "callable_type",
+      .seq [
+        .alt [
+          .rule "declared_builtin_type",
+          .rule "named_type"
+        ],
+        .opt (
+          .rule "declared_type_arguments"),
+        .opt (
+          .term ⟨.tag .question, false⟩)
+      ]
+    ]
+
+def «declared_builtin_type» : Rule where
+  section_ := .types
+  name := "declared_builtin_type"
+  body :=
+    .alt [
+      .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .rule "square_close"],
+      .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_close_two"],
+      .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .rule "square_close"],
+      .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lBracket, false⟩, .opt (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_close_two"],
+      .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .rule "square_close"],
+      .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_close_two"],
+      .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .rule "square_close"],
+      .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_close_two"],
+      .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .rule "square_close"],
+      .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lBracket, false⟩, .opt (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_close_two"],
+      .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .rule "square_close"],
+      .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lBracket, false⟩, .star (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_close_two"],
+      .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .rule "square_close"],
+      .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_close_two"],
+      .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .rule "square_close"],
+      .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_close_two"]
+    ]
+
+def «declared_type_arguments» : Rule where
+  section_ := .types
+  name := "declared_type_arguments"
+  body :=
+    .alt [
+      .seq [.term ⟨.tag .lBracket, false⟩, .term ⟨.tag .rBracket, false⟩],
+      .seq [.term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .rule "square_close"],
+      .seq [.term ⟨.tag .lBracket, false⟩, .star (.seq [.rule "declared_type_expr", .term ⟨.tag .comma, false⟩]), .rule "declared_close_two"]
+    ]
+
+/-- A declared type whose last arguments close with `>>`, which also closes the arguments around it: the `List[Int>>` of `Map[Str, List[Int>>`. -/
+def «declared_close_two» : Rule where
+  section_ := .types
+  name := "declared_close_two"
+  body :=
+    .alt [
+      .seq [.term ⟨.word "List", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "Map", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "Stream", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "Module", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "Result", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .opt (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "Union", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "NonEmpty", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+      .seq [.term ⟨.word "Set", false⟩, .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .term ⟨.tag .gtGt, false⟩],
+      .seq [.rule "named_type", .term ⟨.tag .lBracket, false⟩, .rule "declared_type_expr", .star (.seq [.term ⟨.tag .comma, false⟩, .rule "declared_type_expr"]), .term ⟨.tag .gtGt, false⟩]
+    ]
+
 def «run_statement» : Rule where
   section_ := .commands
   name := "run_statement"
@@ -4355,8 +4509,8 @@ def productions : List Rule := [
   Production.«nominal_type_declaration», Production.«record_schema», Production.«schema_field», Production.«module_contract»,
   Production.«contract_entry», Production.«enum_declaration», Production.«error_declaration», Production.«error_variant»,
   Production.«proc_declaration», Production.«pure_declaration», Production.«stream_declaration», Production.«cli_entry»,
-  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter»,
-  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard»,
+  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter», Production.«declared_parameter», Production.«declared_parameters»,
+  Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard», Production.«if_guard»,
   Production.«guarded_value», Production.«return_statement», Production.«yield_statement», Production.«break_statement»,
   Production.«exit_statement», Production.«fail_statement», Production.«wait_until_statement», Production.«continue_statement»,
   Production.«defer_statement», Production.«assert_statement», Production.«expression_statement», Production.«guarded_expression_statement»,
@@ -4383,7 +4537,7 @@ def productions : List Rule := [
   Production.«typed_pattern», Production.«primary_pattern», Production.«list_pattern», Production.«list_rest»,
   Production.«record_pattern», Production.«record_pattern_field», Production.«condition_primary_pattern», Production.«condition_payload»,
   Production.«condition_test_pattern», Production.«type_expr», Production.«callable_type», Production.«builtin_type»,
-  Production.«named_type», Production.«type_arguments», Production.«run_statement», Production.«named_command»,
+  Production.«named_type», Production.«type_arguments», Production.«square_close», Production.«declared_type_expr», Production.«declared_builtin_type», Production.«declared_type_arguments», Production.«declared_close_two», Production.«run_statement», Production.«named_command»,
   Production.«print_statement», Production.«env_assignment», Production.«command_argument», Production.«call_argument_chain»,
   Production.«codec_schema_argument», Production.«glued_postfix», Production.«word», Production.«dollar_name»,
   Production.«dollar_suffix», Production.«run_form», Production.«run_end», Production.«run_segment»,

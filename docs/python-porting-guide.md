@@ -587,6 +587,95 @@ macOS arm64 build; Linux paths ran in a container) taught these lessons.
   of imported modules that another lane was editing. Fix by file list and
   review the diff.
 
+## Port a benchmark driver that launches containers and compares binaries
+
+The consolidation runner and preparer and the stdlib-port runner and parity
+check (`dev/performance/{consolidation,stdlib}_*.xsh`, campaign slice P8; XSH
+`780e54e`, macOS arm64 build, Linux checked in the pinned test image) taught
+these lessons.
+
+- **A driver that compares two binaries is not an oracle.** `parity.py` and
+  `run.py` ran two xsh builds against each other, so both port. A file that
+  runs CPython as the subject (`bench/consolidation/python/*`) stays Python;
+  say so in the roadmap and the README.
+- **Launch the container runner with `env -i`.** `env:` on a command only
+  overlays the parent's environment (XSH-478), and the benchmark measures a
+  clean one.
+- **Mount one directory, so import file-relative.** The container mounts
+  `dev/performance` read-only at `/harness`, so the in-container module uses
+  `use cli_options as options` while tests import `performance.X`.
+- **Capture with a FIFO and `poll_fds`; keep chunks in a list.** Repeated
+  `bytes.concat` in the read loop is quadratic; push chunks and join once.
+- **There is no rusage for a spawned child.** `cpu_ns` and `max_rss_bytes`
+  are null (XSH-476); say so in the report's `resource_scope` and the commit.
+- **Reserved words and small spellings.** `run` is reserved, so name the
+  module `harness` or the function `launch`. A `const` cannot call a
+  constructor: return a list from a `pure fn`. Map literals take no `name:`
+  puns. A raw triple string cannot end with a quote. `Float` has no sort
+  (XSH-470), so keep a short insertion sort for medians. `f"{x:.2f}"` is
+  rejected: use `Float.format` and pad with `:>N`. Build a multi-line
+  string with a list and `join("\n")`.
+- **`Path.exists()` before `is_file()`.** A missing path is an error, not
+  false (XSH-421). `Path.resolve()` of a missing path also fails (XSH-477).
+- **Do not branch on `Any == false`.** It failed the compile with
+  `compact.indexed-build` (XSH-475); read the value into a `Bool?` first.
+- **Test host orchestration with a fake `docker` first on `PATH`.** The
+  fake logs its argv and prints canned output, so a native test asserts the
+  exact docker calls, the effects tar and the parsed rounds. Real containers
+  prove only the part the fake cannot: say which kernel limits remained (Docker
+  Desktop cannot bind-mount `/proc/modules`).
+- **Show parity by diffing the JSON, then mask the clock.** Run the Python and
+  XSH drivers on the same inputs, `cmp` the result files, and for timing
+  runs compare keys, types, sample orders and verdicts instead of values. The
+  XSH spawn measured about 2 ms slower on both sides of a comparison.
+- **Symlink modes depend on the mount.** A test that pins a symlink's mode
+  passes on a Linux disk and fails on macOS and on a virtiofs mount, in Python
+  and XSH alike. Run it with `TMPDIR=/tmp` in the container.
+- **Drop tests that pin Python internals.** `Popen` and `pthread_sigmask`
+  tests become real-signal tests of the entry (INT 130, TERM 143).
+- **`xsht lint --fix` is safe on your own new files.** Give it the file list
+  and review the diff.
+
+## Port a research harness that has recorded runs
+
+`bench/codemode` was a Python harness with a live provider, containers, a
+bootstrap report and runs already on disk (XSH `de70905`, macOS arm64 with the real
+container boundary; no model call was made). The lessons:
+
+- **The recorded outputs are the oracle for pure parts.** Print what the
+  Python `report` wrote for each recorded run into a golden file with a shell
+  redirect (a captured string loses its final newline) and compare the port's
+  bytes with it. `replay.xsh` reruns every recorded run this way.
+- **A fake author turns a live command into a parity run.** Put a fake `pi` first
+  on `HOME/.local/bin` that picks a canned reply per task, run the Python and XSH
+  command on the same arguments with the real containers, and diff the prompts,
+  replies, tool ledgers and stdout. Only timings, container names and run paths
+  differ. A fake that picks its scenario by hashing the task id needs a rule both
+  languages agree on.
+- **Compare file by file, then field by field.** Keys that Python's `json.dumps`
+  wrote in insertion order come out sorted from `json.encode`; build the object
+  with `pyjson.Member` when a recorded file's key order matters, and say where
+  you accepted sorted keys.
+- **Reproduce the random stream, not the statistics.** The bootstrap reseeds
+  `Random(7)` per call; draw `rounds * tasks` floats once and index into them.
+  It is CPU-bound, so a debug-build report of 32 cells takes minutes: test it on
+  a one-condition fixture and prove the multi-condition path on real runs.
+- **Enum variants resolve by the expected type.** Write `let x: T = .Variant`;
+  `T.Variant` often does not parse. Constructor names must be unique per module,
+  `run`, `backoff` and `Record` are reserved or built in, a map literal `{CONST: v}`
+  keys by the word (assign with an index instead), an empty `{}` block is Unit
+  (type an empty `Map[Str]`), and optional struct fields cannot be absent in
+  `require`.
+- **Tests that wait on a real clock become budget tests.** A backoff test that
+  sleeps 60 s is replaced by one whose budget is zero, which asserts the stop
+  path; the sleeping path stays a ticket until the delay is injectable.
+- **Keep what the digests name.** Task fixtures that preregistrations and recorded
+  plans pin by digest stay Python, with their `fixture_host.py`; record the reason
+  in the roadmap rather than porting them.
+- **Retire the parity tools with the reference.** A script whose only job was
+  re-judging with Python (`python_rejudge.py` and its `--judged` mode) goes in the
+  same change as the Python harness, and the commit body records the parity runs.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the

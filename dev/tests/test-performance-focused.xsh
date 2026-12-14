@@ -43,7 +43,7 @@ proc main() [fs, io, error] {
 # is what a container run prints instead of running its command, `mutate` is a
 # shell script that runs when the container ends, `run-sleep` makes the run
 # wait that many seconds for a TERM (`swap-marker` then replaces the lease marker
-# on the TERM), `sticky` keeps the container after `rm`. A run keeps its
+# on the TERM, creating the new file first so it cannot reuse the old inode), `sticky` keeps the container after `rm`. A run keeps its
 # arguments one per line in `args`, the lease text it saw in `during` and, when
 # the lease marker existed, `marker-present`; `lease` and `marker` name them.
 const fake_docker = r"""
@@ -83,7 +83,7 @@ run)
   if [ -e "$state/run-sleep" ]; then
     sleep "$(cat "$state/run-sleep")" &
     pid=$!
-    trap 'echo terminated >> "$state/log"; kill "$pid"; if [ -e "$state/swap-marker" ]; then rm -f "$(cat "$state/marker")"; : > "$(cat "$state/marker")"; fi; exit 143' TERM
+    trap 'echo terminated >> "$state/log"; kill "$pid"; if [ -e "$state/swap-marker" ]; then marker=$(cat "$state/marker"); : > "$marker.swap"; mv -f "$marker.swap" "$marker"; fi; exit 143' TERM
     : > "$state/run-ready"
     wait "$pid"
   fi

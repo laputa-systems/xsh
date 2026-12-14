@@ -18,7 +18,7 @@
 ##! The registry is the frozen workload matrix (startup, streaming, package
 ##! JSON and directory fixtures, spawn), the core command cases, and with
 ##! `--laputa` the PM entry points. The package and core fixtures are generated
-##! here from the same frozen shapes as `bench/consolidation/fixtures.py` and
+##! here from the same frozen shapes as `dev/performance/consolidation_fixtures.xsh` and
 ##! `dev/performance/core_cases.py`, which other campaign slices own.
 
 use performance.measure
@@ -534,7 +534,7 @@ pure package_json(name: Str, version: Int) -> Str {
 ## Writes the package fixture for `package_rows` rows at `root`, which must
 ## not exist: the file tree, the package index with its replacement and
 ## addition, and the expected stdout of the JSON and directory workloads. The
-## bytes equal those `bench/consolidation/fixtures.py` writes; its pipeline
+## bytes equal those `dev/performance/consolidation_fixtures.xsh` writes; its pipeline
 ## header, startup and spawn oracles and manifest, which no case here reads,
 ## are left out.
 export proc generate_package_fixture(root: Path, package_rows: Int) -> Result[Unit, Error] {

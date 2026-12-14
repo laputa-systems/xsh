@@ -12,14 +12,14 @@ imported:
 
 | SX piece | Reused as | Why |
 |---|---|---|
-| `bench/codemode/pilot.py` `ask` and `PI_ISOLATION` | `harness/model.py` | The same isolated `pi` call: fresh session, fixed system prompt, no tools, extensions, MCP, skills, context files or templates, offline startup, and a model guard that refuses every model but the pinned one |
-| `pilot.extract` | `prompts.extract` | The same mechanical fence rule, with XSH and TypeScript tags |
-| `probe.py` trial loop and `repair_prompt` | `trial.py`, `prompts.repair_prompt` | At most three programs; feedback only from the checker, a runtime failure, or a tool rejecting its input; a completed wrong program ends the trial |
+| `bench/codemode/pilot.py` `ask` and `PI_ISOLATION` | `harness_xsh/model.xsh` | The same isolated `pi` call: fresh session, fixed system prompt, no tools, extensions, MCP, skills, context files or templates, offline startup, and a model guard that refuses every model but the pinned one |
+| `pilot.extract` | `prompts.extract` in `harness_xsh/prompts.xsh` | The same mechanical fence rule, with XSH and TypeScript tags |
+| `probe.py` trial loop and `repair_prompt` | `harness_xsh/trial.xsh`, `harness_xsh/parity.xsh` | At most three programs; feedback only from the checker, a runtime failure, or a tool rejecting its input; a completed wrong program ends the trial |
 | `host.mjs` response semantics | `harness/service.mjs` | Exact input matching, ordered results, a read repeating its last result, a write served once, kinds `Timeout` to `Failed` |
-| `typescript.py` declaration generator | `bindings.py` | One declaration source generates both languages' bindings, so neither arm gets a stronger operation |
+| `typescript.py` declaration generator | `harness_xsh/bindings.xsh` | One declaration source generates both languages' bindings, so neither arm gets a stronger operation |
 | `workflows/sandbox.py` and `definition.py` | `fixtures.py`, per-task `fixture.py` | Deterministic `setup` per attempt and a separate `judge` over final state, effects and service ledgers |
-| `workflows/records.py`, `metrics.py`, `report.py`, `repairs.py` | `trial.py`, `report.py` | Per-attempt status, effects and usage records; per-diagnostic repair counts |
-| `probe.bootstrap` | `report.bootstrap` | Task-clustered percentile intervals |
+| `workflows/records.py`, `metrics.py`, `report.py`, `repairs.py` | `harness_xsh/trial.xsh`, `harness_xsh/report.xsh` | Per-attempt status, effects and usage records; per-diagnostic repair counts |
+| `probe.bootstrap` | `luna.bootstrap` in `harness_xsh/luna.xsh` | Task-clustered percentile intervals |
 | SX tasks | 5 of the 12 development tasks | `dev-events-pages`, `dev-retry-ci`, `dev-low-stock-alerts`/`restock-orders` and `backup-rotation` shaped `dev-audit-errors`, `dev-ci-retry`, `dev-restock` and `dev-prune-backups` |
 
 SX's virtual clock and in-process host do not carry over: XSH programs run as real
@@ -100,7 +100,7 @@ Model access stays on the host. Every program is checked and run in a container:
 The toolchain is `xsh` and `xsht` built with `--profile verification` from the
 lane base `ded677340` (same tree and commit time as the `c68ac9594` name the
 checkout history also carries), copied to `.work/codemode-runs/toolchain`, and
-pinned by SHA-256 in `harness/config.py`; every run refuses a binary or image
+pinned by SHA-256 in `harness_xsh/config.xsh`; every run refuses a binary or image
 that differs.
 A trial refuses a task or context whose digest changed since its manifest was written.
 

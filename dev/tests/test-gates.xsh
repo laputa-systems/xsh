@@ -2955,11 +2955,17 @@ test test_json_n_case_has_correctness_only_scope_and_requires_explicit_selection
 
 test test_performance_python_owners_select_contract_tests {
   let context = fixtures.linux_context(p"/repo")?
-  let harness = gates.plan_paths(context, tests.Verification, ["bench/consolidation/run.py"], [], gates.Change)?
-  assert [entry.id for entry in harness.cases] == ["verification/consolidation-harness"]
-  for changed_path in ["bench/consolidation/test_harness.py", "bench/consolidation/fixtures.py", "bench/consolidation/prepare.py"] {
+  for changed_path in ["dev/performance/consolidation-run.xsh", "dev/performance/consolidation_harness.xsh", "dev/tests/test-consolidation-harness.xsh", "bench/consolidation/fetch.xsh", "bench/consolidation/versions.lock.json"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/consolidation-harness"]
+  }
+  for changed_path in ["dev/performance/consolidation-prepare.xsh", "dev/performance/consolidation_prepare.xsh", "dev/tests/test-consolidation-prepare.xsh"] {
+    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in plan.cases] == ["verification/consolidation-prepare"]
+  }
+  for changed_path in ["dev/performance/stdlib_run.xsh", "dev/performance/stdlib_parity.xsh", "dev/performance/stdlib_port.xsh", "dev/performance/stdlib-port-run.xsh", "dev/performance/stdlib-port-parity.xsh", "dev/tests/test-stdlib-port.xsh", "bench/stdlib-port/linux-runner.xsh"] {
+    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in plan.cases] == ["verification/stdlib-port"]
   }
   for changed_path in ["dev/performance/tokei_scenario.xsh", "dev/performance/tokei_case.xsh", "dev/performance/tokei_driver.xsh", "dev/tests/test-tokei-scenario.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
@@ -2991,7 +2997,7 @@ test test_performance_python_owners_select_contract_tests {
   }
   for changed_path in ["dev/performance/consolidation_fixtures.xsh", "dev/performance/consolidation-fixtures.xsh", "dev/tests/test-consolidation-fixtures.xsh"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    let expected = if changed_path.ends_with("consolidation_fixtures.xsh") { ["verification/workloads", "verification/consolidation-fixtures"] } else { ["verification/consolidation-fixtures"] }
+    let expected = if changed_path.ends_with("consolidation_fixtures.xsh") { ["verification/workloads", "verification/consolidation-fixtures", "verification/consolidation-harness"] } else { ["verification/consolidation-fixtures"] }
     assert [entry.id for entry in plan.cases] == expected
     assert plan.products == [tests.Xsh, tests.Xsht]
   }

@@ -1,4 +1,4 @@
-##! Scores a Luna run as harness/report.py's luna-report does: only complete attested pairs count,
+##! Scores a Luna run, as luna-report prints it: only complete attested pairs count,
 ##! rates average samples within a task and then tasks, and intervals bootstrap over tasks.
 
 use config
@@ -21,8 +21,16 @@ export enum Arm: Str { Xsh = "xsh", Ts = "ts" }
 ## A trial record's lifecycle state.
 export enum RecordState: Str { Running = "running", Done = "done", InfraError = "infra-error", Unscored = "unscored" }
 
-## How a scored program ended.
-export enum Program: Str { Correct = "correct", Wrong = "wrong", Failed = "failed", Rejected = "rejected", NoAnswer = "no-answer" }
+## How a program or its attempt ended: a Luna cell scores only the first five.
+export enum Program: Str {
+  Correct = "correct",
+  Wrong = "wrong",
+  Failed = "failed",
+  Rejected = "rejected",
+  NoAnswer = "no-answer",
+  InfraFailure = "infra-error",
+  ProviderFailure = "provider-error",
+}
 
 ## The cell measure a registered comparison reads.
 export enum Key: Str { First = "first", Final = "final", TokensRatio = "tokens_ratio" }
@@ -137,6 +145,9 @@ export type Tokens = {
   cost_unknown: Int,
 }
 
+## What a cell keeps of one attempt: the diagnostic codes it was rejected with and the external commands its program starts.
+export type AttemptView = {codes: List[Str], commands: List[Str]}
+
 ## A scored cell.
 export type Cell = {
   task: Str,
@@ -158,24 +169,31 @@ export type Cell = {
   thinking: List[Str],
   duplicate_writes: Int,
   rejected_inputs: Int,
+  state: RecordState,
+  attempts: List[AttemptView],
 }
 
 ## The rendered report and whether the run is complete enough to read.
 export type Rendered = {text: Str, complete: Bool}
 
-type Bounds = {low: Float, high: Float}
+## A bootstrap interval.
+export type Bounds = {low: Float, high: Float}
 
 type Excluded = {item: Item, state: CellState, record: TrialRecord?}
 
-type RateTable = {numerators: List[Int], exponent: Int}
+## Per-task rates scaled to a common power of two, so a resampled mean is one exact division.
+export type RateTable = {numerators: List[Int], exponent: Int}
 
-type TokenTable = {tokens: List[Int], solved: List[Int], unknown: List[Bool]}
+## Per-task tokens and solved counts; a task is unknown when strict scoring found a usage field missing.
+export type TokenTable = {tokens: List[Int], solved: List[Int], unknown: List[Bool]}
 
-enum Statistic {
+## What a bootstrap resamples tasks for.
+export enum Statistic {
   Rate(RateTable),
   Difference(RateTable, RateTable),
   PerSolved(TokenTable),
   TokenRatio(TokenTable, TokenTable),
+  Reduction(TokenTable, TokenTable),
 }
 
 ## float(value) of a decoded JSON number.
@@ -308,6 +326,8 @@ pure short(status: Program) -> Str {
     Failed => "F"
     Rejected => "R"
     NoAnswer => "∅"
+    InfraFailure => "I"
+    ProviderFailure => "P"
   }
 }
 
@@ -363,6 +383,14 @@ pure outcome_in(call: Any, outcomes: List[Str]) -> Bool {
   outcomes |> any { |name| is_text(outcome, name) }
 }
 
+pure scores(status: Str) -> Bool {
+  if let Ok(found) = status.require(Program) { found != InfraFailure and found != ProviderFailure } else { false }
+}
+
+pure strings_of(value: Any) -> List[Str] {
+  if let Ok(items) = value.require(List[Str]) { items } else { [] }
+}
+
 ## report.cell_of for a record whose attempts all scored.
 export pure cell_of(record: TrialRecord) -> Result[Cell, Error] {
   let tokens = tokens_of(record)?
@@ -374,6 +402,7 @@ export pure cell_of(record: TrialRecord) -> Result[Cell, Error] {
   var model_seconds = 0.0
   var program_seconds = 0.0
   var thinking = []
+  var views: List[AttemptView] = []
   for attempt in record.attempts {
     let reply = attempt.reply
     model_seconds += number(field(reply, "wall_seconds"))?
@@ -384,6 +413,7 @@ export pure cell_of(record: TrialRecord) -> Result[Cell, Error] {
       thinking += [name] when name not in thinking
     }
     let evaluation: Map[Any] = if truthy(attempt.evaluation) { object(attempt.evaluation)? } else { {} }
+    views += [AttemptView(codes: strings_of(evaluation.get("diagnostic_codes") ?? null), commands: strings_of(evaluation.get("commands") ?? null))]
     if truthy(evaluation.get("check") ?? null) {
       checks += 1
       if "check_seconds" in evaluation {
@@ -429,6 +459,8 @@ export pure cell_of(record: TrialRecord) -> Result[Cell, Error] {
     thinking:,
     duplicate_writes: duplicates,
     rejected_inputs: rejected,
+    state: record.state,
+    attempts: views,
   ))
 }
 
@@ -478,7 +510,7 @@ export pure cell_state(record: TrialRecord, item: Item, plan: Plan) -> Result[Ce
     if kinds |> any { |kind| kind.require(ContentKind) is Err(_) } {
       return Ok(AuthorBoundaryError)
     }
-    return Ok(Incomplete) when attempt.status.require(Program) is Err(_)
+    return Ok(Incomplete) unless scores(attempt.status)
   }
   return Ok(BudgetMismatch) when record.attempts.len() > plan.budget.programs
   Ok(Attested)
@@ -503,7 +535,8 @@ pure per_solved_of(table: TokenTable, sample: List[Int]) -> Float? {
   tokens.float() / solved.float()
 }
 
-pure evaluate(statistic: Statistic, sample: List[Int]) -> Result[Float?, Error] {
+## The value of a statistic over the tasks a sample picks; null when it is undefined there.
+export pure evaluate(statistic: Statistic, sample: List[Int]) -> Result[Float?, Error] {
   match statistic {
     Rate(table) => rate_of(table, sample)
     Difference(candidate, baseline) => {
@@ -516,6 +549,11 @@ pure evaluate(statistic: Statistic, sample: List[Int]) -> Result[Float?, Error] 
       let x = per_solved_of(candidate, sample)
       let y = per_solved_of(baseline, sample)
       Ok(if x == null or y == null or y == 0.0 { null } else { x / y })
+    }
+    Reduction(candidate, baseline) => {
+      let x = per_solved_of(candidate, sample)
+      let y = per_solved_of(baseline, sample)
+      Ok(if x == null or y == null or y == 0.0 { null } else { 1.0 - x / y })
     }
   }
 }
@@ -543,7 +581,8 @@ pure sorted_floats(values: List[Float]) -> List[Float] {
   [@merged, @left[i..], @right[j..]]
 }
 
-pure bootstrap(size: Int, statistic: Statistic, draws: List[Float]) -> Result[Bounds?, Error] {
+## report.bootstrap: the 95% percentile interval of a statistic over resampled tasks.
+export pure bootstrap(size: Int, statistic: Statistic, draws: List[Float]) -> Result[Bounds?, Error] {
   return Ok(null) when size == 0
   let values: List[Float] = collect {
     for round in range(ROUNDS) {
@@ -559,15 +598,18 @@ pure bootstrap(size: Int, statistic: Statistic, draws: List[Float]) -> Result[Bo
   Ok(Bounds(low: ordered[low], high: ordered[if high < count - 1 { high } else { count - 1 }]))
 }
 
-pure all_of(size: Int) -> List[Int] {
+## The indexes of every task.
+export pure all_of(size: Int) -> List[Int] {
   [index for index in range(size)]
 }
 
-pure tasks_of(cells: List[Cell]) -> List[Str] {
+## The tasks of the cells, sorted.
+export pure tasks_of(cells: List[Cell]) -> List[Str] {
   cells |> map .task |> unique-by . |> sort()
 }
 
-pure rate_table(cells: List[Cell], tasks: List[Str], key: Key) -> Result[RateTable, Error] {
+## The per-task rates of one key.
+export pure rate_table(cells: List[Cell], tasks: List[Str], key: Key) -> Result[RateTable, Error] {
   let rates: List[Float] = collect {
     for task in tasks {
       let mine = cells |> where .task == task
@@ -579,7 +621,8 @@ pure rate_table(cells: List[Cell], tasks: List[Str], key: Key) -> Result[RateTab
   Ok(RateTable(scaled.numerators, scaled.exponent))
 }
 
-pure token_table(cells: List[Cell], tasks: List[Str]) -> TokenTable {
+## The token table of the cells' tasks; strict scoring makes a task unknown when any cell lacks a usage field.
+export pure token_table(cells: List[Cell], tasks: List[Str], strict: Bool) -> TokenTable {
   var tokens = []
   var solved = []
   var unknown = []
@@ -587,16 +630,19 @@ pure token_table(cells: List[Cell], tasks: List[Str]) -> TokenTable {
     let mine = cells |> where .task == task
     tokens += [mine |> map { |cell| total(cell.tokens) } |> sum()]
     solved += [mine |> where .final |> count()]
-    unknown += [mine |> any { |cell| cell.tokens.solve_unknown }]
+    let lacking = mine |> any { |cell| cell.tokens.solve_unknown }
+    unknown += [strict and lacking]
   }
   TokenTable(tokens:, solved:, unknown:)
 }
 
-pure pct(value: Float?) -> Str {
+## report.pct.
+export pure pct(value: Float?) -> Str {
   if value == null { "n/a" } else { pynum.fixed(100.0 * value, 1) + "%" }
 }
 
-pure interval(bounds: Bounds?) -> Str {
+## report.interval for a rate.
+export pure interval(bounds: Bounds?) -> Str {
   if bounds == null { "n/a" } else { f"[{pynum.fixed(100.0 * bounds.low, 1)}, {pynum.fixed(100.0 * bounds.high, 1)}]" }
 }
 
@@ -612,7 +658,8 @@ pure count_status(cells: List[Cell], status: Program) -> Int {
   cells |> map { |cell| cell.statuses |> where . == status |> count() } |> sum()
 }
 
-pure condition_rows(cells: List[Cell], conditions: List[Str], track: Track?, draws: List[Float]) -> Result[List[Str], Error] {
+## report.condition_rows.
+export pure condition_rows(cells: List[Cell], conditions: List[Str], track: Track?, strict: Bool, draws: List[Float]) -> Result[List[Str], Error] {
   var rows = [
     "| Condition | Trials | First-attempt correct [95% CI] | Correct within 3 [95% CI] | Tokens per solved task [95% CI] "
       + "| Est. cost per solved (pi, not provider) | Mean authoring s/trial | Static rejections | Runtime failures "
@@ -626,13 +673,14 @@ pure condition_rows(cells: List[Cell], conditions: List[Str], track: Track?, dra
     let size = tasks.len()
     let firsts = Rate(rate_table(mine, tasks, .First)?)
     let finals = Rate(rate_table(mine, tasks, .Final)?)
-    let solves = PerSolved(token_table(mine, tasks))
+    let solves = PerSolved(token_table(mine, tasks, strict))
     let tokens = evaluate(solves, all_of(size))?
-    let tokens_ci = if tokens == null { null } else { bootstrap(size, solves, draws)? }
+    let tokens_ci = if strict and tokens == null { null } else { bootstrap(size, solves, draws)? }
     let solved = mine |> where .final |> count()
     let cost = pynum.fsum(mine |> map { |cell| cell.tokens.cost })
     var cost_text = if solved > 0 { "$" + pynum.fixed(cost / solved.float(), 4) } else { "undefined (none solved)" }
-    if mine |> any { |cell| cell.tokens.cost_unknown > 0 } {
+    let costless = mine |> any { |cell| cell.tokens.cost_unknown > 0 }
+    if strict and costless {
       cost_text = "unknown"
     }
     let rejected = count_status(mine, .Rejected)
@@ -659,12 +707,18 @@ pure matched(cells: List[Cell], candidate: Str, baseline: Str) -> List[Str] {
   tasks_of(cells |> where .condition == candidate) |> where { |task| task in theirs }
 }
 
-pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track: Track?, draws: List[Float]) -> Result[List[Str], Error] {
-  var rows = [
+## The header of report.paired_rows.
+export pure paired_header() -> List[Str] {
+  [
     "| Comparison | Matched tasks | First-attempt difference [95% CI] | Final difference [95% CI] "
       + "| Tokens per solved, ratio |",
     "|---|---|---|---|---|",
   ]
+}
+
+## report.paired_rows for one comparison.
+export pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track: Track?, strict: Bool, draws: List[Float]) -> Result[List[Str], Error] {
+  var rows = paired_header()
   let mine = cells |> where { |cell| in_track(cell, track) }
   let a = mine |> where .condition == candidate
   let b = mine |> where .condition == baseline
@@ -673,7 +727,7 @@ pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track: Track?
   let size = tasks.len()
   let first = Difference(rate_table(a, tasks, .First)?, rate_table(b, tasks, .First)?)
   let final = Difference(rate_table(a, tasks, .Final)?, rate_table(b, tasks, .Final)?)
-  let ratio = TokenRatio(token_table(a, tasks), token_table(b, tasks))
+  let ratio = TokenRatio(token_table(a, tasks, strict), token_table(b, tasks, strict))
   let r = evaluate(ratio, all_of(size))?
   let ratio_text = if r == null {
     "undefined"
@@ -692,7 +746,8 @@ pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track: Track?
   Ok(rows)
 }
 
-pure task_rows(cells: List[Cell], conditions: List[Str]) -> List[Str] {
+## report.task_rows.
+export pure task_rows(cells: List[Cell], conditions: List[Str]) -> List[Str] {
   var rows = ["| Task | Track | " + conditions.join(" | ") + " |", "|---|---|" + ["---|" for _ in conditions].join("")]
   for task in tasks_of(cells) {
     let mine = cells |> where .task == task
@@ -721,7 +776,8 @@ pure track_name(track: Track) -> Str {
   }
 }
 
-pure repair_rows(cells: List[Cell], conditions: List[Str]) -> List[Str] {
+## report.repair_rows.
+export pure repair_rows(cells: List[Cell], conditions: List[Str]) -> List[Str] {
   var rows = [
     "| Condition | Trials repaired | Correct after repair | Rejections then correct | Failures then correct |",
     "|---|---|---|---|---|",
@@ -736,7 +792,8 @@ pure repair_rows(cells: List[Cell], conditions: List[Str]) -> List[Str] {
   rows
 }
 
-pure accounting_rows(cells: List[Cell], conditions: List[Str]) -> Result[List[Str], Error] {
+## report.accounting_rows.
+export pure accounting_rows(cells: List[Cell], conditions: List[Str]) -> Result[List[Str], Error] {
   var rows = [
     "| Condition | Model calls | Checks | Program runs | Uncached input | Cache read | Cache write | Output "
       + "| of which reasoning | Unknown usage fields | Mean first-prompt input | Model s | Program s | Provider interruptions "
@@ -812,7 +869,7 @@ pure decision_rows(
     let measure = measures[index]
     let role = if index == 0 { "primary" } else { "secondary" }
     if measure.key == .TokensRatio {
-      let ratio = TokenRatio(token_table(a, tasks), token_table(b, tasks))
+      let ratio = TokenRatio(token_table(a, tasks, true), token_table(b, tasks, true))
       let value = evaluate(ratio, all_of(size))?
       let bounds = bootstrap(size, ratio, draws)?
       let estimate = if value == null or bounds == null {
@@ -929,9 +986,9 @@ export pure render(plan: Plan, found: List[Found], registration: Registration?) 
     lines += [
       f"## {titles[index]}",
       "",
-      @condition_rows(cells, conditions, track, draws)?,
+      @condition_rows(cells, conditions, track, true, draws)?,
       "",
-      @paired_rows(cells, xsh, TS_CONDITION, track, draws)?,
+      @paired_rows(cells, xsh, TS_CONDITION, track, true, draws)?,
       "",
     ]
   }

@@ -545,7 +545,12 @@ mutual
         match argument with
         | none => .unsupported
         | some inner => matchPattern context test inner payload
-      | "Ok", _ | "Err", _ => .failed
+      | "Ok", .err _ | "Ok", .scalar .null | "Err", _ => .failed
+      -- A plain value is matched as `Ok(value)`; an `Err` pattern never matches it.
+      | "Ok", _ =>
+        match argument with
+        | none => .unsupported
+        | some inner => matchPattern context test inner value
       | variant, .tagged _ actual fields =>
         if variant = actual then
           match argument, fields with
@@ -818,7 +823,9 @@ def propagate (value : Value Declaration Identity Source) :
   match value.eraseNominal with
   | .ok payload => .value payload
   | .err error => .failure (.raised error)
-  | _ => .unsupported
+  | .scalar .null => .unsupported
+  -- `?` on a plain value is the value.
+  | _ => .value value
 
 /-- The receiver of `?.` or `?[` (SPEC 6.7): `none` for a `null`, which makes
 the whole operation `null`; a `Result` propagates as `?` does; anything else

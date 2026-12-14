@@ -86,7 +86,7 @@ spawn case. It appends six demanding data cases: JSON and directory workloads
 at package-range sizes 16,384, 32,768, and 65,536. Case names and shapes
 include the package-range size. The JSON fixture adds one duplicate input
 record, and the workload adds one new record. `completed_records` reports the
-exact output count. `bench/consolidation/fixtures.py` and its native port `dev/performance/consolidation_fixtures.xsh` own the fixture bytes,
+exact output count. `dev/performance/consolidation_fixtures.xsh` owns the fixture bytes,
 modes, links, and goldens.
 
 The largest directory fixture contains 34,309 entries, including 32,768

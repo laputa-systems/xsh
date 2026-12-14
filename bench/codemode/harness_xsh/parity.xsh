@@ -1,4 +1,4 @@
-##! The parts of harness/trial.py and prompts.py that turn verdicts into what the author sees next:
+##! The parts of a trial that turn verdicts into what the author sees next:
 ##! the repair prompt, its section sizes, and whether the trial asks for another program.
 
 use pytext

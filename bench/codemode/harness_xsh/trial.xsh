@@ -1,6 +1,7 @@
-##! harness/trial.py's run_trial for Luna cells: the initial prompt, the author call, extraction, the judge,
-##! and up to three programs with repair prompts, recorded in trial.json as Python records it.
+##! run_trial for Luna cells and for the pilot route's cells: the initial prompt, the author call,
+##! extraction, the judge, and up to three programs with repair prompts, recorded in trial.json as Python records it.
 
+use boundary
 use config
 use evaluate
 use luna
@@ -10,14 +11,39 @@ use prompts
 use pytext
 use tasks
 
+## The schema of a pilot-route trial.json.
+export const TRIAL_SCHEMA = "codemode-trial/1"
 const LUNA_TRIAL_SCHEMA = "codemode-luna-trial/1"
 const ALLOWED_CONTENT = ["text", "thinking"]
+
+## A task ready to run: what the prompt reads, what the judge reads, and the digest the run pinned.
+export type Ready = {task: tasks.Task, judged: evaluate.Task, digest: Str}
+
+## The judge over the frozen toolchain, the harness's service and this port's fixture host.
+export proc judge_for(paths: config.Paths) -> evaluate.Judge {
+  evaluate.Judge(
+    toolchain: boundary.Toolchain(xsh: fp"{paths.toolchain}/xsh", xsht: fp"{paths.toolchain}/xsht"),
+    harness: paths.harness, host: fp"{paths.port}/fixture_host.py",
+  )
+}
+
+## A task with the digest it pins and the definition the judge reads.
+export proc ready_task(task: tasks.Task) [fs, error] -> Result[Ready, Error] {
+  Ok(Ready(task:, judged: evaluate.load_task(task.directory)?, digest: tasks.digest(task)?))
+}
 
 ## A live author: its caller and the run's shared backoff.
 export type LiveAuthor = {caller: model.Caller, backoff: model.Backoff}
 
-## Who writes the programs: the live provider, or fixed replies replayed as the smoke's synthetic author.
-export enum Author { Live(LiveAuthor), Replay(List[Str]) }
+## The pilot author: pi on the HY4 route, with the run's shared backoff.
+export type PilotAuthor = {pi: Path, backoff: model.Backoff}
+
+## Who writes the programs: the live provider, fixed replies replayed as the smoke's synthetic author, or the pilot route.
+export enum Author { Live(LiveAuthor), Replay(List[Str]), Pilot(PilotAuthor) }
+
+type Identity = {schema: Str, model: Str, thinking: Str}
+
+type Called = {authored: model.Authored, interruptions: List[model.Interruption]}
 
 ## What a trial needs beyond the task: where it writes, the judge, and the plan's context digest.
 export type Cell = {
@@ -74,28 +100,56 @@ proc replay(replies: List[Str], index: Int, arm: luna.Arm, room: Path) [fs, erro
   Ok(model.Authored(reply:, source: .Fixture))
 }
 
-proc author_call(author: Author, prompt: Str, index: Int, arm: luna.Arm, events: Path) [fs, io, process, time, error] -> Result[model.Authored, Error] {
-  tempdir room {
-    match author {
-      Live(live) => model.ask_with_backoff(live.caller, prompt, room, events, live.backoff)?
-      Replay(replies) => replay(replies, index, arm, room)?
-    }
-  }?
-}
-
-## The route an author requests; the smoke's replayed replies stand in for Luna.
-export pure route_of(author: Author) -> config.AuthorRoute {
+proc author_call(author: Author, prompt: Str, index: Int, cell: Cell, directory: Path) [fs, io, process, time, error] -> Result[Called, Error] {
+  let events = fp"{directory}/events-{index}.jsonl"
   match author {
-    Live(live) => model.route_of(live.caller)
-    Replay(_) => .Luna
+    Pilot(pilot) => {
+      let piloted = model.ask_pilot_with_backoff(pilot.pi, prompt, directory, events, pilot.backoff)?
+      let authored = model.Authored(reply: piloted.reply, source: .ProviderResponse)
+      Ok(Called(authored:, interruptions: piloted.interruptions))
+    }
+    Live(live) => {
+      let authored = tempdir room {
+        model.ask_with_backoff(live.caller, prompt, room, events, live.backoff)?
+      }?
+      Ok(Called(authored:, interruptions: []))
+    }
+    Replay(replies) => {
+      let authored = tempdir room {
+        replay(replies, index, cell.condition.arm, room)?
+      }?
+      Ok(Called(authored:, interruptions: []))
+    }
   }
 }
 
-pure same_route(record: luna.TrialRecord, digest: Str?, wanted: model.Route) -> Bool {
-  record.schema == LUNA_TRIAL_SCHEMA
-    and record.model == f"{wanted.provider ?? ""}/{wanted.model ?? ""}"
-    and record.thinking_requested == wanted.reasoning
+## The route an author requests, or null for the pilot route, which no plan names; the smoke's replayed replies stand in for Luna.
+export pure route_of(author: Author) -> config.AuthorRoute? {
+  match author {
+    Live(live) => model.route_of(live.caller)
+    Replay(_) => .Luna
+    Pilot(_) => null
+  }
+}
+
+pure identity_of(author: Author) -> Identity {
+  if let route = route_of(author) {
+    let wanted = model.requested(route)
+    Identity(schema: LUNA_TRIAL_SCHEMA, model: f"{wanted.provider ?? ""}/{wanted.model ?? ""}", thinking: wanted.reasoning ?? "")
+  } else {
+    Identity(schema: TRIAL_SCHEMA, model: config.PILOT_MODEL, thinking: config.PILOT_THINKING)
+  }
+}
+
+pure same_route(record: luna.TrialRecord, digest: Str?, wanted: Identity) -> Bool {
+  record.schema == wanted.schema
+    and record.model == wanted.model
+    and record.thinking_requested == wanted.thinking
     and record.context_digest == digest
+}
+
+pure attest(author: Author, reply: model.Reply, source: model.Source, synthetic: Bool) -> model.Evidence? {
+  if let route = route_of(author) { model.attestation(route, reply, source, synthetic) } else { null }
 }
 
 pure synthetic_of(attempt: luna.Attempt) -> Bool? {
@@ -106,7 +160,8 @@ pure extension(arm: luna.Arm) -> Str {
   if arm == .Xsh { ".xsh" } else { ".mts" }
 }
 
-## trial.run_trial with a Luna author: resumes a record, asks for up to three programs, judges each.
+## trial.run_trial: resumes a record, asks for up to three programs, judges each. A Luna author's replies are attested; the
+## pilot route's are recorded as they came.
 export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
   let {task, condition, ..} = cell
   let directory = trial_directory(cell.out, task.id, condition.name, cell.sample)
@@ -118,21 +173,22 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, proc
   }
   let arm_text = f"{condition.arm}"
   let route = route_of(author)
-  let wanted = model.requested(route)
+  let wanted = identity_of(author)
   var record = if let found = load(file)? {
     found
   } else {
     luna.TrialRecord(
-      schema: LUNA_TRIAL_SCHEMA, cell: f"{task.id}/{condition.name}/{cell.sample}", task: task.id, task_digest: cell.digest,
+      schema: wanted.schema, cell: f"{task.id}/{condition.name}/{cell.sample}", task: task.id, task_digest: cell.digest,
       track: task.track, condition: f"{condition.name}", arm: arm_text, context_digest: digest, sample: cell.sample,
-      model: f"{wanted.provider ?? ""}/{wanted.model ?? ""}", thinking_requested: wanted.reasoning ?? "", state: .Running,
+      model: wanted.model, thinking_requested: wanted.thinking, state: .Running,
       attempts: [], started: now_seconds(), finished: null,
     )
   }
   guard same_route(record, digest, wanted) else {
     fail f"{record.cell}: trial route or context differs from the requested route"
   }
-  guard record.attempts |> all { |attempt| synthetic_of(attempt) == synthetic } else {
+  let measured = record.attempts |> all { |attempt| synthetic_of(attempt) == synthetic }
+  guard route == null or measured else {
     fail f"{record.cell}: cannot mix synthetic and measured attempts"
   }
   guard record.task_digest == cell.digest else {
@@ -156,26 +212,29 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, proc
     let prompt_file = fp"{directory}/prompt-{index}.md"
     prompt_file.write(prompt)
     let started = now_seconds()
-    let authored = author_call(author, prompt, index, condition.arm, fp"{directory}/events-{index}.jsonl")?
-    let reply = authored.reply
-    var evidence = model.attestation(route, reply, authored.source, synthetic)
+    let called = author_call(author, prompt, index, cell, directory)?
+    let reply = called.authored.reply
+    var evidence = attest(author, reply, called.authored.source, synthetic)
     let reply_file = fp"{directory}/reply-{index}.md"
     reply_file.write(reply.text)
-    var stopped = evidence.status != .Attested
+    var stopped = if let found = evidence { found.status != .Attested } else { false }
     let foreign = [kind for kind in reply.content_kinds if kind not in ALLOWED_CONTENT]
-    if !stopped and !foreign.is_empty() {
-      evidence = model.Evidence(
-        requested: evidence.requested, reported_actual: evidence.reported_actual, source: evidence.source,
-        synthetic: evidence.synthetic, status: .AuthorBoundaryError,
-      )
-      stopped = true
+    if let found = evidence {
+      if !stopped and !foreign.is_empty() {
+        evidence = model.Evidence(
+          requested: found.requested, reported_actual: found.reported_actual, source: found.source,
+          synthetic: found.synthetic, status: .AuthorBoundaryError,
+        )
+        stopped = true
+      }
     }
     let extracted = if stopped { prompts.Extracted(code: "", rule: "not-graded") } else { prompts.extract(reply.text, condition.arm) }
-    let reply_data: Any = model.recorded(reply, evidence)
+    let reply_data: Any = if let found = evidence { model.recorded(reply, found) } else { reply }
     let sections: Any = parity.prompt_sections(prompt)
+    let interruptions: List[Any] = [interruption for interruption in called.interruptions]
     if extracted.code.is_empty() {
-      let status = if stopped {
-        f"{evidence.status}"
+      let status = if let found = evidence {
+        if stopped { f"{found.status}" } else if reply.error != null and reply.stop_reason != "length" { "provider-error" } else { "no-answer" }
       } else if reply.error != null and reply.stop_reason != "length" {
         "provider-error"
       } else {
@@ -187,7 +246,7 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, proc
       let detail = reply.error ?? (if stopped { status } else { "empty reply" })
       record.attempts += [luna.Attempt(
         index:, prompt_file: prompt_file.name(), prompt_chars: prompt.count_chars(), prompt_sections: sections,
-        reply_file: reply_file.name(), reply: reply_data, interruptions: [], extraction: extracted.rule, code_file: null,
+        reply_file: reply_file.name(), reply: reply_data, interruptions:, extraction: extracted.rule, code_file: null,
         evaluation: null, status:, detail:, feedback: null, started:, finished: now_seconds(),
       )]
       break
@@ -198,7 +257,7 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, proc
     let evaluated: Any = evaluation
     record.attempts += [luna.Attempt(
       index:, prompt_file: prompt_file.name(), prompt_chars: prompt.count_chars(), prompt_sections: sections,
-      reply_file: reply_file.name(), reply: reply_data, interruptions: [], extraction: extracted.rule, code_file: code_name,
+      reply_file: reply_file.name(), reply: reply_data, interruptions:, extraction: extracted.rule, code_file: code_name,
       evaluation: evaluated, status: evaluation.status, detail: evaluation.detail, feedback: evaluation.feedback, started:,
       finished: now_seconds(),
     )]

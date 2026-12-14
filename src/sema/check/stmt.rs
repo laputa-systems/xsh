@@ -2933,7 +2933,7 @@ impl Checker {
                 ));
             if *left.unvalidated() == Type::Path {
                 diagnostic = diagnostic.with_note(
-                    "operators never join paths; build the path with an `fp\"...\"` literal",
+                    "compound assignment never joins paths; write `target = target / name`",
                 );
             }
             if left.int_range().is_some() {
@@ -3769,6 +3769,10 @@ impl Checker {
                 }
                 ty => ty,
             };
+            // A plain subject of `Ok`/`Err` patterns is matched as `Ok(value)`.
+            let ty = if !ty.is_result() && self.plain_result_subjects.contains(&arena.arena.expr_span(value)) {
+                Type::Result(Box::new(ty), Box::new(Type::Error))
+            } else { ty };
             let reported = self.diagnostics.len();
             self.check_pattern_arena(
                 arena,
@@ -5069,11 +5073,6 @@ impl Checker {
         });
         self.boundary.in_pure = pure;
         self.boundary.in_test = def.test_declaration;
-        let written_return = (!def.return_ty_defaulted && !return_ty.is_result()
-            && !matches!(return_ty, Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)))
-            .then(|| arena.arena.type_expr_span(def.return_ty));
-        self.boundary.enclosing_function =
-            Some(super::types::EnclosingFunction::new(def.name, body_span, pure, return_ty.clone(), written_return));
         self.boundary.current_effects = if pure {
             None
         } else {
@@ -5252,9 +5251,6 @@ impl Checker {
         }
         self.stream_origin_owner = enclosing_stream_owner;
         self.scopes = saved_capture_scopes;
-        if let Some(function) = self.boundary.enclosing_function.take() {
-            self.cite_enclosing_function(source, &function);
-        }
         self.boundary = enclosing_boundary;
     }
 

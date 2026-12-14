@@ -168,9 +168,17 @@ first
 }
 
 test test_assertion_contexts_require_result_effect_and_compatible_error { |ctx|
-  for source in [
+  # A pure function's assertion fails the call, as a proc declared `-> T` does.
+  let failed = test.expect(
+    ctx,
     """pure fail() -> Unit { assert false }
+fail()
+print "unreachable"
 """,
+    status: 3,
+  )?
+  assert failed.stdout == ""
+  for source in [
     """proc fail() [] { assert false }
 """,
     """proc fail() -> Result[Unit, ProcessError] { assert false }

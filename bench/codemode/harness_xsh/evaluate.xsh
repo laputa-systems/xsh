@@ -1,4 +1,4 @@
-##! harness/evaluate.py in XSH: prepares a program, runs the pinned check, runs every fixture variant
+##! The judge: prepares a program, runs the pinned check, runs every fixture variant
 ##! through the boundary, asks the task's Python fixture for each verdict, and derives the status and
 ##! the feedback the author receives.
 
@@ -92,7 +92,8 @@ export type Evaluation = {
 
 type TaskFile = {id: Str, track: Str, variants: List[Str], exit_codes: List[Int], timeout_s: Int}
 
-type HostSetup = {argv: List[Str], env: List[List[Str]], stdin: Str?, responses: Any}
+## What a variant's fixture setup returns: the program's arguments, environment and stdin, and the service's responses.
+export type HostSetup = {argv: List[Str], env: List[List[Str]], stdin: Str?, responses: Any}
 
 type Verdict = {correct: Bool, reason: Str, effects: Any}
 
@@ -240,6 +241,11 @@ proc fixture_host(judge: Judge, command: Str, task: Task, variant: Str, work: Pa
     fail f"fixture {command} for {task.id} {variant} failed:\n{ran.stderr}"
   }
   json.decode(ran.stdout)
+}
+
+## fixture.setup of a variant in `work`; a stdin it returns is written to `extra`.
+export proc host_setup(judge: Judge, task: Task, variant: Str, work: Path, extra: Path) [fs, process, error] -> Result[HostSetup, Error] {
+  fixture_host(judge, "setup", task, variant, work, extra)?.require()
 }
 
 ## tasks.prepare_program.

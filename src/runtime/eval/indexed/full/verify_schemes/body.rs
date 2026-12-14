@@ -11752,12 +11752,16 @@ assert greatest("a") == Ok("a")
             }
         }
         for (stage, result) in [("each", "Unit"), ("tee", "List[Int]")] {
-            for declaration in ["proc rejected(value: Int) []".to_owned(), format!("pure rejected(value: Int) -> {result}")] {
+            // A proc whose effect clause leaves out `error` cannot fail; a pure
+            // function fails as a proc declared `-> T` does, and verifies.
+            for (declaration, forbidden) in [("proc rejected(value: Int) []".to_owned(), true), (format!("pure rejected(value: Int) -> {result}"), false)] {
                 let source = format!("pure fallible(value: Int) -> Result[Unit, Str] {{ Err(\"failure\") }}\n{declaration} {{ [value] |> {stage}(fallible) }}\n");
                 let parsed = crate::syntax::parser::Parser::parse_source_arena_only(crate::source::SourceId::new(0), &source);
                 assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
                 let checked = crate::sema::check::Checker::check_arena(&parsed.arena, &source);
-                assert!(checked.diagnostics.iter().any(|diagnostic| matches!(diagnostic.code, Some(crate::diagnostic::DiagnosticCode::CheckEffectViolation | crate::diagnostic::DiagnosticCode::CheckTryContext))), "{source}\n{:?}", checked.diagnostics);
+                let rejected = checked.diagnostics.iter().any(|diagnostic| matches!(diagnostic.code, Some(crate::diagnostic::DiagnosticCode::CheckEffectViolation | crate::diagnostic::DiagnosticCode::CheckTryContext)));
+                assert_eq!(rejected, forbidden, "{source}\n{:?}", checked.diagnostics);
+                if !forbidden { let _ = prepare(&source); }
             }
         }
         let program = prepare("proc observe(value) -> Result[Unit, Str] { Ok() }\nproc typed(value: Str, other: Int) { let _ = other; [value] |> tee(observe) }\n");

@@ -1547,6 +1547,54 @@ fn a_run_form_propagation_does_not_continue_with_a_member() {
 }
 
 #[test]
+fn empty_parentheses_are_unit() {
+    for source in ["let u = ()\n", "match r {\n  Ok(_) => ()\n  else => f()\n}\n"] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn if_after_a_control_statement_guards_it() {
+    for source in [
+        "exit 1 if failed\n",
+        "return x if done\n",
+        "return if a { 1 } else { 2 }\n",
+        "break 3 if done\n",
+        "break if a { 1 } else { 2 }\n",
+        "continue if done\n",
+        "fail \"no\" if bad\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
+fn angle_closes_square_type_arguments_in_a_declared_type() {
+    for source in [
+        "let xs: List[Int> = []\n",
+        "let m: Map[Str, List[Int>> = {}\n",
+        "let deep: List[List[Int>> = []\n",
+        "type Pair[A, B] = {first: A, second: B}\nlet p: Pair[Int, Str>? = null\n",
+        "proc f(xs: List[Int>) -> Map[Str, List[Int>> { {} }\n",
+        "type Rows = List[Row>\n",
+        "let big = a > b\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    // Inside an expression, and in a callable type, a type's `[` closes
+    // with `]` only; a `>>` must have two lists to close.
+    for source in [
+        "let xs: List[> = []\n",
+        "let ok = x is List[Int>\n",
+        "let n = x as List[Int>\n",
+        "let f: proc(xs: List[Int>) -> Int = g\n",
+        "let xs: List[Int>> = []\n",
+    ] {
+        assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+#[test]
 fn a_type_name_before_a_range_is_not_a_qualified_name() {
     assert_parser_and_grammar_agree("let v = c[y as T ..]\n", true);
     assert_parser_and_grammar_agree("let v = c[y as T.U ..]\n", true);

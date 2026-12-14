@@ -2369,6 +2369,9 @@ enum PropagationBoundary {
     StreamProducer(IrFunctionId),
     PipelineTransport { owner: u32, instruction: usize },
     ProcApplication { owner: IrFunctionId, errors: Arc<[SchemeType]> },
+    /// A pure function whose return is not a `Result`: a propagated failure
+    /// leaves it the way a proc declared `-> T` fails.
+    PureFailure(IrFunctionId),
     Unavailable,
 }
 
@@ -2425,6 +2428,7 @@ impl PropagationBoundary {
         if !matches!(boundary, Self::Unavailable) { return Ok(boundary); }
         let declaration = store.functions.get(function_id.index()).ok_or_else(|| IrVerifyError::new("application propagation boundary owner is out of bounds"))?;
         let metadata = store.function_metadata.get(function_id.index()).ok_or_else(|| IrVerifyError::new("application propagation boundary has no owner metadata"))?;
+        if metadata.callable_kind == crate::sema::types::CallableKind::Pure { return Ok(Self::PureFailure(function_id)); }
         if metadata.callable_kind != crate::sema::types::CallableKind::Proc { return Ok(Self::Unavailable); }
         let FullCallableContract::Scheme(id) = declaration.contract else { return Ok(Self::Unavailable) };
         let scheme = store.scheme(id)?;
@@ -2541,6 +2545,12 @@ fn body_propagated_error_matches_owner(store: &FullStore, scope: Option<&SchemeS
                 compatible |= body_type_matches(error, expected, budget)?;
             }
             compatible
+        }
+        PropagationBoundary::PureFailure(owner) => {
+            if !store.function_metadata.get(owner.index()).is_some_and(|metadata| metadata.callable_kind == crate::sema::types::CallableKind::Pure) {
+                return Err(IrVerifyError::new("pure failure boundary has no actual pure owner"));
+            }
+            true
         }
         PropagationBoundary::Unavailable => return Err(IrVerifyError::new("generic propagation has no owner result boundary")),
     };

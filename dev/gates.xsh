@@ -369,6 +369,16 @@ const benchmark_cases = [
       "dev/performance/focused_diagnostics.xsh"]},
   {id: "verification/consolidation-fixtures", file: "dev/tests/test-consolidation-fixtures.xsh",
     sources: ["dev/performance/consolidation_fixtures.xsh", "dev/performance/consolidation-fixtures.xsh"]},
+  {id: "verification/consolidation-harness", file: "dev/tests/test-consolidation-harness.xsh",
+    sources: ["dev/performance/consolidation_harness.xsh", "dev/performance/consolidation-run.xsh", "dev/performance/consolidation_fixtures.xsh",
+      "dev/performance/cli_options.xsh", "bench/consolidation/fetch.xsh", "bench/consolidation/sources.lock.json", "bench/consolidation/versions.lock.json",
+      "bench/consolidation/Dockerfile", "bench/consolidation/README.md"]},
+  {id: "verification/consolidation-prepare", file: "dev/tests/test-consolidation-prepare.xsh",
+    sources: ["dev/performance/consolidation_prepare.xsh", "dev/performance/consolidation-prepare.xsh", "dev/performance/cli_options.xsh"]},
+  {id: "verification/stdlib-port", file: "dev/tests/test-stdlib-port.xsh",
+    sources: ["dev/performance/stdlib_port.xsh", "dev/performance/stdlib_parity.xsh", "dev/performance/stdlib_run.xsh",
+      "dev/performance/stdlib-port-run.xsh", "dev/performance/stdlib-port-parity.xsh", "dev/performance/cli_options.xsh",
+      "bench/stdlib-port/linux-runner.xsh", "bench/stdlib-port/README.md"]},
   {id: "verification/core-bench", file: "dev/tests/test-performance-core-bench.xsh",
     sources: ["dev/performance/core_bench.xsh", "dev/performance/cli/core_bench.xsh", "dev/performance/core_trace.xsh",
       "dev/performance/core_trace_run.xsh"]},
@@ -1140,12 +1150,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(30), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["par-map measurement contract"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-performance-par-map.xsh")))]
-  entries += [CatalogCase(id: "verification/consolidation-harness", tier: Change,
-    limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
-    reasons: ["comparative runner, fixtures, and process cleanup contracts"],
-    execution: RunCommand(stages.command("verification/consolidation-harness", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "bench.consolidation.test_harness"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/bench/consolidation"})))]
   entries += [CatalogCase(id: "verification/frozen-witnesses", tier: Change,
     limit: RuntimeSeconds(300), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["frozen inference witness tooling contracts"],
@@ -1379,10 +1383,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/par-map"] when "verification/par-map" not in selected_ids
       continue
     }
-    if changed_path in ["bench/consolidation/run.py", "bench/consolidation/test_harness.py", "bench/consolidation/fixtures.py", "bench/consolidation/prepare.py", "bench/consolidation/fetch.xsh", "bench/consolidation/sources.lock.json", "bench/consolidation/versions.lock.json", "bench/consolidation/Dockerfile", "bench/consolidation/README.md"] {
-      selected_ids += ["verification/consolidation-harness"] when "verification/consolidation-harness" not in selected_ids
-      continue
-    }
     if changed_path in ["dev/performance/corpus/frozen_witnesses.xsh", "dev/performance/corpus/frozen_witness_corpus.xsh", "dev/performance/corpus/trees.xsh", "dev/performance/corpus/tsv.xsh", "dev/performance/corpus/arguments.xsh", "dev/tests/test-performance-corpus-frozen-witnesses.xsh"] {
       selected_ids += ["verification/frozen-witnesses"] when "verification/frozen-witnesses" not in selected_ids
       continue
@@ -1522,7 +1522,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/par-map", "verification/consolidation-harness", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", tokei_corpus_case_id, tokei_adapter_case_id, laputa_adapter_case_id]
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/par-map", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", tokei_corpus_case_id, tokei_adapter_case_id, laputa_adapter_case_id]
     continue when entry.id in [item.id for item in analysis_cases] or entry.id in [item.id for item in benchmark_cases]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
