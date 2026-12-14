@@ -147,6 +147,7 @@ export const native_tests = [
   "dev/tests/test-consolidation-fixtures.xsh",
   "dev/tests/test-consolidation-harness.xsh",
   "dev/tests/test-consolidation-prepare.xsh",
+  "dev/tests/test-stdlib-port.xsh",
 ]
 
 ## Parsed `cargo dev bench` options. An empty `tier` or `area` is unset.
@@ -508,9 +509,9 @@ export proc commands(settings: Config, name: Str, out: Path) -> Result[List[List
       f"TMPDIR={out}",
       @fresh,
       settings.test_image,
-      "python3",
-      "-B",
-      "bench/stdlib-port/run.py",
+      settings.binary.display(),
+      "dev/performance/stdlib-port-run.xsh",
+      "--",
       "--reference",
       settings.binary.display(),
       "--candidate",

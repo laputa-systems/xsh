@@ -2963,6 +2963,10 @@ test test_performance_python_owners_select_contract_tests {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/consolidation-prepare"]
   }
+  for changed_path in ["dev/performance/stdlib_run.xsh", "dev/performance/stdlib_parity.xsh", "dev/performance/stdlib_port.xsh", "dev/performance/stdlib-port-run.xsh", "dev/performance/stdlib-port-parity.xsh", "dev/tests/test-stdlib-port.xsh", "bench/stdlib-port/linux-runner.xsh"] {
+    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
+    assert [entry.id for entry in plan.cases] == ["verification/stdlib-port"]
+  }
   for changed_path in ["dev/performance/tokei_scenario.xsh", "dev/performance/tokei_case.xsh", "dev/performance/tokei_driver.xsh", "dev/tests/test-tokei-scenario.xsh"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     let expected = ["verification/tokei-scenario"]
